@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences floater: the pages in sections down a sidebar (with the
 //! search of every setting and the modified ones at its top), the page's
 //! tabs, its settings in two columns, the reset of the page at the bottom.
@@ -6,15 +17,18 @@
 
 pub mod backup;
 pub(crate) mod cx;
+pub mod legacy_lists;
 mod pages;
 /// The rows of the Phototools window, borrowed from the pages.
 mod phototools;
 /// Aurora's own marked in its gradient, outside Preferences too.
-pub(crate) use pages::aurora::aurora_word;
+pub(crate) use pages::aurora::{aurora_color, aurora_word};
 pub use phototools::{PhotoLayer, PhotoState, Section as PhotoSection};
 mod saved_graphics;
 mod scale;
 
+pub(crate) use pages::aurora::{Look, set_all as set_look};
+pub(crate) use pages::graphics::dlss_update_line;
 pub use pages::privacy;
 pub(crate) use pages::sound::{ear_choice, noise_choice};
 pub(crate) use scale::keyboard as scale_keyboard;
@@ -32,6 +46,8 @@ use std::collections::{HashMap, HashSet};
 
 /// The preferences' window (its layout is saved under this id).
 pub const WINDOW: &str = "preferences";
+/// Chat's "Away and replies" tab (`pages::tabs`).
+pub const AWAY_AND_REPLIES_TAB: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Capture {
@@ -45,6 +61,31 @@ pub enum AudioSection {
     Voice,
     Processing,
     Indicators,
+}
+
+#[derive(Clone, Copy)]
+enum RowFlash {
+    GoTo(egui::Id),
+    Link(egui::Id),
+}
+
+impl RowFlash {
+    fn id(self) -> egui::Id {
+        match self {
+            Self::GoTo(id) | Self::Link(id) => id,
+        }
+    }
+
+    fn strength(self, age: f32) -> Option<f32> {
+        const PULSE: f32 = 0.65;
+        const GAP: f32 = 0.15;
+        let fade = match self {
+            Self::GoTo(_) if age < 1.8 => 1.0 - age / 1.8,
+            Self::Link(_) if age < 3.0 * PULSE + 2.0 * GAP => 1.0 - (age % (PULSE + GAP)) / PULSE,
+            _ => return None,
+        };
+        Some(fade.clamp(0.0, 1.0) * 0.42)
+    }
 }
 
 /// The pages of the window, in the order of the sidebar.
@@ -301,10 +342,18 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
     st.reveal = match what {
         "tonemap" => row(Page::Graphics, 4, tr!("ui-options-tone-mapping")),
         "occlusion" => row(Page::Graphics, 1, tr!("ui-options-screen-indirect-light")),
+        "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
+        "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        // the software renderer's note above the choice (#3740)
+        "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
+        // power saving's two limits and the rate held (power_saving.rs)
+        "power-saving" => row(Page::Graphics, 5, tr!("ui-options-heat-limit")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
         "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
+        "title-bars" => row(Page::Layout, 0, tr!("ui-options-title-bars-sample")),
         "attention" => row(Page::Chat, 1, tr!("ui-options-flash-on-message")),
         "tip-toast" | "tip-toast-legacy" => row(Page::Chat, 1, tr!("ui-options-toast-friends-seconds")),
         "keywords" => row(Page::Chat, 2, tr!("ui-options-keywords-on")),
@@ -314,6 +363,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         // the conversation options (AURORA_DEMO_CONV_OPTIONS)
         "conversation-options" => row(Page::Chat, 0, tr!("ui-options-im-tab-order")),
         "history-fade" => row(Page::Chat, 3, tr!("ui-options-history-fade")),
+        // how the Conversations list marks an unread one (AURORA_DEMO_UNREAD_MARK)
+        "unread-mark" => row(Page::Chat, 0, tr!("ui-options-unread-mark")),
         "script-errors" => row(Page::Chat, 0, tr!("ui-options-script-errors-in-chat")),
         "crosshair" => row(Page::Camera, 2, tr!("ui-options-crosshair-image")),
         "joystick-zoom" => row(Page::Controls, 1, tr!("joystick-zoom-mode")),
@@ -403,6 +454,19 @@ struct Undo {
 /// How long "Undo" stays after a reset.
 const UNDO_SECONDS: f64 = 8.0;
 
+/// A Legacy Viewer's folder picked for the transcripts, waiting for the
+/// user's yes to share it (Preferences › Chat › History).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareOffer {
+    /// The folder of the Legacy Viewer's accounts (what is saved as the
+    /// transcripts' folder).
+    pub root: std::path::PathBuf,
+    /// The account's folder in it.
+    pub folder: String,
+    /// The transcripts already in it.
+    pub count: usize,
+}
+
 #[derive(Default)]
 pub struct OptionsUi {
     saved_graphics: saved_graphics::Editor,
@@ -410,6 +474,9 @@ pub struct OptionsUi {
     pub selected_parcel: Option<crate::world::parcel_visibility::Entry>,
     pub rlva_tools: super::rlva::Tools,
     pub rlva_restrictions: Vec<(uuid::Uuid, String)>,
+    /// RLVa's switch differs from what runs and waits for the next start
+    /// (world/rlva/switch.rs): its row says so.
+    pub rlva_waits: bool,
     pub rlva_camera_preset_locked: bool,
     pub rlva_camera_fov_locked: bool,
     /// RLVa `@sendim`: the Do Not Disturb response is an IM, its field greyed.
@@ -431,6 +498,11 @@ pub struct OptionsUi {
     pub flycam_active: bool,
     pub anti_spam_blocks: Vec<(crate::world::anti_spam::Queue, uuid::Uuid, String)>,
     pub anti_spam_version: u64,
+    /// The environments saved for parcels on this grid (set by the app from
+    /// the account's file): names only, never an asset id.
+    pub parcel_environments: Vec<crate::world::parcel_env::Row>,
+    /// "Remove every environment saved for a parcel?" confirmation open.
+    confirm_remove_parcel_environments: bool,
     /// The page shown and its tab.
     pub page: Page,
     pub tab: usize,
@@ -450,13 +522,31 @@ pub struct OptionsUi {
     /// for, and whether an input or a change since asks for them again
     /// (`count_due`).
     counted: Option<(f64, String)>,
+    /// The next page of the round that counts one page at a time
+    /// (`Counting::Next`), an index of `Page::ALL`.
+    count_next: usize,
+    /// The frame that opened the window (`cumulative_frame_nr`): all its
+    /// passes are the opening's.
+    opened_frame: Option<u64>,
     count_stale: bool,
     /// "Go to" (search, crumbs, links): the page, its tab, the row to light.
-    go_to: Option<(Page, usize, Option<egui::Id>)>,
+    go_to: Option<(Page, usize, Option<RowFlash>)>,
+    /// A received preferences link, resolved against the real rows in the count pass.
+    pending_setting: Option<String>,
+    /// The game-control mode a link replaced, put back if the link finds no
+    /// row.
+    link_restore: Option<Option<crate::game_control::Mode>>,
+    /// The label of the row a link found (the tests check the very row).
+    #[cfg(test)]
+    link_row: Option<String>,
+    /// The label of the row last lit by a link or "Go to" (the tests check
+    /// the very row receives it).
+    #[cfg(test)]
+    flashed_row: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
-    flash: Option<(egui::Id, f64)>,
+    flash: Option<(RowFlash, f64)>,
     flash_scroll: bool,
     /// A row to light by its label once its page is shown (demo, the other
     /// windows' "Preferences…").
@@ -472,6 +562,7 @@ pub struct OptionsUi {
     /// (`AURORA_DEMO_OPTIONS=appearance:system-fonts`, `…:system-fonts-scroll`).
     pub demo_font_list: Option<bool>,
     interface_scale: scale::ScaleSlider,
+    bar_scale: scale::ScaleSlider,
     text_scale: scale::ScaleSlider,
     /// The account's content ceiling and the rating it wants, while logged
     /// in (set by the app).
@@ -504,6 +595,22 @@ pub struct OptionsUi {
     pub gpus: Vec<String>,
     pub gpu_in_use: String,
     pub gpu_notice: Option<aurora_render::adapter_choice::Notice>,
+    /// A software renderer draws (#3740): said in place of `gpu_notice`.
+    pub gpu_software: Option<aurora_render::adapter_choice::Software>,
+    /// Whether the GPU device ray-traces; set by the app with the GPUs.
+    pub ray_tracing: aurora_render::RayTracingSupport,
+    /// Whether DLSS can draw, and the folder it looks in for the user's
+    /// files; set by the app with the GPUs.
+    pub dlss: aurora_render::DlssSupport,
+    pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
+    pub metalfx: aurora_render::MetalFxSupport,
+    /// The frame rate power saving holds now (Low Power Mode, a hot
+    /// computer), while it lowers it; set by the app each frame.
+    pub power_limit: Option<crate::power_saving::Limit>,
+    /// NVIDIA DLSS installed from Preferences (dlss_install).
+    #[cfg(any(windows, target_os = "linux"))]
+    pub dlss_install: crate::dlss_install::Installer,
     /// The sky in use is tone mapped (not classic); set by the app each
     /// frame: the tone mapper choice is greyed otherwise.
     pub sky_tone_mapped: bool,
@@ -549,14 +656,25 @@ pub struct OptionsUi {
     /// Folder of the conversation transcripts of the account logged in
     /// (set by the app; none on the login screen).
     pub chat_log_dir: Option<std::path::PathBuf>,
-    /// What the last erasing of the transcripts did (set by the app).
+    /// What the last folder pick, move or erasing of the transcripts did
+    /// (set by the app).
     pub chat_log_status: String,
+    /// True when `chat_log_status` is a refusal, busy notice or error that
+    /// should stand out as a warning callout.
+    pub chat_log_status_warn: bool,
     /// The transcripts are in a folder the user chose (set by the app).
     pub chat_log_custom: bool,
     /// The transcripts are in the Legacy layout, shared with the Legacy
     /// Viewer: no import nor erasing (set by the app).
     pub chat_log_shared: bool,
-    /// "Erase this account's history?" confirmation open.
+    /// When a chosen folder belonged to another account and its parent root
+    /// holds a matching subfolder `(viewer_root, folder_name)` for this
+    /// account, offer switching to it.
+    pub chat_log_switch_offer: Option<(std::path::PathBuf, String)>,
+    /// A Legacy Viewer's folder was picked: whether to share it, asked with
+    /// Share and Cancel until answered (set by the app).
+    pub chat_log_share_offer: Option<ShareOffer>,
+    /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.
@@ -570,6 +688,12 @@ pub struct OptionsUi {
     reset_confirmed: Option<ResetAsk>,
     /// The import of a Legacy Viewer's chat history (set by the app).
     pub chat_import: ChatImportUi,
+    /// The import of a Legacy Viewer's lists (set by the app).
+    pub legacy_lists: legacy_lists::State,
+    /// What the last one did.
+    pub legacy_lists_status: String,
+    /// An account is logged in: its lists can be imported (set by the app).
+    pub legacy_lists_ready: bool,
     /// Files done and files to do of the import under way (set by the app).
     pub chat_log_importing: Option<(usize, usize)>,
     pub restart_voice: bool,
@@ -595,6 +719,23 @@ impl OptionsUi {
             self.gpus.clone_from(&from.gpus);
         }
         self.gpu_notice = from.gpu_notice;
+        if self.gpu_software != from.gpu_software {
+            self.gpu_software.clone_from(&from.gpu_software);
+        }
+        // Phototools borrows the anti-aliasing rows: DLSS as Preferences has it
+        self.dlss = from.dlss;
+        self.dlss_folder.clone_from(&from.dlss_folder);
+        self.metalfx = from.metalfx;
+    }
+
+    pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {
+        self.chat_log_status = text.into();
+        self.chat_log_status_warn = warn;
+    }
+
+    pub fn clear_chat_log_status(&mut self) {
+        self.chat_log_status.clear();
+        self.chat_log_status_warn = false;
     }
 
     pub fn joystick_capturing(&self) -> bool {
@@ -613,6 +754,7 @@ impl OptionsUi {
 
     pub fn prepare_scale_input(&mut self, input: &egui::RawInput, pixels_per_point: f32, numeric_captured: bool) {
         self.interface_scale.prepare_input(input, pixels_per_point, numeric_captured);
+        self.bar_scale.prepare_input(input, pixels_per_point, numeric_captured);
         self.text_scale.prepare_input(input, pixels_per_point, numeric_captured);
     }
 
@@ -646,13 +788,73 @@ impl OptionsUi {
         self.capture.take()
     }
 
-    /// Opens a page on one of its tabs.
+    /// Opens a page on one of its tabs. A link not opened yet is dropped
+    /// (with the game-control mode it showed): the page asked for wins over
+    /// it.
     pub fn open(&mut self, page: Page, tab: usize) {
+        self.drop_link();
+        self.show(page, tab);
+    }
+
+    /// Opens a page on one of its tabs, a pending link kept: the link's own
+    /// destination and the page of a revealed row.
+    fn show(&mut self, page: Page, tab: usize) {
         self.page = page;
         self.tab = tab;
         self.query.clear();
         self.modified_view = false;
         self.cancel_capture();
+    }
+
+    /// Follow a shareable link without changing any of the resident's settings.
+    /// The count pass locates the row, tab and folded parent by a stable path.
+    pub fn open_setting(&mut self, path: String) {
+        // a game-control mode's rows are drawn only while that mode is the
+        // one edited: show the mode the link names, put back if the link
+        // finds no row. A link not opened yet is replaced: its mode is undone
+        // first. While a binding waits for input or a device calibrates, the
+        // count pass refuses every link (see `game_control_busy`).
+        self.undo_link_mode();
+        if let Some(mode) = pages::game_controls::mode_of_link(&path)
+            && !self.game_control_busy()
+        {
+            self.link_restore = Some(self.game_control_mode);
+            self.game_control_mode = Some(mode);
+        }
+        self.pending_setting = Some(path);
+        self.open_parent = None;
+        self.count_stale = true;
+        self.reveal = None;
+        self.go_to = None;
+    }
+
+    /// A binding waits for the controller's next input, or a device
+    /// calibrates: both end when Game Controls leaves their tab or mode, and
+    /// the first one keeps the controller's input away from the world. A
+    /// link (which may come from outside the viewer) never ends them: the
+    /// resident finishes or cancels them first.
+    fn game_control_busy(&self) -> bool {
+        self.game_control_capture.is_some() || self.game_control_calibration.is_some()
+    }
+
+    /// A link whose row was never opened (refused, or dropped for another
+    /// page) puts back the game-control mode it showed.
+    fn undo_link_mode(&mut self) {
+        if let Some(before) = self.link_restore.take() {
+            self.game_control_mode = before;
+        }
+    }
+
+    /// A page or tab opened by the resident or another window (`open`, the
+    /// tab strip) drops a link not opened yet: its destination, the folded
+    /// section it would unfold, and the mode it showed.
+    fn drop_link(&mut self) {
+        self.pending_setting = None;
+        if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
+            self.go_to = None;
+            self.open_parent = None;
+        }
+        self.undo_link_mode();
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -669,10 +871,29 @@ impl OptionsUi {
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
     }
 
+    /// Opens Preferences › Layout on the windows' title bars (a title bar's
+    /// right-click menu, `title_buttons`).
+    pub fn open_title_bars(&mut self) {
+        self.open(Page::Layout, 0);
+        self.reveal = Some((Page::Layout, 0, aurora_i18n::tr!("ui-options-title-bars-sample")));
+    }
+
     /// Opens Preferences › Chat on the GIF picker's settings (#932).
     pub fn open_gifs(&mut self) {
         self.open(Page::Chat, 0);
         self.reveal = Some((Page::Chat, 0, aurora_i18n::tr!("ui-options-gifs-show")));
+    }
+
+    /// Opens Preferences › Chat › Away and replies on the auto-reply texts
+    /// (the Online status menu's "Auto-reply messages…"; it opened the
+    /// Nearby chat tab).
+    pub fn open_auto_replies(&mut self) {
+        self.open(Page::Chat, AWAY_AND_REPLIES_TAB);
+        self.reveal = Some((
+            Page::Chat,
+            AWAY_AND_REPLIES_TAB,
+            aurora_i18n::tr!("ui-options-in-do-not-disturb-mode"),
+        ));
     }
 
     /// Opens the Sound and voice page on one of its parts.
@@ -720,9 +941,17 @@ impl OptionsUi {
 
 #[derive(Default)]
 pub struct OptionsResult {
+    /// "Restart now" after DLSS was installed.
+    pub restart_for_dlss: bool,
+    pub setting_unavailable: bool,
     pub toggle_flycam: bool,
     pub reset_anti_spam: bool,
     pub unblock_anti_spam: Option<(crate::world::anti_spam::Queue, uuid::Uuid)>,
+    /// The environment saved for this parcel (region UUID, local id) is
+    /// removed.
+    pub forget_parcel_environment: Option<(uuid::Uuid, i32)>,
+    /// Every environment saved for a parcel on this grid is removed.
+    pub forget_all_parcel_environments: bool,
     /// Settings that need the general application path (rendering, network,
     /// crash recovery, theme). UI zoom has its own per-frame path below.
     pub changed: bool,
@@ -751,9 +980,17 @@ pub struct OptionsResult {
     pub open_chat_logs: bool,
     /// Open the World filters window (Graphics › Image).
     pub open_world_look: bool,
+    /// Open the far terrain's Saved regions window (Graphics).
+    pub open_far_regions: bool,
     /// Choose another folder for the cache or the transcripts, or go back
     /// to the default one (the app asks for the folder and moves the files).
     pub folder: Option<(Folder, FolderChoice)>,
+    /// Switch to the offered matching subfolder found in the rejected
+    /// folder's parent root (`chat_log_switch_offer`).
+    pub accept_chat_log_offer: bool,
+    /// Share the Legacy Viewer's folder of `chat_log_share_offer` (its
+    /// Share button; Cancel only drops the offer).
+    pub share_chat_log: Option<ShareOffer>,
     /// Erase the conversation transcripts of the account (confirmed).
     pub erase_chat_logs: bool,
     /// Clear the conversation log of the account (confirmed,
@@ -763,6 +1000,10 @@ pub struct OptionsResult {
     pub find_legacy_logs: bool,
     /// Import from these folders.
     pub import_legacy_logs: Option<Vec<std::path::PathBuf>>,
+    /// The lists' import window opened: read the Legacy Viewers' folders.
+    pub find_legacy_lists: bool,
+    /// Import these lists from the folder found at this index.
+    pub import_legacy_lists: Option<(usize, crate::world::legacy_lists::Parts)>,
     /// The content rating chosen (SIM_ACCESS_*), to send to the server.
     pub maturity: Option<u8>,
     /// An account setting of Privacy changed, to send to the server.
@@ -793,6 +1034,8 @@ pub enum Folder {
     ChatLogs,
     /// A Legacy Viewer's transcripts, to import.
     LegacyLogs,
+    /// A viewer data or account folder selected for this logged-in resident.
+    LegacyTeleports(uuid::Uuid),
     /// The interface language file (Language and updates): a file, asked
     /// for the same way.
     LanguageFile,
@@ -869,6 +1112,23 @@ fn slider_whole(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<
             .custom_parser(aurora_i18n::parse_number)
             .fixed_decimals(0)
             .step_by(1.0)
+            .trailing_fill(true),
+        widgets::TextPolicy::Decimal,
+    ))
+    .changed()
+}
+
+/// Slider moving by `step` (0.25: 0.25, 0.5, 0.75, 1 …), shown with at most
+/// the step's decimals.
+fn slider_step(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = SLIDER_W;
+    let decimals = (0..4).find(|d| (step * 10f64.powi(*d)).fract().abs() < 1e-9).unwrap_or(4) as usize;
+    ui.add(widgets::restricted_number(
+        egui::Slider::new(v, range)
+            .suffix(suffix)
+            .custom_parser(aurora_i18n::parse_number)
+            .max_decimals(decimals)
+            .step_by(step)
             .trailing_fill(true),
         widgets::TextPolicy::Decimal,
     ))
@@ -956,6 +1216,33 @@ fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices:
             }
         });
     changed
+}
+
+/// `combo_blocked` that says which choice was clicked, even the one
+/// already shown (a list that shows another value than the setting's,
+/// graphics.rs `reflex_shown`, saves a click on what it shows).
+pub(crate) fn combo_blocked_pick<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, Option<&str>)]) -> Option<T> {
+    let shown = choices.iter().find(|(v, _, _)| v == value).map_or("", |(_, l, _)| *l);
+    let mut picked = None;
+    egui::ComboBox::from_id_salt(ui.scope_id().with("combo"))
+        .width(COMBO_W)
+        .selected_text(shown)
+        .truncate()
+        .show_ui(ui, |ui| {
+            for (v, label, blocked) in choices {
+                let r = ui
+                    .add_enabled_ui(blocked.is_none(), |ui| ui.selectable_value(value, *v, *label))
+                    .inner;
+                match blocked {
+                    Some(why) => {
+                        r.on_disabled_hover_text(*why);
+                    }
+                    None if r.clicked() => picked = Some(*v),
+                    None => {}
+                }
+            }
+        });
+    picked
 }
 
 /// A choice among a few options side by side: `widgets::segmented` over a
@@ -1082,22 +1369,90 @@ fn blend_precisions() -> [(u8, &'static str); 4] {
 /// The five graphics levels, side by side; none is lit once a setting of
 /// the page no longer matches any of them ("Custom", like the Legacy
 /// Viewer's slider after a manual change).
-fn preset_choice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings) -> bool {
+fn preset_choice(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, rt: aurora_render::RayTracingSupport) -> bool {
     use crate::graphics_presets::Preset;
     let current = Preset::matching(s);
     let options: Vec<(&str, bool)> = Preset::ALL.iter().map(|l| (l.label(), true)).collect();
+    // Deluxe (RT) traces: out of reach where the Ray tracing tab is greyed
+    // (a card without ray queries, a run set up for VR), with its reason
+    let traced = deluxe_rt_blocked(rt);
+    let disabled: Vec<Option<&str>> = Preset::ALL.iter().map(|l| traced.filter(|_| *l == Preset::Deluxe)).collect();
     let mut selected = current.and_then(|c| Preset::ALL.iter().position(|l| *l == c)).unwrap_or(usize::MAX);
-    let changed = super::widgets::segmented(ui, p, &mut selected, &options);
+    let changed = super::widgets::segmented_with_disabled(ui, p, &mut selected, &options, &disabled);
     if current.is_none() && !changed {
         ui.label(RichText::new(preset_label(s)).size(12.0).color(p.violet_pale));
     }
+    let warning = egui::Id::unique("options_deluxe_rt_warning");
     match Preset::ALL.get(selected) {
+        // the first time, a warning before anything changes
+        Some(Preset::Deluxe) if changed && !s.deluxe_rt_warned => {
+            ui.data_mut(|d| d.insert_temp(warning, true));
+            false
+        }
         Some(level) if changed => {
             level.apply(s);
             true
         }
-        _ => false,
+        _ => deluxe_rt_warning(ui, p, s, warning),
     }
+}
+
+/// Why Deluxe (RT) cannot be chosen, if it cannot: the reasons of the Ray
+/// tracing tab (pages/graphics.rs `ray_tracing`).
+fn deluxe_rt_blocked(rt: aurora_render::RayTracingSupport) -> Option<&'static str> {
+    use aurora_render::RayTracingSupport as Support;
+    match rt {
+        Support::Unsupported => Some(aurora_i18n::tr!("ui-options-ray-tracing-unsupported")),
+        Support::Vr => Some(aurora_i18n::tr!("ui-options-ray-tracing-vr")),
+        Support::Ready | Support::NotOpened => None,
+    }
+}
+
+/// The warning shown the first time Deluxe (RT) is chosen: it needs a card
+/// that ray-traces and costs far more than High. "Turn on" applies the level
+/// and the warning is not shown again (`Settings::deluxe_rt_warned`);
+/// "Cancel" leaves the level as it was. Aurora's own: the Legacy Viewer has
+/// no traced level.
+fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id) -> bool {
+    use super::widgets::{ActionKind, action_button, primary_button_sized};
+    use aurora_i18n::tr;
+    if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
+        return false;
+    }
+    let mut chosen = false;
+    let mut closed = false;
+    let modal = super::widgets::Modal::new(egui::Id::unique("options_deluxe_rt_warning_modal")).show(ui.ctx(), |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(tr!("ui-options-deluxe-rt-warning-title"))
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(6.0);
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(tr!("ui-options-deluxe-rt-warning-text")).size(12.5).color(p.muted),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let size = Vec2::new(0.0, 26.0);
+            if primary_button_sized(ui, p, tr!("ui-options-deluxe-rt-warning-turn-on"), Vec2::new(120.0, 26.0)).clicked() {
+                chosen = true;
+            }
+            if action_button(ui, p, "x", tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                closed = true;
+            }
+        });
+    });
+    if chosen {
+        s.deluxe_rt_warned = true;
+        crate::graphics_presets::Preset::Deluxe.apply(s);
+    }
+    if chosen || closed || modal.should_close() {
+        ui.data_mut(|d| d.remove::<bool>(id));
+    }
+    chosen
 }
 
 /// The line under the level row when no level matches: the Mac's own
@@ -1294,15 +1649,183 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
     out
 }
 
+/// The row a "Copy link to setting" id leads to.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LinkDest {
+    /// The row's label, in the interface's language.
+    pub label: String,
+    /// The row links to this one destination only.
+    pub sole: bool,
+    /// Several rows have this id: only the one with this label and `sole`
+    /// owns it.
+    pub shared: bool,
+}
+
+impl LinkDest {
+    /// The row an id leads to, from every row that has it (`label`,
+    /// `sole`). One row: that one. Several (one setting shown on two rows):
+    /// the only row that edits that setting alone (Camera position, not
+    /// the preset that moves it with the focus), else the first when they
+    /// all bear the same label (the same row on two pages); else none, the
+    /// link being ambiguous.
+    fn choose(rows: &[(String, bool)]) -> Option<Self> {
+        let pick = |(label, sole): &(String, bool), shared| Self {
+            label: label.clone(),
+            sole: *sole,
+            shared,
+        };
+        match rows {
+            [] => None,
+            [one] => Some(pick(one, false)),
+            [first, rest @ ..] => {
+                let mut sole = rows.iter().filter(|(_, sole)| *sole);
+                match (sole.next(), sole.next()) {
+                    (Some(only), None) => Some(pick(only, true)),
+                    _ if rest.iter().all(|(label, _)| *label == first.0) => Some(pick(first, true)),
+                    _ => None,
+                }
+            }
+        }
+    }
+}
+
+/// Every link destination (`None`: ambiguous), in the current UI language.
+type SettingLabels = HashMap<String, Option<LinkDest>>;
+
+/// Each row's link ids, with its label and whether it links to that one
+/// destination only (`Cx::link_as`, or the paths of its settings). Logged
+/// out and in: the account rows of Privacy show only while logged in, and
+/// their links must lead there then. A row seen in both counts once.
+fn collect_links() -> Vec<(String, String, bool)> {
+    collect_link_rows().0
+}
+
+/// A row and the links it can take (see [`Cx::link_rows`]).
+type LinkRow = (Page, String, Vec<(String, bool)>);
+
+/// The catalogue's passes: every link with its row, and every row that
+/// shows its label with the links it can take.
+fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut out: Vec<(String, String, bool)> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rows: Vec<LinkRow> = Vec::new();
+    let mut seen_rows = HashSet::new();
+    // logged out, then logged in with every state that adds rows (a
+    // maturity, a controller, SOCKS with a user name): a row a resident can
+    // reach has a link even when the default state hides it. A Collect pass
+    // runs the branches `Cx::conditional` hides, so the logged-in pass holds
+    // every game-control mode's rows. The account is Second Life's: its
+    // offline-IM row has the plain label (the OpenSim one names an address,
+    // empty here, and two labels for one id would make it ambiguous).
+    for logged_in in [false, true] {
+        let mut s = Settings::default();
+        let mut st = OptionsUi::default();
+        if logged_in {
+            st.account = Some(privacy::Account {
+                second_life: true,
+                ..Default::default()
+            });
+            st.maturity = Some(aurora_net::search::AgentAccess::default());
+            st.game_control.devices.push(crate::game_control::DeviceView {
+                id: "collect".to_owned(),
+                ..Default::default()
+            });
+            s.proxy.socks_auth = aurora_proxy::SocksAuth::UserPass;
+        }
+        let mut r = OptionsResult::default();
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Collect, "");
+            for page in Page::ALL {
+                run_page(&mut cx, page, None);
+            }
+            for link in std::mem::take(&mut cx.linked) {
+                if seen.insert(link.clone()) {
+                    out.push(link);
+                }
+            }
+            for row in std::mem::take(&mut cx.link_rows) {
+                if seen_rows.insert(row.clone()) {
+                    rows.push(row);
+                }
+            }
+        });
+    }
+    (out, rows)
+}
+
+fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
+    thread_local! {
+        static LABELS: std::cell::RefCell<(&'static str, SettingLabels)> = Default::default();
+    }
+    LABELS.with_borrow_mut(|(cached_language, labels)| {
+        let language = aurora_i18n::language();
+        if *cached_language != language {
+            let mut rows: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+            for (id, label, sole) in collect_links() {
+                rows.entry(id).or_default().push((label, sole));
+            }
+            *labels = rows.into_iter().map(|(id, rows)| (id, LinkDest::choose(&rows))).collect();
+            *cached_language = language;
+        }
+        read(labels)
+    })
+}
+
+pub(super) fn setting_link_label(path: &str) -> String {
+    let preferences = aurora_i18n::tr!("common-preferences");
+    with_setting_labels(|labels| match labels.get(path).and_then(Option::as_ref) {
+        Some(dest) => format!("{preferences} › {}", dest.label),
+        None => preferences.to_owned(),
+    })
+}
+
 /// The pages counted (modified rows, search hits), nothing drawn.
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
+    let busy = st.game_control_busy() && st.pending_setting.take().is_some();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
+    let refused = busy || st.pending_setting.take().is_some();
+    if refused {
+        r.setting_unavailable = true;
+        // (a refused link leaves the game-control editor on its mode; an
+        // accepted one keeps the mode to put back until it opens)
+        st.undo_link_mode();
+    }
+}
+
+/// One page counted again, for the round of `Counting::Next`: its counts
+/// replace its last ones.
+fn count_page(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, page: Page) {
+    let query = st.query.clone();
+    let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    run_page(&mut cx, page, None);
+    let counted = std::mem::take(&mut cx.counts);
+    st.counts.replace(page, counted);
+}
+
+/// The pages of the round due this frame, for at most `COUNT_BUDGET`
+/// (one at least).
+fn count_round(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult, now: f64) {
+    let started = std::time::Instant::now();
+    loop {
+        count_page(ui, p, s, d, st, r, Page::ALL[st.count_next]);
+        st.count_next += 1;
+        if st.count_next == Page::ALL.len() {
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        if started.elapsed() >= COUNT_BUDGET || !next_due(st, now) {
+            break;
+        }
+    }
 }
 
 /// How long the counts may wait for a change nothing announced (the app's
@@ -1329,19 +1852,55 @@ fn interaction(ui: &egui::Ui) -> bool {
     })
 }
 
-/// Whether to count every page again this frame. Running all their rows
-/// costs as much as drawing a page, so it waits for something that can
-/// change the counts: an input (this frame or the last), a change of the
-/// window, another search, or `COUNT_REFRESH` for the rest.
-fn count_due(st: &OptionsUi, now: f64, input: bool) -> bool {
-    input
-        || st.count_stale
-        || st.reveal.is_some()
-        || st.demo_open_cogs
-        || st
-            .counted
-            .as_ref()
-            .is_none_or(|(at, query)| now - at >= COUNT_REFRESH || now < *at || *query != st.query)
+/// Pages of the round counted in one frame, for at most this long (one at
+/// least).
+const COUNT_BUDGET: std::time::Duration = std::time::Duration::from_millis(1);
+
+/// What the counts do this frame (`counting`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Counting {
+    /// Every page again: something may have changed them all.
+    All,
+    /// The next pages of the round (`count_round`).
+    Next,
+    /// Nothing.
+    Wait,
+}
+
+/// What to count this frame. Running every page's rows costs as much as
+/// drawing a page (4.8 ms on the frame that first opened the window, at
+/// KB), so all of them wait for something that can change the counts: a
+/// row asked for, another search, an input (this frame or the last) or a
+/// change of the window. The rest (the app's state behind the rows) is a
+/// round of one page at a time, each counted again every
+/// `COUNT_REFRESH`, instead of every page at once twice a second. The
+/// frame that opens the window counts nothing, not even for the click or
+/// the key that opened it: the last counts stay shown, and the round takes
+/// the pages in the frames after it.
+fn counting(st: &OptionsUi, now: f64, input: bool, opening: bool) -> Counting {
+    let searched = st.counted.as_ref().map_or("", |(_, query)| query.as_str());
+    if st.reveal.is_some() || st.pending_setting.is_some() || st.demo_open_cogs || searched != st.query {
+        Counting::All
+    } else if opening {
+        Counting::Wait
+    } else if input || st.count_stale {
+        Counting::All
+    } else if next_due(st, now) {
+        Counting::Next
+    } else {
+        Counting::Wait
+    }
+}
+
+/// Whether the round has a page due: each page is counted again every
+/// `COUNT_REFRESH`, one after the other; never counted, as fast as it
+/// goes.
+fn next_due(st: &OptionsUi, now: f64) -> bool {
+    match &st.counted {
+        None => true,
+        Some((at, _)) if now < *at => true,
+        Some((at, _)) => st.count_next < ((now - at) / COUNT_REFRESH * Page::ALL.len() as f64) as usize,
+    }
 }
 
 /// One frame of `body` outside the window (tests, `describe_settings`), its
@@ -1411,6 +1970,13 @@ fn reset_rows(
 
 pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, st: &mut OptionsUi, open: &mut bool) -> OptionsResult {
     let _ = icons;
+    if *open && !st.was_open {
+        st.opened_frame = Some(ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
+        // (AURORA_PROFILE: the page a `slow frame` of the opening drew)
+        if crate::frame_profile::collecting() {
+            log::info!("preferences shown: page {}", st.page.key());
+        }
+    }
     if let Some(capture) = &mut st.joystick_capture {
         capture.hide();
     }
@@ -1437,6 +2003,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     floater.show(ctx, p, open, |ui| {
         body(ui, p, s, &d, st, &mut r, &mut close);
     });
+    let _modals = crate::frame_profile::Scope::new("options_modals");
     if close {
         *open = false;
     }
@@ -1445,16 +2012,23 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.cancel_joystick_capture();
     }
     if !*open {
-        // the window closed: a reset waiting for its undo is done
+        // the window closed: a reset waiting for its undo is done, and a
+        // link not opened yet is dropped (a later opening shows the page
+        // left, not the link's)
         st.finish_undo(&mut r);
+        st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
+    remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
     reset_modal(ctx, p, st, *open);
     chat_import_modal(ctx, p, st, &mut r, *open);
+    legacy_lists::modal(ctx, p, st, &mut r, *open);
     backup::restore_modal(ctx, p, s, st, &mut r, *open);
     saved_graphics::confirm(ctx, p, s, st, &mut r, *open);
+    #[cfg(any(windows, target_os = "linux"))]
+    pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
     st.defaults = Some(d);
     r
 }
@@ -1501,6 +2075,53 @@ fn erase_logs_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &mu
     });
     if modal.should_close() {
         st.confirm_erase_logs = false;
+    }
+}
+
+/// Graphics › Parcels › Remove all: asked before every environment saved for
+/// a parcel on this grid is removed.
+fn remove_parcel_environments_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &mut OptionsResult, open: bool) {
+    if !(st.confirm_remove_parcel_environments && open) {
+        return;
+    }
+    let modal = crate::ui::widgets::Modal::new(egui::Id::unique("options_remove_parcel_environments")).show(ctx, |ui| {
+        ui.set_width(360.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("parcel-environment-remove-all-title"))
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("parcel-environment-remove-all-text"))
+                .size(12.5)
+                .color(p.muted),
+        );
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            use super::widgets::{ActionKind, action_button};
+            let size = Vec2::new(0.0, 26.0);
+            if action_button(
+                ui,
+                p,
+                "trash-filled",
+                aurora_i18n::tr!("parcel-environment-remove-all"),
+                ActionKind::Danger,
+                size,
+            )
+            .clicked()
+            {
+                r.forget_all_parcel_environments = true;
+                st.confirm_remove_parcel_environments = false;
+            }
+            if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                st.confirm_remove_parcel_environments = false;
+            }
+        });
+    });
+    if modal.should_close() {
+        st.confirm_remove_parcel_environments = false;
     }
 }
 
@@ -1567,7 +2188,7 @@ fn chat_import_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &m
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(tr!("ui-options-chat-logs-import-text")).size(12.5).color(p.muted));
         ui.add_space(8.0);
         match &mut st.chat_import.found {
             None => {
@@ -1670,7 +2291,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
-        st.open(page, tab);
+        // a link's row opens: the game-control mode it showed stays
+        st.link_restore = None;
+        st.show(page, tab);
         st.flash = row.map(|id| (id, now));
         st.flash_scroll = row.is_some();
     }
@@ -1690,13 +2313,24 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         && (st.page != page || st.tab != tab || st.modified_view || !st.query.is_empty())
     {
         let reveal = st.reveal.take();
-        st.open(page, tab);
+        st.show(page, tab);
         st.reveal = reveal;
     }
     let input = interaction(ui);
-    if count_due(st, now, input) {
-        count(ui, p, s, d, st, r);
-        st.counted = Some((now, st.query.clone()));
+    // (by the frame: a second pass of that frame opens it too)
+    let opening = st.opened_frame == Some(ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT));
+    match counting(st, now, input, opening) {
+        Counting::All => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count(ui, p, s, d, st, r);
+            st.counted = Some((now, st.query.clone()));
+            st.count_next = 0;
+        }
+        Counting::Next => {
+            let _count = crate::frame_profile::Scope::new("options_count");
+            count_round(ui, p, s, d, st, r, now);
+        }
+        Counting::Wait => {}
     }
     st.demo_open_cogs = false;
 
@@ -1704,12 +2338,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let side = Rect::from_min_max(full.left_top(), pos2(full.left() + SIDEBAR_W, footer.top()));
     let main = Rect::from_min_max(pos2(side.right(), full.top()), pos2(full.right(), footer.top()));
 
+    let t = std::time::Instant::now();
     sidebar(ui, p, s, d, st, r, side, now);
+    let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, close);
     undo_bar(ui, p, s, st, r, content_rect);
-    st.count_stale = input || r.changed;
+    crate::frame_profile::step("options_footer", t);
+    st.count_stale = (input && !opening) || r.changed;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1963,7 +2601,15 @@ fn page_area(
         ui.vertical(|ui| {
             ui.set_width((head_w - buttons_w - 12.0).max(120.0));
             let font = egui::FontId::new(20.0, super::fonts::semibold(ui.ctx()));
-            ui.label(RichText::new(&title).font(font).color(p.ink));
+            if !searching && !modified_view && page == Page::Graphics {
+                // (its shaders compiling or loading: `shader_notice.rs`)
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&title).font(font.clone()).color(p.ink));
+                    super::shader_notice::beside_title(ui, p, font);
+                });
+            } else {
+                ui.label(RichText::new(&title).font(font).color(p.ink));
+            }
             if !about.is_empty() {
                 ui.add(egui::Label::new(RichText::new(&about).size(12.5).color(p.muted)).wrap());
             }
@@ -2018,7 +2664,10 @@ fn page_area(
     ui.add_space(10.0);
     if !searching && !modified_view && tabs.len() > 1 {
         let labels: Vec<(&str, bool)> = tabs.iter().map(|t| (*t, true)).collect();
-        if super::widgets::tabs(&mut ui, p, &mut st.tab, &labels) {
+        // whole names on a second row in a narrow window, where the strip
+        // cut them down to "…" (#4935)
+        if super::widgets::wrapping_tabs(&mut ui, p, &mut st.tab, &labels) {
+            st.drop_link();
             st.cancel_capture();
             st.flash = None;
         }
@@ -2050,7 +2699,11 @@ fn page_area(
     // Its animated appearance otherwise changes the cells' width, invalidates
     // their control measurements and can alternate short/tall rows forever.
     let rows_width = (super::widgets::scrolled_width(&ui) - 6.0).max(0.0);
-    egui::ScrollArea::vertical()
+    // The rows are laid out at the window's width; a control wider than
+    // that (a row of fixed buttons, a long translation) scrolls into view
+    // sideways instead of being cut off under the scrollbar in a narrow
+    // window (#4935).
+    egui::ScrollArea::both()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
         .max_height(rows_h)
@@ -2179,7 +2832,7 @@ fn reset_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool)
         ui.set_width(360.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             use super::widgets::{ActionKind, action_button};

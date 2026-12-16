@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llfloaterperms.cpp, newview/llfloaterperms.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The outfit's paid HD picture on the app's side (Fider #447, the user's
 //! choice of 2026-11-10; the rules are `snapshot::portrait`). Besides the
 //! free 256 × 256 thumbnail, the confirmed portrait can also be sent as a

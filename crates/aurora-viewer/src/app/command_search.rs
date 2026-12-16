@@ -76,6 +76,8 @@ impl App {
             || self.media.focus.is_some()
             || self.egui_ctx.memory(|m| m.top_modal_layer().is_some())
             || egui::Popup::is_any_open(&self.egui_ctx)
+            // a toolbar shortcut on the same key is the button's (ui/toolbar/shortcuts.rs)
+            || self.toolbar_shortcut(&Input::key(code), mods).is_some()
             || (self.egui_ctx.egui_wants_keyboard_input()
                 && (!mods.ctrl && !mods.alt || crate::keybinds::text_field_keeps_key(code, Some(&event.logical_key), mods)))
         {

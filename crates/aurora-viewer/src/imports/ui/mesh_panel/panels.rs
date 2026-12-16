@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/floater_model_preview.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Legacy Viewer Avatar and Journal panel layout, using real import diagnostics.
 //! Reference: rigging_panel / logs_panel in indra/newview/skins/default/xui/en/floater_model_preview.xml.
 use super::*;
@@ -170,13 +181,14 @@ pub(super) fn journal_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: 
         .max_height((height - 32.0).max(60.0))
         .show(ui, |ui| {
             let mut text = draft.inspector.log.as_str();
-            ui.add_sized(
+            let field = ui.add_sized(
                 Vec2::new(ui.available_width(), (height - 48.0).max(80.0)),
                 egui::TextEdit::multiline(&mut text)
                     .font(egui::TextStyle::Body)
                     .desired_width(f32::INFINITY)
                     .desired_rows(8),
             );
+            crate::ui::widgets::text_drag_autoscroll(ui, &field);
         });
 }
 

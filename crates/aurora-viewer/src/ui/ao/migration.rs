@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! On-demand Legacy Viewer / Alchemy set picker; native selection changes
 //! only after AIS success.
 
@@ -23,7 +38,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &inventory::Catalo
         }
         ui.add_space(8.0);
         if migration.source.failed {
-            ui.label(RichText::new(aurora_i18n::tr!("ao-fetch-failed")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("ao-fetch-failed")).color(p.warn));
         } else if !migration.ready() {
             ui.label(aurora_i18n::tr!("ao-loading"));
         } else if migration.source.sets.is_empty() {
@@ -47,11 +62,11 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, catalog: &inventory::Catalo
                 egui::TextEdit::singleline(b).desired_width(f32::INFINITY)
             });
             if let Err(reason) = migration.validate(catalog) {
-                ui.label(RichText::new(reason).color(p.warn));
+                crate::ui::widgets::dialog_text(ui, RichText::new(reason).color(p.warn));
             }
         }
         if !migration.message.is_empty() {
-            ui.label(RichText::new(&migration.message).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(&migration.message).color(p.warn));
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

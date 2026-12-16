@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelobjectinventory.cpp, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Phase 2, the human's explicit choice: what needs an object in-world.
 //! The run rezzes at most two small plain prims next to the avatar, sits the
 //! avatar on one, takes off and lands once, and removes its prims. Every

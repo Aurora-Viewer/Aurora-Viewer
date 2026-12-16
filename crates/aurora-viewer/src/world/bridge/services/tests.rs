@@ -323,8 +323,14 @@ fn unresolved_seat_ancestors_and_cycles_fall_back_to_coarse_until_the_complete_c
     let complete = avatar_sighting(&world);
     assert!(complete.loaded && complete.altitude_known);
     assert!(complete.position.abs_diff_eq(Vec3::new(150.0, 153.0, 2500.0), 0.001));
+    // The root sent onto its own seat: the store keeps that newest link and
+    // makes the seat a root (ObjectStore::break_parent_loop). A loop left in
+    // the fields must still stop the radar.
     root.parent_id = seat.local_id;
     world.objects.upsert(region, root);
+    let seat_idx = world.objects.index_of_uuid(&id(2)).expect("seat");
+    assert_eq!(world.objects.get(seat_idx).expect("seat").parent_id, 0);
+    world.objects.get_mut(seat_idx).expect("seat").parent_id = 49003;
     assert!(
         !avatar_sighting(&world).altitude_known,
         "a cycle must neither hang the radar nor invent a region position"

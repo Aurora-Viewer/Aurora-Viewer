@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Real-joint selection and manipulation. No project, binding or virtual-node pass.
 use super::*;
 use crate::ik_edit::segments;
@@ -67,11 +79,15 @@ impl Editor {
         self.poser.marker_hover = false;
         self.poser.part_overlay = None;
         self.poser.pick_wanted = false;
-        if !ctx.input(|i| i.pointer.primary_down()) {
+        let (down, pressed, released) =
+            ctx.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed(), i.pointer.primary_released()));
+        if !down {
             self.drag = None;
-            if !ctx.input(|i| i.pointer.primary_released()) {
-                self.poser.drag_checkpoint = false;
-            }
+        }
+        if drag_state_ends(down, pressed, released) {
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
         }
         let Some(frame) = self.editor_frame(world) else {
             self.poser.ctrl_hint = false;
@@ -346,6 +362,15 @@ impl Editor {
         }
         response.on_hover_text(&rig.canonical_names[bone]);
     }
+}
+
+/// Whether what a drag keeps between its steps (its undo step, its start
+/// pose, the shift of its move) ends this frame. It lasts through the frame
+/// of the release, whose last step still reads it, and never into the next
+/// press: a press right after a release, with no idle frame between them,
+/// begins a drag of its own.
+pub(super) fn drag_state_ends(down: bool, pressed: bool, released: bool) -> bool {
+    pressed || (!down && !released)
 }
 
 /// How far inside the silhouette of `body`'s joints of `frame` `at` is

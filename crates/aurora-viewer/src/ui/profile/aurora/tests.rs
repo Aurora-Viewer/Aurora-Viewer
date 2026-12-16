@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use aurora_net::profile::flags;
 
@@ -179,7 +190,7 @@ fn a_friends_rights_can_be_hidden() {
             "{width}: the cards stay"
         );
     }
-    // a stranger's "Add as friend" is not a right: it stays, on its line
+    // a stranger's "Add friend" is not a right: it stays, on its line
     // of Info
     let mut stranger = world;
     stranger.social.friends.clear();
@@ -580,7 +591,7 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
         w.confirm_close = true;
         f.world.profiles.pick_read(f.id, id, Instant::now() - Duration::from_secs(5));
         let out = f.settle();
-        label(&out, aurora_i18n::tr!("voice-waiting-for-parcel"));
+        label(&out, aurora_i18n::tr!("ui-profile-pick-location-pending"));
         let save = label(&out, aurora_i18n::tr!("common-save"));
         assert!(click(&mut f, save).is_empty());
         assert!(f.profiles.windows[0].confirm_close);
@@ -599,6 +610,151 @@ fn both_profile_styles_keep_the_draft_through_retry_and_only_save_on_another_cli
         );
         assert!(f.profiles.windows.is_empty());
     }
+}
+
+#[test]
+fn an_inventory_texture_dropped_on_our_profile_picture_changes_it_at_once() {
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    f.settle();
+    let rect: Rect = f
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora-profile-photo", f.id))))
+        .expect("our profile picture");
+    let texture = Uuid::from_u128(7101);
+    let snapshot = Uuid::from_u128(7102);
+    let notecard = Uuid::from_u128(7103);
+    let folder = Uuid::from_u128(7104);
+    let asset = Uuid::from_u128(71011);
+    f.world.inventory.items.insert(
+        texture,
+        aurora_net::inventory::InvItem {
+            id: texture,
+            asset_id: asset,
+            asset_type: 0,
+            owner_mask: 0,
+            everyone_mask: 0,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.items.insert(
+        snapshot,
+        aurora_net::inventory::InvItem {
+            id: snapshot,
+            asset_id: Uuid::from_u128(71021),
+            asset_type: 15,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.items.insert(
+        notecard,
+        aurora_net::inventory::InvItem {
+            id: notecard,
+            asset_id: Uuid::from_u128(71031),
+            asset_type: 7,
+            ..Default::default()
+        },
+    );
+    f.world.inventory.folders.insert(
+        folder,
+        crate::world::inventory::Folder {
+            info: Default::default(),
+            children: Vec::new(),
+            items: Vec::new(),
+            state: crate::world::inventory::FetchState::Unknown,
+            library: false,
+        },
+    );
+
+    // a texture or a snapshot: one `Save` of the new picture, at once; the
+    // texture has no rights at all, as the reference's PERM_NONE DND filter
+    for (payload, expected) in [(texture, asset), (snapshot, Uuid::from_u128(71021))] {
+        egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(payload));
+        f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+        let (_, actions) = f.frame_actions(vec![
+            egui::Event::PointerMoved(rect.center()),
+            egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]);
+        assert!(
+            matches!(&actions[..], [ProfileAction::Save { target, data }] if *target == f.id && data["sl_image_id"].as_uuid() == expected),
+            "{payload}: {} actions",
+            actions.len()
+        );
+    }
+
+    // a folder or another asset promises nothing and sends nothing
+    for payload in [folder, notecard] {
+        egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(payload));
+        f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+        let (_, actions) = f.frame_actions(vec![
+            egui::Event::PointerMoved(rect.center()),
+            egui::Event::PointerButton {
+                pos: rect.center(),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ]);
+        assert!(actions.is_empty(), "{payload}: {} actions", actions.len());
+    }
+}
+
+#[test]
+fn our_profile_picture_still_takes_the_drop_when_the_payload_is_cleared_before_the_release() {
+    // The inventory defers a release to a later pass and clears the payload
+    // itself. The picture remembers the press it saw, so the drop lands when
+    // the button comes up even if the payload is already gone.
+    let mut f = PhotoFixture::new(false, false);
+    f.world.agent_id = f.id;
+    f.settle();
+    let rect: Rect = f
+        .ctx
+        .data(|data| data.get_temp(egui::Id::unique(("aurora-profile-photo", f.id))))
+        .expect("our profile picture");
+    let texture = Uuid::from_u128(7201);
+    let asset = Uuid::from_u128(72011);
+    f.world.inventory.items.insert(
+        texture,
+        aurora_net::inventory::InvItem {
+            id: texture,
+            asset_id: asset,
+            asset_type: 0,
+            ..Default::default()
+        },
+    );
+    // a press, then the texture held over the picture
+    f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+    ]);
+    egui::DragAndDrop::set_payload(&f.ctx, crate::ui::inventory::InvDrag(texture));
+    f.frame_actions(vec![egui::Event::PointerMoved(rect.center())]);
+    // the payload goes before the profile sees the release
+    egui::DragAndDrop::clear_payload(&f.ctx);
+    let (_, actions) = f.frame_actions(vec![
+        egui::Event::PointerMoved(rect.center()),
+        egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ]);
+    assert!(
+        matches!(&actions[..], [ProfileAction::Save { target, data }] if *target == f.id && data["sl_image_id"].as_uuid() == asset),
+        "{} actions",
+        actions.len()
+    );
 }
 
 #[test]
@@ -700,4 +856,313 @@ fn profile_photo_controls_change_ratio_and_use_full_dimensions_for_native_pixels
         egui::DragAndDrop::payload::<crate::ui::inventory::InvDrag>(&f.ctx).is_none(),
         "photos are not inventory cargo"
     );
+}
+
+#[test]
+fn invite_to_group_works_in_both_profile_styles_and_is_hidden_on_own_profile() {
+    let find_shape = |output: &egui::FullOutput, find: &dyn Fn(&egui::Shape) -> Option<Rect>| -> Option<Rect> {
+        fn visit(shape: &egui::Shape, find: &dyn Fn(&egui::Shape) -> Option<Rect>) -> Option<Rect> {
+            find(shape).or_else(|| match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| visit(s, find)),
+                _ => None,
+            })
+        }
+        output.shapes.iter().find_map(|s| visit(&s.shape, find))
+    };
+    let text_rect = |output: &egui::FullOutput, target: &str| {
+        find_shape(output, &|shape| match shape {
+            egui::Shape::Text(text) if text.galley.text() == target => Some(text.galley.rect.translate(text.pos.to_vec2())),
+            _ => None,
+        })
+    };
+    let click = |f: &mut PhotoFixture, point: Pos2| {
+        let mut actions = Vec::new();
+        for pressed in [true, false] {
+            actions.extend(
+                f.frame_actions(vec![
+                    egui::Event::PointerMoved(point),
+                    egui::Event::PointerButton {
+                        pos: point,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ])
+                .1,
+            );
+        }
+        actions
+    };
+    for (classic, compact) in [(false, false), (false, true), (true, false)] {
+        let mut f = PhotoFixture::new(classic, compact);
+        f.profiles.windows[0].tab = TAB_SL;
+        let out = f.settle();
+        let target = if classic {
+            if let Some(t) = crate::ui::icons::global("users-plus") {
+                let tex = t.id();
+                find_shape(&out, &|shape| match shape {
+                    egui::Shape::Mesh(m) if m.texture_id == tex => Some(m.calc_bounds()),
+                    _ => None,
+                })
+                .expect("classic invite button")
+            } else {
+                text_rect(&out, "users-plus").expect("classic invite fallback icon")
+            }
+        } else {
+            let label = text_rect(&out, aurora_i18n::tr!("ui-profile-aurora-invite")).expect("aurora invite link");
+            // its leading users-plus icon is clickable too
+            let icon_point = Pos2::new(label.left() - 9.0, label.center().y);
+            let icon_actions = click(&mut f, icon_point);
+            assert!(
+                matches!(&icon_actions[..], [ProfileAction::InviteToGroup(id)] if *id == f.id),
+                "classic {classic}, compact {compact}: icon click ({})",
+                icon_actions.len()
+            );
+            f.time += 1.0;
+            label
+        };
+        let actions = click(&mut f, target.center());
+        assert!(
+            matches!(&actions[..], [ProfileAction::InviteToGroup(id)] if *id == f.id),
+            "classic {classic}, compact {compact}"
+        );
+
+        // own profile: no Invite link or button
+        f.world.agent_id = f.id;
+        f.world.social.friends.clear();
+        let out = f.settle();
+        if classic {
+            assert!(text_rect(&out, "users-plus").is_none());
+            if let Some(t) = crate::ui::icons::global("users-plus") {
+                let tex = t.id();
+                assert!(
+                    find_shape(&out, &|shape| match shape {
+                        egui::Shape::Mesh(m) if m.texture_id == tex => Some(m.calc_bounds()),
+                        _ => None,
+                    })
+                    .is_none()
+                );
+            }
+        } else {
+            assert!(text_rect(&out, aurora_i18n::tr!("ui-profile-aurora-invite")).is_none());
+        }
+    }
+}
+
+/// The buttons of a frame, as a screen reader gets them: label and rect.
+fn frame_buttons(output: &egui::FullOutput) -> Vec<(Option<String>, Rect)> {
+    let Some(update) = &output.platform_output.accesskit_update else {
+        return Vec::new();
+    };
+    update
+        .nodes
+        .iter()
+        .filter(|(_, n)| n.role() == egui::accesskit::Role::Button)
+        .filter_map(|(_, n)| {
+            let b = n.bounds()?;
+            let rect = Rect::from_min_max(Pos2::new(b.x0 as f32, b.y0 as f32), Pos2::new(b.x1 as f32, b.y1 as f32));
+            Some((n.label().map(str::to_owned), rect))
+        })
+        .collect()
+}
+
+/// Where `target` is written in a frame, its popups included.
+fn text_at(output: &egui::FullOutput, target: &str) -> Option<Rect> {
+    fn visit(shape: &egui::Shape, target: &str) -> Option<Rect> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == target => Some(t.galley.rect.translate(t.pos.to_vec2())),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| visit(s, target)),
+            _ => None,
+        }
+    }
+    output.shapes.iter().find_map(|s| visit(&s.shape, target))
+}
+
+/// The texts of a frame, its popups included.
+fn frame_texts(output: &egui::FullOutput) -> Vec<String> {
+    fn visit(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    output.shapes.iter().for_each(|s| visit(&s.shape, &mut out));
+    out
+}
+
+/// The press, then the release, of a click at `point`.
+fn click_at(point: Pos2) -> [Vec<egui::Event>; 2] {
+    [true, false].map(|pressed| {
+        vec![
+            egui::Event::PointerMoved(point),
+            egui::Event::PointerButton {
+                pos: point,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            },
+        ]
+    })
+}
+
+/// The button that opens the profile's menu: "…" (named for a screen
+/// reader) in the Aurora window, the ☰ just right of Block in the classic one.
+fn menu_button(output: &egui::FullOutput, classic: bool) -> Option<Rect> {
+    let buttons = frame_buttons(output);
+    if !classic {
+        let more = aurora_i18n::tr!("ui-profile-more");
+        return buttons.iter().find(|(l, _)| l.as_deref() == Some(more)).map(|(_, r)| *r);
+    }
+    let block = aurora_i18n::tr!("common-block");
+    let (_, b) = buttons.iter().find(|(l, _)| l.as_deref() == Some(block))?;
+    buttons
+        .iter()
+        .map(|(_, r)| *r)
+        .filter(|r| r.left() >= b.right() && (r.center().y - b.center().y).abs() < 6.0)
+        .min_by(|x, y| x.left().total_cmp(&y.left()))
+}
+
+#[test]
+fn invite_to_group_is_in_both_profile_menus_and_not_on_our_own_profile() {
+    let invite = aurora_i18n::tr!("ui-context-invite-to-group");
+    for (classic, compact) in [(false, false), (false, true), (true, false)] {
+        let case = format!("classic {classic}, compact {compact}");
+        let mut f = PhotoFixture::new(classic, compact);
+        f.ctx.enable_accesskit();
+        f.profiles.windows[0].tab = TAB_SL;
+        let out = f.settle();
+        let button = menu_button(&out, classic).unwrap_or_else(|| panic!("{case}: the menu button"));
+        assert!(text_at(&out, invite).is_none(), "{case}: only in the menu");
+        f.click(button.center());
+        let out = f.settle();
+        let entry = text_at(&out, invite).unwrap_or_else(|| panic!("{case}: Invite to group in {:?}", frame_texts(&out)));
+        let mut actions = Vec::new();
+        for events in click_at(entry.center()) {
+            actions.extend(f.frame_actions(events).1);
+        }
+        assert!(
+            matches!(&actions[..], [ProfileAction::InviteToGroup(id)] if *id == f.id),
+            "{case}: {} actions",
+            actions.len()
+        );
+
+        // our own profile has no such menu
+        f.world.agent_id = f.id;
+        f.world.social.friends.clear();
+        let out = f.settle();
+        assert!(menu_button(&out, classic).is_none(), "{case}: a menu on our own profile");
+        assert!(text_at(&out, invite).is_none(), "{case}");
+    }
+}
+
+/// Draws `draw` alone: clicks the frame's only button (the menu's), then
+/// the entry `entry` if the menu has it. Returns the menu's texts and what
+/// the entry's click did.
+fn menu_alone(draw: &mut dyn FnMut(&mut egui::Ui, &mut Vec<ProfileAction>), entry: &str) -> (Vec<String>, Vec<ProfileAction>) {
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut time = 0.0;
+    let mut frame = |events: Vec<egui::Event>| {
+        time += 1.0 / 60.0;
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 900.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            },
+            // a discarded pass draws again: keep the last one's
+            |ui| {
+                actions.clear();
+                draw(ui, &mut actions);
+            },
+        );
+        out.textures_delta.clear();
+        (out, actions)
+    };
+    let (out, _) = frame(Vec::new());
+    let buttons = frame_buttons(&out);
+    assert_eq!(buttons.len(), 1, "only the menu's button");
+    for events in click_at(buttons[0].1.center()) {
+        assert!(frame(events).1.is_empty(), "opening the menu does nothing");
+    }
+    let (out, _) = frame(Vec::new());
+    let texts = frame_texts(&out);
+    let mut actions = Vec::new();
+    if let Some(at) = text_at(&out, entry) {
+        for events in click_at(at.center()) {
+            actions.extend(frame(events).1);
+        }
+    }
+    (texts, actions)
+}
+
+#[test]
+fn the_profile_menus_never_invite_ourselves() {
+    let invite = aurora_i18n::tr!("ui-context-invite-to-group");
+    let copy = aurora_i18n::tr!("ui-profile-copy-uri");
+    let (mut world, id) = friend_world();
+    let p = crate::theme::Theme::default().palette();
+    let mut emoji = Emoji::load();
+    let browser = crate::media::browser_settings(std::path::Path::new("."), "en", &Default::default());
+    let web = WebContext {
+        paths: None,
+        browser: &browser,
+        cookie: None,
+        profile_base: None,
+    };
+    let (pics, images, banners) = (HashMap::new(), HashMap::new(), HashMap::new());
+    let w = Window::new(id);
+    for own in [false, true] {
+        if own {
+            world.agent_id = id;
+        }
+        // the classic window's ☰
+        let (texts, actions) = menu_alone(
+            &mut |ui, actions| super::super::overflow_menu(ui, &p, &world, w.scope, id, false, actions),
+            invite,
+        );
+        // the Aurora window's "…"
+        let f = super::facts(&world, &id, own, None);
+        let (aurora_texts, aurora_actions) = menu_alone(
+            &mut |ui, actions| {
+                let resp = ui.add(egui::Button::new("…"));
+                let (mut want_names, mut wanted_pics, mut wanted_images) = (HashSet::new(), HashSet::new(), HashSet::new());
+                let mut pick_picture = None;
+                let mut env = Env {
+                    p: &p,
+                    emoji: &mut emoji,
+                    pics: &pics,
+                    images: &images,
+                    banners: &banners,
+                    world: &world,
+                    want_names: &mut want_names,
+                    web: &web,
+                    wanted_pics: &mut wanted_pics,
+                    wanted_images: &mut wanted_images,
+                    actions,
+                    pick_picture: &mut pick_picture,
+                    friend_rights: true,
+                };
+                more_menu(&resp, &mut env, &w, &f, false);
+            },
+            invite,
+        );
+        for (style, texts, actions) in [("classic", texts, actions), ("aurora", aurora_texts, aurora_actions)] {
+            assert!(texts.iter().any(|t| t == copy), "{style}, own {own}: the menu is open: {texts:?}");
+            if own {
+                assert!(!texts.iter().any(|t| t == invite), "{style}: {texts:?}");
+                assert!(actions.is_empty(), "{style}: {} actions", actions.len());
+            } else {
+                assert!(
+                    matches!(&actions[..], [ProfileAction::InviteToGroup(i)] if *i == id),
+                    "{style}: {} actions",
+                    actions.len()
+                );
+            }
+        }
+    }
 }

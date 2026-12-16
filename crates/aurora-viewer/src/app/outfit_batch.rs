@@ -55,6 +55,8 @@ enum State {
         /// The outfit write is sent (or none was needed: `wore` false).
         sent: bool,
         wore: bool,
+        /// The adjustment interval has finished and the outfit is settling again.
+        adjusted: bool,
         /// Our appearance's COF version before the change.
         cof: i32,
         ready_since: Option<Instant>,
@@ -64,6 +66,12 @@ enum State {
     Framing {
         until: Instant,
         missing: usize,
+    },
+    Adjusting {
+        until: Instant,
+        missing: usize,
+        wore: bool,
+        cof: i32,
     },
     Shooting {
         since: Instant,
@@ -97,6 +105,13 @@ struct Entry {
     picture: Option<egui::TextureHandle>,
 }
 
+impl Entry {
+    /// RLVa locks and empty outfits are never ticked.
+    fn selectable(&self) -> bool {
+        !self.locked && !self.empty
+    }
+}
+
 /// Where putting the starting outfit back stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Restore {
@@ -122,6 +137,8 @@ pub(super) struct Batch {
     entries: Vec<Entry>,
     phase: Phase,
     settings: PortraitSettings,
+    /// The folder of My Outfits the showcase was filtered to.
+    folder: Option<Uuid>,
     /// The outfit worn at the start, put back at the end, and its body
     /// parts.
     start: Option<Uuid>,
@@ -192,6 +209,29 @@ fn wear_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|t| now.saturating_duration_since(t) >= MIN_GAP)
 }
 
+enum LoadedNext {
+    Wait,
+    Frame,
+    Adjust { until: Instant },
+}
+
+/// The next state after an outfit has settled, before the studio starts.
+fn loaded_next(wait: Duration, now: Instant, paused: bool, photo_busy: bool) -> LoadedNext {
+    if paused || photo_busy {
+        LoadedNext::Wait
+    } else if wait.is_zero() {
+        LoadedNext::Frame
+    } else {
+        LoadedNext::Adjust { until: now + wait }
+    }
+}
+
+/// The adjustment may finish only while the batch is running and no photo
+/// job is already under way.
+fn adjustment_done(until: Instant, now: Instant, paused: bool, photo_busy: bool) -> bool {
+    now >= until && !paused && !photo_busy
+}
+
 /// The outfits in the showcase's order, the one worn first (no change for
 /// it), each once.
 fn order(outfits: &[Uuid], start: Option<Uuid>) -> Vec<Uuid> {
@@ -202,6 +242,30 @@ fn order(outfits: &[Uuid], start: Option<Uuid>) -> Vec<Uuid> {
         .chain(outfits.iter().copied())
         .filter(|id| seen.insert(*id))
         .collect()
+}
+
+/// Whether the opening choice ticks this outfit: no picture yet, and one
+/// the batch can wear.
+fn chosen_by_default(e: &Entry) -> bool {
+    !e.had_picture && e.selectable()
+}
+
+/// "All outfits": every outfit the batch can wear ticked, or none.
+fn set_all(entries: &mut [Entry], on: bool) {
+    for e in entries.iter_mut().filter(|e| e.selectable()) {
+        e.chosen = on;
+    }
+}
+
+/// "Without picture": back to the opening choice.
+fn select_missing(entries: &mut [Entry]) {
+    for e in entries.iter_mut() {
+        e.chosen = chosen_by_default(e);
+    }
+}
+
+fn at_default(entries: &[Entry]) -> bool {
+    entries.iter().all(|e| e.chosen == chosen_by_default(e))
 }
 
 /// The next outfit to photograph.
@@ -234,8 +298,9 @@ fn wearables(inv: &crate::world::inventory::Inventory, outfit: Uuid) -> Vec<Uuid
 
 impl App {
     /// The batch portraits' window over these outfits (ours, in the
-    /// showcase's order); the one running is brought back.
-    pub(super) fn open_outfit_batch(&mut self, outfits: Vec<Uuid>) {
+    /// showcase's order), chosen from `folder` when the showcase was
+    /// filtered to one; the one running is brought back.
+    pub(super) fn open_outfit_batch(&mut self, outfits: Vec<Uuid>, folder: Option<Uuid>) {
         if let Some(b) = &mut self.outfit_batch
             && matches!(b.phase, Phase::Running { .. } | Phase::Restoring { .. })
         {
@@ -246,7 +311,7 @@ impl App {
         let inv = &self.world.inventory;
         let locks = self.world.rlva_wear_locks();
         let start = model::base(inv);
-        let entries: Vec<Entry> = order(&outfits, start)
+        let mut entries: Vec<Entry> = order(&outfits, start)
             .into_iter()
             .filter(|id| inv.folders.contains_key(id))
             .map(|outfit| {
@@ -255,7 +320,7 @@ impl App {
                 let empty = wearables(inv, outfit).is_empty() && model::complete(inv, outfit);
                 Entry {
                     outfit,
-                    chosen: !had_picture && !locked && !empty,
+                    chosen: false,
                     had_picture,
                     locked,
                     empty,
@@ -264,15 +329,19 @@ impl App {
                 }
             })
             .collect();
+        select_missing(&mut entries);
+        let folder = folder.filter(|id| crate::world::outfit_folders::is_group(inv, *id));
         log::info!(
-            "outfit batch: opened over {} outfits, {} without a picture",
+            "outfit batch: opened over {} outfits{}, {} without a picture",
             entries.len(),
+            folder.map(|id| format!(" of the folder {id}")).unwrap_or_default(),
             entries.iter().filter(|e| e.chosen).count()
         );
         self.outfit_batch = Some(Batch {
             entries,
             phase: Phase::Setup,
             settings: PortraitSettings::opening(&self.settings.outfit_portrait),
+            folder,
             start,
             start_parts: Vec::new(),
             last_wear: None,
@@ -408,7 +477,10 @@ impl App {
         let check_due = b.checked.is_none_or(|t| now.saturating_duration_since(t) >= CHECK_EVERY);
         // the photo mode opened over the batch closes its session: the
         // batch waits for it
-        if matches!(state, State::Framing { .. } | State::Shooting { .. }) && !self.outfit_portrait_batch_open() && self.panels.snapshot {
+        if matches!(state, State::Adjusting { .. } | State::Framing { .. } | State::Shooting { .. })
+            && !self.outfit_portrait_batch_open()
+            && self.panels.snapshot
+        {
             self.outfit_batch_set_paused(true);
             return;
         }
@@ -432,6 +504,7 @@ impl App {
                         since: now,
                         sent: false,
                         wore: false,
+                        adjusted: false,
                         cof: -1,
                         ready_since: None,
                         worn: 0,
@@ -446,6 +519,7 @@ impl App {
                 wore,
                 cof,
                 ready_since,
+                adjusted,
                 ..
             } => {
                 if let Some(b) = &mut self.outfit_batch {
@@ -474,6 +548,7 @@ impl App {
                         since,
                         sent: true,
                         wore,
+                        adjusted,
                         cof,
                         ready_since,
                         worn: signals.worn,
@@ -484,11 +559,31 @@ impl App {
                             "outfit batch: {outfit} loaded in {:.1} s, {missing} items missing",
                             now.saturating_duration_since(since).as_secs_f32()
                         );
-                        self.outfit_portrait_batch(outfit, settings);
-                        Some(State::Framing {
-                            until: now + FRAME_WAIT,
-                            missing,
-                        })
+                        Some(
+                            match (adjusted, loaded_next(settings.wait(), now, paused, self.outfit_photo_busy())) {
+                                (_, LoadedNext::Wait) => State::Loading {
+                                    since,
+                                    sent: true,
+                                    wore,
+                                    adjusted,
+                                    cof,
+                                    ready_since,
+                                    worn: signals.worn,
+                                    total: signals.total,
+                                },
+                                (false, LoadedNext::Adjust { until }) => {
+                                    self.close_outfit_portrait_batch();
+                                    State::Adjusting { until, missing, wore, cof }
+                                }
+                                (_, LoadedNext::Frame) | (true, LoadedNext::Adjust { .. }) => {
+                                    self.outfit_portrait_batch(outfit, settings);
+                                    State::Framing {
+                                        until: now + FRAME_WAIT,
+                                        missing,
+                                    }
+                                }
+                            },
+                        )
                     }
                     Load::TooLong => {
                         log::warn!("outfit batch: {outfit} still loading after {} s: skipped", LOAD_LIMIT.as_secs());
@@ -507,6 +602,25 @@ impl App {
                 } else if now >= until && !paused && !self.outfit_photo_busy() {
                     self.outfit_portrait_shoot();
                     Some(State::Shooting { since: now, missing })
+                } else {
+                    None
+                }
+            }
+            State::Adjusting { until, wore, cof, .. } => {
+                if adjustment_done(until, now, paused, self.outfit_photo_busy()) {
+                    if let Some(b) = &mut self.outfit_batch {
+                        b.checked = None;
+                    }
+                    Some(State::Loading {
+                        since: now,
+                        sent: true,
+                        wore,
+                        adjusted: true,
+                        cof,
+                        ready_since: None,
+                        worn: 0,
+                        total: 0,
+                    })
                 } else {
                     None
                 }
@@ -564,6 +678,7 @@ impl App {
             since: now,
             sent,
             wore,
+            adjusted: false,
             cof,
             ready_since: None,
             worn: 0,
@@ -682,6 +797,16 @@ impl App {
                     e.chosen = !e.chosen;
                 }
             }
+            // (the HD total to confirm changes with the outfits ticked)
+            window::Action::SetAll(on) if b.phase == Phase::Setup => {
+                set_all(&mut b.entries, on);
+                b.hd_confirm = None;
+            }
+            window::Action::SelectMissing if b.phase == Phase::Setup => {
+                select_missing(&mut b.entries);
+                b.hd_confirm = None;
+            }
+            window::Action::SetAll(_) | window::Action::SelectMissing => {}
             window::Action::Start => self.outfit_batch_start_paid(None),
             window::Action::ConfirmHd => {
                 let total = b.hd_confirm;
@@ -701,7 +826,7 @@ impl App {
                 Phase::Setup | Phase::Finished { .. } => {
                     // the choices made before the start kept, as the auto
                     // portrait keeps them
-                    if b.phase == Phase::Setup && self.settings.outfit_portrait != b.settings {
+                    if b.phase == Phase::Setup && !self.demo && self.settings.outfit_portrait != b.settings {
                         self.settings.outfit_portrait = b.settings;
                         self.settings.save();
                     }
@@ -724,11 +849,12 @@ impl App {
             .filter(|(_, e)| setup || e.chosen)
             .map(|(i, e)| {
                 let image = model::outfit_image(inv, e.outfit);
-                let picture = if current == Some(i) && matches!(e.state, State::Framing { .. } | State::Shooting { .. }) {
-                    preview
-                } else {
-                    e.picture.as_ref()
-                };
+                let picture =
+                    if current == Some(i) && matches!(e.state, State::Adjusting { .. } | State::Framing { .. } | State::Shooting { .. }) {
+                        preview
+                    } else {
+                        e.picture.as_ref()
+                    };
                 let state = match &e.state {
                     _ if setup && e.locked => window::RowState::Locked,
                     _ if setup && e.empty => window::RowState::Empty,
@@ -743,6 +869,7 @@ impl App {
                         total: *total,
                     },
                     State::Loading { .. } => window::RowState::LoadingLook,
+                    State::Adjusting { .. } => window::RowState::Adjusting,
                     State::Framing { .. } => window::RowState::Framing,
                     State::Shooting { .. } => window::RowState::Shooting,
                     State::Saving { .. } => window::RowState::Saving,
@@ -795,7 +922,17 @@ impl App {
             failed: tally.failed,
             error: tally.error.as_deref(),
         };
-        Some(window::View { phase, rows, hd })
+        let folder = b
+            .folder
+            .filter(|id| crate::world::outfit_folders::is_group(inv, *id))
+            .map(|id| crate::world::outfit_folders::path(inv, id));
+        Some(window::View {
+            phase,
+            rows,
+            hd,
+            folder,
+            at_default: at_default(&b.entries),
+        })
     }
 
     /// The batch portraits' window.
@@ -821,7 +958,7 @@ impl App {
     }
 }
 
-/// `AURORA_DEMO_APPEARANCE=batch|batch-run|batch-hd|batch-hd-poor`.
+/// `AURORA_DEMO_APPEARANCE=batch|batch-run|batch-run-wait|batch-hd|batch-hd-poor|batch-folder`.
 fn demo_mode() -> Option<&'static str> {
     static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     MODE.get_or_init(|| std::env::var("AURORA_DEMO_APPEARANCE").ok().filter(|m| m.starts_with("batch")))
@@ -835,7 +972,9 @@ impl App {
     /// 640 and starts it at frame 700. `batch-hd`: the HD pictures ticked
     /// at 1024 with a fictional L$ 500 balance (the demo's price is L$ 10
     /// each), the changes saved at 640, Start left to the user;
-    /// `batch-hd-poor`: a L$ 15 balance, short of the total.
+    /// `batch-hd-poor`: a L$ 15 balance, short of the total. `batch-folder`:
+    /// the window over the demo's "Beach" folder only, one of its outfits
+    /// unticked (the All box's dash).
     pub(super) fn outfit_batch_demo(&mut self) {
         if !self.demo {
             return;
@@ -854,7 +993,28 @@ impl App {
                     .collect();
                 outfits.sort_by_key(|id| inv.folders.get(id).map(|f| f.info.name.to_lowercase()));
                 log::info!("demo: outfit batch ({mode})");
-                self.open_outfit_batch(outfits);
+                if mode == "batch-folder" {
+                    // the demo's "Beach" group (`outfit_folders::seed_demo`),
+                    // its "Night" subgroup's outfit included, as the banner
+                    // hands them over with the showcase filtered to it
+                    let beach = Uuid::from_u128(741);
+                    let within = |id: &Uuid| *id != beach && crate::world::inventory::actions::under(inv, *id, beach);
+                    let outfits = outfits.into_iter().filter(within).collect();
+                    self.open_outfit_batch(outfits, Some(beach));
+                    // one outfit unticked: the All box shows its dash
+                    if let Some(b) = &mut self.outfit_batch
+                        && let Some(e) = b.entries.iter_mut().find(|e| e.chosen)
+                    {
+                        e.chosen = false;
+                    }
+                    return;
+                }
+                self.open_outfit_batch(outfits, None);
+                if mode == "batch-run-wait"
+                    && let Some(b) = &mut self.outfit_batch
+                {
+                    b.settings.wait_seconds = 6.0;
+                }
                 if mode == "batch-settings" {
                     self.panels.appearance = false;
                     window::demo_settings(&self.egui_ctx);
@@ -869,10 +1029,10 @@ impl App {
             }
             // (the demo's current outfit has unsaved changes: saved first,
             // as Start asks)
-            640 if (mode == "batch-run" || mode.starts_with("batch-hd")) && model::dirty(&self.world.inventory) => {
+            640 if (mode.starts_with("batch-run") || mode.starts_with("batch-hd")) && model::dirty(&self.world.inventory) => {
                 self.apply_appearance_action(model::Action::Save(None));
             }
-            700 if mode == "batch-run" => self.outfit_batch_start(),
+            700 if mode.starts_with("batch-run") => self.outfit_batch_start(),
             _ => {}
         }
     }
@@ -947,6 +1107,32 @@ mod tests {
     }
 
     #[test]
+    fn a_settled_outfit_adjusts_or_frames() {
+        let now = Instant::now();
+        assert!(matches!(loaded_next(Duration::ZERO, now, false, false), LoadedNext::Frame));
+        assert!(matches!(
+            loaded_next(Duration::from_millis(7500), now, false, false),
+            LoadedNext::Adjust { until } if until == now + Duration::from_millis(7500)
+        ));
+        assert!(matches!(loaded_next(Duration::ZERO, now, true, false), LoadedNext::Wait), "paused");
+        assert!(
+            matches!(loaded_next(Duration::ZERO, now, false, true), LoadedNext::Wait),
+            "photo busy"
+        );
+        assert_eq!(FRAME_WAIT, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn an_adjustment_waits_for_an_unpaused_idle_batch() {
+        let now = Instant::now();
+        let until = now - Duration::from_secs(1);
+        assert!(adjustment_done(until, now, false, false));
+        assert!(!adjustment_done(until, now, true, false), "paused");
+        assert!(!adjustment_done(until, now, false, true), "photo busy");
+        assert!(!adjustment_done(now + Duration::from_secs(1), now, false, false), "still waiting");
+    }
+
+    #[test]
     fn the_worn_outfit_comes_first_and_each_outfit_once() {
         let [a, b, c] = [1, 2, 3].map(Uuid::from_u128);
         assert_eq!(order(&[a, b, c], Some(b)), vec![b, a, c]);
@@ -974,5 +1160,41 @@ mod tests {
         ];
         assert_eq!(next(&entries), Some(3), "a picture on its way holds the next outfit");
         assert_eq!(next(&entries[..3]), None);
+    }
+
+    /// All ticks every outfit the batch can wear, then none; Without
+    /// picture puts the opening choice back. Locked and empty outfits stay
+    /// unticked throughout.
+    #[test]
+    fn all_and_without_picture_tick_only_what_can_be_worn() {
+        let entry = |had_picture, locked, empty| Entry {
+            outfit: Uuid::nil(),
+            chosen: false,
+            had_picture,
+            locked,
+            empty,
+            state: State::Waiting,
+            picture: None,
+        };
+        let mut entries = vec![
+            entry(false, false, false),
+            entry(true, false, false),
+            entry(false, true, false),
+            entry(false, false, true),
+            entry(true, false, false),
+        ];
+        let ticked = |e: &[Entry]| e.iter().map(|e| e.chosen).collect::<Vec<_>>();
+        select_missing(&mut entries);
+        assert_eq!(ticked(&entries), [true, false, false, false, false], "the opening choice");
+        assert!(at_default(&entries));
+        // a partial choice of the user's, then All
+        entries[4].chosen = true;
+        assert!(!at_default(&entries));
+        set_all(&mut entries, true);
+        assert_eq!(ticked(&entries), [true, true, false, false, true]);
+        set_all(&mut entries, false);
+        assert_eq!(ticked(&entries), [false; 5]);
+        select_missing(&mut entries);
+        assert_eq!(ticked(&entries), [true, false, false, false, false]);
     }
 }

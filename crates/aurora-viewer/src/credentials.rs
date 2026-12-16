@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterpreference.cpp, newview/lllogininstance.cpp,
+//   newview/lllogininstance.h, newview/llsecapi.cpp, newview/llsecapi.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Remembered login password, like Firestorm's "Remember password": only the
 //! `$1$` + md5 form the login sends is kept (never the password itself), in
 //! the system credential store (Windows Credential Manager, the macOS

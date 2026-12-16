@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanellandaudio.cpp, newview/llpanellandaudio.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Sound" (LLPanelLandAudio::refresh / onCommitAny, with Firestorm's saved
 //! stream list: FIRE-593 add / remove / copy, FIRE-29157 drop a URL the
 //! region refused).
@@ -33,7 +44,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     // dropped it when another parcel was shown)
     if let Some((local_id, url)) = s.last_music_url.clone()
         && local_id == parcel.local_id
-        && world.land.sel.as_ref().is_some_and(|sel| sel.revision > s.last_music_rev)
+        && world.land.sel.as_ref().is_some_and(|sel| sel.properties > s.last_music_rev)
     {
         if parcel.music_url != url && !url.is_empty() {
             log::warn!("removing stream from saved streams list because it was rejected by the region: {url}");
@@ -175,7 +186,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
             u.obscure_moap = obscure;
         });
         s.last_music_url = Some((parcel.local_id, music));
-        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.revision);
+        s.last_music_rev = world.land.sel.as_ref().map_or(0, |sel| sel.properties);
     }
     streams_changed
 }

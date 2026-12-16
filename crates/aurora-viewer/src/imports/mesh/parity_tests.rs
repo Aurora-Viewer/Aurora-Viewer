@@ -179,7 +179,7 @@ fn mesh_import_parity_flat_source_uploads_a_unit_axis_without_inflating_preview_
 
 #[test]
 fn mesh_import_parity_dae_palettes_over_110_declared_joints_remain_uploadable() {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("rig");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("rig");
     let names: Vec<_> = skeleton.joints.iter().take(120).map(|j| j.name.clone()).collect();
     let mut draft = draft();
     let scene = Arc::make_mut(&mut draft.scene);

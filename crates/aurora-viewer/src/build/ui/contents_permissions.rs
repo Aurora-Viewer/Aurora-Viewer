@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbulkpermission.cpp, newview/llfloaterbulkpermission.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_bulk_perms.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterBulkPermission: eleven type filters above three permission
 //! columns and the request status (Firestorm llfloaterbulkpermission.cpp,
 //! floater_bulk_perms.xml, originally LGPL 2.1). Aurora widgets and palette.
@@ -297,7 +311,7 @@ pub(crate) fn controls(
                 aurora_i18n::tr!("content-perms-next-owner"),
                 aurora_i18n::tr!("common-transfer"),
             )
-            .max(column_width(ui, p, 0.0, "", aurora_i18n::tr!("common-edit")))
+            .max(column_width(ui, p, 0.0, "", aurora_i18n::tr!("common-modify")))
             .max(column_width(ui, p, 0.0, "", aurora_i18n::tr!("common-copy-2")));
             // Preserve complete words in every permission column; larger text
             // moves a column to the next row instead of squeezing the last one.
@@ -319,7 +333,7 @@ pub(crate) fn controls(
                 ui.allocate_ui_with_layout(Vec2::new(next_width, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(next_width);
                     label(ui, p, aurora_i18n::tr!("content-perms-next-owner"));
-                    if let Some(v) = check(ui, p, b.next_modify, false, aurora_i18n::tr!("common-edit"), true) {
+                    if let Some(v) = check(ui, p, b.next_modify, false, aurora_i18n::tr!("common-modify"), true) {
                         b.next_modify = v;
                     }
                     if let Some(v) = check(ui, p, b.next_copy, false, aurora_i18n::tr!("common-copy-2"), true) {

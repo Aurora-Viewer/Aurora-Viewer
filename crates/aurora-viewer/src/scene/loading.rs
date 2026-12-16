@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cloud.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatars still loading, after LLVOAvatar::updateIsFullyLoaded /
 //! getRezzedStatus / processFullyLoadedChange of the Second Life / Firestorm
 //! viewer (originally LGPL 2.1, Copyright (C) 2001-2024 Linden Research, Inc. and the
@@ -11,6 +26,13 @@
 //! appearance (mSimAttachments): another avatar shows once as many have
 //! come, within the 60 s limit. Ours is not compared with that list
 //! (`!isSelf()`), and neither is an avatar the simulator lists nothing for.
+//!
+//! The limit shows nobody undressed: an avatar of which less than three
+//! quarters of the listed objects came waits past it as long as what is missing is being
+//! asked for (app/worn_complete.rs, `Scene::set_awaited`), then shows once
+//! what came is built ([`AFTER_HOLD`] at most). Firestorm shows it as it is.
+//! And one the simulator lists nothing for, of which nothing came, waits a
+//! moment for another list ([`LIST_WAIT`]), where Firestorm shows it.
 //!
 //! What cannot come is not waited for, as in Firestorm: an invisible bake is
 //! a defined bake with nothing to download (LLVOAvatar::isTextureDefined,
@@ -26,20 +48,87 @@
 //! avatar removed all the same, then sent again.
 
 use super::{GeomKey, Scene, avatar};
+use crate::frame_par::{self, Grain};
 use crate::world::World;
 use std::collections::HashMap;
 use std::time::Instant;
 use uuid::Uuid;
+
+/// An avatar still loading has what it wears walked every frame, hundreds of
+/// prims and their faces: tens of microseconds, one avatar a chunk. At an
+/// arrival in a busy region (41 avatars at KB, 2026-12-12), walked twice on
+/// the main thread, that took 1.1 to 1.7 ms of every frame.
+const LOADING_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
+
+/// What a loading avatar has of its parts this frame (`Scene::update_loading`),
+/// looked up on the frame's helper threads: what it wears is only read.
+struct Check {
+    /// Its worn objects there (`State::hold`).
+    worn: usize,
+    /// The worn objects the simulator lists (0 for ours and its copies).
+    announced: usize,
+    done: u32,
+    total: u32,
+    missing: Vec<Missing>,
+    /// The textures it waits for, with the size they are asked for at.
+    hurry: Vec<(Uuid, f32)>,
+    /// The bar's parts (`Bar::progress`).
+    parts: f32,
+    tex: usize,
+    tex_total: usize,
+}
+
+/// What the progress bar under a loading avatar's name counts, weighted
+/// (`BAR_*`), filled by the walk over what it wears (`Scene::avatar_walk`):
+/// its bakes downloaded, the geometry of what it wears built, the textures
+/// on what it wears (not waited for, as in the Legacy Viewer, but they are
+/// part of what shows) and the worn objects the simulator lists that have
+/// not come yet. Every part counts, so the bar moves as they come instead
+/// of waiting at its last step for a part it did not count.
+#[derive(Default)]
+struct Bar {
+    done: f32,
+    total: f32,
+    /// Its worn objects, HUDs left out.
+    worn: usize,
+    /// The textures on what it wears.
+    textures: crate::fast_hash::FastSet<Uuid>,
+}
+
+impl Bar {
+    /// The bar (0..1) once the worn objects listed (`announced`) are
+    /// counted, and the textures on what it wears: (shown or unavailable,
+    /// total).
+    fn progress(mut self, scene: &Scene, announced: usize) -> (f32, usize, usize) {
+        let mut shown_textures = 0;
+        for t in &self.textures {
+            self.total += BAR_TEXTURE;
+            if scene.textures.is_settled(t) {
+                self.done += BAR_TEXTURE;
+                shown_textures += 1;
+            }
+        }
+        self.total += BAR_GEOMETRY * announced.saturating_sub(self.worn) as f32;
+        let progress = if self.total <= 0.0 { 1.0 } else { self.done / self.total };
+        (progress, shown_textures, self.textures.len())
+    }
+}
 
 /// processFullyLoadedChange: LOADED_DELAY, FIRST_APPEARANCE_CLOUD_MIN_DELAY.
 const LOADED_DELAY: f32 = 1.0;
 const FIRST_MIN_DELAY: f32 = 3.0;
 /// MAX_TEXTURE_WAIT_TIME_SEC / MAX_ATTACHMENT_WAIT_TIME_SEC: shown anyway.
 const MAX_WAIT: f32 = 60.0;
+/// An avatar that waited past it undressed shows this long at most after
+/// three quarters of what it wears came (or was given up): the time to build it.
+const AFTER_HOLD: f32 = 15.0;
+/// The first list of an avatar that arrives is often empty, the real one
+/// coming 1 to 4 s later (28 of 30 times on the grid, 2026-12-01).
+const LIST_WAIT: f32 = 5.0;
 /// Still a cloud after this long: what is missing goes to the log, once.
 const REPORT_AFTER: f32 = 20.0;
 /// Weights of the progress bar under a loading avatar's name
-/// (`Scene::avatar_load_progress`): a bake, the geometry of a worn prim
+/// (`Bar`): a bake, the geometry of a worn prim
 /// (or a worn object the simulator lists that has not come), a texture on
 /// what it wears.
 const BAR_BAKE: f32 = 3.0;
@@ -122,6 +211,10 @@ struct State {
     /// ...and as many came once: not compared again
     /// (mLastCloudAttachmentCount reaching the list size).
     all_came: bool,
+    /// Last time it was undressed and what it misses awaited.
+    held: Option<Instant>,
+    /// When its appearance was first there with nothing listed nor worn.
+    unlisted: Option<Instant>,
     /// "Still loading" already logged.
     reported: bool,
     /// Progress shown so far (it never goes back when more parts arrive).
@@ -206,6 +299,8 @@ impl State {
             shown_once: false,
             announced: 0,
             all_came: false,
+            held: None,
+            unlisted: None,
             reported: false,
             shown: 0.0,
             timeline: Timeline::default(),
@@ -230,6 +325,14 @@ impl State {
         !self.all_came
     }
 
+    /// Less than three quarters of the listed objects came, and the others
+    /// may still (`awaited`): the time limit waits.
+    fn hold(&mut self, now: Instant, awaited: bool, worn: usize, announced: usize) {
+        if awaited && worn * 4 < announced * 3 {
+            self.held = Some(now);
+        }
+    }
+
     /// processFullyLoadedChange: once nothing is missing (`complete`) and
     /// the worn objects the simulator lists have come, 1 s to settle (late
     /// prims of a linkset, the first LODs); LL's 3..15 s delay (x1.25 for
@@ -246,15 +349,20 @@ impl State {
     fn tick(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool) -> Tick {
         let waiting = self.waiting_for_worn(worn, announced);
         let waited = now.duration_since(self.first_seen).as_secs_f32();
-        let expecting = !complete || waiting;
-        let still = expecting && waited < MAX_WAIT;
+        let within = |t: Option<Instant>, wait: f32| t.is_some_and(|t| now.duration_since(t).as_secs_f32() < wait);
+        let listless = worn == 0 && announced == 0 && !self.shown_once && within(self.unlisted, LIST_WAIT);
+        let expecting = !complete || waiting || listless;
+        // (`hold`: the limit counts again from there)
+        let held = within(self.held, AFTER_HOLD);
+        let limit = waited >= MAX_WAIT && !held;
+        let still = expecting && !limit;
         if still {
             self.loading_at = now;
         }
         let delay = if self.shown_once { LOADED_DELAY } else { FIRST_MIN_DELAY };
         let since = now.duration_since(self.loading_at).as_secs_f32();
         let settled = self.copy || since > delay || (!self.shown_once && textures && since > LOADED_DELAY);
-        let loaded = !still && (settled || waited > MAX_WAIT);
+        let loaded = !still && (settled || limit);
         let first_show = loaded && !self.shown_once;
         if loaded {
             self.shown_once = true;
@@ -278,6 +386,8 @@ pub struct Loading {
     pub progress: HashMap<Uuid, f32>,
     /// Their object indices.
     pub indices: std::collections::HashSet<usize>,
+    /// Avatars whose missing worn objects are being asked for.
+    awaited: std::collections::HashSet<Uuid>,
 }
 
 impl Scene {
@@ -285,7 +395,20 @@ impl Scene {
     /// (empty when complete) and, when asked for, the textures to hurry
     /// (those of its worn objects: every face is looked up, so only for an
     /// avatar not shown yet).
-    fn avatar_load_parts(&self, world: &World, idx: usize, mut hurry: Option<&mut Vec<Uuid>>) -> (u32, u32, Vec<Missing>) {
+    fn avatar_load_parts(&self, world: &World, idx: usize, hurry: Option<&mut Vec<Uuid>>) -> (u32, u32, Vec<Missing>) {
+        self.avatar_walk(world, idx, hurry, None)
+    }
+
+    /// `avatar_load_parts`, counting the progress bar's parts in the same
+    /// walk when asked for (`bar`): a loading avatar's worn prims, hundreds
+    /// of them, were walked once for each.
+    fn avatar_walk(
+        &self,
+        world: &World,
+        idx: usize,
+        mut hurry: Option<&mut Vec<Uuid>>,
+        mut bar: Option<&mut Bar>,
+    ) -> (u32, u32, Vec<Missing>) {
         let Some(av) = world.objects.get(idx) else {
             return (0, 1, vec![Missing::Appearance]);
         };
@@ -300,7 +423,14 @@ impl Scene {
                         continue;
                     }
                     total += 1;
-                    if self.textures.is_loaded(&t) {
+                    let loaded = self.textures.is_loaded(&t);
+                    if let Some(b) = bar.as_deref_mut() {
+                        b.total += BAR_BAKE;
+                        if loaded {
+                            b.done += BAR_BAKE;
+                        }
+                    }
+                    if loaded {
                         done += 1;
                     } else {
                         if let Some(h) = hurry.as_deref_mut() {
@@ -312,6 +442,9 @@ impl Scene {
                 BakeNeed::Undefined => {
                     // no appearance yet
                     total += 1;
+                    if let Some(b) = bar.as_deref_mut() {
+                        b.total += BAR_BAKE;
+                    }
                     missing.push(Missing::Appearance);
                 }
                 BakeNeed::Nothing => {}
@@ -325,6 +458,9 @@ impl Scene {
             if (31..=38).contains(&root.attachment_point()) {
                 continue; // HUD
             }
+            if let Some(b) = bar.as_deref_mut() {
+                b.worn += 1;
+            }
             let prims = std::iter::once(att).chain(world.objects.children_of(&root.key).iter().copied());
             for p in prims {
                 let Some(g) = self.gpu.get(p) else {
@@ -332,100 +468,53 @@ impl Scene {
                 };
                 total += 1;
                 // geometry asked for and not there yet; why is only looked
-                // up for those (this runs for every worn prim, every frame)
-                let pending = g.wanted_geom.is_some_and(|k| Some(k) != g.geom) || g.sculpt_wait.is_some();
-                let wait = if pending {
-                    let unavailable = match g.wanted_geom {
-                        Some(GeomKey::Mesh { id, .. }) => self.meshes.failed(&id),
-                        Some(GeomKey::Sculpt { .. }) => g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
-                        _ => false,
-                    };
-                    let build_failed = g.wanted_geom.is_some_and(|k| self.geom_failed(&k));
-                    geom_wait(pending, unavailable, build_failed)
-                } else {
-                    GeomWait::Built
-                };
+                // up for those (this runs for every worn prim, every frame).
+                // A generated level of detail made later is not waited for:
+                // the level as uploaded is drawn meanwhile (lod_hold.rs), as
+                // with the setting off, and an avatar held as a cloud for
+                // it would show later than without the setting
+                let pending = (g.wanted_geom.is_some_and(|k| Some(k) != g.geom) && !g.stands_in()) || g.sculpt_wait.is_some();
+                // A failed build or mesh counts as finished in both places.
+                // A missing sculpt map alone only releases the cloud, not the
+                // bar: the sculpt can still show its sphere placeholder.
+                let built = bar.is_some() && g.geometry_built();
+                let given_up = (pending || (bar.is_some() && !built))
+                    && g.wanted_geom
+                        .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
+                let unavailable = pending
+                    && matches!(g.wanted_geom, Some(GeomKey::Sculpt { .. }))
+                    && g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t));
+                let wait = geom_wait(pending, unavailable, given_up);
                 if wait == GeomWait::Pending {
                     missing.push(Missing::Geometry(p));
                 } else {
                     done += 1;
                 }
-                // their textures first (the avatar is not drawn meanwhile)
-                if let Some(h) = hurry.as_deref_mut() {
+                // the bar counts geometry built or given up for good
+                if let Some(b) = bar.as_deref_mut() {
+                    b.total += BAR_GEOMETRY;
+                    if built || given_up {
+                        b.done += BAR_GEOMETRY;
+                    }
+                }
+                // One lookup per texture when tracking the bar. Repeating
+                // the same priority has no effect on TextureStreamer::note_usage.
+                if bar.is_some() || hurry.is_some() {
                     for f in &g.faces {
-                        if !f.tex_id.is_nil() && !self.textures.is_loaded(&f.tex_id) {
-                            h.push(f.tex_id);
+                        let t = f.tex_id;
+                        if t.is_nil() || bar.as_deref_mut().is_some_and(|b| !b.textures.insert(t)) {
+                            continue;
+                        }
+                        if let Some(h) = hurry.as_deref_mut()
+                            && !self.textures.is_loaded(&t)
+                        {
+                            h.push(t);
                         }
                     }
                 }
             }
         }
         (done, total.max(1), missing)
-    }
-
-    /// What the progress bar under a loading avatar's name shows (0..1),
-    /// weighted (`BAR_*`): its bakes downloaded, the geometry of what it
-    /// wears built, the textures on what it wears (not waited for, as in
-    /// the Legacy Viewer, but they are part of what shows) and the worn
-    /// objects the simulator lists (`announced`) that have not come yet.
-    /// Every part counts, so the bar moves as they come instead of
-    /// waiting at its last step for a part it did not count. Also the
-    /// textures on what it wears: (shown or unavailable, total).
-    fn avatar_load_progress(&self, world: &World, idx: usize, announced: usize) -> (f32, usize, usize) {
-        let Some(av) = world.objects.get(idx) else {
-            return (0.0, 0, 0);
-        };
-        let (mut done, mut total) = (0.0f32, 0.0f32);
-        for (te, name, _) in avatar::BAKES {
-            let main = matches!(name, "head" | "upper" | "lower");
-            match bake_need(world.bake_texture(idx, te), main) {
-                BakeNeed::Texture(t) if self.textures.is_wanted(&t) => {
-                    total += BAR_BAKE;
-                    if self.textures.is_loaded(&t) {
-                        done += BAR_BAKE;
-                    }
-                }
-                BakeNeed::Undefined => total += BAR_BAKE,
-                _ => {}
-            }
-        }
-        let mut textures = std::collections::HashSet::new();
-        let mut worn = 0;
-        for &att in world.objects.children_of(&av.key) {
-            let Some(root) = world.objects.get(att) else {
-                continue;
-            };
-            if (31..=38).contains(&root.attachment_point()) {
-                continue; // HUD
-            }
-            worn += 1;
-            let prims = std::iter::once(att).chain(world.objects.children_of(&root.key).iter().copied());
-            for p in prims {
-                let Some(g) = self.gpu.get(p) else {
-                    continue;
-                };
-                total += BAR_GEOMETRY;
-                let pending = !g.geometry_built();
-                let given_up = g
-                    .wanted_geom
-                    .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
-                if !pending || given_up {
-                    done += BAR_GEOMETRY;
-                }
-                textures.extend(g.faces.iter().map(|f| f.tex_id).filter(|t| !t.is_nil()));
-            }
-        }
-        let mut shown_textures = 0;
-        for t in &textures {
-            total += BAR_TEXTURE;
-            if self.textures.is_settled(t) {
-                done += BAR_TEXTURE;
-                shown_textures += 1;
-            }
-        }
-        total += BAR_GEOMETRY * announced.saturating_sub(worn) as f32;
-        let progress = if total <= 0.0 { 1.0 } else { done / total };
-        (progress, shown_textures, textures.len())
     }
 
     /// Whether nothing of an avatar is missing (its bakes downloaded, what
@@ -485,8 +574,20 @@ impl Scene {
                     let local = world.objects.get(p).map(|o| o.key.local_id).unwrap_or(0);
                     let g = self.gpu.get(p);
                     match (g.and_then(|g| g.wanted_geom), g.and_then(|g| g.sculpt_wait)) {
-                        (Some(GeomKey::Mesh { id, lod }), _) => {
-                            format!("geometry of {local}: mesh {id} LOD {lod} ({})", self.meshes.describe(&id))
+                        (Some(GeomKey::Mesh { id, lod, alt }), _) => {
+                            // (what it draws meanwhile: another level, or
+                            // the level as uploaded of lod_hold.rs)
+                            let drawn = |k: Option<GeomKey>| match k {
+                                Some(GeomKey::Mesh { lod, alt, .. }) => format!("LOD {lod} variant {alt}"),
+                                Some(_) => "another shape".to_owned(),
+                                None => "nothing".to_owned(),
+                            };
+                            format!(
+                                "geometry of {local}: mesh {id} LOD {lod} variant {alt}, drawing {}, meanwhile {} ({})",
+                                drawn(g.and_then(|g| g.geom)),
+                                drawn(g.and_then(|g| g.stand_in)),
+                                self.meshes.describe(&id)
+                            )
                         }
                         (Some(GeomKey::Sculpt { .. }), Some(t)) => {
                             format!("geometry of {local}: sculpt map {t} ({})", self.textures.describe(&t))
@@ -509,6 +610,10 @@ impl Scene {
         loading.indices.clear();
         let mut seen = Vec::new();
         let mut hurry = Vec::new();
+        // The avatars to look at, on this thread; what each has of its
+        // parts, on the frame's helpers (what it wears is only read); then
+        // their states, logs and bars here again, in the same order.
+        let mut looked: Vec<(usize, Uuid)> = Vec::new();
         for (idx, o) in world.objects.avatars() {
             if !world.parcel_object_visible(idx) {
                 continue;
@@ -521,31 +626,37 @@ impl Scene {
             let id = o.full_id;
             seen.push(id);
             let s = loading.states.entry(id).or_insert_with(|| State::new(now));
-            // the animation editor's mirror of us is made of what is already
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // made of what is already
             // loaded: it shows as soon as its copies are built, with no
             // settling delay
-            s.copy = world.is_mirror(&id);
+            s.copy = world.is_local_copy(&id);
             // shown once, an avatar is never a cloud again: nothing below
             // would be used, and what it wears was looked up here every
             // frame (a club crowd wears hundreds of prims each)
             if s.shown_once {
                 continue;
             }
+            looked.push((idx, id));
+        }
+        let scene: &Scene = self;
+        let checks = frame_par::filter_map_indexed(&looked, LOADING_GRAIN, |_, &(idx, id)| {
             let own = id == world.agent_id;
             // the region's objects, and the copies drawn from the cache for
             // those not there yet, each once (world/avatar_cache): an avatar
             // whose objects were kept shows with their copies, where the
             // Legacy Viewer keeps it a cloud until the region sends them
-            let worn = world
-                .objects
-                .children_of(&o.key)
-                .iter()
-                .filter(|&&i| world.objects.get(i).is_some_and(|c| !c.is_client_preview()))
-                .count()
-                + world.avatar_cache.standing_in(&id);
+            let worn = world.objects.get(idx).map_or(0, |o| {
+                world
+                    .objects
+                    .children_of(&o.key)
+                    .iter()
+                    .filter(|&&i| world.objects.get(i).is_some_and(|c| !c.is_client_preview()))
+                    .count()
+            }) + world.avatar_cache.standing_in(&id);
             // (ours is not compared with the simulator's list: `!isSelf()`,
-            // nor the animation editor's mirror of us, which has no HUDs)
-            let announced = if own || world.is_mirror(&id) {
+            // nor the copies of us, mirror and mannequins, which have no HUDs)
+            let announced = if own || world.is_local_copy(&id) {
                 0
             } else {
                 world.announced_attachments(&id)
@@ -554,15 +665,58 @@ impl Scene {
             // the textures on what it wears just behind them: the geometry
             // is what it waits for, the textures only shorten the delay
             let mut wanted = Vec::new();
-            let (done, total, missing) = self.avatar_load_parts(world, idx, Some(&mut wanted));
-            let px = self.wait_px(idx);
-            hurry.extend(wanted.into_iter().map(|t| {
-                let bake = missing.iter().any(|m| matches!(m, Missing::Bake(_, b) if *b == t));
-                (t, if bake { px } else { (px * 0.5).max(HURRY_PX) })
-            }));
+            let mut bar = Bar::default();
+            let (done, total, missing) = scene.avatar_walk(world, idx, Some(&mut wanted), Some(&mut bar));
+            let px = scene.wait_px(idx);
+            // The walk records every bake before any missing geometry.
+            let bake_end = missing.iter().take_while(|m| !matches!(m, Missing::Geometry(_))).count();
+            let hurry = wanted
+                .into_iter()
+                .map(|t| {
+                    let bake = missing[..bake_end].iter().any(|m| matches!(m, Missing::Bake(_, b) if *b == t));
+                    (t, if bake { px } else { (px * 0.5).max(HURRY_PX) })
+                })
+                .collect();
             // what has come of its parts, weighted, and of the textures on
             // what it wears (the first time, it shows once they are there)
-            let (parts, tex, tex_total) = self.avatar_load_progress(world, idx, announced);
+            let (parts, tex, tex_total) = bar.progress(scene, announced);
+            Some((
+                idx,
+                id,
+                Check {
+                    worn,
+                    announced,
+                    done,
+                    total,
+                    missing,
+                    hurry,
+                    parts,
+                    tex,
+                    tex_total,
+                },
+            ))
+        });
+        for (idx, id, check) in checks {
+            let Some(s) = loading.states.get_mut(&id) else {
+                continue;
+            };
+            let own = id == world.agent_id;
+            let Check {
+                worn,
+                announced,
+                done,
+                total,
+                missing,
+                hurry: wanted,
+                parts,
+                tex,
+                tex_total,
+            } = check;
+            hurry.extend(wanted);
+            s.hold(now, loading.awaited.contains(&id), worn, announced);
+            if !own && !s.copy && worn == 0 && announced == 0 && !missing.contains(&Missing::Appearance) {
+                s.unlisted.get_or_insert(now);
+            }
             let t = s.tick(now, worn, announced, missing.is_empty(), tex == tex_total);
             let appearance = !missing.contains(&Missing::Appearance);
             let tl = &mut s.timeline;
@@ -591,7 +745,7 @@ impl Scene {
                 // shown by the time limit: what it was waiting for is the
                 // cause to look at
                 log::warn!(
-                    "avatar {id}{own} shown by the {MAX_WAIT:.0} s limit after {:.1} s: {done}/{total} parts, worn objects {worn}{} (waited for: {}), still missing [{}]; {}",
+                    "avatar {id}{own} shown by the time limit after {:.1} s: {done}/{total} parts, worn objects {worn}{} (waited for: {}), still missing [{}]; {}",
                     t.waited,
                     listed(),
                     t.waiting,
@@ -650,6 +804,12 @@ impl Scene {
         };
         let (centre, _) = g.sphere();
         (2.0 * view.pixel_size(centre, super::sync_plan::AVATAR_LOD_RADIUS)).max(HURRY_PX)
+    }
+
+    /// Avatars whose missing worn objects are being asked for
+    /// (app/worn_complete.rs): not shown undressed meanwhile.
+    pub fn set_awaited(&mut self, avatars: std::collections::HashSet<Uuid>) {
+        self.loading.awaited = avatars;
     }
 
     /// Avatars to show as clouds (not fully loaded yet).
@@ -864,6 +1024,70 @@ mod tests {
         assert!(t.loaded && !t.first_show && !t.timed_out);
     }
 
+    /// Crowds shown without clothes by the limit (issue #1858).
+    #[test]
+    fn an_undressed_avatar_waits_past_the_limit_while_its_objects_are_asked_for() {
+        let t0 = Instant::now();
+        let mut s = State::new(t0);
+        let at = |s: &mut State, t: f32, awaited: bool, worn: usize, complete: bool| {
+            let now = t0 + secs(t);
+            s.hold(now, awaited, worn, 20);
+            s.tick(now, worn, 20, complete, false)
+        };
+        assert!(at(&mut s, 0.0, true, 0, true).still);
+        for t in [59.0, 61.0, 100.0] {
+            assert!(!at(&mut s, t, true, 1, true).loaded, "{t} s");
+        }
+        assert!(!at(&mut s, 100.5, true, 14, true).loaded);
+        // three quarters came, being built: shown with the rest
+        assert!(!at(&mut s, 101.0, true, 15, false).loaded);
+        assert!(!at(&mut s, 110.0, true, 20, false).loaded);
+        assert!(!at(&mut s, 111.0, true, 20, true).loaded);
+        let t = at(&mut s, 113.5, true, 20, true);
+        assert!(t.loaded && t.first_show && !t.timed_out);
+        // the rest or the meshes do not come: shown anyway
+        let mut s = State::new(t0);
+        at(&mut s, 100.0, true, 14, true);
+        assert!(!at(&mut s, 114.9, true, 15, false).loaded);
+        assert!(at(&mut s, 115.1, true, 15, false).timed_out);
+        // given up: shown as it is
+        let mut s = State::new(t0);
+        at(&mut s, 170.0, true, 0, true);
+        assert!(!at(&mut s, 171.0, false, 0, true).loaded);
+        assert!(at(&mut s, 185.1, false, 0, true).timed_out);
+        // dressed for the most part at the limit, or not awaited: as before
+        for (awaited, worn) in [(true, 15), (false, 0)] {
+            let mut s = State::new(t0);
+            assert!(!at(&mut s, 59.0, awaited, worn, true).loaded);
+            assert!(at(&mut s, 60.1, awaited, worn, true).timed_out);
+        }
+    }
+
+    #[test]
+    fn an_avatar_listed_with_nothing_waits_a_moment_for_its_list() {
+        let t0 = Instant::now();
+        let at = |s: &mut State, t: f32, worn: usize, announced: usize| s.tick(t0 + secs(t), worn, announced, true, true);
+        let empty = || {
+            let mut s = State::new(t0);
+            s.unlisted = Some(t0);
+            s
+        };
+        // the real list comes: its objects are waited for
+        let mut s = empty();
+        assert!(!at(&mut s, 2.0, 0, 0).loaded);
+        assert!(at(&mut s, 4.0, 0, 12).waiting);
+        assert!(!at(&mut s, 12.0, 11, 12).loaded);
+        // it wears nothing: shown
+        let mut s = empty();
+        assert!(!at(&mut s, 4.9, 0, 0).loaded);
+        assert!(at(&mut s, 6.0, 0, 0).loaded);
+        // something came, listed or not: as before
+        let mut s = empty();
+        assert!(at(&mut s, 1.1, 1, 0).loaded);
+        let mut s = State::new(t0);
+        assert!(at(&mut s, 1.1, 0, 0).loaded, "ours");
+    }
+
     #[test]
     fn once_shown_an_avatar_uses_the_short_delay() {
         let t0 = Instant::now();
@@ -1042,6 +1266,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
+            alt: 0,
         };
         scene.gpu[worn(&world, own, 1)].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1052,12 +1277,36 @@ mod tests {
     }
 
     #[test]
+    fn an_awaited_avatar_stays_a_cloud_past_the_limit() {
+        let (mut world, mut scene, _, _) = cloud_self();
+        let loup = crate::demo::DEMO_LOUP;
+        let Some(aurora_net::NetEvent::Appearance(mut look)) =
+            crate::demo::classic_events(&world.avatar_lib.shape_params).into_iter().nth(1)
+        else {
+            panic!("the wolf's appearance");
+        };
+        look.attachments = (0..20).map(|n| (Uuid::from_u128(0xA77A + n), 5)).collect();
+        assert_eq!(look.avatar_id, loup);
+        world.apply(aurora_net::NetEvent::Appearance(look));
+        let t0 = Instant::now();
+        scene.set_awaited([loup].into());
+        for t in [0.0, 30.0, 61.0, 120.0] {
+            scene.update_loading(&world, t0 + secs(t));
+            assert!(scene.loading_avatars().contains_key(&loup), "{t} s");
+        }
+        scene.set_awaited(Default::default());
+        scene.update_loading(&world, t0 + secs(140.0));
+        assert!(!scene.loading_avatars().contains_key(&loup), "given up");
+    }
+
+    #[test]
     fn unavailable_worn_mesh_is_not_waited_for() {
         let (world, mut scene, own, _) = cloud_self();
         let mesh = worn(&world, own, 1);
         let key = GeomKey::Mesh {
             id: crate::demo::CLOUD_MESH,
             lod: 3,
+            alt: 0,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Pending);
@@ -1074,6 +1323,122 @@ mod tests {
     }
 
     #[test]
+    fn repeated_maps_share_the_progress_bar_and_keep_their_priorities() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let pending = Uuid::from_u128(0x4433);
+        let shown = Uuid::from_u128(0x5522);
+        let gone = Uuid::from_u128(0x6611);
+        scene.textures.test_used(pending, 2, None);
+        scene.textures.test_used(shown, 2, Some(0));
+        scene.textures.test_missing(gone);
+        let face = crate::scene::tests::test_face(crate::scene::Pass::Opaque, false);
+        for tex_id in [pending, shown, Uuid::nil(), gone, pending, shown] {
+            scene.gpu[mesh].faces.push(crate::scene::FaceDraw { tex_id, ..face });
+        }
+        let mut hurry = Vec::new();
+        let mut bar = Bar::default();
+        let parts = scene.avatar_walk(&world, own, Some(&mut hurry), Some(&mut bar));
+        let mut expected = Vec::new();
+        assert_eq!(parts, scene.avatar_load_parts(&world, own, Some(&mut expected)));
+        assert_eq!(expected, [pending, gone, pending]);
+        assert_eq!(hurry, [pending, gone]);
+        let (_, settled, total) = bar.progress(&scene, 0);
+        assert_eq!((settled, total), (2, 3));
+    }
+
+    #[test]
+    fn a_missing_sculpt_map_releases_the_avatar_before_its_placeholder_is_built() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let map = Uuid::from_u128(0x4466);
+        scene.textures.test_missing(map);
+        scene.gpu[mesh].wanted_geom = Some(GeomKey::Sculpt { hash: 123, lod: 2 });
+        scene.gpu[mesh].sculpt_wait = Some(map);
+        let progress = |scene: &Scene| {
+            let mut bar = Bar::default();
+            let (done, total, missing) = scene.avatar_walk(&world, own, None, Some(&mut bar));
+            assert!(missing.is_empty());
+            assert_eq!(done, total);
+            bar.progress(scene, 0).0
+        };
+        assert!(progress(&scene) < 1.0);
+        scene.gpu[mesh].geom = Some(GeomKey::SculptPlaceholder { hash: 123, lod: 2 });
+        assert_eq!(progress(&scene), 1.0);
+    }
+
+    #[test]
+    fn the_bar_is_counted_in_the_same_walk_as_the_parts() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let key = GeomKey::Mesh {
+            id: crate::demo::CLOUD_MESH,
+            lod: 3,
+            alt: 0,
+        };
+        let walk = |scene: &Scene, announced: usize| {
+            let mut bar = Bar::default();
+            let parts = scene.avatar_walk(&world, own, None, Some(&mut bar));
+            // the bar changes nothing of what the parts say
+            assert_eq!(parts, scene.avatar_load_parts(&world, own, None));
+            let worn = bar.worn;
+            (parts, bar.progress(scene, announced).0, worn)
+        };
+        let ((done, total, missing), complete, worn) = walk(&scene, 0);
+        assert!(missing.is_empty() && done == total, "{missing:?}");
+        assert!(worn > 0);
+        // a worn mesh being downloaded holds the bar back
+        scene.gpu[mesh].wanted_geom = Some(key);
+        scene.geom_insert(key, GeomState::Pending);
+        let ((_, _, missing), waiting, _) = walk(&scene, 0);
+        assert_eq!(missing, [Missing::Geometry(mesh)]);
+        assert!(waiting < complete, "{waiting} < {complete}");
+        // and so does a worn object the simulator lists that has not come
+        assert!(walk(&scene, worn + 1).1 < waiting);
+        assert_eq!(walk(&scene, worn).1, waiting);
+        // the asset server does not have it: counted as there
+        scene.meshes.insert_demo_unavailable(crate::demo::CLOUD_MESH);
+        let ((_, _, missing), given_up, _) = walk(&scene, 0);
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(given_up, complete);
+    }
+
+    #[test]
+    fn a_generated_level_made_later_is_not_waited_for() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let level = |alt| GeomKey::Mesh {
+            id: crate::demo::CLOUD_MESH,
+            lod: 3,
+            alt,
+        };
+        // the lighter version of its high level is held back while the
+        // scene loads, and nothing of the level is drawn yet: waited for
+        let before = scene.gpu[mesh].geom;
+        scene.gpu[mesh].wanted_geom = Some(level(2));
+        scene.gpu[mesh].stand_in = Some(level(0));
+        let mut hurry = Vec::new();
+        let (_, _, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert_eq!(missing, [Missing::Geometry(mesh)]);
+        assert!(scene.describe_missing(&world, &missing).contains("meanwhile LOD 3 variant 0"));
+        // the level as uploaded is drawn meanwhile: the avatar shows with
+        // it, as with the setting off
+        scene.gpu[mesh].geom = Some(level(0));
+        let (done, total, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(done, total);
+        // another level drawn is not the one it stands in with
+        scene.gpu[mesh].geom = Some(GeomKey::Mesh {
+            id: crate::demo::CLOUD_MESH,
+            lod: 2,
+            alt: 0,
+        });
+        let (_, _, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert_eq!(missing, [Missing::Geometry(mesh)]);
+        scene.gpu[mesh].geom = before;
+    }
+
+    #[test]
     fn worn_mesh_that_cannot_be_built_is_not_waited_for() {
         let (world, mut scene, own, _) = cloud_self();
         let mesh = worn(&world, own, 1);
@@ -1081,6 +1446,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: Uuid::from_u128(0x77),
             lod: 2,
+            alt: 0,
         };
         scene.gpu[mesh].wanted_geom = Some(key);
         scene.geom_insert(key, GeomState::Failed);

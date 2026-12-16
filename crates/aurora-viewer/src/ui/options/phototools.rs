@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/quickprefs.cpp
+//     Copyright (C) 2011, WoLf Loonie @ Second Life
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     Copyright (C) 2013, Ansariel Hiller @ Second Life
+//     Copyright (C) 2013, Cinder Biscuits @ Me too
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The rows of the Phototools window (`ui/phototools.rs`), taken from the
 //! Preferences pages that own them (`Cx::borrow`: their own declarations,
 //! so the same setting, label, help, range, clamp, "modified" dot and RLVa

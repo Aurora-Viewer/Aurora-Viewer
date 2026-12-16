@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewercontrol.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Show Friends Only" (toolbar command RFO, World menu, FSRenderFriendsOnly
 //! and FSRenderFriendsOnlyPersistsTP, both per account and off by default).
 //!
@@ -47,7 +59,11 @@ pub struct State {
 impl World {
     /// Whether this avatar's update is dropped (isNonFriendDerendered).
     pub(super) fn hides_non_friend(&self, u: &aurora_net::objects::ObjectUpdate) -> bool {
-        self.derender.friends_only() && u.is_avatar() && u.full_id != self.agent_id && !self.social.is_friend(&u.full_id)
+        self.derender.friends_only()
+            && u.is_avatar()
+            && u.full_id != self.agent_id
+            && !self.is_local_copy(&u.full_id)
+            && !self.social.is_friend(&u.full_id)
     }
 
     pub fn friends_only(&self) -> bool {
@@ -83,13 +99,14 @@ impl World {
         }
     }
 
-    /// Avatars present that are neither us nor friends leave the world.
+    /// Avatars present that are neither us, our copies (the mirror, the Fit
+    /// lab's mannequins) nor friends leave the world.
     fn take_out_non_friends(&mut self) {
         let me = self.agent_id;
         let strangers: Vec<_> = self
             .objects
             .iter()
-            .filter(|(_, o)| o.is_avatar() && o.full_id != me && !self.social.is_friend(&o.full_id))
+            .filter(|(_, o)| o.is_avatar() && o.full_id != me && !self.is_local_copy(&o.full_id) && !self.social.is_friend(&o.full_id))
             .map(|(_, o)| o.full_id)
             .collect();
         for id in strangers {

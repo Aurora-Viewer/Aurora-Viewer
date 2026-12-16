@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llnavigationbar.cpp, newview/llnavigationbar.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, llui/llurlregistry.cpp, llui/llurlregistry.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The place island of the Aurora bars: back, forward, home, favourites,
 //! then the place (rating, parcel, region and position, the parcel's
 //! rights) and the landmark star. A click on the place opens its menu
@@ -16,12 +30,19 @@ use crate::ui::Panels;
 use crate::ui::icons::Icons;
 use crate::ui::menu;
 use crate::ui::parcel_icons::{GLYPH, ParcelIcon, SLOT_HEIGHT, SLOT_WIDTH};
+use crate::world::tphistory::HistoryItem;
 use egui::{Color32, FontId, Id, Pos2, Rect, Sense, Vec2};
 
 /// Inside the place: room at its left and right ends, and between its parts.
 const LOC_LEFT: f32 = 6.0;
 const LOC_RIGHT: f32 = 8.0;
 const LOC_GAP: f32 = 8.0;
+/// Between the place's text and its rights. The shader notice's spinner
+/// turns there (`ui/shader_notice.rs`), a slot in front of the first right:
+/// the room is kept at all times, so that nothing moves when it comes and
+/// goes.
+const BEFORE_RIGHTS: f32 = 20.0;
+const _: () = assert!(BEFORE_RIGHTS >= crate::ui::shader_notice::BAR_WIDTH + RIGHT_GAP);
 /// The rating badge.
 const BADGE: f32 = 15.0;
 /// Between two rights; after the name of a right.
@@ -206,7 +227,7 @@ fn measure(ui: &egui::Ui, st: &StatusInfo) -> Widths {
         0.0
     };
     let buttons = PAD + SLOT * 3.0 + favorites + SLOT + GAP * 4.0 + PAD;
-    let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + LOC_GAP * 2.0 + LOC_RIGHT;
+    let place = LOC_LEFT + BADGE + LOC_GAP + LOC_GAP + BEFORE_RIGHTS + LOC_RIGHT;
     let icons = rights_width(ui, &st.parcel_icons, Detail::Bare);
     let rights_gap = if st.parcel_icons.is_empty() { 0.0 } else { LOC_GAP };
     Widths {
@@ -233,6 +254,18 @@ pub fn layout(ui: &egui::Ui, st: &StatusInfo, span: Rect) -> (Rect, Detail) {
     (Rect::from_min_size(span.min, Vec2::new(width.max(0.0), span.height())), detail)
 }
 
+pub(super) fn minimum_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    measure(ui, st).fixed + 40.0
+}
+
+/// What the place island needs to show everything it can (the richest
+/// level the settings allow, the parcel's name whole): the width the
+/// navigation block grows to before stretch spaces share the rest (#5338).
+pub(super) fn natural_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    let widths = measure(ui, st);
+    widths.natural(choose(&widths, f32::INFINITY, st.islands.rights_text))
+}
+
 /// The place island at `rect`. Returns the action of a click.
 pub fn island(
     ui: &mut egui::Ui,
@@ -250,7 +283,7 @@ pub fn island(
     let back = ui.interact(rect, Id::unique("bars_place_island"), Sense::click());
     place_options(&back, p, st, &mut action);
     // the demo cannot right-click: the same menu where the pointer would be
-    if super::demo::get().open == Some(super::demo::Open::PlaceOptions) && ui.ctx().cumulative_frame_nr() >= 300 {
+    if super::demo::get().open == Some(super::demo::Open::PlaceOptions) && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 300 {
         let id = Id::unique("bars_place_demo_options");
         let mut open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
         let at = Pos2::new(rect.left() + rect.width() * 0.3, rect.center().y);
@@ -357,6 +390,7 @@ fn options_body(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut Op
             rights_text: !look.rights_text,
         });
     }
+    crate::ui::toolbar::native_context::fallback(ui, p);
 }
 
 /// The landmark star of the island (LLLocationInputCtrl's add landmark
@@ -407,6 +441,14 @@ fn place(
     rect: Rect,
     detail: Detail,
 ) -> Option<BarAction> {
+    if panels.nav_edit.is_some() {
+        let mut field = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(rect.shrink2(Vec2::new(LOC_LEFT, 3.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        return super::location_field(&mut field, p, panels, st, &st.slurl, (rect.width() - LOC_LEFT * 2.0).max(1.0));
+    }
     let mut action = None;
     let resp = ui.interact(rect, Id::unique("bars_place_location"), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
@@ -431,7 +473,7 @@ fn place(
         (_, true) => position,
         (_, false) => format!("{region} {position}"),
     };
-    let room = (rights_left - LOC_GAP * 2.0 - x).max(0.0);
+    let room = (rights_left - BEFORE_RIGHTS - x).max(0.0);
     let region_g = painter.layout_no_wrap(region, FontId::proportional(12.0), p.muted);
     let parcel_room = (room - region_g.size().x - LOC_GAP).max(room.min(40.0));
     // both on one baseline, the parcel's capitals centred in the island
@@ -465,7 +507,7 @@ fn place(
         left -= w;
     }
     x += parcel_w + LOC_GAP;
-    let region_room = (rights_left - LOC_GAP * 2.0 - x).max(0.0);
+    let region_room = (rights_left - BEFORE_RIGHTS - x).max(0.0);
     if region_g.size().x <= region_room + 0.5 {
         crate::ui::widgets::paint_on_baseline(&painter, region_g, x, baseline, p.muted);
     }
@@ -484,6 +526,12 @@ fn place(
 
     // the rights: each one says what it is; a click opens About Land
     let mut rx = rights_left;
+    // (in front of them, in the room the text leaves: the shader notice)
+    if let Some(work) = crate::ui::shader_notice::in_bar(ui.ctx()) {
+        let size = Vec2::new(crate::ui::shader_notice::BAR_WIDTH, SLOT_HEIGHT);
+        let slot = Rect::from_min_size(Pos2::new(rx - RIGHT_GAP - size.x, cy - SLOT_HEIGHT / 2.0), size);
+        crate::ui::shader_notice::bar_slot(ui, p, slot, work);
+    }
     for (i, it) in st.parcel_icons.iter().enumerate() {
         let w = right_width(ui, it, detail);
         let slot = Rect::from_min_size(Pos2::new(rx, cy - SLOT_HEIGHT / 2.0), Vec2::new(w, SLOT_HEIGHT));
@@ -508,7 +556,8 @@ fn place(
         if r.on_hover_text(aurora_i18n::tr!("ui-parcel-icons-click-about-land", value0 = it.tip.to_string()))
             .clicked()
         {
-            panels.about_land = !panels.about_land;
+            let id = crate::ui::land::window_id(panels.about_land_classic);
+            crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
         }
     }
 
@@ -539,9 +588,20 @@ fn place(
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
-    const WIDTH: f32 = 400.0;
+    // the menu keeps the width of its cards: a recent place's or a
+    // landmark's long name is cut in its row, which widened the frame past
+    // them (an empty band at the right of About Land and the two fields)
+    menu::fixed_width(ui, MENU_WIDTH, |ui| place_menu_content(ui, p, icons, panels, st))
+}
+
+/// The place menu's width, that of its cards: About Land, the SLURL and the
+/// destination field.
+const MENU_WIDTH: f32 = 400.0;
+/// The head's star, with the room at its right.
+const HEAD_STAR: f32 = SLOT + 4.0;
+
+fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
     let mut action = None;
-    ui.set_width(WIDTH);
     let (parcel, region, _) = texts(st);
     // the head
     ui.horizontal(|ui| {
@@ -550,6 +610,12 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
         crate::ui::widgets::maturity_badge(ui, p, st.maturity, BADGE);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // a long parcel name wraps before the star, which keeps its
+            // place at the right end (the name took the whole line and
+            // pushed the star out of the menu, widening it)
+            if !st.location_hidden {
+                ui.set_max_width((ui.available_width() - 10.0 - HEAD_STAR).max(0.0));
+            }
             ui.label(
                 egui::RichText::new(&parcel)
                     .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
@@ -573,7 +639,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
             if st.location_hidden {
                 return;
             }
-            ui.add_space(4.0);
+            ui.add_space(HEAD_STAR - SLOT);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT), Sense::click());
             ui.painter().rect_filled(
                 rect,
@@ -609,17 +675,18 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
         "info-circle-filled",
         aurora_i18n::tr!("common-about-land"),
         crate::ui::widgets::ActionKind::Flat,
-        Vec2::new(WIDTH, 28.0),
+        Vec2::new(MENU_WIDTH, 28.0),
     )
     .clicked()
     {
-        panels.about_land = !panels.about_land;
+        let id = crate::ui::land::window_id(panels.about_land_classic);
+        crate::ui::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
         ui.close();
     }
     ui.add_space(6.0);
     // the SLURL, to copy
     crate::ui::widgets::pills::field_frame(ui, p).show(ui, |ui| {
-        ui.set_width(WIDTH - 18.0);
+        ui.set_width(MENU_WIDTH - 18.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             crate::ui::widgets::glyph(ui, "link", p.muted, 14.0);
@@ -650,7 +717,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     let dest_id = Id::unique("bars_place_destination");
     let (field_key, picker_key) = (dest_id.with("field"), dest_id.with("picker"));
     let mut text = ui.ctx().data_mut(|d| d.get_temp::<String>(dest_id)).unwrap_or_default();
-    if super::demo::get().locations && ui.ctx().cumulative_frame_nr() == super::location_suggest::DEMO_FRAME {
+    if super::demo::get().locations && ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT) == super::location_suggest::DEMO_FRAME {
         text = super::location_suggest::DEMO_TYPED.to_owned();
     }
     // the landmarks and places the text names (kept under @showloc, as
@@ -672,7 +739,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
                 "send-filled",
                 dest,
                 aurora_i18n::tr!("ui-bars-slurl-region-x-y-z-or-region-name"),
-                WIDTH,
+                MENU_WIDTH,
             )
         })
         .inner;
@@ -729,18 +796,161 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     }
     if !st.recent.is_empty() {
         menu::heading(ui, p, aurora_i18n::tr!("ui-bars-recent-places"));
-        for r in &st.recent {
-            if menu::item_keys(ui, p, "arrow-back-up", &r.name, &r.region) {
-                action = Some(BarAction::TeleportTo(r.slurl.clone()));
+        for item in &st.recent {
+            let (name, region) = recent_label(&item.title);
+            if menu::item_keys(ui, p, "arrow-back-up", name, region) {
+                action = Some(BarAction::TeleportSavedPlace(item.clone()));
             }
         }
     }
     action
 }
 
+/// The last places of the saved teleport history for the place menu,
+/// newest first, without the one we stand in (its last entry): two, as in
+/// the mockup. Keep each visit's destination even when two positions coincide.
+pub fn recent(items: &[HistoryItem]) -> Vec<HistoryItem> {
+    items.iter().rev().skip(1).take(2).cloned().collect()
+}
+
+fn recent_label(title: &str) -> (&str, &str) {
+    title.rsplit_once(", ").unwrap_or((title, ""))
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn the_island_renders_and_focuses_the_requested_slurl_and_keeps_it_under_showloc() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut st = super::super::islands::tests::status(true, false);
+        st.slurl = "secondlife://Aurora%20Demo/132/126/33".into();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        panels.nav_edit = Some(st.slurl.clone());
+        panels.nav_edit_new = true;
+        let rect = Rect::from_min_size(Pos2::new(20.0, 20.0), Vec2::new(600.0, SLOT));
+        for frame in 0..5 {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(f64::from(frame) * 0.1),
+                    ..Default::default()
+                },
+                |ui| {
+                    place(ui, &p, &Icons::default(), &mut panels, &st, rect, Detail::Bare);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        let id = Id::unique("nav_location_edit");
+        assert!(ctx.read_response(id).is_some(), "the SLURL is an actual editable field");
+        assert!(ctx.memory(|memory| memory.has_focus(id)));
+        assert_eq!(panels.nav_edit.as_deref(), Some(st.slurl.as_str()));
+        assert!(!panels.nav_edit_new);
+        st.location_hidden = true;
+        ctx.run_ui(Default::default(), |ui| {
+            place(ui, &p, &Icons::default(), &mut panels, &st, rect, Detail::Bare);
+        })
+        .textures_delta
+        .clear();
+        // like the navigation bar (LLLocationInputCtrl): the field stays open
+        assert!(panels.nav_edit.is_some(), "@showloc keeps the field open");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn visit(title: &str, x: f64) -> crate::world::tphistory::HistoryItem {
+        crate::world::tphistory::HistoryItem {
+            title: title.into(),
+            global: glam::DVec3::new(x, 256_000.0, 25.0),
+            date: x,
+            slurl: String::new(),
+        }
+    }
+
+    /// #4370: the Recent rows are the two places before the one we stand
+    /// in, newest first, and teleport by their saved position, since a
+    /// Second Life history item has no SLURL.
+    #[test]
+    fn recent_places_keep_their_position_for_the_teleport() {
+        let items = [
+            visit("Old Garden, Ahern", 1.0),
+            visit("Moon Garden, Lunaria", 2.0),
+            visit("Bare Region", 3.0),
+            visit("Here, Home", 4.0),
+        ];
+        let rows = recent(&items);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(recent_label(&rows[0].title), ("Bare Region", ""));
+        assert_eq!(rows[0].global, items[2].global);
+        assert_eq!(recent_label(&rows[1].title), ("Moon Garden", "Lunaria"));
+        assert_eq!(rows[1].global, items[1].global);
+        assert!(recent(&items[..1]).is_empty());
+    }
+
+    /// The place menu keeps the width of its cards whatever the names: a
+    /// recent place's long name is cut in its row and a long parcel name
+    /// wraps before the star, where both widened the frame past About Land
+    /// and the two fields.
+    #[test]
+    fn the_place_menu_keeps_its_width_under_long_names() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let mut st = super::super::islands::tests::status(true, false);
+        let width = |st: &StatusInfo, panels: &mut Panels| {
+            let mut width = 0.0;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    width = ui
+                        .scope(|ui| {
+                            place_menu(ui, &p, &Icons::default(), panels, st);
+                        })
+                        .response
+                        .rect
+                        .width();
+                });
+                out.textures_delta.clear();
+            }
+            width
+        };
+        let short = width(&st, &mut panels);
+        assert!((short - MENU_WIDTH).abs() < 0.5, "short names: {short}");
+        st.recent = vec![visit(
+            "Northern Outfitters - Main Store / Seasonal Collection & Gifts / Gallery, Boreal Lagoon",
+            1.0,
+        )];
+        let recent = width(&st, &mut panels);
+        assert!((recent - MENU_WIDTH).abs() < 0.5, "a long recent place: {recent}");
+        st.recent.clear();
+        // (a name without a space fills its line to the last letter, where
+        // one of words may leave the star's room at the end of its lines)
+        st.parcel = "AuroraPlazaWelcomeAreaInformationDeskAndCommunityGalleryOfTheNorthernLights";
+        let parcel = width(&st, &mut panels);
+        assert!((parcel - MENU_WIDTH).abs() < 0.5, "a long parcel name: {parcel}");
+    }
+
+    #[test]
+    fn recent_visits_at_the_same_position_keep_the_selected_destination() {
+        let mut first = visit("Garden, North", 10.0);
+        let mut second = visit("Plaza, South", 10.0);
+        first.slurl = "hop://north.example/North/10/20/25".into();
+        second.slurl = "hop://south.example/South/10/20/25".into();
+        let items = [first, second, visit("Current", 12.0)];
+        let rows = recent(&items);
+        assert_eq!(rows, [items[1].clone(), items[0].clone()]);
+    }
 
     fn widths() -> Widths {
         Widths {

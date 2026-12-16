@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llui/llchatentry.cpp, llui/llchatentry.h, llui/llchatmentionhelper.cpp,
+//   llui/llchatmentionhelper.h, newview/llfloaterchatmentionpicker.cpp,
+//   newview/llfloaterchatmentionpicker.h
+//     Copyright (C) 2010-2025, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychatcontrol.cpp,
+//   newview/fsnearbychatcontrol.h, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Suggestions of the chat fields (#980): the residents to mention after
 //! `@`, the gestures after `/` and the names of the residents around.
 //!

@@ -67,10 +67,17 @@ def free_port():
 
 
 class Quiet(SimpleHTTPRequestHandler):
-    """The feed's files under the test's root, without a line per request."""
+    """The feed's files under the test's root, without a line per request,
+    except the release check and the archive: whether the viewer checked,
+    and whether it downloaded."""
 
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        if self.path.endswith((".tar.gz", "releases.json")):
+            print(f"feed: GET {self.path}", flush=True)
+        super().do_GET()
 
 
 def serve(feed_dir):
@@ -128,6 +135,24 @@ def follow(root, install, first):
         time.sleep(0.25)
 
 
+def sign(key, path):
+    """Signs `path` as scripts/sign-release.ps1 does: `<path>.sig`, the 64
+    raw bytes of Ed25519 over the whole file."""
+    run("openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", path, "-out", f"{path}.sig")
+
+
+def new_key(path):
+    """A key made for this test; returns its public half in hex (the last 32
+    bytes of its DER form), which the isolated viewer trusts."""
+    run("openssl", "genpkey", "-algorithm", "ed25519", "-out", path)
+    public = subprocess.run(
+        ["openssl", "pkey", "-in", path, "-pubout", "-outform", "DER"],
+        check=True,
+        capture_output=True,
+    ).stdout
+    return public[-32:].hex()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--title", default="Test viewer-update")
@@ -141,6 +166,24 @@ def main():
         "--reset-settings", action="store_true", help="the release resets the settings"
     )
     parser.add_argument("--required", action="store_true", help="the release is a required update")
+    parser.add_argument(
+        "--unsigned",
+        action="store_true",
+        help="the release is made by hand on GitHub, without signatures: never offered",
+    )
+    parser.add_argument(
+        "--automatic", action="store_true", help="the Automatic update mode (downloads without asking)"
+    )
+    parser.add_argument(
+        "--protected",
+        action="store_true",
+        help="the folder above the installation is read-only, as a system package's",
+    )
+    parser.add_argument(
+        "--packaged",
+        action="store_true",
+        help="AURORA_PACKAGED=1, as a distribution package's launcher sets it",
+    )
     options = parser.parse_args()
 
     repo = Path(
@@ -185,11 +228,18 @@ def main():
         "settings_reset_before": next_version if options.reset_settings else None,
     }
     (feed / "aurora-update-policy.json").write_text(json.dumps(policy), encoding="utf-8")
+    # signed as the Release workflow signs them, with a key made for this
+    # test: the isolated viewer trusts it from the loopback feed only
+    key = root / "test-signing-key.pem"
+    public_key = new_key(key)
+    sign(key, feed / f"{name}.sha256")
+    sign(key, feed / "aurora-update-policy.json")
 
     server = serve(str(feed))
     base = f"http://127.0.0.1:{server.server_port}"
     (root / "aurora-update-test.json").write_text(
-        json.dumps({"schema": 1, "feed": f"{base}/releases.json"}), encoding="utf-8"
+        json.dumps({"schema": 1, "feed": f"{base}/releases.json", "public_key": public_key}),
+        encoding="utf-8",
     )
     (root / "profile").mkdir()
     (root / "cache").mkdir()
@@ -200,6 +250,7 @@ def main():
                 "language": options.language,
                 "draw_distance": 300,
                 "update_channel": "Beta" if options.beta else "Stable",
+                "update_mode": "Automatic" if options.automatic else "Ask",
             }
         ),
         encoding="utf-8",
@@ -230,7 +281,15 @@ def main():
                 asset(name, archive),
                 asset(f"{name}.sha256", feed / f"{name}.sha256"),
                 asset("aurora-update-policy.json", feed / "aurora-update-policy.json"),
-            ],
+            ]
+            + (
+                []
+                if options.unsigned
+                else [
+                    asset(f"{name}.sha256.sig", feed / f"{name}.sha256.sig"),
+                    asset("aurora-update-policy.json.sig", feed / "aurora-update-policy.json.sig"),
+                ]
+            ),
         }
     ]
     (feed / "releases.json").write_text(json.dumps(releases), encoding="utf-8")
@@ -242,17 +301,33 @@ def main():
 
     environment = os.environ | {"AURORA_UPDATE_TEST_ROOT": str(root)}
     environment.pop("AURORA_DEMO", None)
+    environment.pop("AURORA_PACKAGED", None)
+    if options.packaged:
+        environment["AURORA_PACKAGED"] = "1"
+    if options.protected:
+        # what the viewer writes under the test's root exists beforehand;
+        # nothing new can be made beside the installation
+        for name in ("logs", "media-plugins"):
+            (root / name).mkdir(exist_ok=True)
     arguments = [str(install / EXE), "--title", options.title, "--language", options.language]
     if options.fps_limit is not None:
         arguments += ["--fps-limit", str(options.fps_limit)]
-    viewer = subprocess.Popen(arguments, cwd=install, env=environment)
-    print(f"Test installation: {root}", flush=True)
-    print(f"Viewer: {viewer.pid}; local feed: {base}", flush=True)
+    viewer = None
     try:
+        if options.protected:
+            root.chmod(0o555)
+        viewer = subprocess.Popen(arguments, cwd=install, env=environment)
+        print(f"Test installation: {root}", flush=True)
+        print(f"Viewer: {viewer.pid}; local feed: {base}", flush=True)
         return follow(root, install, viewer)
     except KeyboardInterrupt:
+        if viewer is None:
+            return 130
         viewer.terminate()
         return viewer.wait()
+    finally:
+        if options.protected:
+            root.chmod(0o755)  # or the test's folder cannot be deleted
 
 
 if __name__ == "__main__":

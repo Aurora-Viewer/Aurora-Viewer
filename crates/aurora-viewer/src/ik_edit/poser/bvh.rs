@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! BVH Y-up/inches with a neutral reference frame and two static pose frames.
 //! Inverse of import_animation::parse_bvh's makeTranslation basis conversion.
 use super::*;
@@ -61,8 +73,9 @@ pub(super) fn encode(rig: &Rig, pose: &SubjectPose, unlock_pelvis: bool) -> Resu
             } else {
                 basis.inverse() * pose.rotations[bone] * basis
             };
-            // Declared Z/X/Y channels are applied successively: Hamilton Y*X*Z.
-            let (y, x, z) = q.to_euler(EulerRot::YXZ);
+            // Declared Z/X/Y channels compose left to right (Z·X·Y), as the
+            // import, the Legacy Viewer's loader and Blender read them.
+            let (z, x, y) = q.to_euler(EulerRot::ZXY);
             let _ = write!(out, "{:.6} {:.6} {:.6} ", z.to_degrees(), x.to_degrees(), y.to_degrees());
         }
         out.push('\n');

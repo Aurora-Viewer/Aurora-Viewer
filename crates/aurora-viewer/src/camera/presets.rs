@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/llpresetsmanager.cpp,
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera presets (issue #1164): a saved camera position grown into a
 //! whole shot. The Legacy Viewer's camera presets (LLFloaterSaveCameraPreset,
 //! LLPresetsManager::getControlNames, indra/newview, originally LGPL 2.1)
@@ -14,7 +27,7 @@
 
 use super::CameraShot;
 use crate::dof::PhotoDof;
-use crate::snapshot::looks::{Layer, MAX_LAYERS};
+use crate::snapshot::looks::Layer;
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -195,10 +208,7 @@ pub fn sanitize(list: &mut Vec<CameraShot>) {
             lens.tilt = if lens.tilt.is_finite() { lens.tilt.clamp(-max, max) } else { 0.0 };
         }
         if let Some(looks) = &mut shot.looks {
-            looks.layers.truncate(MAX_LAYERS);
-            for l in &mut looks.layers {
-                l.strength = l.strength.min(100);
-            }
+            crate::snapshot::looks::sanitize(&mut looks.layers);
         }
         if let Some(light) = &mut shot.light {
             light.time_of_day = light.time_of_day.min(crate::world::env::TIME_OF_DAY_PRESETS);

@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
+//   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/llviewermenu.cpp, newview/llweb.cpp,
+//   newview/llweb.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradar.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_attachment_other.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menus: opening the world menu on what is under the cursor
 //! (LLToolPie::handleRightClickPick), what its entries depend on, and the
 //! actions chosen in any menu of the interface (ui/context.rs).
@@ -74,10 +104,10 @@ impl App {
         // an avatar name tag opens its avatar's menu, as a click on the
         // avatar; its point is the avatar, not the air at the tag ("Zoom"
         // frames the avatar, like handle_look_at_selection)
-        if let Some((idx, point, _)) = self.scene.hud_edit_pick(&self.world, (x, y)) {
+        if let Some((idx, point, _)) = self.scene.hud_menu_pick(&self.world, (x, y), self.build.open) {
             // (a HUD does not need the depth of the world behind it)
             let ray = self.gfx.as_ref().and_then(|g| g.renderer.cursor_ray(x, y));
-            self.object_menu_pick(Some(idx), ray, Vec::new(), false);
+            self.object_menu_pick(Some(idx), ray, None, Vec::new(), false);
             return Some((Some(idx), point));
         }
         let picked = self.click_pick()?;
@@ -90,6 +120,12 @@ impl App {
             self.settings.build.select_probes,
             self.settings.draw_distance,
         );
+        // the ray its touch is read on: to a far face taken where it is
+        // drawn, beside the cursor's (`Scene::surface_ray`); Sit keeps the
+        // cursor's
+        let mut touch_ray = None;
+        // (an object's face, not an avatar's point)
+        let on_face = target.filter(|&idx| self.scene.gpu.get(idx).is_some_and(|g| !g.is_avatar));
         let surface = match self.pick_name_tag(hit, ray) {
             Some((idx, p)) => Some((
                 Some(idx),
@@ -99,9 +135,14 @@ impl App {
             // poses it, an attachment in front of its wearer
             // (LLToolPie::handleRightMouseDown picks rigged meshes and
             // transparent faces)
-            None => match self.designate(crate::scene::drawn::Gesture::Menu, &picked, hit) {
+            None => match self.designate(crate::scene::drawn::Gesture::Menu, &picked, hit, on_face) {
                 Some(d) => Some((Some(d.idx), d.hit.point)),
-                None => hit.map(|p| (target, p)),
+                None => {
+                    if on_face.is_some() {
+                        touch_ray = ray.zip(hit).map(|(r, p)| Scene::surface_ray(r, p));
+                    }
+                    hit.map(|p| (target, p))
+                }
             },
         };
         let particles: Vec<_> = picked
@@ -114,7 +155,7 @@ impl App {
             .collect();
         let particle_only = surface.is_none();
         let (object, point) = surface.or_else(|| particles.first().map(|p| (None, p.point)))?;
-        self.object_menu_pick(object, ray, particles, particle_only);
+        self.object_menu_pick(object, ray, touch_ray, particles, particle_only);
         self.object_menu.near = object
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
@@ -129,11 +170,12 @@ impl App {
         let Some((picked, point)) = self.menu_pick() else {
             return;
         };
-        // the animation editor's mirror of us is no one: no menu on it nor
+        // the copies of us (the animation editor's mirror, the Fit lab's
+        // mannequins) are no one: no menu on them nor
         // on what it wears
         if picked
             .and_then(|idx| ui::context::wearer(&self.world, idx).or_else(|| self.world.objects.get(idx).map(|o| o.full_id)))
-            .is_some_and(|id| self.world.is_mirror(&id))
+            .is_some_and(|id| self.world.is_local_copy(&id))
         {
             return;
         }
@@ -146,6 +188,14 @@ impl App {
             if picked.is_some() {
                 self.world.ui_sounds.push(UiSound::InvalidOp);
             }
+            return;
+        }
+        // Ctrl+right click set to "Edit the object": the menu's Edit at once,
+        // where the menu would offer it; elsewhere the menu
+        if crate::build::CtrlRightClick::edits(&self.settings.build, self.shift, self.ctrl, self.alt)
+            && let Some(idx) = picked
+            && self.ctrl_right_click_edit(idx)
+        {
             return;
         }
         if let Some(source) = picked
@@ -169,6 +219,12 @@ impl App {
         let near = |world: &World, idx: usize| {
             near_root.is_some() && world.objects.get(linkset_root(world, idx)).map(|root| root.key) == near_root
         };
+        // selected and outlined while the menu is open
+        // (LLToolSelect::handleObjectSelection, temp_select)
+        if let Some(idx) = picked.filter(|&idx| selects_for_menu(&self.world, idx)) {
+            let near = near(&self.world, idx);
+            self.select_for_menu(idx, extend, near);
+        }
         let me = self.world.agent_id;
         let target = match picked.and_then(|i| self.world.objects.get(i).map(|o| (i, o))) {
             Some((_, o)) if o.is_avatar() => Target::Avatar {
@@ -179,21 +235,9 @@ impl App {
             Some((idx, o)) => {
                 let (key, full_id) = (o.key, o.full_id);
                 match ui::context::wearer(&self.world, idx) {
-                    Some(w) if w == me => {
-                        let near = near(&self.world, idx);
-                        if self.build.open
-                            && crate::build::menu_selectable(&self.world, idx, near)
-                            && crate::build::BuildTool::menu_only(&self.world, idx)
-                        {
-                            self.build.close(&mut self.world, &mut self.settings.build);
-                        }
-                        self.build
-                            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
-                        self.flush_build();
-                        Target::Attachment { key }
-                    }
+                    Some(w) if w == me => Target::Attachment { key },
                     // someone's attachment: their avatar's entries and its own
-                    // (menu_attachment_other.xml), outlined by `menu_outline`
+                    // (menu_attachment_other.xml), selected above like any object
                     Some(w) => Target::Avatar {
                         id: w,
                         own: false,
@@ -203,18 +247,6 @@ impl App {
                         let ray = self.object_menu.ray;
                         let offset =
                             super::object_actions::object_sit_offset(&self.world, &self.camera, idx, point, ray).unwrap_or(Vec3::ZERO);
-                        // selected and outlined while the menu is open
-                        // (LLToolSelect::handleObjectSelection, temp_select)
-                        let near = near(&self.world, idx);
-                        if self.build.open
-                            && crate::build::menu_selectable(&self.world, idx, near)
-                            && crate::build::BuildTool::menu_only(&self.world, idx)
-                        {
-                            self.build.close(&mut self.world, &mut self.settings.build);
-                        }
-                        self.build
-                            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
-                        self.flush_build();
                         if let Some(bounds) = self.build.bounds(&self.world, Instant::now()) {
                             self.turn_to_selection(idx, bounds.center);
                         }
@@ -242,10 +274,55 @@ impl App {
         });
     }
 
+    /// Select `idx` for the menu's time. The build tools close first on an
+    /// object the selection can only hold temporarily (`menu_only`).
+    fn select_for_menu(&mut self, idx: usize, extend: bool, near: bool) {
+        if self.build.open && crate::build::menu_selectable(&self.world, idx, near) && crate::build::BuildTool::menu_only(&self.world, idx)
+        {
+            self.build.close(&mut self.world, &mut self.settings.build);
+        }
+        self.build
+            .select_for_menu_near(&mut self.world, &self.settings.build, idx, extend, near);
+        self.flush_build();
+    }
+
+    /// Ctrl+right click on object `idx` set to "Edit the object": what the
+    /// menu's Edit does (CtxAction::Edit, or EditAttachment for what we
+    /// wear), when its menu would enable Edit (`context_facts`: selectable,
+    /// within @fartouch). False for an avatar, someone else's attachment or
+    /// an object Edit is greyed for: the menu opens.
+    fn ctrl_right_click_edit(&mut self, idx: usize) -> bool {
+        let w = &self.world;
+        let Some(o) = w.objects.get(idx) else { return false };
+        if o.is_avatar() {
+            return false;
+        }
+        let (key, id) = (o.key, o.full_id);
+        let root = linkset_root(w, idx);
+        let wearer = ui::context::wearer(w, idx);
+        let editable = crate::build::selectable_within(w, idx)
+            && (w.rlva_within_fartouch(idx) || w.objects.get(root).is_some_and(|r| self.object_menu.near == Some(r.key)));
+        match wearer {
+            _ if !editable => false,
+            Some(wearer) if wearer != w.agent_id => false,
+            Some(_) => {
+                self.build.release_menu_selection(&self.world);
+                self.on_ctx_action(CtxAction::EditAttachment(key));
+                true
+            }
+            None => {
+                self.build.release_menu_selection(&self.world);
+                self.on_ctx_action(CtxAction::Edit(id));
+                true
+            }
+        }
+    }
+
     /// The prims of the object another avatar wears that the open menu is
     /// about: Firestorm selects it while the menu is open
-    /// (LLToolSelect::handleObjectSelection) and shows its outline. What we
-    /// wear ourselves is selected by the build tools, like an object.
+    /// (LLToolSelect::handleObjectSelection) and shows its outline. The
+    /// build tools select it too (`selects_for_menu`); this outline stays
+    /// for when they refuse it (RLVa, distance).
     pub(super) fn menu_outline(&self) -> Vec<usize> {
         let idx = match self.context_menu.as_ref().map(|m| &m.target) {
             Some(Target::Avatar { attachment: Some(id), .. }) => self.world.objects.index_of_uuid(id),
@@ -262,7 +339,9 @@ impl App {
         let w = &self.world;
         let mut f = Facts {
             worn_shape: crate::shape_editor::worn_shape(&self.world),
-            shape_xml_export: self.worn_shape_xml_allowed() && !self.shape_ui.xml_menu.busy(),
+            appearance_xml_export: crate::world::appearance_xml::ready(w)
+                && !self.appearance_ui.json.busy()
+                && self.appearance_ui.pending.is_none(),
             me: w.agent_id,
             seated: w.agent.is_sitting(),
             flying: w.agent.flying,
@@ -319,9 +398,8 @@ impl App {
                     .and_then(|idx| Some((*self.scene.avatar_complexity.get(id)?, self.scene.too_complex.contains(&idx))));
                 f.render = self.settings.render_exception(id);
                 f.blocked = w.is_avatar_blocked(id);
-                let name = w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id));
-                f.voice_blocked = w.voice_blocked(id);
-                f.can_block_voice = !crate::world::mutes::is_linden(&name);
+                f.voice_muted = w.voice_blocked(id);
+                f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
                 f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
                 f.sound_blocks = w.derender.owner_sound_flags(*id);
                 f.contact_sets = w.contact_sets.set_names();
@@ -329,7 +407,7 @@ impl App {
                 f.name_hidden = !w.rlva_can_name(*id);
                 f.names_hidden = w.rlva.has("shownames");
                 f.pay_blocked = !crate::ui::context::can_pay_resident(w) || !w.rlva_can_name(*id);
-                f.friend = w.social.friends.iter().any(|fr| fr.id == *id);
+                f.friend = w.social.friends.has(id);
                 f.voice_volume = crate::ui::context::voice_volume_of(w, *id);
                 f.worn = !super::inspect::worn_roots(w, id).is_empty();
                 f.moderation = self.moderation_rights(*id);
@@ -399,6 +477,11 @@ impl App {
         f.edit = crate::build::selectable_within(w, idx)
             && (w.rlva_within_fartouch(idx) || w.objects.get(root).is_some_and(|r| self.object_menu.near == Some(r.key)));
         f.id = o.full_id;
+        f.owned = w
+            .objects
+            .get(root)
+            .is_some_and(|root| crate::ui::context::owns_rezzed(root.owner_id, w.agent_id));
+        f.inventory_hidden = w.rlva.has("showinv");
         f.attachment_item = w.objects.get(root).and_then(|o| o.attachment_item_id());
         f.blocked = w.object_block_entry(&o.full_id).is_some();
         f.name = props.map(|p| p.name.clone()).unwrap_or_default();
@@ -441,8 +524,99 @@ impl App {
             self.place_ui.raise(serial);
         } else {
             w.place_details.open_panel(source, &w.map, &mut w.landmarks, now);
-            self.panels.places = true;
+            crate::ui::widgets::open_floater(&self.egui_ctx, "places", &mut self.panels.places);
             self.places_ui.show_profile();
+        }
+    }
+
+    /// Show on map, from any button or link: the map tracks the place and
+    /// opens, or comes to the front, expanded when it is minimized
+    /// (LLFloaterReg::showInstance "world_map" → LLFloater::openFloater).
+    /// Its search takes the keyboard (LLFloaterWorldMap::onOpen, on every
+    /// show).
+    pub(super) fn show_on_map(&mut self, x: f64, y: f64, z: f32) {
+        self.world.map.show_location(x, y, z);
+        self.show_world_map();
+    }
+
+    /// The world map from a button or a link (LLFloaterReg::showInstance
+    /// "world_map"): opened, or brought to the front, expanded when it is
+    /// minimized; its search takes the keyboard (`WorldMapUi::show`).
+    pub(super) fn show_world_map(&mut self) {
+        ui::widgets::show_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map);
+    }
+
+    /// About Land of the selected parcel (LLFloaterReg::showInstance
+    /// "about_land"): opened, or expanded when it is minimized.
+    pub(super) fn open_about_land(&mut self) {
+        let id = ui::land::window_id(self.classic_land());
+        ui::widgets::open_floater(&self.egui_ctx, id, &mut self.panels.about_land);
+    }
+
+    /// About Land shows the Legacy Viewer's tabs
+    /// (AURORA_DEMO_LAND=…:classic shows them without saving it).
+    pub(super) fn classic_land(&self) -> bool {
+        self.settings.classic_about_land || (self.demo && crate::demo::land::scenario().is_some_and(|s| s.classic))
+    }
+
+    /// Region / Estate shows the Legacy Viewer's tabs
+    /// (AURORA_DEMO_REGION=…:classic shows them without saving it).
+    pub(super) fn classic_region(&self) -> bool {
+        self.settings.classic_region_estate || self.region_ui.forced_classic()
+    }
+
+    /// The layouts About Land and Region / Estate draw, for the bars'
+    /// buttons that expand them by window id.
+    pub(super) fn sync_layout_mirrors(&mut self) {
+        self.panels.about_land_classic = self.classic_land();
+        self.panels.region_estate_classic = self.classic_region();
+    }
+
+    /// "Show in inventory" of a rezzed object the agent owns. The Legacy
+    /// Viewer has it on attachments only (handle_object_show_original,
+    /// menu_attachment_self.xml), its closest model: the item goes through
+    /// the same Show original path (show_item_original refuses @showinv,
+    /// a minimised Inventory is restored).
+    fn show_rezzed_in_inventory(&mut self, id: Uuid) {
+        // enable_object_show_original greys the entry; refuse it here too,
+        // before the inventory selection or filters change
+        if self.world.rlva.has("showinv") {
+            return;
+        }
+        let w = &self.world;
+        let Some(root) = w
+            .objects
+            .index_of_uuid(&id)
+            .and_then(|idx| w.objects.get(linkset_root(w, idx)))
+            .filter(|root| crate::ui::context::owns_rezzed(root.owner_id, w.agent_id))
+        else {
+            return;
+        };
+        let Some(props) = self
+            .build
+            .props
+            .get(&root.full_id)
+            .or_else(|| self.interactions.props.get(&root.full_id))
+        else {
+            return;
+        };
+        // ItemID and CreatorID come with full properties only; family ones
+        // leave them nil, and the name alone decides
+        let origin = crate::ui::inventory::rezzed_origin(&w.inventory, props.item_id, &props.name, props.creator_id);
+        match origin {
+            crate::ui::inventory::RezzedOrigin::Item(item) => {
+                self.apply_appearance_action(crate::world::appearance::Action::ShowOriginal(item));
+            }
+            crate::ui::inventory::RezzedOrigin::Items(items) => {
+                ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+                self.inventory_ui
+                    .find_similar(crate::ui::inventory::smart::SmartQuery::items(&items));
+            }
+            // a no-copy object rezzed out of inventory, or a renamed one:
+            // say so rather than show other items as if one were it
+            crate::ui::inventory::RezzedOrigin::None => {
+                self.world.system_message(aurora_i18n::tr!("ui-context-show-in-inventory-none"));
+            }
         }
     }
 
@@ -514,6 +688,7 @@ impl App {
     pub(super) fn on_ctx_action(&mut self, act: CtxAction) {
         match act {
             CtxAction::ObjectProfile(id) => self.open_object_profile(id),
+            CtxAction::FindInInventory(id) => self.show_rezzed_in_inventory(id),
             CtxAction::SaveAs(id, format) => self.open_object_export(id, format),
             CtxAction::Pathfinding { id, characters } => {
                 if let Some(index) = self.world.objects.index_of_uuid(&id)
@@ -618,7 +793,7 @@ impl App {
             CtxAction::EstateTeleportHome(id) => self.ask_estate(id, land_moderation::EstateAct::TeleportHome),
             CtxAction::EstateBan(id) => self.ask_estate(id, land_moderation::EstateAct::Ban),
             CtxAction::GodKick(id, flags) => self.ask_god_kick(id, flags),
-            CtxAction::ExportShapeXml(item) => self.export_worn_shape_xml(item),
+            CtxAction::ExportAppearanceXml => self.appearance_ui.json.export_appearance(&self.egui_ctx, &self.world),
             CtxAction::EditWorn(item) => {
                 if self.world.inventory.items.get(&item).is_some_and(crate::wearable_editor::supported) {
                     self.open_wearable_editor(item);
@@ -674,6 +849,30 @@ impl App {
                     self.apply_appearance_action(crate::world::appearance::Action::Remove(item));
                 }
             }
+            CtxAction::DetachDelete(key) => {
+                // the worn object's item, as Detach finds it; Inventory's
+                // "Detach and Delete" confirmation then asks about it without
+                // opening the Inventory window (refused under @showinv)
+                if let Some(idx) = self.world.objects.index_of(&key)
+                    && ui::context::wearer(&self.world, idx) == Some(self.world.agent_id)
+                    && let Some(item) = self
+                        .world
+                        .objects
+                        .get(linkset_root(&self.world, idx))
+                        .and_then(|o| o.attachment_item_id())
+                    && !self.world.rlva.has("showinv")
+                {
+                    // the same rules as Inventory's entry, checked before the
+                    // confirmation: its window may be closed to say why not
+                    let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+                    if let Err(reason) = self
+                        .inventory_ui
+                        .ask_detach_delete(&self.world.inventory, &self.settings.inventory, &facts, item)
+                    {
+                        self.world.system_message(reason);
+                    }
+                }
+            }
             CtxAction::Touch(local_id) => self.menu_touch(local_id),
             CtxAction::Sit { target, offset } => {
                 if let Some(idx) = self.world.objects.index_of_uuid(&target)
@@ -696,7 +895,7 @@ impl App {
             CtxAction::AboutLand(point) => {
                 let (gx, gy) = ui::minimap::to_global(&self.world, point);
                 ui::land::LandUi::select_at_global(&mut self.world, gx, gy);
-                self.panels.about_land = true;
+                self.open_about_land();
             }
             // handle_buy_land on the parcel LLToolPie selected
             CtxAction::BuyLand(point) => {
@@ -712,12 +911,21 @@ impl App {
                 self.settings.world_overlays.property_lines = on;
                 self.settings.save();
             }
-            CtxAction::DisplayName => self.display_name_ui.open(),
-            CtxAction::HoverHeight => self.hover_height_ui.open = true,
+            CtxAction::DisplayName => self.display_name_ui.open(&self.egui_ctx),
+            CtxAction::HoverHeight => ui::widgets::open_floater(&self.egui_ctx, ui::hover_height::WINDOW, &mut self.hover_height_ui.open),
             CtxAction::ReportAbuse(target) => self.open_report_abuse(target),
             CtxAction::CreateLandmark => self.open_create_landmark(None),
+            CtxAction::SetHomeHere => {
+                if let Some(cmd) = self.world.set_home_here() {
+                    self.send(cmd);
+                }
+            }
+            CtxAction::ShowPlaceOnMap { x, y, z } => {
+                self.world.map.show_location(x, y, z);
+                self.show_world_map();
+            }
             CtxAction::OpenAppearance { tab, editing } => {
-                self.panels.appearance = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
                 // "Change outfit" (tab 0) opens the outfit view in use,
                 // the gallery or the list, rather than always the gallery
                 if tab == 0 && !editing {
@@ -923,7 +1131,7 @@ impl App {
             }
             // LLToolMgr::canEdit: not under @edit and @rez together
             CtxAction::Build if !self.build.open && !self.world.rlva_can_build() => {}
-            CtxAction::Build => self.build.open_build(crate::build::Tool::Create),
+            CtxAction::Build => self.build.open_by_user(crate::build::Tool::Create, &self.settings.build),
             CtxAction::EditTerrain => self.build.open_build(crate::build::Tool::Land),
             CtxAction::SetRender(id, mode) => {
                 self.set_avatar_render_settings(&[id], mode);
@@ -953,7 +1161,7 @@ impl App {
                 }
             }
             CtxAction::OpenPeople(tab) => {
-                self.panels.people = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::people::WINDOW, &mut self.panels.people);
                 self.panels.people_tab = tab;
             }
             CtxAction::ZoomAvatar(id) => {
@@ -970,8 +1178,18 @@ impl App {
             }
             CtxAction::TeleportToAvatar(id) | CtxAction::ShowOnMap(id) => {
                 let teleport = matches!(act, CtxAction::TeleportToAvatar(_));
-                if self.world.locate_avatar(id, teleport) && !teleport {
-                    ui::widgets::open_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map);
+                // where the radar has it: with the bridge's height, for an
+                // avatar whose coarse location has none
+                let radar = self.radar.get(&id).filter(|e| e.range.is_some()).map(|e| e.position);
+                let located = self.world.locate_avatar_from(id, teleport, radar);
+                if located && !teleport {
+                    self.show_world_map();
+                } else if teleport && !located {
+                    // FSRadar::teleportToAvatar: TeleportToAvatarNotPossible
+                    self.world.system_notice(
+                        aurora_i18n::tr!("app-chat-commands-cannot-teleport-to-this-avatar-its-altitude-is-unknown"),
+                        crate::world::notice_topics::Topic::Warning,
+                    );
                 }
             }
             CtxAction::ShowPlaceInfo(region, pos) => {
@@ -986,7 +1204,7 @@ impl App {
                 // LLWorldMapHandler::handle: trackURL, then the map opens
                 // centred on the place ("center")
                 self.world.map.show_region(&region, pos);
-                ui::widgets::open_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map);
+                self.show_world_map();
             }
             CtxAction::TeleportToPlace(region, pos) if self.settings.confirm_teleports => self.place_confirm = Some((region, pos, false)),
             CtxAction::TeleportToPlace(region, pos) => {
@@ -1026,6 +1244,14 @@ impl App {
                     self.send(NetCommand::ActivateGroup(id));
                 }
             }
+            // the menu greys Join otherwise (ui::context::GroupLinkItems):
+            // checked again for a click on a menu drawn before the change
+            CtxAction::JoinGroup(id) => {
+                if crate::ui::context::GroupLinkItems::of(&self.world, id, false).join {
+                    self.group_profile_ui.join(&self.world, id);
+                }
+            }
+            CtxAction::RequestGroupData(id) => self.world.search.request_group(id),
             CtxAction::PinGroup(id) => self.world.groups.toggle_favorite(id),
             CtxAction::LeaveGroup(id) => {
                 if self.world.rlva_can_leave_group(id) {
@@ -1038,6 +1264,8 @@ impl App {
                 self.show_conversations();
             }
             CtxAction::GroupChatBlocked(id, on) => self.world.set_group_chat_blocked(id, on),
+            CtxAction::GroupInProfile(id, on) => self.world.groups.set_list_in_profile(id, on),
+            CtxAction::GroupNotices(id, on) => self.world.groups.set_accept_notices(id, on),
             CtxAction::ContactSet(edit) => crate::ui::contacts::apply_set_edit(&mut self.world, edit),
             CtxAction::NewContactSet(ids) => self.contacts_ui.ask_new_set_for(ids),
             CtxAction::MarkAvatars(ids, rgb) => self.world.avatar_marks.set(&ids, rgb),
@@ -1047,8 +1275,8 @@ impl App {
             CtxAction::ClearMarks(ids) => self.world.avatar_marks.clear(&ids),
             CtxAction::ClearAllMarks => self.world.avatar_marks.clear_all(),
             CtxAction::ShowHistory(conversation) => {
-                let (title, file) = self.world.transcript_of(conversation);
-                self.open_history(conversation, title, file);
+                let (title, source) = self.world.transcript_of(conversation);
+                self.open_history(conversation, title, source);
             }
         }
     }
@@ -1089,6 +1317,16 @@ impl App {
     }
 }
 
+/// Whether a right click on `idx` selects it for its menu: any object but
+/// an avatar, ours or someone else's attachment included
+/// (LLToolPie::handleRightClickPick calls
+/// LLToolSelect::handleObjectSelection before it looks at what it picked).
+/// The Build window then shows someone's attachment, read-only
+/// (`build::worn_by_other`).
+fn selects_for_menu(world: &World, idx: usize) -> bool {
+    world.objects.get(idx).is_some_and(|o| !o.is_avatar())
+}
+
 /// The root prim of object `idx`'s linkset (not the avatar it is worn by).
 pub(super) fn linkset_root(world: &World, idx: usize) -> usize {
     let mut i = idx;
@@ -1110,6 +1348,51 @@ pub(super) fn linkset_root(world: &World, idx: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A world with our avatar, someone else's, an attachment on each and
+    /// a prim on the ground: (ours, theirs, our attachment, their
+    /// attachment, prim).
+    fn menu_world() -> (World, [usize; 5]) {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut me = crate::demo::action_avatar(false);
+        me.local_id = 99201;
+        me.full_id = crate::demo::action_id(99201);
+        world.agent_id = me.full_id;
+        let mut other = me.clone();
+        other.local_id = 99202;
+        other.full_id = crate::demo::action_id(99202);
+        let mut prim = me.clone();
+        prim.local_id = 99203;
+        prim.full_id = crate::demo::action_id(99203);
+        prim.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        let mut mine = prim.clone();
+        mine.local_id = 99204;
+        mine.full_id = crate::demo::action_id(99204);
+        mine.parent_id = me.local_id;
+        let mut theirs = prim.clone();
+        theirs.local_id = 99205;
+        theirs.full_id = crate::demo::action_id(99205);
+        theirs.parent_id = other.local_id;
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![me, other, prim, mine, theirs],
+        });
+        let index = |local| world.objects.index_of_uuid(&crate::demo::action_id(local)).expect("fixture object");
+        let indices = [99201, 99202, 99204, 99205, 99203].map(index);
+        (world, indices)
+    }
+
+    #[test]
+    fn right_click_selects_any_object_but_an_avatar() {
+        let (world, [me, other, mine, theirs, prim]) = menu_world();
+        assert!(!selects_for_menu(&world, me), "our avatar");
+        assert!(!selects_for_menu(&world, other), "someone's avatar");
+        assert!(selects_for_menu(&world, mine), "our attachment");
+        assert!(selects_for_menu(&world, prim), "a prim of the world");
+        // LLToolPie::handleRightClickPick selects someone's attachment too:
+        // the Build window shows it, read-only (`worn_by_other`)
+        assert!(selects_for_menu(&world, theirs), "someone's attachment");
+    }
 
     #[test]
     fn script_information_of_a_seated_avatar_does_not_inspect_its_seat() {

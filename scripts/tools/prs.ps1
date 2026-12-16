@@ -24,7 +24,7 @@ query($o: String!, $r: String!) {
           } }
         } } } }
         authored: commits(last: 20) { nodes { commit { committedDate parents { totalCount } } } }
-        comments(last: 10) { nodes { body createdAt } }
+        comments(last: 10) { nodes { body createdAt authorAssociation author { login } } }
       }
     }
     merged: pullRequests(states: MERGED, first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
@@ -48,11 +48,14 @@ $GitHubWatch = $null
 $PrSeen = $null       # last snapshot, to notice what changed (notifications)
 $PrSeenVersion = 0
 
-# owner/name of the repository, from its origin remote
+# owner/name of the main repository (Get-MainRepo, scripts/common.ps1:
+# origin, or upstream in a clone of a personal fork)
 function Get-RepoSlug {
-    $origin = (git -C $Paths.Repo remote get-url origin 2>$null)
-    if ($origin -match 'github\.com[:/](?<owner>[^/]+)/(?<name>[^/]+?)(\.git)?$') {
-        [pscustomobject]@{ Owner = $Matches.owner; Name = $Matches.name; Slug = "$($Matches.owner)/$($Matches.name)" }
+    . (Join-Path (Split-Path $PSScriptRoot -Parent) 'common.ps1')
+    $slug = Get-MainRepo $Paths.Repo
+    if ($slug) {
+        $owner, $name = $slug -split '/', 2
+        [pscustomobject]@{ Owner = $owner; Name = $name; Slug = $slug }
     }
 }
 
@@ -139,6 +142,16 @@ function Get-LastAuthoredCommit($Pr) {
     $Pr.commits.nodes[0].commit.committedDate
 }
 
+# A comment whose heading the panel reads: the team's (OWNER, MEMBER or
+# COLLABORATOR, as Test-PrSlotTeam in pr-slots.ps1) or the PR description
+# workflow's (github-actions). Anyone can comment on a public repository: an
+# outsider's "## Review" ✅ must not mark a PR reviewed, nor their "## Changes
+# requested" send it back to its author.
+function Test-PrTeamComment($Comment) {
+    ([string]$Comment.authorAssociation -in 'OWNER', 'MEMBER', 'COLLABORATOR') -or
+        [string]$Comment.author.login -eq 'github-actions'
+}
+
 # What a pull request looks like on screen.
 function Get-PrRows {
     $repo = if ($GitHub.Data) { $GitHub.Data.data.repository }
@@ -179,8 +192,10 @@ function Get-PrRows {
             $queueState = 'Auto'; $queue = 'AUTO-MERGE'; $queueColor = 'teal'
         }
         # the agent's review comment: Ok, Warn, Fail, Done (no verdict read) or Pending
-        # (PRs opened before the switch to English: "## Relecture", "Verdict : ✅")
-        $review = $p.comments.nodes | Where-Object { $_.body -match '^\s*## (Review|Relecture)' } | Select-Object -Last 1
+        # (PRs opened before the switch to English: "## Relecture", "Verdict : ✅"),
+        # among the team's comments only (Test-PrTeamComment)
+        $said = @($p.comments.nodes | Where-Object { Test-PrTeamComment $_ })
+        $review = $said | Where-Object { $_.body -match '^\s*## (Review|Relecture)' } | Select-Object -Last 1
         $reviewState = 'Pending'
         if ($review) {
             $reviewState = if ($review.body -match 'Verdict ?: ✅') { 'Ok' }
@@ -196,13 +211,13 @@ function Get-PrRows {
             default { 'REVIEW PENDING', 'violet_light' }
         }
         # waiting on its author: a draft, a red CI, or changes asked for since
-        # its last commit (a GitHub review requesting changes, or a comment
+        # its last commit (a GitHub review requesting changes, or a team comment
         # opening with "## Maintainer review" or "## Changes requested" that
         # the agent's later "## Review" ✅ has not answered). A new commit of
         # its own brings it back among the PRs to review; a merge of main
         # does not (Get-LastAuthoredCommit).
         $lastCommit = Get-LastAuthoredCommit $p
-        $lastWord = $p.comments.nodes | Where-Object { $_.body -match '^\s*## (Review|Relecture|Maintainer review|Changes requested)' } | Select-Object -Last 1
+        $lastWord = $said | Where-Object { $_.body -match '^\s*## (Review|Relecture|Maintainer review|Changes requested)' } | Select-Object -Last 1
         $asked = $lastWord -and $lastWord.body -match '^\s*## (Maintainer review|Changes requested)' -and $lastWord.body -notmatch 'Verdict ?: ✅' -and
             (-not $lastCommit -or [datetime]$lastWord.createdAt -gt [datetime]$lastCommit)
         $waiting = if ($p.mergeQueueEntry -or $p.autoMergeRequest) { '' }
@@ -277,8 +292,17 @@ function Get-PrSummary {
     $segments
 }
 
-# A Windows notification (toast); a beep when they are not available.
+# A desktop notification (a toast on Windows); a beep when they are not available.
 function Send-Toast([string]$Title, [string]$Text) {
+    if ($IsLinux) {
+        $sent = $false
+        if (Get-Command notify-send -CommandType Application -ErrorAction SilentlyContinue) {
+            notify-send --app-name='Aurora Tools' -- $Title $Text 2>$null
+            $sent = $LASTEXITCODE -eq 0
+        }
+        if (-not $sent) { [Console]::Beep() }
+        return
+    }
     try {
         [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
         [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
@@ -409,7 +433,7 @@ function Show-PrPanel {
                     'UpArrow' { if ($rows) { $sel = ($sel - 1 + $rows.Count) % $rows.Count } }
                     'DownArrow' { if ($rows) { $sel = ($sel + 1) % $rows.Count } }
                     { $_ -in 'Escape', 'Backspace' } { return }
-                    { $_ -in 'Enter', 'O' } { if ($rows) { Start-Process $rows[[Math]::Min($sel, $rows.Count - 1)].Url } }
+                    { $_ -in 'Enter', 'O' } { if ($rows) { Open-External $rows[[Math]::Min($sel, $rows.Count - 1)].Url } }
                     'R' { $GitHub.Force = $true }
                 }
                 $lastDraw = [DateTime]::MinValue

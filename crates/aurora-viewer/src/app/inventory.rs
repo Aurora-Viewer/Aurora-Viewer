@@ -1,12 +1,61 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llappearancemgr.cpp,
+//   newview/llappearancemgr.h, newview/llinventorybridge.cpp,
+//   newview/llinventorybridge.h, newview/llinventoryfunctions.cpp,
+//   newview/llpreviewanim.cpp, newview/llpreviewanim.h,
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory actions: execute network mutations only after the UI returns.
 
 use super::*;
-use crate::ui::inventory::InvAction;
+use crate::ui::inventory::{InvAction, plays};
 use crate::world::inventory::actions as rules;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use uuid::Uuid;
 
+/// What the undo history does with a change (`world::inventory::undo`).
+enum Undo {
+    /// Not the user's own (outfits, listings, scripts…): not recorded.
+    Skip,
+    /// The user's change: a step once the server accepts it.
+    Record,
+    /// An undo (true) or a redo of this step.
+    Step(bool, crate::world::inventory::undo::Step),
+}
+
 impl App {
+    pub(super) fn log_inventory_give_drop(&self, items: &[Uuid]) {
+        if !log::log_enabled!(log::Level::Debug) {
+            return;
+        }
+        let inventory = &self.world.inventory;
+        let worn = crate::ui::appearance::items::worn_items(&self.world);
+        for &id in items {
+            let result = rules::offer(inventory, id, &worn);
+            let item = inventory.items.get(&id);
+            log::debug!(
+                "inventory chat give preflight: asset_type={:?}, current_transfer={:?}, next_owner_transfer={:?}, worn={}, result={:?}",
+                item.map(|item| item.asset_type),
+                item.map(|item| rules::held(inventory, item) & rules::TRANSFER != 0),
+                item.map(|item| item.next_owner_mask & rules::TRANSFER != 0),
+                worn.contains(&id),
+                result.map(|_| ())
+            );
+        }
+    }
+
     fn offer_feedback(&mut self, reason: crate::world::inventory::outgoing::Feedback) {
         let text = reason.text();
         self.inventory_ui.message.clone_from(&text);
@@ -18,9 +67,14 @@ impl App {
         let session = self.world.login.as_ref().map(|login| login.session_id);
         for effect in self.world.inventory.poll_offers(session) {
             match effect {
-                Effect::Sent { recipient, name, folder } => {
+                Effect::Sent {
+                    recipient,
+                    name,
+                    folder,
+                    context,
+                } => {
                     let in_session = self.inventory_ui.offers_in_session.contains(&recipient);
-                    self.world.inventory_offer_sent(recipient, &name, folder, in_session);
+                    self.world.inventory_offer_sent(recipient, &name, folder, in_session, context);
                     self.fire_beam(recipient, glam::DVec3::ZERO);
                 }
                 Effect::Feedback(reason) => self.offer_feedback(reason),
@@ -60,7 +114,7 @@ impl App {
         true
     }
 
-    /// `AURORA_DEMO_INVENTORY=big,toggle=â€¦,churn=â€¦`: open and close the
+    /// `AURORA_DEMO_INVENTORY=big,toggle=…,churn=…`: open and close the
     /// window, and change one item now and then, once in the world.
     pub(super) fn demo_big_inventory(&mut self, big: &crate::world::inventory::demo::Big) {
         use std::sync::OnceLock;
@@ -70,7 +124,12 @@ impl App {
         if !matches!(self.screen, Screen::World) {
             return;
         }
+        let first = START.get().is_none();
         let elapsed = START.get_or_init(Instant::now).elapsed();
+        if first && big.appearance {
+            self.panels.appearance = true;
+            self.panels.inventory = false;
+        }
         if big.toggle > 0.0 {
             let open = ((elapsed.as_secs_f32() / big.toggle) as u64).is_multiple_of(2);
             if open != self.panels.inventory {
@@ -86,6 +145,57 @@ impl App {
                 item.desc = format!("Update {due}");
                 self.world.inventory.server_updated(Vec::new(), vec![item]);
             }
+        }
+        // `menu`: the item menu on nine objects of the loose folder, once
+        // the window has shown them a moment, held open as long as the
+        // window is (a pointer that leaves it does not close it)
+        static MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if big.menu && self.panels.inventory && elapsed.as_secs() >= 4 {
+            let ids: Vec<Uuid> = (0..9_u128)
+                .map(|n| Uuid::from_u128(21_000_000 + n))
+                .filter(|id| self.world.inventory.items.contains_key(id))
+                .collect();
+            if let Some(first) = ids.first().copied() {
+                if !MENU.swap(true, Ordering::Relaxed) {
+                    log::info!("demo inventory menu on {} items", ids.len());
+                }
+                self.inventory_ui.demo_menu_on(first, ids);
+            }
+        }
+        // `wear`: an outfit link made then taken away, as the replies of a
+        // wear and a detach apply them (`remove` of what the reply removed,
+        // nothing for a new link, then the new records)
+        static WEARS: AtomicU64 = AtomicU64::new(0);
+        if let Some(due) = (elapsed.as_millis() as u64).checked_div(big.wear_ms)
+            && WEARS.swap(due, Ordering::Relaxed) != due
+            && let Some(folder) = crate::world::appearance::cof(&self.world.inventory).or(Some(self.world.inventory.root))
+            && let Some(target) = self.world.inventory.items.get(&crate::world::inventory::demo::BIG_LINKED).cloned()
+        {
+            let link_id = Uuid::from_u128(29_000_000);
+            let started = Instant::now();
+            let what = if self.world.inventory.items.contains_key(&link_id) {
+                self.world.inventory.remove(&[link_id]);
+                "taken off"
+            } else {
+                let link = aurora_net::inventory::InvItem {
+                    id: link_id,
+                    parent: folder,
+                    asset_id: target.id,
+                    asset_type: 24,
+                    inv_type: target.inv_type,
+                    name: target.name.clone(),
+                    ..target
+                };
+                self.world.inventory.remove(&[]);
+                self.world.inventory.server_updated(Vec::new(), vec![link]);
+                "worn"
+            };
+            log::info!(
+                "demo inventory {what}: {:.1} ms for {} items in {} folders",
+                started.elapsed().as_secs_f64() * 1000.0,
+                self.world.inventory.items.len(),
+                self.world.inventory.folders.len()
+            );
         }
     }
 
@@ -176,7 +286,8 @@ impl App {
     }
 
     /// The inventory pane an action came from: the right pane of the
-    /// dual-panel layout, or the main window for everything else.
+    /// dual-panel layout, an open folder or additional window by its id, or
+    /// the main window for everything else.
     pub(super) fn inventory_pane(&mut self, editor: Uuid) -> &mut crate::ui::inventory::InventoryUi {
         pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor)
     }
@@ -305,13 +416,39 @@ impl App {
     }
 
     pub(super) fn submit_inventory_change(&mut self, change: aurora_net::inventory::operations::Mutation) {
-        self.submit_inventory_edit(change, None, Uuid::nil());
+        self.submit_inventory_edit(change, None, Uuid::nil(), Undo::Skip);
+    }
+
+    pub(super) fn submit_marketplace_paste(&mut self, change: aurora_net::inventory::operations::Mutation, cut: bool, editor: Uuid) {
+        self.inventory_ui.consume_clipboard = cut;
+        self.submit_inventory_edit(change, None, editor, Undo::Skip);
     }
 
     pub(super) fn submit_inventory_delete(&mut self, deletion: ui::inventory::DeleteRequest) {
         self.inventory_ui.consume_clipboard = false;
         let editor = deletion.selection.window();
-        self.submit_inventory_edit(deletion.change, Some(deletion.selection), editor);
+        self.submit_inventory_edit(deletion.change, Some(deletion.selection), editor, Undo::Record);
+    }
+
+    /// Ctrl+Z / Ctrl+Y and the menus' Undo and Redo (`undo` false for a
+    /// redo): the history's next step, through the inventory's rules, or
+    /// why not in the pane that asked.
+    fn inventory_history(&mut self, undo: bool, named: bool, editor: Uuid) {
+        // a change on its way (a paste's copies still arriving): said, not
+        // silently ignored
+        if self.inventory_ui.pending.is_some() || self.world.inventory.undo.busy() {
+            self.inventory_pane(editor).message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").into();
+            return;
+        }
+        let worn: HashSet<Uuid> = crate::ui::appearance::items::worn_labels(&self.world).into_keys().collect();
+        let rules_of = crate::world::inventory::undo::Rules {
+            protected: &self.settings.inventory.protected,
+            worn: &worn,
+        };
+        match self.world.inventory.plan_history(undo, &rules_of, named) {
+            Ok((change, step)) => self.submit_inventory_edit(change, None, editor, Undo::Step(undo, step)),
+            Err(reason) => self.inventory_pane(editor).message = reason,
+        }
     }
 
     /// One inventory change at a time for the whole viewer (the main
@@ -322,7 +459,11 @@ impl App {
         mut change: aurora_net::inventory::operations::Mutation,
         selection: Option<ui::inventory::DeleteSelection>,
         editor: Uuid,
+        undo: Undo,
     ) {
+        // a "+" New Folder's marks go with this change only, sent or not
+        let in_all = std::mem::take(&mut self.inventory_pane(editor).new_folder_in_all);
+        let rename = take_new_folder(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor, &change);
         if self.inventory_ui.pending.is_some() {
             self.inventory_ui.consume_clipboard = false;
             return;
@@ -343,19 +484,21 @@ impl App {
             change.copies.len()
         );
         self.inventory_ui.begin_mutation(request, &change);
+        let inv = &mut self.world.inventory;
+        let moves = crate::world::inventory::trash_origins::TrashOrigins::moves(inv, &change);
+        inv.trash_origins.begin(request, moves);
+        match undo {
+            Undo::Skip => {}
+            Undo::Record => inv.record_change(request, &change),
+            Undo::Step(undo, step) => inv.undo.begin(request, undo, step),
+        }
         let delete = selection.is_some();
         if let Some(selection) = selection {
             self.inventory_pane(selection.window()).begin_delete(request, selection);
         }
         self.inventory_ui.pending_refresh.clone_from(&change.refresh);
         let pane = self.inventory_pane(editor);
-        pane.created_selection = change.operations.iter().find_map(|op| {
-            if let aurora_net::inventory::operations::Operation::Folder { id, .. } = op {
-                Some(*id)
-            } else {
-                None
-            }
-        });
+        pane.expect_created(&change, in_all, rename);
         pane.message.clear();
         // RLVa judges a Delete's moves to the Trash as removals
         if delete {
@@ -367,29 +510,30 @@ impl App {
 
     /// An inventory change, after the listings' questions; `drag` when it
     /// comes from a drop on a folder.
-    fn edit_inventory(&mut self, change: aurora_net::inventory::operations::Mutation, drag: bool, editor: Uuid) {
+    pub(super) fn edit_inventory(&mut self, change: aurora_net::inventory::operations::Mutation, drag: bool, editor: Uuid) {
         // the clipboard is shared by both panes: the main window holds it
         let cut = std::mem::take(&mut self.inventory_ui.consume_clipboard);
-        if let Some(change) = self.listings_ui.guard_inventory_change(&self.world.inventory, change, cut, drag) {
+        if let Some(change) = self
+            .listings_ui
+            .guard_inventory_change(&self.world.inventory, change, cut, drag, editor)
+        {
             self.inventory_ui.consume_clipboard = cut;
-            self.submit_inventory_edit(change, None, editor);
+            self.submit_inventory_edit(change, None, editor, Undo::Record);
         }
     }
 
-    /// An animation preview's Play buttons (LLPreviewAnim::play): whatever
-    /// a preview played stops first, then `asset` plays for everyone or
-    /// locally. An object's contents use it without opening the inventory's
-    /// own animation window.
+    /// An animation preview's Play buttons (LLPreviewAnim::play): `asset`
+    /// plays for everyone or locally, or stops, whatever the other previews
+    /// play. An object's contents use it without opening the inventory's own
+    /// animation window.
     pub(super) fn play_preview_animation(&mut self, asset: Uuid, local: bool, start: bool) {
-        if let Some((playing, was_local)) = self.inventory_ui.playing.take() {
-            if was_local || self.demo {
-                self.world.preview_animation(playing, false);
+        // (one that plays already starts over)
+        if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset).filter(|play| !start || !play.over) {
+            if play.local || self.demo {
+                self.world.preview_animation(asset, false);
             }
-            if !was_local {
-                self.send(NetCommand::AgentAnimation {
-                    anim: playing,
-                    start: false,
-                });
+            if !play.local {
+                self.send(NetCommand::AgentAnimation { anim: asset, start: false });
             }
         }
         if start {
@@ -400,7 +544,34 @@ impl App {
             if !local {
                 self.send(NetCommand::AgentAnimation { anim: asset, start: true });
             }
-            self.inventory_ui.playing = Some((asset, local));
+            self.inventory_ui.plays.push(plays::PreviewPlay::new(asset, local));
+        }
+    }
+
+    /// A motion of ours played to its end: its preview's Play buttons come
+    /// back (LLPreviewAnim::draw, cleanup).
+    pub(super) fn preview_animation_finished(&mut self, asset: Uuid) {
+        plays::take(&mut self.inventory_ui.plays, asset);
+        self.world.preview_finished(asset);
+    }
+
+    /// LLPreviewAnim::draw: the Play buttons of a preview come back once its
+    /// animation, seen playing, no longer does (a script or the simulator
+    /// stopped it).
+    pub(super) fn poll_preview_animations(&mut self) {
+        if self.inventory_ui.plays.is_empty() {
+            return;
+        }
+        let motions = self.world.animations.get(&self.world.agent_id).map_or(&[][..], Vec::as_slice);
+        plays::follow(&mut self.inventory_ui.plays, |asset| motions.iter().any(|m| m.id == asset));
+    }
+
+    /// "Stop animations" ends the local previews too. Deliberate difference:
+    /// LLAgent::stopCurrentAnimations only stops what the simulator signals
+    /// (mPlayingAnimations), and leaves a local preview playing.
+    pub(super) fn stop_preview_animations(&mut self) {
+        for play in std::mem::take(&mut self.inventory_ui.plays) {
+            self.world.preview_animation(play.asset, false);
         }
     }
 
@@ -411,12 +582,39 @@ impl App {
         ui::inventory::resize_for_dual(&self.egui_ctx, self.panels.inventory_dual);
     }
 
+    /// Demo: the Detach and Delete confirmation's button, then where `item`
+    /// is at `log_frame` (worn or active, in the Trash, the wait, the message).
+    pub(super) fn demo_detach_delete_steps(&mut self, label: &str, item: uuid::Uuid, confirm: bool, log: bool) {
+        let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+        if confirm {
+            let actions = self
+                .inventory_ui
+                .demo_confirm_detach_delete(&self.world.inventory, &self.settings.inventory, &facts);
+            log::info!("demo {label}: confirmed at frame {}, {} action(s)", self.frame_count, actions.len());
+            for action in actions {
+                self.apply_inventory_action(action);
+            }
+        }
+        if log {
+            log::info!(
+                "demo {label}: frame {} worn={} active={} trash={} waiting={} message={:?}",
+                self.frame_count,
+                facts.worn.contains(&item),
+                facts.active_gestures.contains(&item),
+                crate::world::inventory::actions::in_type(&self.world.inventory, item, 14),
+                self.inventory_ui.demo_detach_waiting(),
+                self.inventory_ui.message,
+            );
+        }
+    }
+
     pub(super) fn apply_inventory_action(&mut self, action: InvAction) {
         self.apply_inventory_action_from(Uuid::nil(), action);
     }
 
     /// `editor`: the pane the action came from (`ui::inventory::DUAL_PANE`
-    /// for the right pane of the dual-panel layout, nil for the main one).
+    /// for the right pane of the dual-panel layout, a folder or additional
+    /// window's id for that window, nil for the main one).
     pub(super) fn apply_inventory_action_from(&mut self, editor: Uuid, action: InvAction) {
         match action {
             InvAction::Panel { editor, action } => self.apply_inventory_action_from(editor, *action),
@@ -438,6 +636,7 @@ impl App {
             }
             InvAction::TakeTask(request) => self.take_task_inventory(*request),
             InvAction::StopConfirmingDelete => self.settings.inventory.confirm_delete = false,
+            InvAction::Notice(text) => self.world.system_message(text),
             InvAction::Edit(change) => self.edit_inventory(change, false, editor),
             InvAction::Delete(deletion) => {
                 if let Some(deletion) = self.listings_ui.guard_inventory_delete(&self.world.inventory, *deletion) {
@@ -445,7 +644,16 @@ impl App {
                 }
             }
             InvAction::Drop(change) => self.edit_inventory(change, true, editor),
+            InvAction::History { undo, named } => self.inventory_history(undo, named, editor),
             InvAction::Create { parent, kind, name } => {
+                // nil: New from the empty space of Recent, Worn or
+                // Favorites, into the type's own folder
+                let parent = if parent.is_nil() {
+                    let inv = &self.world.inventory;
+                    rules::system(inv, kind.types().0.into()).unwrap_or(inv.root)
+                } else {
+                    parent
+                };
                 if rules::destination(&self.world.inventory, parent) {
                     if let aurora_net::inventory::operations::NewItem::Wearable(kind) = kind {
                         match crate::world::inventory::wearable::create_with_permissions(
@@ -486,8 +694,13 @@ impl App {
                 }
             }
             InvAction::Appearance(action) => {
+                let asked = removed_items(&action);
                 self.inventory_ui.message.clear();
                 self.apply_appearance_action(action);
+                if !asked.is_empty() && !self.inventory_ui.message.is_empty() {
+                    let reason = self.inventory_ui.message.clone();
+                    self.inventory_ui.detach_refused(&asked, &reason);
+                }
             }
             InvAction::Animation { asset, local, start } => {
                 if start {
@@ -499,6 +712,40 @@ impl App {
                 self.record_library_asset(asset, 1);
                 self.scene.sounds.want(asset);
                 self.scene.sounds.play_ui(self.audio_engine.as_ref(), asset);
+            }
+            // the preview pane's notecard text, asked once and kept a while
+            // (`ui::inventory::PaneText`), read under the window's rule
+            InvAction::PaneText(id) => {
+                use crate::ui::inventory::PaneText;
+                let Some(key) = crate::ui::inventory::pane_key(&self.world.inventory, id, self.world.god_level) else {
+                    return;
+                };
+                if self.inventory_ui.pane_texts.contains_key(&key) {
+                    return;
+                }
+                let (original, asset, readable) = key;
+                let item = self.world.inventory.items.get(&original).cloned();
+                let texts = std::sync::Arc::make_mut(&mut self.inventory_ui.pane_texts);
+                // the texts read go, the ones on their way stay for their
+                // answer (`inventory_preview` keeps only an awaited one)
+                if texts.len() >= 32 {
+                    texts.retain(|_, text| *text == PaneText::Loading);
+                }
+                match item {
+                    Some(_) if readable && asset.is_nil() => {
+                        texts.insert(key, PaneText::Text(String::new()));
+                    }
+                    Some(it) if readable => {
+                        texts.insert(key, PaneText::Loading);
+                        self.send(NetCommand::PreviewInventoryItem(it));
+                    }
+                    _ => {
+                        texts.insert(
+                            key,
+                            PaneText::Unavailable(aurora_i18n::tr!("app-inventory-you-are-not-allowed-to-read-this-content").into()),
+                        );
+                    }
+                }
             }
             InvAction::TriggerSound(asset) => {
                 self.record_library_asset(asset, 1);
@@ -632,6 +879,12 @@ impl App {
                 }
             }
             InvAction::EnvironmentParcel(item) => self.inventory_environment_parcel(item),
+            InvAction::EnvironmentSaveParcel(asset, flags) => {
+                if let Some(kind) = crate::world::env_select::SettingsKind::from_flags(flags) {
+                    self.world.eep.request_local(asset, kind);
+                    self.world.save_parcel_environment();
+                }
+            }
             InvAction::Marketplace(item, command) => self.inventory_marketplace_command(item, command),
             InvAction::ShowMain(item) => {
                 let inv = &self.world.inventory;
@@ -697,10 +950,15 @@ impl App {
                     for &id in &roots {
                         match rules::offer_for_residents(&self.world.inventory, id, &worn, residents.len()) {
                             Ok(bucket) => {
-                                let command =
-                                    self.world
-                                        .inventory
-                                        .begin_offer(self.world.login.as_ref().map(|l| l.session_id), resident, id, bucket);
+                                // the Chat Service boundary before it leaves (#4891)
+                                let context = self.world.inventory_offer_context(resident);
+                                let command = self.world.inventory.begin_offer(
+                                    self.world.login.as_ref().map(|l| l.session_id),
+                                    resident,
+                                    id,
+                                    bucket,
+                                    context,
+                                );
                                 match command {
                                     Ok(command) => {
                                         if matches!(command, NetCommand::CheckInventoryOffer { .. }) {
@@ -734,10 +992,10 @@ impl App {
                     .landmarks
                     .request_action(asset, crate::world::landmarks::Action::ShowOnMap, Instant::now());
             }
-            InvAction::ThumbnailCopied { asset, clipboard } => {
-                self.inventory_ui.clipboard = vec![asset];
-                self.inventory_ui.cut = false;
-                self.thumbnail_copied(asset, clipboard);
+            InvAction::ThumbnailCopied { item, asset, clipboard } => {
+                self.inventory_ui.clear_clipboard();
+                self.dual_inventory_ui.clear_clipboard();
+                self.thumbnail_copied(item, asset, clipboard);
             }
             InvAction::Thumbnail { request, item, input } => self.inventory_image_action(request, item, input),
             InvAction::TeleportLandmark(_) => {}
@@ -747,6 +1005,9 @@ impl App {
 
     pub(super) fn inventory_result(&mut self, request: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
         if let Some(refresh) = self.inventory_ui.finish_copy(request, result.is_ok()) {
+            // the copies arrived: the step holds them now
+            let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
+            self.world.inventory.changed(request, result.is_ok(), &created);
             if let Err(reason) = result {
                 self.inventory_ui.message = reason;
                 for id in refresh {
@@ -765,7 +1026,7 @@ impl App {
         }
         let editor = self.inventory_mutation_editor.unwrap_or_default();
         let thumbnail_upload = self.inventory_images.contains_request(request);
-        let result = match result {
+        let mut result = match result {
             Ok(reply) if !reply.copies.is_empty() => {
                 self.world.inventory.remove(&reply.removed);
                 self.world.inventory.apply(reply.contents.clone());
@@ -773,9 +1034,10 @@ impl App {
                 let inv = &self.world.inventory;
                 let pane = pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor);
                 if let Some(id) = pane.created_selection.and_then(|id| reply.created.get(&id)) {
-                    pane.show_original(inv, *id);
+                    pane.show_created(inv, *id);
                 }
                 self.inventory_ui.watch_copy(request, &reply);
+                self.world.inventory.undo.created(request, &reply.created);
                 self.send(NetCommand::FinishInventoryCopies { request, reply });
                 return;
             }
@@ -797,11 +1059,17 @@ impl App {
         } else {
             self.finish_inventory_image(request, result.as_ref().err().cloned());
         }
+        if let Ok(reply) = &mut result {
+            self.world.inventory.remove(&reply.removed);
+            self.world.inventory.apply(std::mem::take(&mut reply.contents));
+            self.world.inventory.created_folders(std::mem::take(&mut reply.folders));
+        }
+        // the history and the Trash's origins keep what the server accepted,
+        // once the inventory holds it
+        let created = result.as_ref().map(|reply| reply.created.clone()).unwrap_or_default();
+        self.world.inventory.changed(request, result.is_ok(), &created);
         match result {
             Ok(reply) => {
-                self.world.inventory.remove(&reply.removed);
-                self.world.inventory.apply(reply.contents);
-                self.world.inventory.created_folders(reply.folders);
                 if crate::world::appearance::cof(&self.world.inventory).is_some_and(|id| self.inventory_ui.pending_refresh.contains(&id)) {
                     let sync = crate::world::appearance::sync_plan_keeping(
                         &self.world.inventory,
@@ -821,12 +1089,7 @@ impl App {
                 }
                 let inv = &self.world.inventory;
                 let pane = pane_of(&mut self.inventory_ui, &mut self.dual_inventory_ui, editor);
-                if let Some(id) = pane.created_selection.and_then(|id| reply.created.get(&id))
-                    && !pane.select_created_listing(inv, *id)
-                {
-                    pane.show_original(inv, *id);
-                    pane.begin_rename(inv, *id);
-                }
+                pane.finish_created(inv, &reply.created);
                 pane.message.clear();
             }
             Err(reason) => {
@@ -847,15 +1110,41 @@ impl App {
         self.inventory_ui.pending_refresh.clear();
         self.inventory_ui.created_selection = None;
         self.dual_inventory_ui.created_selection = None;
+        self.inventory_ui.created_in_all = false;
+        self.dual_inventory_ui.created_in_all = false;
+        self.inventory_ui.created_rename = false;
+        self.dual_inventory_ui.created_rename = false;
         self.inventory_mutation_editor = None;
         for w in &mut self.inventory_ui.windows {
-            w.state.message.clone_from(&self.inventory_ui.message);
+            // the folder window that made the change keeps its own message
+            if w.id != editor {
+                w.state.message.clone_from(&self.inventory_ui.message);
+            }
+            w.state.created_selection = None;
+            w.state.created_in_all = false;
+            w.state.created_rename = false;
         }
     }
 
     pub(super) fn inventory_preview(&mut self, item: Uuid, asset: Uuid, result: Result<Vec<u8>, String>) {
         if self.world.inventory.items.get(&item).is_none_or(|it| it.asset_id != asset) {
+            // saved or gone since: the pane's wait for this text ends
+            let key = (item, asset, true);
+            if self.inventory_ui.pane_texts.get(&key) == Some(&crate::ui::inventory::PaneText::Loading) {
+                std::sync::Arc::make_mut(&mut self.inventory_ui.pane_texts).remove(&key);
+            }
             return;
+        }
+        let key = (item, asset, true);
+        if self.inventory_ui.pane_texts.get(&key) == Some(&crate::ui::inventory::PaneText::Loading) {
+            use crate::ui::inventory::PaneText;
+            let text = match &result {
+                Ok(data) => {
+                    crate::world::inventory::preview::text(7, data).map_or_else(PaneText::Unavailable, |(text, _)| PaneText::Text(text))
+                }
+                Err(reason) => PaneText::Unavailable(reason.clone()),
+            };
+            std::sync::Arc::make_mut(&mut self.inventory_ui.pane_texts).insert(key, text);
         }
         if self.env_editor.loading == Some(item) {
             self.env_editor_asset(item, result);
@@ -1028,10 +1317,17 @@ impl App {
             .appearance_ui
             .pending
             .is_none_or(|(request, _)| self.world.attachment_inventory.owns(request));
+        let asked = removed_items(&action);
         let (detach, action) = self.world.recover_attachment_removal(action, allow_recovery);
         let recovered = !detach.is_empty();
         for command in detach {
             self.send_from(command, actor);
+        }
+        if recovered {
+            // what the outfit update still has to take off was not detached here
+            let left = action.as_ref().map(removed_items).unwrap_or_default();
+            let detached: Vec<_> = asked.into_iter().filter(|id| !left.contains(id)).collect();
+            self.inventory_ui.take_off_sent(&detached);
         }
         let Some(action) = action else {
             if recovered {
@@ -1086,8 +1382,8 @@ impl App {
                 self.open_outfit_portrait(id, super::outfit_portrait::Kind::Viewfinder);
                 return;
             }
-            crate::world::appearance::Action::OutfitBatch(outfits) => {
-                self.open_outfit_batch(outfits);
+            crate::world::appearance::Action::OutfitBatch(outfits, folder) => {
+                self.open_outfit_batch(outfits, folder);
                 return;
             }
             _ => {}
@@ -1198,19 +1494,109 @@ impl App {
     }
 }
 
+/// The items an outfit action takes off.
+fn removed_items(action: &crate::world::appearance::Action) -> Vec<Uuid> {
+    match action {
+        crate::world::appearance::Action::Remove(item) => vec![*item],
+        crate::world::appearance::Action::RemoveItems(items) | crate::world::appearance::Action::Force { remove: items, .. } => {
+            items.clone()
+        }
+        _ => Vec::new(),
+    }
+}
+
 /// `App::inventory_pane` for a caller that also borrows another field.
 fn pane_of<'a>(
     main: &'a mut crate::ui::inventory::InventoryUi,
     dual: &'a mut crate::ui::inventory::InventoryUi,
     editor: Uuid,
 ) -> &'a mut crate::ui::inventory::InventoryUi {
-    if editor == ui::inventory::DUAL_PANE { dual } else { main }
+    if editor == ui::inventory::DUAL_PANE {
+        return dual;
+    }
+    // An open list window (a folder's tree, the additional window) gets what
+    // it asked for itself, such as the folder it created (#4700). A closed
+    // one still drawing a dialog lets the main window answer, where its
+    // message is seen (as `begin_delete` skips closed windows).
+    match main.windows.iter().position(|w| !editor.is_nil() && w.id == editor && w.open) {
+        Some(index) => main.windows[index].state.as_mut(),
+        None => main,
+    }
+}
+
+/// Whether `change` is a New Folder whose name opens for editing
+/// (`InventoryUi::take_new_folder`): its mark is taken from the pane that
+/// sent it, or from the main window, which holds the marks of a folder
+/// window closed while the Marketplace listings asked about the change
+/// (`keep_windows`), still there if that window was opened again.
+fn take_new_folder(
+    main: &mut crate::ui::inventory::InventoryUi,
+    dual: &mut crate::ui::inventory::InventoryUi,
+    editor: Uuid,
+    change: &aurora_net::inventory::operations::Mutation,
+) -> bool {
+    pane_of(main, dual, editor).take_new_folder(change) || main.take_new_folder(change)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
+
+    /// A New Folder's mark is found in its folder window, open, closed
+    /// while the Marketplace listings asked about it (the window then gone,
+    /// `keep_windows`), or opened again, and taken once.
+    #[test]
+    fn a_new_folder_keeps_its_mark_when_its_window_closes() {
+        use crate::ui::inventory::{InventoryWindow, keep_windows};
+        use aurora_net::inventory::operations::{Mutation, Operation};
+        let (window, client) = (Uuid::from_u128(7), Uuid::from_u128(70));
+        let change = Mutation {
+            operations: vec![Operation::Folder {
+                id: client,
+                parent: Uuid::from_u128(1),
+                name: "New Folder".into(),
+                type_default: -1,
+            }],
+            ..Default::default()
+        };
+        for case in ["open", "closed", "opened again"] {
+            let mut main = InventoryUi::default();
+            let mut dual = InventoryUi::dual_pane();
+            let mut state = InventoryUi::default();
+            state.new_folders.insert(client);
+            main.windows.push(InventoryWindow {
+                id: window,
+                root: Uuid::from_u128(1),
+                additional: false,
+                state: Box::new(state),
+                open: case == "open",
+            });
+            // the end of the inventory's frame (`ui::inventory::show`)
+            let mut windows = std::mem::take(&mut main.windows);
+            keep_windows(&mut main, &mut windows);
+            assert_eq!(windows.len(), usize::from(case == "open"), "{case}: a closed window is gone");
+            if case == "opened again" {
+                windows.push(InventoryWindow {
+                    id: window,
+                    root: Uuid::from_u128(1),
+                    additional: false,
+                    state: Box::default(),
+                    open: true,
+                });
+            }
+            main.windows = windows;
+            if case == "open" {
+                // the mark is the open window's, not the main window's
+                assert!(
+                    !take_new_folder(&mut main, &mut dual, Uuid::nil(), &change),
+                    "the main window has none"
+                );
+            }
+            assert!(take_new_folder(&mut main, &mut dual, window, &change), "{case}");
+            assert!(!take_new_folder(&mut main, &mut dual, window, &change), "taken once, {case}");
+        }
+    }
 
     /// The main window's actions (nil editor) never reach the right pane,
     /// even before it was ever drawn; the right pane's reach only it.
@@ -1225,5 +1611,18 @@ mod tests {
         // an additional window's id is not the right pane's
         pane_of(&mut main, &mut dual, Uuid::from_u128(7)).message = "window".into();
         assert_eq!((main.message.as_str(), dual.message.as_str()), ("window", "dual"));
+        // a folder window's change comes back to that window (#4700)
+        main.open_folder_window(Uuid::from_u128(20));
+        let folder_window = main.windows[0].id;
+        pane_of(&mut main, &mut dual, folder_window).message = "folder".into();
+        assert_eq!(main.windows[0].state.message, "folder");
+        assert_eq!(main.message, "window");
+        // closed, it may still draw a dialog: the main window answers for it
+        main.windows[0].open = false;
+        pane_of(&mut main, &mut dual, folder_window).message = "closed".into();
+        assert_eq!(
+            (main.message.as_str(), main.windows[0].state.message.as_str()),
+            ("closed", "folder")
+        );
     }
 }

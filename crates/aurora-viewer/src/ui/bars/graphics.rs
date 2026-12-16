@@ -58,10 +58,9 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
                 egui::pos2(card.left(), response.rect.bottom()),
                 egui::pos2(card.right(), card.top() + 1.0),
             );
-            ctx.pointer_latest_pos()
-                .is_some_and(|pos| card.contains(pos) || bridge.contains(pos))
+            crate::ui::bar_scale::pointer_latest(ctx).is_some_and(|pos| card.contains(pos) || bridge.contains(pos))
         });
-    let forced = super::demo::get().fps_presets && ctx.cumulative_frame_nr() >= 300;
+    let forced = super::demo::get().fps_presets && ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) >= 300;
     let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
     let dismissed = ctx.data(|d| d.get_temp::<bool>(id.with("dismissed"))).unwrap_or(false) && (hovered || keep);
     ctx.data_mut(|d| d.insert_temp(id.with("dismissed"), escape || dismissed));
@@ -88,15 +87,21 @@ pub(super) fn hover(response: &egui::Response, p: &Palette, st: &StatusInfo, act
         return;
     }
     let mut picked = BarAction::None;
+    crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(egui::pos2(response.rect.right() - 268.0, response.rect.bottom() + 4.0))
-        .constrain(true)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .fade_in(false)
         .show(ctx, |ui| {
             crate::ui::widgets::overlay(ui, p, egui::Margin::same(4), |ui| {
                 ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
                 ui.set_width(260.0);
+                // the frames shown and drawn, while frame generation shows
+                // frames (the readout counts the shown ones)
+                if let Some(rates) = super::islands::fg_rates_text(st) {
+                    crate::ui::menu::section(ui, p, &tr!("ui-bars-fps-fg", rates = rates.as_str()));
+                }
                 choices(ui, p, st, &mut picked);
             });
         });

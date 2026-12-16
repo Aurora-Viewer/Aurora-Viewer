@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The GIF picker of the Conversations field (#932), the emoji picker's
 //! sibling: a tab per service (GIPHY, KLIPY: their terms keep their
 //! results apart), a search that waits for the typing to pause, the
@@ -587,7 +599,7 @@ impl GifPicker {
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, p: &Palette, icons: &crate::ui::icons::Icons) -> Out {
         let ctx = ui.ctx().clone();
-        let pass = ctx.cumulative_pass_nr();
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let now = ui.input(|i| i.time);
         let opened = self.shown_pass.is_none_or(|last| last + 1 < pass);
         self.shown_pass = Some(pass);
@@ -909,7 +921,9 @@ pub(super) fn button(resp: &egui::Response, p: &Palette, st: &mut super::ChatUi)
 /// bottom corner `gap` points over it), when it is open. A GIF clicked is
 /// sent at once as the conversation's message (`chat_type` in the nearby
 /// chat); then, or on Escape, the picker closes and `field` gets the
-/// keyboard back.
+/// keyboard back. A press away from it closes it too, leaving the keyboard
+/// where the press went (`popout::pressed_away`; not on `buttons`, the
+/// field's emoji and GIF buttons).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn popup(
     ctx: &egui::Context,
@@ -918,6 +932,7 @@ pub(super) fn popup(
     st: &mut super::ChatUi,
     anchor: egui::Pos2,
     gap: f32,
+    buttons: &[egui::Rect],
     field: egui::Id,
     chat_type: aurora_net::ChatType,
     actions: &mut Vec<super::ConvAction>,
@@ -927,7 +942,7 @@ pub(super) fn popup(
     }
     let mut out = Out::default();
     // one per conversation: one in each window (`popout.rs`)
-    egui::Area::new(egui::Id::unique(("gif_picker", st.selected)))
+    let shown = egui::Area::new(egui::Id::unique(("gif_picker", st.selected)))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_BOTTOM)
@@ -955,6 +970,8 @@ pub(super) fn popup(
     if out.escape {
         st.gif_open = false;
         ctx.memory_mut(|m| m.request_focus(field));
+    } else if super::popout::pressed_away(ctx, &shown.response, buttons) {
+        st.gif_open = false;
     }
 }
 

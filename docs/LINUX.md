@@ -125,10 +125,35 @@ The viewer must own its folder: it replaces it from the folder above, and
 only the package's own entries are moved, so your own files beside it stay
 where they are. A folder it cannot write to (a system-wide installation made
 by root) or a sandbox that mounts the package read-only (Flatpak, Snap,
-AppImage) is refused rather than forced: the update window says so and links
-the release page, for the package manager or the bundle to update. Aurora
-asks for no elevation, and an installation updated by such a tool keeps
-working: the viewer only offers the new version.
+AppImage) is refused rather than forced: the update window says so as soon as
+it offers the new version, with no "Update" button, and links the release
+page, for the package manager or the bundle to update. The Automatic mode
+downloads nothing there. Aurora asks for no elevation, and an installation
+updated by such a tool keeps working: the viewer only offers the new version.
+
+**For packagers.** A distribution package whose package manager installs
+Aurora's updates can say so: its launcher sets `AURORA_PACKAGED=1`. Aurora
+then opens no update window for an ordinary release and checks no more while
+it runs, except once when the user changes the update channel; the sign-in screen still shows that a newer version exists. At
+launch it still checks for a release it needs to sign in (below the minimum
+supported version); the update window then says to update through the
+package manager, without a link to the release download. Once the release's
+grace period to sign in anyway is over, it offers only Quit until the
+package is updated. A **Check for updates** the user asks for still opens the
+window, with the same advice. The update channel stays in the Preferences:
+the launch check reads the minimum version from that channel's latest
+release. A link opened while Aurora is closed keeps the setting, when the
+user lets Aurora open them: the entry it registers passes `--packaged` to
+the viewer (on Windows, the link command too), an entry registered before
+the launcher set the variable gets it at the next launch, the rest of its
+line kept, and Restart in VR keeps it. A launch without the variable never
+removes it: turning the links off and on again in the Preferences does.
+
+These checks need the release's own version number: build with
+`--release` from the release's Git tag (`vX.Y.Z`), or, from a source archive
+without Git, set `AURORA_VERSION_TAG=vX.Y.Z` at build time. A build that
+identifies itself otherwise (`0.0.0+0.gunknown`, or a number with commits
+after the tag) checks nothing.
 
 ## Saved passwords
 
@@ -165,14 +190,66 @@ space or a symbol such as `'`, `&` or `(`: it then opens the link in
 another viewer. Keep the viewer's folder path plain, or open links through
 your desktop (GNOME, KDE and other GLib desktops read such paths).
 
+## Mute when minimised
+
+The "Mute when minimised" option (Preferences, Sound and voice page) works
+on Wayland too. Firestorm mutes only when its window is minimised, which
+Wayland does not report to a window; the viewer counts its window as not
+shown when the compositor stops drawing it while the viewer does not have
+the focus (neither its main window nor one of its windows outside has it):
+minimised, or on another workspace. Whether a window that
+another one covers entirely counts depends on the compositor: GNOME
+(Mutter) and sway stop drawing it, so it counts; KWin keeps drawing it,
+so the sound stays (seen under another program's maximised window in a
+Plasma 6.8.3 session in a virtual machine with software graphics, and
+with KWin 6.7.5 run nested). The sound stops once no frame of
+the window has been drawn for about a second; where the compositor also
+reports what it does with each picture (presentation feedback), three
+pictures in a row that it discards stop it sooner, within a fraction of a
+second. The sound comes back as soon as the compositor draws the window
+again. While the sound is off this way the microphone is off too.
+
+Screens asleep or switched off keep the sound. Firestorm mutes on a
+minimise only, so what it does then depends on whether the system
+minimises its window. A compositor also stops drawing the windows of a
+screen it turns off, so when the drawing stops, the viewer reads the state
+of the window's screen from the kernel (its connector, under
+`/sys/class/drm`): asleep, off or unplugged, the sound stays; lit, the
+window is hidden and the sound stops while the viewer does not have the
+focus. A screen switched off at its own button keeps the sound either way:
+the compositor goes on drawing on it, or its connector reads disconnected.
+Where the screen's state cannot be read (some graphics drivers, a sandbox
+without `/sys`, a nested or remote session), the sound stops only when the
+viewer lost the focus just before the window stopped being drawn, as a
+minimise or a workspace switch takes it: there a window hidden while
+another program has the focus keeps its sound.
+
+The sound does not stop this way either when the session locks, as
+logind's `LockedHint` or a screen saver on the session bus tells it
+(`org.freedesktop.ScreenSaver`, held by KDE's screen locker and by
+hypridle, as seen with hypridle 0.1.8, or GNOME Shell's): the sound stays
+on behind the lock screen on KDE, on GNOME and on Hyprland with hypridle.
+A viewer already muted on another workspace stays muted through the lock,
+and through the screens going to sleep. A screen saver that quits counts
+as unlocked, and one that comes back is asked again. A screen locker that
+tells neither (hyprlock started without hypridle, swaylock and the like)
+is not seen: there the sound stops within about a second after the screen
+locks, as for any window that is not drawn on a lit screen while the
+viewer does not have the focus (the lock screen takes it).
+
+With vsync on (`AURORA_PRESENT_MODE=fifo`), the mute was checked on
+Hyprland 0.56 with the NVIDIA 610 driver: a hide mutes in 0.68 s, as with
+vsync off. With a Mesa driver on a compositor without the fifo-v1
+protocol (sway, labwc, niri, COSMIC), vsync on is untested: there a
+present may wait for a frame callback that a hidden window never gets.
+
+Under X11 the viewer reads the window manager's hidden state (X11 is not
+tested yet).
+
 ## Not on Linux yet
 
 - The crash window right after a crash: it opens at the next launch
   instead, and a native crash (a signal) leaves no trace in it.
-- Preferences › Sound and voice › "Mute when minimised" on Wayland: the
-  compositor does not tell a window that it is minimised, so the sound
-  keeps playing. Under X11 the viewer reads the window manager's hidden
-  state (X11 is not tested yet).
 
 ## Building from source
 
@@ -191,15 +268,30 @@ Rust from [rustup.rs](https://rustup.rs).
 
 To work on the code with an AI agent, also install the search tools the
 agents are told to use ([AGENTS.md](../AGENTS.md), section 5, "Tools"):
-ripgrep (`rg`), `fd`, `jq` and `ast-grep`. They are optional; on Windows the
-Aurora tools install them.
+ripgrep (`rg`), `fd`, `jq` and `ast-grep`. They are optional; the Aurora
+tools' Repair installs them (below), or by hand:
 
 ```bash
 sudo pacman -S --needed ripgrep fd jq ast-grep
 ```
 
 On Debian and Ubuntu: `sudo apt install ripgrep fd-find jq` (`fd` is named
-`fdfind` there), and `cargo install ast-grep --locked`.
+`fdfind` there), and `cargo install ast-grep --locked`; Repair installs
+all but ast-grep there.
+
+### Development environment
+
+The Aurora tools run on Linux with PowerShell 7 (`pwsh`, needed first): the
+same menus as `aurora-tools.cmd`, explained in
+[the guide for humans](../HUMANS.md#the-aurora-tools-aurora-toolscmd). Clone the
+repository into a folder for the project, then run `aurora-tools.sh`:
+
+```bash
+git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
+./aurora-viewer/aurora-tools.sh
+```
+
+Repair installs what is missing with `pacman` or `apt`, through `sudo`.
 
 ## Reporting a problem
 

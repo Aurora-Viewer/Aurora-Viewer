@@ -34,8 +34,8 @@ mod shots;
 pub const WINDOW: &str = "director";
 
 const WIDTH: f32 = 340.0;
-const LABEL_W: f32 = 112.0;
-pub(super) const SLIDER_W: f32 = 120.0;
+const LABEL_W: f32 = widgets::FORM_LABEL_W;
+pub(super) const SLIDER_W: f32 = widgets::FORM_SLIDER_W;
 /// What the window keeps clear of the room the bars leave: its own title
 /// and margins, the timeline strip under it, and a little air.
 const WINDOW_MARGIN: f32 = 230.0;
@@ -129,6 +129,8 @@ pub struct Looks<'a> {
     pub settings: &'a mut crate::snapshot::Settings,
     /// The user's LUTs, by file name.
     pub luts: &'a [String],
+    /// The catalogue's pictures: their slot by look id.
+    pub thumbs: &'a std::collections::HashMap<String, usize>,
     /// What the editor asks of the app (import, remove, open the folder).
     pub out: &'a mut Vec<super::snapshot::Action>,
 }
@@ -215,14 +217,13 @@ pub struct Env<'a> {
     pub out: &'a mut Vec<EnvAction>,
 }
 
-pub(super) fn row<R>(ui: &mut egui::Ui, p: &Palette, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, 20.0), Sense::hover());
-        ui.painter()
-            .text(rect.left_center(), Align2::LEFT_CENTER, label, FontId::proportional(12.5), p.ink);
-        add(ui)
-    })
-    .inner
+/// The Director's label row, shared with the other tool windows.
+pub(super) use super::widgets::form_row as row;
+
+fn text_button_size(ui: &egui::Ui) -> Vec2 {
+    let font = widgets::control_font(ui, 12.5);
+    let height = ui.fonts_mut(|f| f.row_height(&font)) + 2.0 * ui.spacing().button_padding.y;
+    Vec2::new(0.0, height.max(26.0))
 }
 
 /// An angle in radians as the sliders show it, in whole degrees: under
@@ -302,7 +303,7 @@ pub fn window(
                 let mut tab = shown_tab(ui.ctx());
                 let labels = Tab::ALL.map(|tab| (tab.label(), true));
                 let mut index = tab as usize;
-                if widgets::tabs(ui, p, &mut index, &labels) {
+                if widgets::wrapping_tabs(ui, p, &mut index, &labels) {
                     tab = Tab::ALL[index.min(Tab::ALL.len() - 1)];
                     set_tab(ui.ctx(), tab);
                 }
@@ -389,11 +390,15 @@ pub fn window(
                         // the Photo window's own looks and LUTs: one stack,
                         // the photos' and the films'
                         ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("director-filters-note")).size(12.0).color(p.muted)).wrap());
+                        let thumbs = looks.thumbs;
+                        let thumb = |id: &str| thumbs.get(id).copied();
                         let opts = super::looks_editor::Options {
                             list_height: 260.0,
+                            height: None,
                             compare: false,
                             luts: looks.luts,
                             pano: false,
+                            thumb: &thumb,
                         };
                         looks
                             .ui
@@ -480,10 +485,10 @@ fn clear_prompt(ctx: &egui::Context, p: &Palette, d: &mut Director) {
         ui.set_width(380.0);
         ui.label(RichText::new(aurora_i18n::tr!("director-clear-confirm")).size(17.0).color(p.ink));
         ui.add_space(8.0);
-        ui.label(aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("director-clear-confirm-text", count = d.track.len()));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            let size = Vec2::new(0.0, 26.0);
+            let size = text_button_size(ui);
             if widgets::action_button(
                 ui,
                 p,
@@ -625,7 +630,7 @@ fn lock_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, live: &Live, a
         ui.label(RichText::new(name).size(12.5).color(p.ink));
     });
     ui.horizontal_wrapped(|ui| {
-        let size = Vec2::new(0.0, 26.0);
+        let size = text_button_size(ui);
         if widgets::action_button(
             ui,
             p,
@@ -732,6 +737,26 @@ fn picture_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, locked: boo
             });
         }
     }
+    // the Director's own shutter: its motion blur, at the film's rate
+    let mut blur = d.motion_blur.is_some();
+    if widgets::checkbox(ui, p, &mut blur, aurora_i18n::tr!("director-motion-blur"))
+        .on_hover_text(aurora_i18n::tr!("director-motion-blur-hint"))
+        .changed()
+    {
+        d.motion_blur = blur.then_some(director::DEFAULT_SHUTTER);
+    }
+    if let Some(shutter) = &mut d.motion_blur {
+        row(ui, p, aurora_i18n::tr!("director-shutter"), |ui| {
+            ui.spacing_mut().slider_width = SLIDER_W;
+            ui.add(
+                egui::Slider::new(shutter, director::SHUTTER_RANGE)
+                    .custom_parser(aurora_i18n::parse_number)
+                    .fixed_decimals(0)
+                    .suffix("°"),
+            )
+            .on_hover_text(aurora_i18n::tr!("director-shutter-tip"));
+        });
+    }
 }
 
 pub(super) fn film_format(format: recorder::Format) -> &'static str {
@@ -783,7 +808,7 @@ fn isolate_section(
         } else {
             ("pointer-filled", aurora_i18n::tr!("photo-isolate-pick"), ActionKind::Flat)
         };
-        if widgets::action_button(ui, p, glyph, label, kind, Vec2::new(0.0, 26.0)).clicked() {
+        if widgets::action_button(ui, p, glyph, label, kind, text_button_size(ui)).clicked() {
             out.push(Isolate::Picking(!iso.picking));
         }
         if iso.picking {
@@ -938,7 +963,7 @@ fn keyframe_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, actions: &
             "crosshair",
             aurora_i18n::tr!("director-key-aim-take"),
             ActionKind::Flat,
-            Vec2::new(0.0, 26.0),
+            text_button_size(ui),
             aim != own,
         )
         .on_hover_text(tip)
@@ -949,7 +974,7 @@ fn keyframe_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director, actions: &
         }
     }
     ui.horizontal_wrapped(|ui| {
-        let size = Vec2::new(0.0, 26.0);
+        let size = text_button_size(ui);
         if widgets::action_button(
             ui,
             p,
@@ -1067,7 +1092,7 @@ fn path_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director) {
             "gauge-filled",
             aurora_i18n::tr!("director-even-speed"),
             ActionKind::Flat,
-            Vec2::new(0.0, 26.0),
+            text_button_size(ui),
             d.track.len() >= 3,
         )
         .on_hover_text(aurora_i18n::tr!("director-even-speed-tip"))
@@ -1124,7 +1149,7 @@ fn playback_section(ui: &mut egui::Ui, p: &Palette, d: &mut Director) {
         "trash-filled",
         aurora_i18n::tr!("director-clear"),
         ActionKind::FlatDanger,
-        Vec2::new(0.0, 26.0),
+        text_button_size(ui),
         !d.track.is_empty(),
     )
     .clicked()
@@ -1384,16 +1409,47 @@ pub(crate) fn pick(d: &mut Director, index: usize, mods: egui::Modifiers) {
 /// Whether the Director has the keyboard (Delete, Ctrl+Z, Ctrl+Y): since the
 /// last press of a mouse button, which gives it when it lands on the
 /// timeline strip, on the window or on a keyframe's camera in the world,
-/// and takes it away anywhere else. `had`: what it was before this frame.
+/// and takes it away anywhere else, another window laid over them included
+/// (the interface editor and its Edit block, Edit button, Shortcut and
+/// confirmation windows, whose Ctrl+Z is the editor's). A press in an open
+/// menu or a tooltip changes nothing. Only the viewer's own window counts:
+/// while a window popped out into its own has the system's focus, nothing
+/// changes here, and the keyboard follows that focus instead
+/// (`App::director_has_keys`), so going back to the viewer without a click
+/// finds it as the last click left it. `had`: what it was before this frame.
 pub fn keys(ctx: &egui::Context, had: bool, keyframes: usize) -> bool {
+    if crate::outside::front_window(ctx).is_some() {
+        return had;
+    }
     let Some(at) = ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed())) else {
         return had;
     };
+    let ours = |id: Id| {
+        id == Id::unique("director_timeline")
+            || id == Id::unique(WINDOW)
+            || id == super::director_drag::handles_area_id()
+            || (0..keyframes).any(|index| id == Id::unique(("director_world_key", index)))
+    };
     let inside = |id: Id| ctx.memory(|m| m.area_rect(id)).is_some_and(|rect| rect.contains(at));
-    inside(Id::unique("director_timeline"))
-        || inside(Id::unique(WINDOW))
-        || inside(super::director_drag::handles_area_id())
-        || (0..keyframes).any(|index| inside(Id::unique(("director_world_key", index))))
+    let under = || {
+        inside(Id::unique("director_timeline"))
+            || inside(Id::unique(WINDOW))
+            || inside(super::director_drag::handles_area_id())
+            || (0..keyframes).any(|index| inside(Id::unique(("director_world_key", index))))
+    };
+    // the layer on top where it landed
+    match ctx.layer_id_at(at) {
+        Some(top) if ours(top.id) => true,
+        // the world, or a background area: the Director's own may not take
+        // the pointer, so their rectangles decide
+        None => under(),
+        Some(top) if top.order == egui::Order::Background => under(),
+        // a menu or a tooltip above the windows, itself: a press beside an
+        // open menu closes it and goes where it lands
+        Some(top) if top.order == egui::Order::Tooltip || egui::Popup::is_id_open(ctx, top.id) => had,
+        // any other window
+        Some(_) => false,
+    }
 }
 
 /// The ruler: the seconds, the keyframes on their lane and the playhead.
@@ -1962,6 +2018,73 @@ mod tests {
     }
 
     #[test]
+    fn form_labels_do_not_overlap_fields_with_large_text() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+
+        let labels = [
+            aurora_i18n::tr!("director-span-time"),
+            aurora_i18n::tr!("director-lens"),
+            aurora_i18n::tr!("director-key-ease"),
+        ];
+        for width in [260.0, 316.0] {
+            for scale in [1.0, 2.0] {
+                let mut frames = Frames::new();
+                let theme = crate::theme::Theme::default();
+                theme.apply(&frames.ctx, scale);
+                let p = theme.palette();
+                let mut seconds = 12.0;
+                let mut angle = 60.0;
+                let mut fields = Vec::new();
+                let mut right = 0.0;
+                let mut action_rect = Rect::NOTHING;
+                let action_label = aurora_i18n::tr!("director-update");
+                let mut draw = |ui: &mut egui::Ui| {
+                    ui.set_width(width);
+                    right = ui.max_rect().right();
+                    fields.clear();
+                    fields.push(row(ui, &p, labels[0], |ui| {
+                        ui.add(egui::DragValue::new(&mut seconds).fixed_decimals(1).suffix(" s")).rect
+                    }));
+                    fields.push(row(ui, &p, labels[1], |ui| {
+                        ui.spacing_mut().slider_width = SLIDER_W;
+                        ui.add(egui::Slider::new(&mut angle, 5.0..=120.0).fixed_decimals(0).suffix("°"))
+                            .rect
+                    }));
+                    fields.push(row(ui, &p, labels[2], |ui| {
+                        egui::ComboBox::from_id_salt("director_test_easing")
+                            .selected_text(aurora_i18n::tr!("director-curve-smooth"))
+                            .show_ui(ui, |_| {})
+                            .response
+                            .rect
+                    }));
+                    action_rect = widgets::action_button(ui, &p, "refresh", action_label, ActionKind::Flat, text_button_size(ui)).rect;
+                };
+                frames.run(Vec::new(), &mut draw);
+                let texts = frames.run(Vec::new(), &mut draw);
+                for (label, field) in labels.iter().zip(&fields) {
+                    let text = painted(&texts, label);
+                    assert!(!text.cut, "label shortened at {width}/{scale}: {label}");
+                    assert!(
+                        !text.rect.intersects(*field),
+                        "label overlaps its field at {width}/{scale}: {label}"
+                    );
+                    assert!(
+                        text.rect.right() <= right + 0.5 && field.right() <= right + 0.5,
+                        "row overflows at {width}/{scale}: {label}"
+                    );
+                }
+                let action = painted(&texts, action_label);
+                assert!(
+                    !action.cut && action_rect.contains_rect(action.rect),
+                    "action text outside its button at {width}/{scale}"
+                );
+                assert_eq!(seconds, 12.0);
+                assert_eq!(angle, 60.0);
+            }
+        }
+    }
+
+    #[test]
     fn the_strip_sits_above_the_bar_and_asks_for_a_keyframe() {
         let mut bench = Bench::new();
         let mut d = Director::default();
@@ -2353,5 +2476,106 @@ mod tests {
         let edges = camera_edges(&wide, 1.0);
         assert_eq!(edges.len(), 10);
         assert!(edges[9].1.z > 0.0 && edges[9].1.x > 0.0);
+    }
+
+    /// A press on a window laid over the Director gives the keyboard to that
+    /// window, whatever its order (the interface editor's Edit block window
+    /// is a foreground one); a press on the Director itself takes it back.
+    #[test]
+    fn a_window_over_the_director_keeps_its_keyboard() {
+        let cover = Id::unique("cover_window");
+        for (order, had, expected) in [
+            (None, false, true),
+            (Some(egui::Order::Middle), true, false),
+            (Some(egui::Order::Foreground), true, false),
+        ] {
+            let ctx = egui::Context::default();
+            let mut got = None;
+            for frame in 0..3 {
+                let events = if frame == 2 {
+                    vec![
+                        egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                        egui::Event::PointerButton {
+                            pos: egui::pos2(50.0, 50.0),
+                            button: egui::PointerButton::Primary,
+                            pressed: true,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                };
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                    events,
+                    ..Default::default()
+                };
+                let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                    egui::Area::new(Id::unique(WINDOW))
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
+                    if let Some(order) = order {
+                        egui::Area::new(cover)
+                            .order(order)
+                            .fixed_pos(egui::pos2(20.0, 20.0))
+                            .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(100.0)));
+                        ui.ctx().move_to_top(egui::LayerId::new(order, cover));
+                    }
+                    if frame == 2 {
+                        got = Some(keys(ui.ctx(), had, 0));
+                    }
+                }));
+            }
+            assert_eq!(got, Some(expected), "{order:?}");
+        }
+    }
+
+    /// A window popped out with the system's focus leaves the last click in
+    /// the viewer's window as it was (`App::director_has_keys` follows that
+    /// focus). A press beside an open menu goes where it lands.
+    #[test]
+    fn a_window_outside_keeps_the_last_click_and_a_press_beside_a_menu_takes_the_keyboard() {
+        let ctx = egui::Context::default();
+        let _ = crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |_| {}));
+        // a window outside in front leaves the viewer's last click as it was
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique("toolbar_editor_window")));
+        assert!(keys(&ctx, true, 0), "the editor outside in front, the Director's before");
+        assert!(!keys(&ctx, false, 0), "the editor outside in front, not the Director's before");
+        crate::outside::set_front_for_test(&ctx, Some(Id::unique(WINDOW)));
+        assert!(!keys(&ctx, false, 0), "the Director outside in front");
+        crate::outside::set_front_for_test(&ctx, None);
+        let cover = Id::unique("cover_window");
+        let mut got = None;
+        for frame in 0..3 {
+            let events = if frame == 2 {
+                vec![
+                    egui::Event::PointerMoved(egui::pos2(50.0, 50.0)),
+                    egui::Event::PointerButton {
+                        pos: egui::pos2(50.0, 50.0),
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                Vec::new()
+            };
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN)),
+                events,
+                ..Default::default()
+            };
+            let _ = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                // a menu open elsewhere, the press on another window
+                egui::Popup::open_id(ui.ctx(), Id::unique("director_menu"));
+                egui::Area::new(cover)
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(ui.ctx(), |ui| ui.allocate_space(Vec2::splat(200.0)));
+                if frame == 2 {
+                    got = Some(keys(ui.ctx(), true, 0));
+                }
+            }));
+        }
+        assert_eq!(got, Some(false), "a press beside the menu");
     }
 }

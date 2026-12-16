@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llimprocessing.cpp, llmessage/llinstantmessage.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The circuit each inventory offer came in on, so its answer goes back to
 //! the same simulator: LLOfferInfo::mHost, set from the message's sender in
 //! process_improved_im (indra/newview/llimprocessing.cpp) and used by

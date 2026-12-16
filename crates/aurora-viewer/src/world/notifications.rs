@@ -1,3 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llassettype.cpp, llcommon/llassettype.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llimprocessing.cpp,
+//   newview/llimview.cpp, llmessage/llinstantmessage.h,
+//   llui/llnotificationsutil.cpp, llui/llnotificationsutil.h,
+//   newview/llnotificationtiphandler.cpp, newview/llscreenchannel.cpp,
+//   newview/llscreenchannel.h, newview/llscriptfloater.cpp,
+//   newview/llscriptfloater.h, newview/llscriptruntimeperms.h,
+//   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, newview/lltoastgroupnotifypanel.cpp,
+//   newview/lltoastgroupnotifypanel.h, newview/lltoastscripttextbox.cpp,
+//   newview/lltoastscripttextbox.h, llui/llurlentry.cpp,
+//   newview/llviewermessage.cpp, llwindow/llwindowwin32.cpp,
+//   llwindow/llwindowwin32.h
+//     Copyright (C) 2009-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/notifications.xml,
+//   newview/skins/default/xui/en/panel_notify_textbox.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Notification center: simulator alerts, offers (teleport, friendship,
 //! inventory, group) and script requests (llDialog / llTextBox,
 //! permissions, llLoadURL), with the answers SL expects
@@ -315,9 +344,12 @@ pub enum Data {
     /// A new version of Aurora, found by a periodic check (`updater.rs`):
     /// its button opens the update window, `ready` once downloaded. Aurora
     /// only (the Legacy Viewer checks at launch); its card wears the
-    /// aurora's colours in Aurora's notification center.
+    /// aurora's colours in Aurora's notification center. `blocked`: this
+    /// installation cannot install it (`Updater::blocked`), the button only
+    /// opens the window, which says how to update.
     Update {
         ready: bool,
+        blocked: bool,
     },
     /// Our avatar complexity, and how many people around may not see us
     /// fully (AgentComplexity / AgentComplexityWithVisibility, notifytips
@@ -658,6 +690,35 @@ impl Notifications {
             entry.body = body;
         }
     }
+
+    /// A notice's giver relabelled by a name that arrived (an offer's
+    /// `title` or `body`, and its `name_links`): the listed notice and the
+    /// snapshot `take_departures` keeps of it change together, so that a
+    /// notice answered before the next look leaves for the history with the
+    /// name its toast showed, its title and its link in agreement. `None`
+    /// keeps that text. The text stays settled (`settle`): the refreshes
+    /// that call this write it as RLVa allowed when the notice came.
+    pub fn relabel(&mut self, id: u64, title: Option<String>, body: Option<String>, name_links: Vec<NameLink>) {
+        if let Some((_, entry)) = self.seen.iter_mut().find(|(seen, _)| *seen == id) {
+            if let Some(title) = &title {
+                entry.title.clone_from(title);
+            }
+            if let Some(body) = &body {
+                entry.body.clone_from(body);
+            }
+            entry.name_links.clone_from(&name_links);
+        }
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            if let Some(title) = title {
+                n.title = title;
+            }
+            if let Some(body) = body {
+                n.body = body;
+            }
+            n.name_links = name_links;
+        }
+    }
+
     /// The id of the last notification pushed (0 before the first).
     pub fn last_id(&self) -> u64 {
         self.next

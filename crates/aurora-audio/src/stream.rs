@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] llaudio/llstreamingaudio.h,
+//   llaudio/llstreamingaudio_fmodstudio.cpp,
+//   llaudio/llstreamingaudio_fmodstudio.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel music: internet radio streaming on a background thread.
 //!
 //! Behaviour mirrors the viewer's streaming audio (`LLStreamingAudioInterface`
@@ -92,8 +108,13 @@ impl From<playlist::PlaylistError> for StreamError {
     }
 }
 
-/// Ring buffer between the decoder thread and the mixer (5 s at 48 kHz).
-const MUSIC_RING_FRAMES: usize = 5 * ENGINE_SAMPLE_RATE as usize;
+/// Ring buffer between the decoder thread and the mixer: 8 s, what the
+/// Second Life viewer holds (`FMODEX_STREAM_BUFFER_SIZE`, 7 s of the
+/// stream, and `FMODEX_DECODE_BUFFER_SIZE`, 1 s decoded, llvieweraudio.cpp).
+/// A slow or lossy link stalls the stream for seconds while a busy region
+/// loads (#3249), and 5 s ran dry sooner. After a starvation the stream
+/// waits for 80 % of it again (below), as the Legacy Viewer does.
+const MUSIC_RING_FRAMES: usize = 8 * ENGINE_SAMPLE_RATE as usize;
 /// Jitter buffer before playback starts (1 s).
 const MUSIC_PREBUFFER_FRAMES: usize = ENGINE_SAMPLE_RATE as usize;
 /// Like the Legacy Viewer, resume after a starvation only when the buffer is
@@ -608,8 +629,8 @@ mod tests {
     }
 
     #[test]
-    fn music_buffer_keeps_two_seconds_of_stall_margin() {
-        assert_eq!(MUSIC_RING_FRAMES, 5 * ENGINE_SAMPLE_RATE as usize);
+    fn music_buffer_holds_what_the_second_life_viewer_does() {
+        assert_eq!(MUSIC_RING_FRAMES, 8 * ENGINE_SAMPLE_RATE as usize);
         assert_eq!(MUSIC_PREBUFFER_FRAMES, ENGINE_SAMPLE_RATE as usize);
         assert_eq!(MUSIC_REBUFFER_FRAMES, MUSIC_RING_FRAMES * 4 / 5);
     }

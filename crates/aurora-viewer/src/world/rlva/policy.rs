@@ -1,3 +1,56 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+//   newview/fsareasearch.cpp
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, newview/llattachmentsmgr.cpp,
+//   newview/llattachmentsmgr.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llimprocessing.cpp,
+//   newview/llimprocessing.h, newview/llpanelgroupgeneral.cpp,
+//   newview/llpanelgroupgeneral.h, newview/llpanellandmarks.cpp,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelplaces.cpp,
+//   newview/llpanelplaces.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, newview/llpanelteleporthistory.cpp,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolplacer.cpp,
+//   newview/lltoolplacer.h, newview/llviewermenu.cpp,
+//   newview/llviewermessage.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/particleeditor.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvextensions.cpp, newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Enforce outgoing actions at the application's common send boundary.
 
 use super::super::World;

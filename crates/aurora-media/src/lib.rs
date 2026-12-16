@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llplugin/llpluginclassmedia.cpp, llplugin/llpluginclassmedia.h,
+//   llplugin/llpluginprocessparent.cpp, llplugin/llpluginprocessparent.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer media plugin host.
 //!
 //! Second Life viewers render web pages and videos in separate processes:
@@ -14,12 +26,16 @@
 //!   events, input, navigation, transport, volume).
 //! * [`process::PluginPaths`]: where SLPlugin and the plugins are found
 //!   (a folder chosen by the user, the viewer's own, else Aurora's pack).
+//! * `cef_profile`: a folder of its own for each web page plugin's browser
+//!   profile, removed once its process has ended; [`sweep_browser_profiles`]
+//!   removes at start those no running viewer holds.
 //! * `stream_volume` (Linux): a web page's volume, on the sound server.
 //!
 //! Derived from indra/llplugin of the Second Life / Firestorm viewer source,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
 //! originally LGPL 2.1.
 
+mod cef_profile;
 mod file_picker;
 pub mod media;
 pub mod message;
@@ -28,9 +44,10 @@ mod shm;
 #[cfg(target_os = "linux")]
 mod stream_volume;
 
+pub use cef_profile::sweep as sweep_browser_profiles;
 pub use media::{
     BrowserSettings, Cookie, EditCommand, Frame, KeyEvent, MediaEvent, MediaPlugin, MediaStatus, Modifiers, MouseEvent, Priority, Rect,
     TIME_MEDIA_PLUGIN, mime_from_scheme, next_power_of_2, plugin_for_mime,
 };
 pub use message::PluginMessage;
-pub use process::{PluginPaths, PluginProcess, ProcState};
+pub use process::{PluginPaths, PluginProcess, ProcState, WebPages};

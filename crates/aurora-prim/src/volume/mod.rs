@@ -1,9 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llvolume.cpp, llmath/llvolume.h, llprimitive/llvolumemessage.cpp,
+//   llprimitive/llvolumemessage.h, llmath/llvolumemgr.cpp,
+//   llmath/llvolumemgr.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Procedural prim geometry (`LLVolume`).
 //!
 //! Port of `indra/llmath/llvolume.cpp` (LLProfile, LLPath, LLVolume,
 //! LLVolumeFace) from the Second Life viewer, Copyright (C) Linden Research,
-//! Inc., licensed under the GNU Lesser General Public License, version 2.1.
-//! This port is distributed under the same license.
+//! Inc., originally LGPL 2.1. This port is distributed under
+//! GPL-3.0-or-later, as section 3 of the LGPL 2.1 permits (NOTICE.md).
 //!
 //! The generation pipeline mirrors LL exactly:
 //! 1. `LLPath::generate` produces the sweep path (points with position,

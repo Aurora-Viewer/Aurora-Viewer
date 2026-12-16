@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   newview/llfloatergesture.cpp, newview/llfloatergesture.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llpreviewgesture.cpp, newview/llpreviewgesture.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   [Second Life viewer] newview/llvoavatar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Gesture lifecycle and routing; no I/O or network waits on the frame thread.
 use super::App;
 use crate::gestures::{Effect, Entry, Manager};
@@ -24,6 +49,8 @@ pub(super) struct State {
     demo_played: bool,
     missing_items: BTreeSet<Uuid>,
     known_items: BTreeSet<Uuid>,
+    /// Our voice's gesticulation step (#3476).
+    voice: crate::gestures::voice_level::VoiceGesticulation,
 }
 
 #[derive(Default)]
@@ -271,6 +298,24 @@ impl App {
         }
     }
 
+    /// Our voice level plays the `/voicelevel1..3` gestures when its step
+    /// changes (#3476), as LLVOAvatar::idleUpdateVoiceVisualizer calls
+    /// LLGestureMgr::triggerAndReviseString (indra/newview/llvoavatar.cpp,
+    /// `crate::gestures::voice_level`). `own` is our participant's level and
+    /// speaking state, `None` while our voice does not count (no nearby
+    /// voice, or a call without ShowVoiceVisualizersInCalls): the step is
+    /// then kept as it is, as the Second Life viewer skips the whole update.
+    pub(super) fn voice_gesticulate(&mut self, own: Option<(f32, bool)>) {
+        let Some((level, speaking)) = own else {
+            return;
+        };
+        if let Some(trigger) = self.gesture_state.voice.update(Instant::now(), speaking, level)
+            && let (_, Some(id)) = self.gesture_state.manager.revise(trigger)
+        {
+            self.gesture_play(id, None);
+        }
+    }
+
     fn gesture_preview(&mut self, id: Uuid, definition: Gesture, key: Option<u8>) {
         // LLGestureMgr::playGesture (indra/newview/llgesturemgr.cpp) stops
         // every play under @sendgesture, the gesture editor's Preview
@@ -409,7 +454,7 @@ impl App {
                     kind: aurora_net::inventory::operations::NewItem::Gesture,
                     name: aurora_i18n::tr!("gesture-new-name").into(),
                 });
-                self.panels.inventory = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
             Action::Delete(ids) => {
                 // LLFloaterGesture::onDeleteSelected moves the gestures to the
@@ -426,7 +471,7 @@ impl App {
                     &mut actions,
                     ids,
                 ) {
-                    self.panels.inventory = true;
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 }
                 for action in actions {
                     self.apply_inventory_action(action);
@@ -434,7 +479,7 @@ impl App {
             }
             Action::ShowInventory(id) => {
                 self.inventory_ui.show_original(&self.world.inventory, id);
-                self.panels.inventory = true;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
             Action::AddToOutfit(ids) => {
                 if let Some(cof) = crate::world::appearance::cof(&self.world.inventory) {
@@ -476,6 +521,23 @@ impl App {
 
     pub(super) fn update_gestures(&mut self) {
         self.seed_gesture_demo();
+        if self.demo && std::env::var("AURORA_DEMO_GESTURES").is_ok_and(|v| v == "delete") {
+            static STEP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            const FRAMES: [u64; 4] = [600, 650, 700, 900];
+            let step = STEP.load(std::sync::atomic::Ordering::Relaxed);
+            if step < FRAMES.len() && self.frame_count >= FRAMES[step] {
+                STEP.store(step + 1, std::sync::atomic::Ordering::Relaxed);
+                let item = Uuid::from_u128(8106);
+                if step == 1 {
+                    let facts = crate::ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
+                    let asked = self
+                        .inventory_ui
+                        .ask_detach_delete(&self.world.inventory, &self.settings.inventory, &facts, item);
+                    log::info!("demo gesture delete: Detach and Delete asked: {asked:?}");
+                }
+                self.demo_detach_delete_steps("gesture delete", item, step == 2, step != 1);
+            }
+        }
         if self.demo
             && !self.gesture_state.demo_played
             && self.frame_count >= 650
@@ -1095,6 +1157,22 @@ impl App {
                     ..Default::default()
                 };
                 self.seed_demo_gesture(&template, 951007, aurora_i18n::tr!("gesture-demo-hug-name"), hug, true);
+            }
+            // `AURORA_DEMO_GESTURES=voicelevel` (with `AURORA_DEMO_VOICE=speaking`):
+            // a head's three voice gestures, each saying its step (#3476)
+            if std::env::var("AURORA_DEMO_GESTURES").is_ok_and(|v| v == "voicelevel") {
+                for (n, trigger) in (1_i64..).zip(crate::gestures::voice_level::TRIGGERS) {
+                    let name = aurora_i18n::tr!("gesture-demo-voice-level", level = n);
+                    let definition = Gesture {
+                        trigger: trigger.into(),
+                        steps: vec![Step::Chat {
+                            text: name.clone(),
+                            flags: 0,
+                        }],
+                        ..Default::default()
+                    };
+                    self.seed_demo_gesture(&template, 951300 + n as u128, &name, definition, true);
+                }
             }
         }
         // the list of the chat bar is shown alone

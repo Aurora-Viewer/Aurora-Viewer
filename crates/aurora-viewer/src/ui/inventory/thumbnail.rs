@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h,
+//   newview/llfloatersimplesnapshot.cpp, newview/llfloatersimplesnapshot.h,
+//   newview/llinspecttexture.cpp, newview/llinspecttexture.h,
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llthumbnailctrl.cpp, newview/llthumbnailctrl.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Item image editor, picker and scene snapshot (LLFloaterChangeItemThumbnail).
 
 use super::*;
@@ -99,7 +115,20 @@ impl ThumbnailUi {
             });
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
-                picture(ui, p, asset, 256.0, images, wanted);
+                let rect = picture(ui, p, asset, 256.0, images, wanted);
+                let drop_ready = ready && !self.photo_open && !self.picker_open && self.choices.is_empty();
+                if let Some(source) = dropped_texture(ui, p, &world.inventory, rect, drop_ready) {
+                    // Pass the inventory item id so fetch_inventory_image checks
+                    // the dropped row's rights before resolving its asset id.
+                    self.request(
+                        item,
+                        Input::Texture {
+                            asset: source,
+                            resize: true,
+                        },
+                        actions,
+                    );
+                }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -153,14 +182,18 @@ impl ThumbnailUi {
                     p,
                     "copy-filled",
                     aurora_i18n::tr!("ui-inventory-thumbnail-copy-to-clipboard"),
-                    !asset.is_nil(),
+                    !asset.is_nil()
+                        && (private_copy_allowed(&world.inventory, item, asset)
+                            || crate::world::inventory::asset_ids::AssetIds::per_frame(world).shown(&asset)),
                     &mut caption,
                 ) {
                     let clipboard = crate::world::inventory::asset_ids::AssetIds::of(world).shown(&asset);
                     if clipboard {
                         ctx.copy_text(asset.to_string());
                     }
-                    actions.push(InvAction::ThumbnailCopied { asset, clipboard });
+                    if clipboard || private_copy_allowed(&world.inventory, item, asset) {
+                        actions.push(InvAction::ThumbnailCopied { item, asset, clipboard });
+                    }
                 }
                 if toolbar_button(
                     ui,
@@ -410,6 +443,84 @@ pub(super) fn shown(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     let texture = textures.next()?;
     (!texture.is_nil() && textures.next().is_none()).then_some(texture)
 }
+/// The folder's items looked at, at most, for its preview: a folder's tile
+/// is drawn every frame.
+const PREVIEW_SCAN: usize = 256;
+
+/// The folder previews already worked out, by folder and count, for the
+/// inventory generation and RLVa preview mask they were worked out under:
+/// a tile is drawn every frame, its folder's items looked at once.
+#[derive(Default)]
+pub struct PreviewCache {
+    at: (u64, u8),
+    map: HashMap<(Uuid, usize), Vec<Uuid>>,
+}
+
+impl PreviewCache {
+    /// The pictures of `folder_preview`, from the cache while nothing
+    /// changed.
+    pub(super) fn get(&mut self, inv: &Inventory, id: Uuid, max: usize) -> Vec<Uuid> {
+        let at = (inv.generation, inv.rlva_preview_mask);
+        // a long scroll through many folders does not grow it for ever
+        if self.at != at || self.map.len() > 4096 {
+            self.at = at;
+            self.map.clear();
+        }
+        self.map.entry((id, max)).or_insert_with(|| folder_preview(inv, id, max)).clone()
+    }
+}
+
+/// Dolphin's folder previews (Aurora's): the pictures a folder without one
+/// of its own borrows from its items, at most `max`: their own pictures
+/// first, then its textures, in the folder's order. Only a folder already
+/// loaded (a folder is never loaded for its preview; the pictures chosen
+/// load as any tile's), its own items (never a subfolder's), and nothing
+/// while RLVa forbids previews (@viewtexture: stricter than the tiles' own
+/// pictures, which it leaves, since a folder preview also shows textures).
+pub(super) fn folder_preview(inv: &Inventory, id: Uuid, max: usize) -> Vec<Uuid> {
+    let Some(folder) = inv.folders.get(&id) else {
+        return Vec::new();
+    };
+    if max == 0 || !inv.can_preview(0) || folder.state != FetchState::Fetched || shown(inv, id).is_some() {
+        return Vec::new();
+    }
+    let mut pictures = Vec::new();
+    let mut textures = Vec::new();
+    for item in folder.items.iter().take(PREVIEW_SCAN) {
+        if let Some(picture) = shown(inv, *item) {
+            if !pictures.contains(&picture) {
+                pictures.push(picture);
+            }
+        } else if let Some(texture) = rules::original(inv, *item)
+            .and_then(|id| inv.items.get(&id))
+            .filter(|it| it.asset_type == 0 && !it.asset_id.is_nil())
+            .map(|it| it.asset_id)
+            && textures.len() < max
+            && !textures.contains(&texture)
+        {
+            textures.push(texture);
+        }
+        if pictures.len() >= max {
+            break;
+        }
+    }
+    pictures.extend(textures.into_iter().filter(|t| !pictures.contains(t)).collect::<Vec<_>>());
+    pictures.truncate(max);
+    pictures
+}
+
+/// How many pictures a folder's tile of `side` points borrows: none on
+/// small tiles, one on medium ones, four from the large ones up.
+pub(super) fn preview_count(side: f32) -> usize {
+    if side < 112.0 {
+        0
+    } else if side < 176.0 {
+        1
+    } else {
+        4
+    }
+}
+
 /// The picture of an entry's tile. RLVa's @viewtexture leaves it
 /// (LLInventoryGallery and LLThumbnailCtrl, indra/newview, ask nothing of
 /// RLVa): it takes the tooltip's picture alone (LLInspectTexture,
@@ -439,7 +550,7 @@ pub(super) fn picture(
     size: f32,
     images: &HashMap<Uuid, egui::TextureHandle>,
     wanted: &mut HashSet<Uuid>,
-) {
+) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.field);
     ui.painter()
@@ -470,7 +581,31 @@ pub(super) fn picture(
             egui::Stroke::new(2.0, p.muted_dim),
         );
     }
+    rect
 }
+
+/// LLFloaterChangeItemThumbnail::handleDragAndDrop / assignAndValidateTexture
+/// (indra/newview/llfloaterchangeitemthumbnail.cpp, LGPL 2.1 only). Use the
+/// shared resource target. Stricter than Firestorm's handleDragAndDrop, which
+/// takes any non-null texture: the drop applies onPasteFromClipboard's copy
+/// and transfer rule (usable), like our picker.
+fn dropped_texture(ui: &egui::Ui, p: &Palette, inv: &Inventory, rect: egui::Rect, ready: bool) -> Option<Uuid> {
+    let target = crate::ui::resource_drop::Target::hovered(ui, rect, false, ready)?;
+    target
+        .receive(ui.ctx(), p, inv, |it| usable(inv, it))
+        .map(|resource| resource.item.id)
+}
+
+/// Firestorm's onCopyToClipboard stores an existing thumbnail as AT_NONE,
+/// not as an inventory texture. Aurora keeps non-exportable ids private and
+/// restricts that route to an actual thumbnail of an editable inventory entry.
+/// Library exclusion follows Firestorm's Image menu; excluding Current Outfit
+/// and Received Items is stricter. The underlying item's asset rights are not
+/// the thumbnail's rights.
+pub(crate) fn private_copy_allowed(inv: &Inventory, item: Uuid, asset: Uuid) -> bool {
+    !asset.is_nil() && rules::mutable(inv, item) && image(inv, item) == asset
+}
+
 /// A texture item whose asset may become an item image: copy and transfer
 /// for the agent (LLFloaterChangeItemThumbnail::onPasteFromClipboard,
 /// allowCopyBy and allowOperationBy(PERM_TRANSFER),
@@ -597,6 +732,60 @@ fn toolbar_button(ui: &mut egui::Ui, p: &Palette, name: &str, tip: &str, enabled
 mod tests {
     use super::*;
 
+    fn thumbnail_of(inv: &Inventory, id: Uuid) -> Uuid {
+        shown(inv, id).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_loaded_folder_borrows_its_items_pictures_then_its_textures() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let folder = Uuid::from_u128(8000);
+        let (texture, object) = (Uuid::from_u128(8104), Uuid::from_u128(8100));
+        let texture_asset = inv.items[&texture].asset_id;
+        assert_eq!(folder_preview(&inv, folder, 4), vec![texture_asset], "a texture, without pictures");
+        crate::world::inventory::demo::seed_gallery(&mut inv);
+        let pictures = folder_preview(&inv, folder, 4);
+        assert_eq!(pictures.len(), 4);
+        let own: Vec<Uuid> = inv.folders[&folder].items.iter().map(|id| thumbnail_of(&inv, *id)).collect();
+        assert!(
+            pictures.iter().all(|p| own.contains(p)),
+            "the items' own pictures before the textures"
+        );
+        assert!(own.contains(&inv.items[&object].thumbnail));
+        assert_eq!(folder_preview(&inv, folder, 1).len(), 1);
+        assert!(folder_preview(&inv, folder, 0).is_empty(), "small tiles: the icon");
+        // a folder with a picture of its own keeps it
+        assert!(folder_preview(&inv, Uuid::from_u128(8001), 4).is_empty());
+        // nothing while RLVa forbids previews, nor before the folder is loaded
+        inv.rlva_preview_mask = 1;
+        assert!(folder_preview(&inv, folder, 4).is_empty());
+        inv.rlva_preview_mask = 0;
+        inv.folders.get_mut(&folder).unwrap().state = FetchState::Unknown;
+        assert!(folder_preview(&inv, folder, 4).is_empty(), "never fetched for it");
+        assert_eq!((preview_count(96.0), preview_count(128.0), preview_count(192.0)), (0, 1, 4));
+    }
+
+    #[test]
+    fn the_preview_cache_follows_the_inventory_and_rlva() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let folder = Uuid::from_u128(8000);
+        let mut cache = PreviewCache::default();
+        let one = cache.get(&inv, folder, 4);
+        assert_eq!(one, folder_preview(&inv, folder, 4));
+        // a change unseen by the generation keeps what was worked out
+        inv.folders.get_mut(&folder).unwrap().state = FetchState::Unknown;
+        assert_eq!(cache.get(&inv, folder, 4), one);
+        inv.generation += 1;
+        assert!(cache.get(&inv, folder, 4).is_empty(), "a new generation");
+        inv.folders.get_mut(&folder).unwrap().state = FetchState::Fetched;
+        inv.generation += 1;
+        assert_eq!(cache.get(&inv, folder, 4), one);
+        inv.rlva_preview_mask = 1;
+        assert!(cache.get(&inv, folder, 4).is_empty(), "@viewtexture");
+    }
+
     #[test]
     fn an_item_image_takes_a_texture_the_agent_may_copy_and_transfer() {
         let me = Uuid::from_u128(0xA1);
@@ -647,6 +836,7 @@ mod tests {
             let theme = crate::theme::Theme::default();
             theme.apply(&ctx, 1.0);
             let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.inventory.owner = Uuid::from_u128(2);
             let root = Uuid::from_u128(1);
             let target = Uuid::from_u128(500);
             let asset = Uuid::from_u128(1001);
@@ -674,6 +864,7 @@ mod tests {
                         name: if i == 100 { "Needle".into() } else { format!("A texture {i:03}") },
                         asset_type: 0,
                         inv_type: 0,
+                        owner: Uuid::from_u128(2),
                         owner_mask: rules::COPY | rules::TRANSFER,
                         ..Default::default()
                     })
@@ -788,7 +979,10 @@ mod tests {
 
     #[test]
     fn an_item_image_comes_from_a_copy_and_transfer_texture_built_in_local_or_demo() {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(2),
+            ..Default::default()
+        };
         let root = Uuid::from_u128(1);
         inv.root = root;
         let (open, no_transfer, unknown) = (Uuid::from_u128(0x61), Uuid::from_u128(0x62), Uuid::from_u128(0x63));
@@ -798,6 +992,7 @@ mod tests {
                 parent: root,
                 asset_id: open,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY | rules::TRANSFER,
                 ..Default::default()
             },
@@ -806,6 +1001,7 @@ mod tests {
                 parent: root,
                 asset_id: no_transfer,
                 asset_type: 0,
+                owner: inv.owner,
                 owner_mask: rules::COPY,
                 ..Default::default()
             },
@@ -819,10 +1015,158 @@ mod tests {
     }
 
     #[test]
+    fn thumbnail_copy_accepts_existing_metadata_not_arbitrary_assets() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let item = Uuid::from_u128(8100);
+        let folder = Uuid::from_u128(8000);
+        let snapshot = Uuid::from_u128(0x5719);
+        inv.items.get_mut(&item).unwrap().thumbnail = snapshot;
+        inv.folders.get_mut(&folder).unwrap().info.thumbnail = snapshot;
+        assert!(!image_source_allowed(&inv, &snapshot, false, false));
+        assert!(private_copy_allowed(&inv, item, snapshot));
+        assert!(private_copy_allowed(&inv, folder, snapshot));
+        assert!(!private_copy_allowed(&inv, item, Uuid::from_u128(0x5720)));
+        assert!(!private_copy_allowed(&inv, item, Uuid::nil()));
+        assert!(!private_copy_allowed(&inv, Uuid::from_u128(0x99), snapshot));
+        // Agent inventory has no group-owned or other residents' items.
+        for mask in [
+            rules::FULL,
+            rules::FULL & !rules::COPY,
+            rules::FULL & !rules::TRANSFER,
+            rules::FULL & !rules::MODIFY,
+        ] {
+            inv.items.get_mut(&item).unwrap().owner_mask = mask;
+            assert!(private_copy_allowed(&inv, item, snapshot), "owner mask {mask:#x}");
+        }
+        crate::world::inventory::demo::seed_received(&mut inv, Uuid::from_u128(2));
+        let library_item = Uuid::from_u128(0x5721);
+        let cof_item = Uuid::from_u128(0x5722);
+        let received_item = Uuid::from_u128(8_300_002);
+        let library = inv.lib_root;
+        let library_owner = inv.lib_owner;
+        let cof = rules::system(&inv, 46).unwrap();
+        let owner = inv.owner;
+        inv.add_items(vec![
+            aurora_net::inventory::InvItem {
+                id: library_item,
+                parent: library,
+                owner: library_owner,
+                owner_mask: rules::FULL,
+                everyone_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+            aurora_net::inventory::InvItem {
+                id: cof_item,
+                parent: cof,
+                owner,
+                owner_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+        ]);
+        inv.items.get_mut(&received_item).unwrap().thumbnail = snapshot;
+        for restricted in [library_item, cof_item, received_item] {
+            assert_eq!(image(&inv, restricted), snapshot);
+            assert!(!private_copy_allowed(&inv, restricted, snapshot));
+        }
+        inv.folders.get_mut(&folder).unwrap().library = true;
+        assert!(!private_copy_allowed(&inv, folder, snapshot));
+    }
+
+    #[test]
+    fn thumbnail_drop_accepts_one_eligible_texture_only_on_release() {
+        for (kind, mask, ready, linked, accepted) in [
+            (0, rules::FULL, true, false, true),
+            (0, rules::COPY | rules::TRANSFER, true, true, true),
+            (0, rules::COPY, true, false, false),
+            (0, rules::TRANSFER, true, false, false),
+            (0, rules::FULL, false, false, false),
+            (6, rules::FULL, true, false, false),
+            (15, rules::FULL, true, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut inv = Inventory {
+                owner: Uuid::from_u128(4),
+                ..Default::default()
+            };
+            let item = Uuid::from_u128(1);
+            inv.items.insert(
+                item,
+                aurora_net::inventory::InvItem {
+                    id: item,
+                    asset_id: Uuid::from_u128(2),
+                    asset_type: kind,
+                    owner: inv.owner,
+                    owner_mask: mask,
+                    ..Default::default()
+                },
+            );
+            let cargo = if linked {
+                let link = Uuid::from_u128(3);
+                inv.items.insert(
+                    link,
+                    aurora_net::inventory::InvItem {
+                        id: link,
+                        asset_id: item,
+                        asset_type: 24,
+                        owner: inv.owner,
+                        ..Default::default()
+                    },
+                );
+                link
+            } else {
+                item
+            };
+            let pos = egui::pos2(40.0, 40.0);
+            let mut received = None;
+            for frame in 0..4 {
+                if frame == 2 {
+                    egui::DragAndDrop::set_payload(&ctx, InvDrag(cargo));
+                }
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if frame == 3 {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    });
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect = picture(ui, &p, Uuid::nil(), 256.0, &HashMap::new(), &mut HashSet::new());
+                        if let Some(source) = dropped_texture(ui, &p, &inv, rect, ready) {
+                            received = Some(source);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                if frame < 3 {
+                    assert!(received.is_none(), "hover must not assign the texture");
+                }
+            }
+            assert_eq!(
+                received,
+                accepted.then_some(item),
+                "kind={kind}, mask={mask}, ready={ready}, linked={linked}"
+            );
+            assert!(!egui::DragAndDrop::has_payload_of_type::<InvDrag>(&ctx));
+        }
+    }
+
+    #[test]
     fn open_thumbnail_picker_tracks_inventory_order_in_tree_and_search() {
         let ctx = egui::Context::default();
         crate::theme::Theme::default().apply(&ctx, 1.0);
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory.owner = Uuid::from_u128(2);
         let root = Uuid::from_u128(1);
         world.inventory.root = root;
         world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
@@ -844,6 +1188,7 @@ mod tests {
                     created_at: date,
                     asset_type: 0,
                     inv_type: 0,
+                    owner: Uuid::from_u128(2),
                     owner_mask: rules::COPY | rules::TRANSFER,
                     ..Default::default()
                 })

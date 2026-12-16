@@ -1,3 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llclassifiedflags.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright 2005, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, llmessage/llclassifiedflags.h,
+//   newview/lldateutil.cpp, newview/lldateutil.h,
+//   newview/llpanelplaceprofile.cpp, newview/llpanelplaceprofile.h,
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/llpanelprofileclassifieds.cpp, newview/llpanelprofilepicks.cpp,
+//   newview/llpanelprofilepicks.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar profiles: the AgentProfile capability reply and the legacy
 //! AvatarPropertiesReply, as LLAvatarPropertiesProcessor reads them
 //! (`newview/llavatarpropertiesprocessor.cpp` in Firestorm, originally

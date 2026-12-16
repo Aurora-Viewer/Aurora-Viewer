@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h, newview/lltexturectrl.cpp,
+//   newview/lltexturectrl.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFloaterTexturePicker's filtered inventory hierarchy, using the same
 //! cached sorting, ancestor filtering and virtual rows as the inventory.
 //! Fetches follow LLInventoryModelBackgroundFetch: bounded batches, including
@@ -37,8 +50,12 @@ impl Tree {
 
     pub fn prepare_root(&mut self, inv: &mut Inventory, agent: Uuid, materials: bool, query: &str, root: Uuid, sort: view::Sort) {
         self.fetch(inv);
+        // The Legacy Viewer's picker lists the Trash too (its inventory
+        // panel shows every folder, and LLFloaterTexturePicker::findInvItem
+        // looks there with INCLUDE_TRASH).
         let prefs = InventoryPreferences {
             sort,
+            search_trash: true,
             ..Default::default()
         };
         let filters = view::Filters {
@@ -221,6 +238,31 @@ mod tests {
         tree.state.expand_folder(id(91), 0);
         tree.prepare(&mut inv, id(99), false, "");
         assert!(rows(&tree).contains(&id(92)), "library textures keep their hierarchy");
+    }
+
+    #[test]
+    fn the_trash_is_listed_with_its_textures() {
+        let mut inv = fixture();
+        folder(&mut inv, 5, 1, "Trash");
+        inv.folders.get_mut(&id(5)).unwrap().info.type_default = 14;
+        inv.items.insert(
+            id(13),
+            InvItem {
+                id: id(13),
+                asset_id: id(113),
+                parent: id(5),
+                name: "Trashed texture".into(),
+                inv_type: INV_TEXTURE,
+                ..Default::default()
+            },
+        );
+        inv.generation += 1;
+        let mut tree = Tree::default();
+        tree.opened(id(113));
+        tree.prepare(&mut inv, id(99), false, "");
+        assert!(rows(&tree).contains(&id(5)) && rows(&tree).contains(&id(13)), "{:?}", rows(&tree));
+        tree.prepare(&mut inv, id(99), false, "trashed");
+        assert!(rows(&tree).contains(&id(13)), "the search finds it too");
     }
 
     #[test]

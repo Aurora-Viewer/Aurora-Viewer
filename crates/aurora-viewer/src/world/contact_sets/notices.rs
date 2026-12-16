@@ -1,10 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h, newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llimprocessing.cpp, newview/llimprocessing.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A contact set's own online notices and automatic responses.
 //! Port of LGGContactSets::notifyForFriend, getAutoresponseForSet,
 //! setAutoresponseForSet and getAutoresponseForFriend
 //! (indra/newview/lggcontactsets.cpp, originally LGPL 2.1), the
 //! FSContactSetsNotificationToast / FSContactSetsNotificationNearbyChat
 //! choices of FSFloaterContactSetConfiguration
-//! (indra/newview/fsfloatercontactsetconfiguration.cpp), and their use in
+//! (indra/newview/fsfloatercontactsetconfiguration.cpp, originally under the
+//! Boost Software License, Copyright (C) 2013 Cinder Roxley: its notice is
+//! at the top of `ui/contacts/set_editor.rs` and in NOTICE.md), and their
+//! use in
 //! LLIMProcessing::getAutoresponseTextForAvatar (llimprocessing.cpp).
 use super::*;
 

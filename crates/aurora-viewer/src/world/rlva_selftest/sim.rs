@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The offline simulator of the self-test: what a region answers to the
 //! test's own commands when there is no grid (demo mode, unit tests).
 //! In demo mode the application's own demo answers come after it (`whole`
@@ -20,6 +31,11 @@ pub struct Sim {
     seat: Option<(Vec3, Vec3)>,
     /// The objects a relay script was saved in.
     relays: HashSet<Uuid>,
+    /// The Current Outfit folder is the viewer's to keep, as on a grid: an
+    /// object that arrives is linked a moment later and the link of one that
+    /// left is dropped when its removal is seen, never by the simulator
+    /// itself (`update_attachment_inventory`, `unregister_attachment`).
+    pub viewer_links: bool,
 }
 
 /// One of the test's own inventory objects.
@@ -95,6 +111,7 @@ impl Sim {
                 completed.folders.clear();
                 Some(vec![
                     NetEvent::InventoryUpdated {
+                        bulk: false,
                         folders: Vec::new(),
                         items,
                     },
@@ -106,7 +123,9 @@ impl Sim {
             }
             NetCommand::RezAttachments(items) if items.iter().all(|i| own(world, &i.item_id)) => {
                 let ids: Vec<Uuid> = items.iter().map(|i| i.item_id).collect();
-                relink(world, &ids, true);
+                if !self.viewer_links {
+                    relink(world, &ids, true);
+                }
                 whole.then(|| {
                     vec![NetEvent::ObjectUpdates {
                         handle,
@@ -115,7 +134,9 @@ impl Sim {
                 })
             }
             NetCommand::DetachAttachments(items) if items.iter().all(|i| own(world, i)) => {
-                relink(world, items, false);
+                if !self.viewer_links {
+                    relink(world, items, false);
+                }
                 whole.then(|| {
                     vec![NetEvent::ObjectsKilled {
                         handle,

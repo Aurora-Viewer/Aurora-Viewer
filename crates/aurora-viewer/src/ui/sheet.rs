@@ -175,9 +175,6 @@ pub fn fact(ui: &mut egui::Ui, p: &Palette, key: &str, value: impl FnOnce(&mut e
     });
 }
 
-/// Width of a header's gauge.
-pub const GAUGE_W: f32 = 220.0;
-
 /// A header's gauge under its fact: the accent, or `tint` (caution, danger,
 /// good health).
 pub fn gauge(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, tint: Option<Color32>) {
@@ -562,8 +559,20 @@ pub fn srow_ext(ui: &mut egui::Ui, p: &Palette, text: &RowText<'_>, controls_w: 
         }),
     };
     let text_h = name_g.size().y + desc_g.as_ref().map_or(0.0, |(g, _)| 1.0 + g.size().y);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, text_h.max(26.0) + PAD * 2.0), Sense::hover());
-    let top = rect.center().y - text_h / 2.0;
+    // The controls' height of the last frame: a control taller than the
+    // text (a multi-line field) makes the row taller instead of running
+    // over the rows below it (#4647).
+    let controls_id = ui.next_auto_id().with("srow_controls_h");
+    let controls_h: f32 = ui.ctx().data(|d| d.get_temp(controls_id)).unwrap_or(0.0);
+    let row_h = row_height(text_h, controls_h, PAD);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), Sense::hover());
+    // centred on the controls, or at the top of a row that a taller
+    // control (a multi-line field) makes taller than the text
+    let top = if controls_h > text_h.max(26.0) {
+        rect.top() + PAD
+    } else {
+        rect.center().y - text_h / 2.0
+    };
     let name_h = name_g.size().y;
     let name_end = name_g.rows.last().map_or(0.0, |r| r.rect().right());
     let first_row_h = name_g.rows.first().map_or(name_h, |r| r.rect().height());
@@ -585,7 +594,13 @@ pub fn srow_ext(ui: &mut egui::Ui, p: &Palette, text: &RowText<'_>, controls_w: 
             clicked = paint_linked(ui, g, pos, link_at, p.muted);
         }
     }
-    let slot = Rect::from_min_max(egui::pos2(rect.left() + text_w + GAP, rect.top()), rect.max);
+    // the slot leaves out the row's padding, so that controls filling it
+    // measure the content height, not the row's (no growth from frame to
+    // frame)
+    let slot = Rect::from_min_max(
+        egui::pos2(rect.left() + text_w + GAP, rect.top() + PAD),
+        egui::pos2(rect.right(), rect.bottom() - PAD),
+    );
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(slot)
@@ -593,7 +608,22 @@ pub fn srow_ext(ui: &mut egui::Ui, p: &Palette, text: &RowText<'_>, controls_w: 
     );
     child.spacing_mut().item_spacing.x = 8.0;
     controls(&mut child);
+    let used = child.min_rect().height();
+    if (used - controls_h).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(controls_id, used));
+        // the row takes its new height in this frame's next pass: the
+        // height is kept by the row's place, which a section folded or
+        // unfolded above it shifts, and a frame drawn with another row's
+        // height would cover the rows below
+        ui.ctx().request_discard("a settings row changed height");
+    }
     clicked
+}
+
+/// A row's height: its text or its controls, whichever is taller, at least
+/// 26 points, with `pad` above and below.
+fn row_height(text_h: f32, controls_h: f32, pad: f32) -> f32 {
+    text_h.max(controls_h).max(26.0) + pad * 2.0
 }
 
 /// The bar under a section whose settings wait for "Apply", like
@@ -671,22 +701,6 @@ pub fn nav_compact(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, lit:
     r.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(label)
 }
 
-/// "Show" / "Hide" (or `label`) with its chevron: folds a part of a section.
-pub fn fold_link(ui: &mut egui::Ui, p: &Palette, open: &mut bool, label: &str) {
-    let r = ui
-        .horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let text = ui.add(egui::Label::new(semibold(ui, label, 12.0, p.violet_light)).sense(Sense::click()));
-            let icon = if *open { "chevron-down" } else { "chevron-right" };
-            widgets::glyph(ui, icon, p.violet_light, 13.0);
-            text
-        })
-        .inner;
-    if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        *open = !*open;
-    }
-}
-
 /// A fold link at the left of a row (the "Advanced" of a section).
 pub fn fold_row(ui: &mut egui::Ui, p: &Palette, open: &mut bool, label: &str) {
     ui.add_space(6.0);
@@ -732,22 +746,10 @@ impl<S: Copy> SectionScroll<S> {
 
 /// A column of sections, each on its card, beside a navigation that
 /// scrolls to them and follows the scrolling. `nav` draws a section's
-/// entry (lit or not) and returns its response, `body` a section's card.
-pub fn sections<S: Copy + PartialEq>(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    id: &str,
-    list: &[S],
-    state: &mut SectionScroll<S>,
-    nav: impl FnMut(&mut egui::Ui, S, bool) -> egui::Response,
-    body: impl FnMut(&mut egui::Ui, S),
-) {
-    sections_with(ui, p, id, list, state, false, nav, |_| {}, body);
-}
-
-/// `sections` with `tail` drawn after the navigation's entries (entries
-/// that are not sections yet), and in a `compact` window the navigation as
-/// a row above the column (`nav_compact`).
+/// entry (lit or not) and returns its response, `body` a section's card;
+/// `tail` is drawn after the navigation's entries (entries that are not
+/// sections yet), and in a `compact` window the navigation is a row above
+/// the column.
 #[allow(clippy::too_many_arguments)]
 pub fn sections_with<S: Copy + PartialEq>(
     ui: &mut egui::Ui,
@@ -800,7 +802,7 @@ pub fn sections_with<S: Copy + PartialEq>(
     });
 }
 
-/// The scrolling column of `sections`, each section on its card.
+/// The scrolling column of `sections_with`, each section on its card.
 fn section_column<S: Copy + PartialEq>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -1026,6 +1028,24 @@ pub fn person_row(ui: &mut egui::Ui, p: &Palette, world: &World, row: &Person<'_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_search_looks_at_both_names() {
+        assert!(matches("", "Nova ♪", None));
+        assert!(matches("nova", "Nova ♪", Some("nova.exemple")));
+        assert!(matches("EXEMPLE", "Nova ♪", Some("nova.exemple")));
+        assert!(!matches("tess", "Nova ♪", Some("nova.exemple")));
+    }
+
+    #[test]
+    fn a_row_is_as_tall_as_its_text_or_its_controls() {
+        // one line of text, a button: the text's height (26 at least)
+        assert_eq!(row_height(18.0, 22.0, 7.0), 26.0 + 14.0);
+        // a name and its explanation over two lines
+        assert_eq!(row_height(40.0, 22.0, 7.0), 40.0 + 14.0);
+        // a multi-line field taller than its label (#4647)
+        assert_eq!(row_height(18.0, 120.0, 7.0), 120.0 + 14.0);
+    }
 
     /// The land and estate windows name their people whoever is around:
     /// `@shownames` hides none of them (issue #3547).

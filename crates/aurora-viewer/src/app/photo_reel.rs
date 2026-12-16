@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/llpanelsnapshotinventory.cpp
+//     Copyright (C) 2011-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo reel of the session (`snapshot::reel`, `ui::photo_reel`):
 //! every photo taken joins it, whatever its destination; its thumbnail and
 //! the reel's own copy of its pixels are made on a worker. The photo being
@@ -446,7 +458,7 @@ impl App {
                     self.snapshots.reel.mail = None;
                     self.snapshots.reel.apply = None;
                     self.panels.snapshot = false;
-                    self.panels.inventory = true;
+                    crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                     self.inventory_ui.show_original(&self.world.inventory, item);
                 }
             }
@@ -542,7 +554,7 @@ impl App {
         true
     }
 
-    /// "Use this photo as your profile picture?" over the quick view, for a
+    /// "Use this photo as your profile image?" over the quick view, for a
     /// photo uploaded to the inventory: accepted, its texture becomes our
     /// profile's picture (LLPanelProfileSecondLife::onCommitProfileImage,
     /// sl_image_id); a refusal of the server is said by ProfileSaveFailed.

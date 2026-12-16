@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, newview/llviewerinput.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Crouch as a toggle" (the Legacy Viewer's FSCrouchToggle: agent_push_down
 //! in llviewerinput.cpp and the latch of LLAppViewer::idle, originally LGPL
 //! 2.1): a press of the Down key crouches until the next press; jumping or

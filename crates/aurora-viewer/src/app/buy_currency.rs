@@ -1,3 +1,33 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/tea.cpp, llcommon/tea.h
+//     Copyright (C) 2012 arminweatherwax
+//     Boost Software License 1.0
+//   newview/fsgridhandler.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook, Richard Nelson
+//     originally LGPL 2.1 only
+//   newview/fsgridhandler.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, arminweatherwax
+//     Authors: James Cook
+//     originally LGPL 2.1 only
+//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   newview/llfloaterbuycurrency.cpp, newview/llfloaterbuycurrency.h,
+//   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, newview/llviewernetwork.cpp,
+//   newview/llviewernetwork.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Application bridge for the Buy L$ window: which helper page the grid
 //! has, the outcome of a purchase, and the offline currency helper of the
 //! demo.

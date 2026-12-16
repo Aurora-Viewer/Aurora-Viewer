@@ -80,8 +80,8 @@ AvatarFeathering,F32,unreviewed,,,Avatar feathering (less is softer)
 AvatarInspectorTooltipDelay,F32,unreviewed,,field `delay`,Seconds before displaying avatar inspector tooltip
 AvatarNameTagMode,S32,unreviewed,,named in Aurora: aurora-viewer/src/ui/quick_prefs.rs:158,Select Avatar Name Tag Mode
 AvatarPhysics,Boolean,unreviewed,,field `avatar_physics`,Enable avatar physics.
-AvatarRotateThresholdFast,F32,unreviewed,,,"Angle between avatar facing and camera facing at which avatar turns to face same direction as camera, when moving fast (degrees)"
-AvatarRotateThresholdSlow,F32,unreviewed,,named in Aurora: aurora-viewer/src/world/body.rs:28,"Angle between avatar facing and camera facing at which avatar turns to face same direction as camera, when moving slowly (degrees)"
+AvatarRotateThresholdFast,F32,in-aurora,,avatar_rotate_threshold_fast,"Angle between avatar facing and camera facing at which avatar turns to face same direction as camera, when moving fast (degrees)"
+AvatarRotateThresholdSlow,F32,in-aurora,,avatar_rotate_threshold_slow,"Angle between avatar facing and camera facing at which avatar turns to face same direction as camera, when moving slowly (degrees)"
 AvatarSitOnAway,Boolean,unreviewed,,field `sit_when_away`,Sit down when marked AFK
 AvatarSitRotation,Quaternion,unreviewed,,,Avatar real sitting rotation used in preset
 AvatarWelcomePack,String,unreviewed,,,Avatar Welcome Pack contents
@@ -747,7 +747,7 @@ FSPaymentInfoInChat,Boolean,check,,named in world/payments: may be built in,"If 
 FSPerfFloaterSmoothingPeriods,U32,not-applicable,,read nowhere in the Legacy sources,Number of periods to smooth the stats over
 FSPermissionDebitDefaultDeny,Boolean,to-add,low,,"If enabled, LSL script debit permission dialogs will default to deny. If disabled, they will default to allow."
 FSPhysicsPresetUser1,String,to-add,low,,full system path to a user provided physics mesh (DAE).
-FSPlayDefaultBentoAnimation,Boolean,check,,named in app/reset_skeleton: may be built in,"If enabled, the viewer will run a default, priority 0 bento animation that poses hands, wings, mouth and tail in a natural position when no "
+FSPlayDefaultBentoAnimation,Boolean,in-aurora,,field `bento_idle`,"If enabled, the viewer will run a default, priority 0 bento animation that poses hands, wings, mouth and tail in a natural position when no "
 FSPoseStandLastSelectedPose,String,not-applicable,,a window's last state; Aurora keeps its own window state,Last selected pose in the pose stand
 FSPoseStandLock,Boolean,to-add,low,,"When enabled, posestand will lock the avatar to the ground."
 FSPoserOnSaveConfirmOverwrite,Boolean,in-aurora,,poser.confirm_overwrite,Whether to confirm overwriting a save file.
@@ -1772,7 +1772,7 @@ RenderHeroProbeDistance,F32,to-add,high,,Distance in meters for hero probes to r
 RenderHeroProbeResolution,S32,to-add,high,,"Resolution to render hero probes used for mirrors, water, etc."
 RenderHeroProbeUpdateRate,S32,to-add,high,,"How many frames to wait for until it's time to render the probe. E.g., every other frame (1), every two frames (2), every three frames (3) e"
 RenderHiDPI,Boolean,not-applicable,,"OpenGL only, Aurora draws with Vulkan or Metal","Enable support for HiDPI displays, like Retina (macOS and Linux ONLY, requires restart)"
-RenderHiddenSelections,Boolean,fixed,,the Legacy default is built into Aurora: aurora-viewer/src/build/silhouette.rs:175,Show selection lines on objects that are behind other objects
+RenderHiddenSelections,Boolean,in-aurora,,inverse of build.occlude_selection,Show selection lines on objects that are behind other objects
 RenderHideGroupTitle,Boolean,in-aurora,,group_titles,Don't show my group title in my name label
 RenderHighMemMinDiscardDecrement,F32,fixed,,the Legacy default is built into Aurora: aurora-viewer/src/scene/texture_budget.rs:71,Minimum decrement of discard bias if excess texture memory is available
 RenderHighPrecisionPostProcess,Boolean,not-applicable,,"OpenGL only, Aurora draws with Vulkan or Metal",Use 16-bit floating point buffers for post process rendering

@@ -67,7 +67,7 @@ pub(super) struct Session {
     kind: Kind,
     settings: PortraitSettings,
     /// What the session changes, as it was.
-    camera: crate::camera::Camera,
+    pub(super) camera: crate::camera::Camera,
     yaw: f32,
     pitch: f32,
     isolation: Isolation,
@@ -171,6 +171,8 @@ impl App {
             batch,
         });
         if kind == Kind::Viewfinder {
+            // the square viewfinder, not the Photo floater: a minimized
+            // Photo panel stays as it was
             self.panels.snapshot = true;
         } else if !batch {
             crate::ui::widgets::open_floater(&self.egui_ctx, window::WINDOW, &mut true);
@@ -204,7 +206,7 @@ impl App {
             self.panels.snapshot = false;
         }
         // the choices kept for the next portrait
-        if self.settings.outfit_portrait != s.settings {
+        if !self.demo && self.settings.outfit_portrait != s.settings {
             self.settings.outfit_portrait = s.settings;
             self.settings.save();
         }

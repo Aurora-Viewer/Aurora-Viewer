@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llimview.cpp, newview/llmutelist.cpp, newview/llmutelist.h,
+//   newview/llscriptfloater.cpp, newview/llviewermessage.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/omnifilter.cpp, newview/omnifilterengine.cpp,
+//   newview/omnifilterengine.h
+//     Copyright (C) 2025, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Where the Omnifilter (`crate::omnifilter`) meets what arrives, as the
 //! Legacy Viewer's callers fill its haystack and act on a match:
 //! - nearby chat (process_chat_from_simulator, llviewermessage.cpp):

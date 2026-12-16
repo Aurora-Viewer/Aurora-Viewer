@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanellogin.cpp, newview/fspanellogin.h,
+//   newview/llfloaterforgetuser.cpp, newview/llfloaterforgetuser.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Account manager: portrait rows, credential summaries and scoped confirmation.
 //! Account identities, rather than row indices, survive catalogue refreshes.
 use super::{LoginForm, field};
@@ -126,7 +138,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
                 );
             });
             if form.manager.order_error {
-                ui.label(RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
+                crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
             }
             ui.add_space(4.0);
             let pending = form.manager.pending.is_some();

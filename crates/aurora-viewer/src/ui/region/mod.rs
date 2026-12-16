@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterregioninfo.cpp, newview/llfloaterregioninfo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Region / Estate" in Aurora's look (LLFloaterRegionInfo,
 //! newview/llfloaterregioninfo.cpp, floater_region_info.xml, originally
 //! LGPL 2.1): the agent's region and its estate at a glance in a header
@@ -40,6 +51,11 @@ use uuid::Uuid;
 
 /// Id of the window (its place and size are kept by the layout).
 pub const WINDOW: &str = "region_estate";
+
+/// The Region / Estate window's floater id: the Legacy layout has its own.
+pub fn window_id(classic: bool) -> &'static str {
+    if classic { CLASSIC_WINDOW } else { WINDOW }
+}
 
 /// The three pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -262,6 +278,12 @@ impl RegionUi {
     pub fn demo_classic(&mut self, tab: ClassicTab) {
         self.force_classic = true;
         self.classic_tab = tab;
+    }
+
+    /// AURORA_DEMO_REGION's `classic` holds: the window shows the Legacy
+    /// Viewer's tabs whatever the saved layout.
+    pub fn forced_classic(&self) -> bool {
+        self.force_classic
     }
 
     /// AURORA_DEMO_REGION on People: a row ticked, a dialog or the picker.

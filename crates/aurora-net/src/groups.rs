@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/lldbstrings.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h, newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llimprocessing.cpp, newview/llpanelgroupcreate.cpp,
+//   newview/llpanelgroupcreate.h, newview/llpanelgroupinvite.cpp,
+//   newview/llpanelgroupinvite.h, newview/llpanelgroupnotices.cpp,
+//   newview/llpanelgroupnotices.h, llcommon/llsdserialize.cpp,
+//   llcommon/llsdserialize.h, llui/lltextvalidate.cpp, llui/lltextvalidate.h,
+//   newview/llviewermessage.cpp, newview/roles_constants.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The data of one group as LLGroupMgr keeps it (indra/newview/llgroupmgr.cpp,
 //! roles_constants.h, llpanelgroupnotices.cpp, originally LGPL 2.1): its
 //! members (GroupMembersReply, or the GroupMemberData capability), roles

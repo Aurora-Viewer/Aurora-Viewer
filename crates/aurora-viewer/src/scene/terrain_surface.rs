@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llgltfmaterial.cpp, llprimitive/llgltfmaterial.h,
+//   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
+//   newview/llviewerobjectlist.cpp, newview/llviewerobjectlist.h,
+//   newview/llviewertexture.h, newview/llvlcomposition.cpp, newview/pipeline.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Four-layer terrain, following LLTerrainMaterials and LLDrawPoolTerrain
 //! (indra/newview/llvlcomposition.cpp, lldrawpoolterrain.cpp, LGPL 2.1).
 //! Geometry survives material edits: only the region's shared layer records
@@ -73,10 +90,11 @@ impl SurfaceGpu {
         textures: &mut textures::TextureStreamer,
         materials: &mut meshes::MaterialStreamer,
         paintmap: Option<&mut terrain::PaintMap>,
+        jobs: &super::jobs::Jobs,
     ) -> bool {
         if let Some(paintmap) = paintmap {
             if self.paint_slot.map(|v| v.0) != Some(paintmap.id) {
-                let Some(staged) = paintmap.prepare(renderer.staging_pool()) else {
+                let Some(staged) = paintmap.prepare(renderer.staging_pool(), jobs) else {
                     return false;
                 };
                 let Some(slot) = renderer.textures.create_placeholder() else {
@@ -296,9 +314,13 @@ impl Scene {
                 origin_y: (handle & 0xffff_ffff) as f64,
             };
             if region.terrain_surface.paint_busy() {
-                region
-                    .terrain_surface
-                    .poll_paint(&region.heightmap, comp, renderer.staging_pool(), renderer.max_texture_dimension());
+                region.terrain_surface.poll_paint(
+                    &region.heightmap,
+                    comp,
+                    renderer.staging_pool(),
+                    renderer.max_texture_dimension(),
+                    &self.jobs,
+                );
             }
             let local = region.terrain_surface.effective();
             let input = Input {
@@ -321,6 +343,7 @@ impl Scene {
                 &mut self.textures,
                 &mut self.materials,
                 region.terrain_surface.paintmap.as_mut(),
+                &self.jobs,
             );
             let record = gpu.surface.record(offset);
             if changed || gpu.offset != offset {

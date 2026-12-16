@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/exposureF.glsl,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/app_settings/shaders/class1/deferred/luminanceF.glsl,
+//   newview/pipeline.cpp, newview/pipeline.h
+//     Copyright (C) 2010-2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 // Automatic exposure of skies that are not classic, in one dispatch of one
 // workgroup: the average luminance of a 256 x 256 grid over the middle of
 // the scene (luminanceF.glsl and the mip chain LLPipeline::generateLuminance
@@ -5,7 +19,7 @@
 // (exposureF.glsl). Port of luminanceF.glsl / exposureF.glsl
 // (indra/newview/app_settings/shaders/class1/deferred, originally LGPL 2.1).
 // The result stays on the GPU: exposure.rs copies it into the post pass's
-// uniforms.
+// uniforms, and DLSS reads the whole exposure from `state` (dlss.rs).
 
 struct Params {
     // x seconds since the last update, y RenderDiffuseLuminanceScale,
@@ -15,13 +29,17 @@ struct Params {
     // lowest exposure), y lowest exposure, z highest exposure, w easing
     // speed (1/s); w < 0: hold the last exposure (photos)
     b: vec4<f32>,
+    // x Preferences' exposure as the post pass takes it (`PostU::exposure`)
+    c: vec4<f32>,
 };
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var glow: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> p: Params;
-// [0] the exposure, [1] its target, [2] the average luminance (diagnostics)
+// [0] the exposure, [1] its target, [2] the average luminance (diagnostics),
+// [3] the whole exposure the tone mapping applies, Preferences' times [0]
+// (post.wgsl `exposure`), which DLSS reads (dlss.rs `exposure`)
 @group(0) @binding(4) var<storage, read_write> state: array<f32, 4>;
 
 const SIDE: u32 = 16u;
@@ -60,6 +78,10 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
 @compute @workgroup_size(16, 16)
 fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invocation_index) li: u32) {
     if (p.b.w < 0.0) {
+        // the exposure held; Preferences' may still change
+        if (li == 0u) {
+            state[3] = state[0] * p.c.x;
+        }
         return;
     }
     // each thread sums 16 x 16 cells, interleaved so that neighbouring
@@ -103,4 +125,5 @@ fn cs_exposure(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(local_invo
     state[0] = s;
     state[1] = goal;
     state[2] = average;
+    state[3] = s * p.c.x;
 }

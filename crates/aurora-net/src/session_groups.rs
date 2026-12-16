@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterlandholdings.cpp, newview/llfloaterlandholdings.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llpanelgrouplandmoney.cpp, newview/llpanelgrouplandmoney.h,
+//   newview/llpanelgroupnotices.cpp, newview/llpanelgroupnotices.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session side of a group's data (groups.rs): the requests of LLGroupMgr
 //! (sendCapGroupMembersRequest and its GroupMembersRequest fallback,
 //! sendGroupRoleDataRequest, sendGroupRoleMembersRequest,
@@ -129,8 +145,8 @@ impl Session<'_> {
     /// LLGroupMgr::sendCapGroupMembersRequest: the whole list from the
     /// GroupMemberData capability, or GroupMembersRequest when the region
     /// has none ("Falling back to UDP fetch"). A failed request answers
-    /// nothing, as in groupMembersRequestCoro: the window asks again when
-    /// it is opened again.
+    /// no list, as in groupMembersRequestCoro: the window asks again when
+    /// it is opened again, and the event frees the viewer's request queue.
     fn group_members_request(&mut self, group: uuid::Uuid, request: uuid::Uuid) {
         let Some(url) = self.main_cap("GroupMemberData") else {
             log::info!("group members: no GroupMemberData capability, by UDP");
@@ -151,9 +167,15 @@ impl Session<'_> {
                         log::info!("group members: {} from GroupMemberData", page.members.len());
                         let _ = events.send(NetEvent::GroupMembers(Box::new(page)));
                     }
-                    None => log::warn!("group members: no member data received"),
+                    None => {
+                        log::warn!("group members: no member data received");
+                        let _ = events.send(NetEvent::GroupMembersFailed { request });
+                    }
                 },
-                Err(e) => log::warn!("group members: error receiving member data ({e})"),
+                Err(e) => {
+                    log::warn!("group members: error receiving member data ({e})");
+                    let _ = events.send(NetEvent::GroupMembersFailed { request });
+                }
             }
         });
     }

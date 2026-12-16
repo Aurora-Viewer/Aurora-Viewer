@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterregioninfo.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Manage" of the Region / Estate window: the settings of Firestorm's
 //! Estate, Region and Terrain tabs grouped by intent, a sentence each
 //! (LLPanelEstateInfo, LLPanelRegionGeneralInfo, LLPanelRegionTerrainInfo in
@@ -635,7 +646,7 @@ pub(super) fn scripts(ui: &mut egui::Ui, p: &Palette, s: &mut RegionUi, v: &View
             let size = Vec2::new(0.0, 28.0);
             let label = aurora_i18n::tr!("region-scripts-open");
             if widgets::action_button_if(ui, p, "gauge-filled", label, widgets::ActionKind::Flat, size, can && !waiting).clicked() {
-                top_objects::open(s, v, world, report);
+                top_objects::open(ui.ctx(), s, v, world, report);
             }
         });
     }

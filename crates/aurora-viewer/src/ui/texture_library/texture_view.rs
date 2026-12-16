@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h,
+//   newview/lltexturectrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Image fitting follows LLPreviewTexture::{populateRatioList,adjustAspectRatio}
 //! (indra/newview/llpreviewtexture.cpp). Native pixel display is an extra option.
 use super::*;
@@ -454,7 +466,7 @@ pub(crate) fn show_image(
 
 /// The picture, in all the room `ui` has; its rect once drawn. `drag_item`
 /// is the inventory item its drag carries.
-pub(super) fn picture(
+pub(crate) fn picture(
     ui: &mut egui::Ui,
     p: &Palette,
     image: Option<&egui::TextureHandle>,
@@ -542,7 +554,10 @@ mod tests {
     fn copy_uuid_is_computed_again_only_when_its_inputs_change() {
         use aurora_net::inventory::InvItem;
         let asset = uuid::Uuid::from_u128(77);
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let mut view = ImageView::default();
         assert!(view.copy_uuid_allowed(&inventory, asset, true), "a god sees it");
         assert!(!view.copy_uuid_allowed(&inventory, asset, false), "not held");
@@ -688,7 +703,10 @@ mod tests {
     fn toolbar_gates(held: u32, panorama: bool) -> (bool, bool) {
         use crate::ui::widgets::elide_tests::Frames;
         let p = crate::theme::Theme::default().palette();
-        let mut inventory = crate::world::inventory::Inventory::default();
+        let mut inventory = crate::world::inventory::Inventory {
+            owner: uuid::Uuid::from_u128(76),
+            ..Default::default()
+        };
         let item = aurora_net::inventory::InvItem {
             id: Uuid::from_u128(4),
             asset_id: Uuid::from_u128(5),

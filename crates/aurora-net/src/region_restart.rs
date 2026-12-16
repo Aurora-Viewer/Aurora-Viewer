@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/llsdserialize.cpp, llcommon/llsdserialize.h,
+//   newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Region restart notices: the simulator's AlertMessage read the way
 //! Firestorm reads it (attempt_standard_notification and process_alert_core,
 //! indra/newview/llviewermessage.cpp, originally LGPL 2.1).
@@ -84,6 +96,10 @@ pub(crate) fn parse_extra(extra: &[u8]) -> Llsd {
     let end = extra.iter().rposition(|b| *b != 0).map_or(0, |i| i + 1);
     let start = extra[..end].iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(end);
     let data = &extra[start..end];
+    // if (llsd_raw.length()): no parameters is not an unreadable block
+    if data.is_empty() {
+        return Llsd::Undef;
+    }
     let parsed = if let Some(rest) = data.strip_prefix(BINARY) {
         let skip = rest.iter().take_while(|b| matches!(b, b'\r' | b'\n')).count();
         aurora_llsd::from_binary(&rest[skip..]).map(|(v, _)| v)

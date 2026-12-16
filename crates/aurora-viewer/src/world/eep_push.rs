@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llenvironment.cpp, newview/llenvironment.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The pushed environment (ENV_PUSH): what an experience's environment
 //! controller sets while the agent has allowed the experience.
 //!
@@ -50,6 +61,12 @@ impl PushLayer {
         self.day.is_some() || self.sky.is_some() || self.water.is_some() || !self.sky_keys.is_empty() || !self.water_keys.is_empty()
     }
 
+    /// Its sky replaces the shared one's whole (a pushed day or sky): a
+    /// change of the environment beneath leaves the sky shown as it is.
+    pub fn hides_sky(&self) -> bool {
+        self.day.is_some() || self.sky.is_some()
+    }
+
     /// Changes with every push or clear: a new source for the crossfade.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -76,8 +93,10 @@ impl PushLayer {
         out
     }
 
-    /// Experiences that pushed something, or wait for their asset.
-    #[cfg(test)]
+    /// Experiences that pushed something, or wait for their asset: what the
+    /// parcel check asks about (mActiveExperiences). Firestorm leaves out the
+    /// waiting ones, so an environment whose asset arrives after the agent
+    /// left its parcel stays there; here the parcel check drops it.
     pub fn experiences(&self) -> Vec<Uuid> {
         let mut out: Vec<Uuid> = self
             .day

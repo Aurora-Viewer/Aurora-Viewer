@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The poser window, as redesigned with the human on 2026-10-24: the subject
 //! strip, the tabs, the joints column (or the pose library in its place),
 //! the selected joint (with the settings laid over it) and the file footer.
@@ -29,6 +41,8 @@ impl Editor {
     pub(in crate::ik_edit) fn poser_ui(&mut self, ctx: &egui::Context, p: &Palette, world: &World, frame: &Frame) {
         if !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
         }
         let rig = &world.avatar_lib.rig;
         self.mirrors.initialize(rig);
@@ -98,11 +112,8 @@ impl Editor {
             undo |= history == EditHistory::Undo;
             redo |= history == EditHistory::Redo;
         }
-        if let Some(session) = self.poser.sessions.get_mut(&self.poser.subject)
-            && (undo || redo)
-        {
-            session.history(redo);
-            self.refresh = true;
+        if undo || redo {
+            self.step_history(rig, redo);
         }
         if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
@@ -555,6 +566,8 @@ impl Editor {
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {
+        // the pose on screen becomes the one the animation holds (#5275)
+        let shown = self.show_export(rig);
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
@@ -562,15 +575,14 @@ impl Editor {
             self.poser.storage.message = Some(aurora_i18n::text("anim-edit-invalid").to_owned());
             return;
         };
-        let translations = (0..rig.len())
-            .filter(|b| authored.positions[*b].distance_squared(rig.local_pos[*b]) > 1e-10)
-            .collect();
         self.poser.storage.job = Some(storage::Job::Import(
             Arc::new(authored),
-            translations,
             self.poser.name.clone(),
             self.poser.priority,
         ));
+        if shown {
+            self.poser.storage.message = Some(aurora_i18n::text("poser-export-shown").to_owned());
+        }
     }
     /// The library in the joints column's place: the window keeps its size.
     fn pose_library_ui(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {

@@ -33,7 +33,14 @@ struct Card {
     drawing: Option<Receiver<Option<director_titles::Card>>>,
     /// Its texture's slot and size.
     texture: Option<(u32, u32, u32)>,
+    /// Drawn, its texture refused (video memory full): its texels, tried
+    /// again from that time on.
+    unplaced: Option<(director_titles::Card, Instant)>,
 }
+
+/// How long a card whose texture video memory refused waits before it is
+/// tried again (as the textures whose staging it refused, `LostTextures`).
+const CARD_RETRY: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The live film's sound, once its recording ends: what gives it to the
 /// picture when the encoder has finished.
@@ -148,7 +155,7 @@ impl App {
     /// carries, drawn offscreen at the film's size and read back later.
     pub(super) fn director_render_photo_frame(&mut self, renderer: &mut Renderer) -> Option<PhotoFrame> {
         let job = self.director.films.job.as_mut()?;
-        let Some(Step::Film { n, .. }) = job.step else {
+        let Some(Step::Film { n, shutter, .. }) = job.step else {
             return None;
         };
         if renderer.snapshot_request.is_some() || renderer.film_request.is_some() {
@@ -163,6 +170,7 @@ impl App {
             tag,
             size: Some(job.size),
             huds: job.huds,
+            shutter,
         });
         self.snapshots.capturing = Some(SnapshotSpec {
             width,
@@ -234,17 +242,32 @@ impl App {
         // the HUDs as the playback shows them
         let huds = !(self.director.d.hide_huds && !self.world.rlva_has_locked_hud());
         let base = (Instant::now(), self.start.elapsed().as_secs_f32());
+        // the Director's motion blur: a true shutter, its sub-frames over
+        // the time it stays open
+        let shutter = self
+            .director
+            .d
+            .motion_blur
+            .map(|angle| crate::motion_blur::render_shutter(angle, fps));
         log::info!(
-            "director: rendering {} frames of {}x{} at {fps} a second to {}",
+            "director: rendering {} frames of {}x{} at {fps} a second to {}{}",
             schedule.count(),
             size.0,
             size.1,
-            out.display()
+            out.display(),
+            match shutter {
+                Some((open, count)) => format!(", shutter open {:.1} ms in {count} sub-frames", open * 1000.0),
+                None => String::new(),
+            }
         );
         self.director.d.stop();
         self.director.d.scrub(0.0);
         self.director.film = None;
-        self.director.films.job = Some(RenderJob::new(writer, size, schedule, base, out, huds));
+        let job = RenderJob::new(writer, size, schedule, base, out, huds);
+        self.director.films.job = Some(match shutter {
+            Some((open, count)) => job.with_shutter(open, count),
+            None => job,
+        });
     }
 
     /// End the render: its writer finishes what it has (the frames written
@@ -291,7 +314,12 @@ impl App {
         let films = &mut self.director.films;
         let tag = films.next_tag & !RENDER_TAG;
         films.next_tag = films.next_tag.wrapping_add(1);
-        renderer.film_request = Some(FilmRequest { tag, size: None, huds });
+        renderer.film_request = Some(FilmRequest {
+            tag,
+            size: None,
+            huds,
+            shutter: None,
+        });
         films.live_asked = Some((tag, Instant::now()));
         self.director.record_pending = true;
     }
@@ -480,27 +508,70 @@ impl App {
                 // (the old card shows until the new one is drawn)
                 card.drawing = Some(rx);
             }
-            let Some(drawing) = &card.drawing else {
+            if let Some(drawing) = &card.drawing {
+                let drawn = match drawing.try_recv() {
+                    Ok(drawn) => drawn,
+                    Err(TryRecvError::Empty) => continue,
+                    Err(TryRecvError::Disconnected) => None,
+                };
+                card.drawing = None;
+                if let Some((slot, ..)) = card.texture.take() {
+                    renderer.free_texture(slot);
+                }
+                card.unplaced = drawn.map(|d| (d, Instant::now()));
+            }
+            // its texture refused, the card keeps its texels and is tried
+            // again, not drawn again
+            let Some(((w, h, rgba), at)) = &card.unplaced else {
                 continue;
             };
-            let drawn = match drawing.try_recv() {
-                Ok(drawn) => drawn,
-                Err(TryRecvError::Empty) => continue,
-                Err(TryRecvError::Disconnected) => None,
-            };
-            card.drawing = None;
-            if let Some((slot, ..)) = card.texture.take() {
-                renderer.free_texture(slot);
+            let now = Instant::now();
+            if now < *at {
+                continue;
             }
-            if let Some((w, h, rgba)) = drawn {
-                let mip = aurora_render::textures::MipLevel {
-                    width: w,
-                    height: h,
-                    data: &rgba,
-                };
-                card.texture = renderer.create_texture(&[mip]).map(|slot| (slot, w, h));
+            let (w, h) = (*w, *h);
+            let mip = aurora_render::textures::MipLevel {
+                width: w,
+                height: h,
+                data: rgba,
+            };
+            match renderer.create_texture(&[mip]) {
+                Some(slot) => {
+                    card.texture = Some((slot, w, h));
+                    card.unplaced = None;
+                }
+                None => {
+                    if let Some((_, at)) = &mut card.unplaced {
+                        *at = now + CARD_RETRY;
+                    }
+                }
             }
         }
+    }
+
+    /// The GPU device is lost (app/gpu_recovery.rs): the cards' slots were
+    /// the lost renderer's, and the new one gives those numbers to other
+    /// textures. The cards are drawn again on the new renderer
+    /// (`director_cards`), and none of their slots is freed: freed there,
+    /// those numbers would free someone else's texture.
+    pub(super) fn director_cards_forget_gpu(&mut self) {
+        self.director.films.cards.clear();
+    }
+
+    /// The renderer could not stage this slot's texels: the title card
+    /// holding it is drawn again (`director_cards`).
+    pub(super) fn director_card_lost(&mut self, slot: u32) -> bool {
+        let Some(card) = self
+            .director
+            .films
+            .cards
+            .iter_mut()
+            .find(|c| c.texture.is_some_and(|t| t.0 == slot))
+        else {
+            return false;
+        };
+        card.key = None;
+        true
     }
 
     /// The fades and titles of this frame, drawn into the picture by the

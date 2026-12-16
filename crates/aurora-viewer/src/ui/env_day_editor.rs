@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Day cycle editor: Firestorm's LLFloaterEditExtDayCycle
 //! (newview/llfloatereditextdaycycle.cpp, floater_edit_ext_day_cycle.xml),
 //! in its inventory, parcel and region contexts. Top to bottom like the
@@ -116,6 +127,9 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
+    /// The region of the parcel of a parcel context, kept with it: the
+    /// commit goes to the agent's region with only the local id.
+    pub parcel_region: Option<aurora_net::RegionHandle>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
     pub committed: Option<aurora_llsd::Llsd>,
@@ -246,6 +260,13 @@ impl DayEditorUi {
 
     pub fn close(&mut self) {
         *self = DayEditorUi::default();
+    }
+
+    /// A parcel context whose parcel is not in the agent's region (left by
+    /// a crossing, About Land closed or not): its commit would change the
+    /// parcel of that local id in the region entered.
+    pub fn parcel_elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        matches!(self.context, DayContext::Parcel(_)) && self.parcel_region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -995,7 +1016,7 @@ impl DayEditorUi {
                 ui.set_width(380.0);
                 ui.label(RichText::new(aurora_i18n::tr!("common-save-as")).size(17.0).strong().color(p.ink));
                 ui.add_space(6.0);
-                ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
                 crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
                     egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)
@@ -1144,5 +1165,25 @@ mod window_tests {
                 ui.show(ctx, p, &inv, &HashMap::new(), EditorAccess::default());
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod parcel_region_tests {
+    use super::*;
+
+    /// The day editor keeps its parcel's region: after About Land closes
+    /// (no selection) and a crossing, the commit is refused.
+    #[test]
+    fn a_parcel_day_is_committed_only_in_its_region() {
+        let mut editor = DayEditorUi {
+            context: DayContext::Parcel(4),
+            parcel_region: Some(7),
+            ..Default::default()
+        };
+        assert!(!editor.parcel_elsewhere(Some(7)));
+        assert!(editor.parcel_elsewhere(Some(8)), "crossed into another region");
+        editor.context = DayContext::Region;
+        assert!(!editor.parcel_elsewhere(Some(8)));
     }
 }

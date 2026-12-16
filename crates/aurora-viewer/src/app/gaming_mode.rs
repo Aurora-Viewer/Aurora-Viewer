@@ -4,17 +4,29 @@
 //! waiting for slow frames: the user said why), the loop runs at
 //! `VISIBLE_FPS` while the window can be seen and `HIDDEN_FPS` once it is
 //! minimised or covered, and the in-world media stop drawing (Hidden
-//! priority, media/update.rs). The network, the chat, the sounds and the
-//! notifications go on: with fewer frames, each one may apply more of the
-//! network's events (`event_budget`). Back in front, it ends by itself
-//! (`gaming_mode_leave_on_focus`), or with the button again. A headset that
+//! priority, media/update.rs). The weather stops with the drawing: nothing
+//! falls, no lightning, no fog, debris nor volumetric clouds, no shadows,
+//! and what lies on the ground holds still until the world is drawn again
+//! (`FrameParams::scene_paused`, as for every pause of the drawing); its
+//! rain, wind and thunder fall silent over the game. The network, the chat,
+//! the world's sounds and the notifications go on: with fewer frames, each
+//! one may apply more of the network's events (`event_budget`). Back in
+//! front, it ends by itself (`gaming_mode_leave_on_focus`), or with the
+//! button again. A window of
+//! the interface outside the viewer's (outside.rs) does not end it: one
+//! answers a message on another screen while the game keeps the card. The
+//! world stays paused, and the loop runs at `OUTSIDE_FPS` while such a
+//! window has the focus, for the typing. A headset that
 //! presents ends it too: the OpenXR frame waiter paces VR, and a world that
 //! stops drawing in front of the eyes is not a pause (busy_pause.rs leaves
 //! VR alone the same way).
 //!
 //! Memory goes back too, so that the game gets it: the textures' video
-//! memory as from a minimised window (`Textures::set_stepped_back`, within
-//! a second; the 3D targets already shrink with the pause), and
+//! memory a second in, at the next computation of the textures' wants
+//! (every 30 frames), every texture to its last level and the avatars'
+//! bakes too, which a minimised window keeps (`Textures::set_stepped_back`,
+//! #4155; the 3D targets already shrink with the pause; a photo taken then
+//! waits for them to load again, `Textures::wants_dropped`), and
 //! `RELEASE_AFTER` into it the decoded sounds nothing plays, the pages the
 //! allocator holds free and the process's working set (`release_memory`).
 //! Everything comes back from the disk cache once it ends, the textures
@@ -28,6 +40,10 @@ const VISIBLE_FPS: f32 = 5.0;
 /// Frames per second minimised or covered: enough to read the network's
 /// news and raise the notifications, nothing is seen.
 const HIDDEN_FPS: f32 = 2.0;
+/// Frames per second while a window of the interface outside the viewer's
+/// has the focus: what one types there shows as it is typed. Nothing of
+/// the world is drawn: these frames are the interface's alone.
+const OUTSIDE_FPS: f32 = 30.0;
 /// Time a frame may spend applying the network's events (8 ms otherwise,
 /// `App::pump_network_events`). At `HIDDEN_FPS` that is 120 ms a second,
 /// what the 15 fps background cap gives at 8 ms a frame: a busy region's
@@ -43,6 +59,8 @@ pub(super) struct GamingMode {
     pub(super) on: bool,
     /// AURORA_DEMO_GAMING_MODE: the scenario turned it on once.
     demo_done: bool,
+    /// AURORA_DEMO_GAMING_MODE's end frame: the scenario turned it off.
+    demo_ended: bool,
     /// When the focus coming back ended it (`gaming_mode_leave_on_focus`).
     left_on_focus: Option<Instant>,
     /// When its memory goes back (`RELEASE_AFTER` after it starts), until
@@ -64,19 +82,27 @@ fn focus_click(left: Option<Instant>, now: Instant) -> bool {
 }
 
 /// The frame limiter's cap (0 = none) under gaming mode: `hidden` the
-/// window is minimised or covered.
-pub(super) fn cap(cap: f32, on: bool, hidden: bool) -> f32 {
+/// window is minimised or covered, `outside` a window of the interface
+/// outside the viewer's has the focus.
+pub(super) fn cap(cap: f32, on: bool, hidden: bool, outside: bool) -> f32 {
     if !on {
         return cap;
     }
-    let low = if hidden { HIDDEN_FPS } else { VISIBLE_FPS };
+    let low = if outside {
+        OUTSIDE_FPS
+    } else if hidden {
+        HIDDEN_FPS
+    } else {
+        VISIBLE_FPS
+    };
     if cap >= 1.0 { cap.min(low) } else { low }
 }
 
 /// The time a frame may spend applying the network's events, gaming mode
-/// `on` or not.
-pub(super) fn event_budget(on: bool) -> Duration {
-    if on { EVENT_BUDGET } else { Duration::from_millis(8) }
+/// `on` or not; the usual one at `OUTSIDE_FPS` (`outside`, as for `cap`),
+/// whose frames are frequent enough and must stay short for the typing.
+pub(super) fn event_budget(on: bool, outside: bool) -> Duration {
+    if on && !outside { EVENT_BUDGET } else { Duration::from_millis(8) }
 }
 
 /// Whether the memory goes back now, due at `at`.
@@ -105,11 +131,22 @@ fn trim_working_set() {
     }
 }
 
-/// `AURORA_DEMO_GAMING_MODE=<frame>`: gaming mode turns on at that frame,
-/// as from its button, to see the pause, its notice and its title.
-fn demo_from() -> Option<u64> {
-    static FROM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| std::env::var("AURORA_DEMO_GAMING_MODE").ok()?.trim().parse().ok())
+/// `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]`: gaming mode turns on at that
+/// frame, as from its button, to see the pause, its notice and its title;
+/// with `<end>`, it ends at that frame, to see the world come back.
+fn demo_frames() -> Option<(u64, Option<u64>)> {
+    static FRAMES: std::sync::OnceLock<Option<(u64, Option<u64>)>> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| parse_demo_frames(&std::env::var("AURORA_DEMO_GAMING_MODE").ok()?))
+}
+
+fn parse_demo_frames(value: &str) -> Option<(u64, Option<u64>)> {
+    let (from, end) = value.split_once(',').map_or((value, None), |(from, end)| (from, Some(end)));
+    let from = from.trim().parse().ok()?;
+    let end = match end {
+        Some(end) => Some(end.trim().parse().ok().filter(|&end| end > from)?),
+        None => None,
+    };
+    Some((from, end))
 }
 
 impl App {
@@ -176,9 +213,16 @@ impl App {
             self.gaming_mode.release_at = None;
             self.release_memory();
         }
-        if self.demo && !self.gaming_mode.demo_done && demo_from().is_some_and(|from| self.frame_count >= from) {
+        let Some((from, end)) = self.demo.then(demo_frames).flatten() else {
+            return;
+        };
+        if !self.gaming_mode.demo_done && self.frame_count >= from {
             self.gaming_mode.demo_done = true;
             self.set_gaming_mode(true);
+        }
+        if self.gaming_mode.demo_done && !self.gaming_mode.demo_ended && end.is_some_and(|end| self.frame_count >= end) {
+            self.gaming_mode.demo_ended = true;
+            self.set_gaming_mode(false);
         }
     }
 
@@ -197,6 +241,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_demo_turns_it_on_then_off_at_its_frames() {
+        assert_eq!(parse_demo_frames("1800"), Some((1800, None)));
+        assert_eq!(parse_demo_frames(" 900 , 1400 "), Some((900, Some(1400))));
+        assert_eq!(parse_demo_frames("900,900"), None, "an end before it starts is a typo");
+        assert_eq!(parse_demo_frames("900,soon"), None);
+        assert_eq!(parse_demo_frames("on"), None);
+    }
+
+    #[test]
     fn the_memory_goes_back_once_due() {
         let now = Instant::now();
         assert!(!due(None, now), "off, or given back already");
@@ -206,16 +259,31 @@ mod tests {
 
     #[test]
     fn off_leaves_the_cap_as_it_was() {
-        assert_eq!(cap(0.0, false, true), 0.0);
-        assert_eq!(cap(15.0, false, false), 15.0);
+        assert_eq!(cap(0.0, false, true, false), 0.0);
+        assert_eq!(cap(15.0, false, false, false), 15.0);
+        assert_eq!(cap(120.0, false, false, true), 120.0);
+    }
+
+    /// Answering a message in a window outside the viewer's, on another
+    /// screen, leaves gaming mode on: the loop only runs fast enough for
+    /// the typing, whether the viewer's own window is in sight or not.
+    #[test]
+    fn a_window_outside_with_the_focus_is_typed_in_smoothly() {
+        assert_eq!(cap(0.0, true, false, true), OUTSIDE_FPS);
+        assert_eq!(cap(120.0, true, true, true), OUTSIDE_FPS);
+        assert_eq!(cap(10.0, true, false, true), 10.0, "a lower cap of the user stays");
+        // short frames then, as outside gaming mode
+        assert_eq!(event_budget(true, true), event_budget(false, false));
+        let per_second = |budget: Duration, fps: f32| budget.as_secs_f32() * fps;
+        assert!(per_second(event_budget(true, true), OUTSIDE_FPS) >= per_second(event_budget(false, false), 15.0));
     }
 
     #[test]
     fn on_crawls_and_slower_out_of_sight() {
-        assert_eq!(cap(0.0, true, false), VISIBLE_FPS, "no cap at all becomes the visible one");
-        assert_eq!(cap(120.0, true, false), VISIBLE_FPS);
-        assert_eq!(cap(120.0, true, true), HIDDEN_FPS);
-        assert_eq!(cap(1.0, true, false), 1.0, "a lower cap of the user stays");
+        assert_eq!(cap(0.0, true, false, false), VISIBLE_FPS, "no cap at all becomes the visible one");
+        assert_eq!(cap(120.0, true, false, false), VISIBLE_FPS);
+        assert_eq!(cap(120.0, true, true, false), HIDDEN_FPS);
+        assert_eq!(cap(1.0, true, false, false), 1.0, "a lower cap of the user stays");
     }
 
     #[test]
@@ -229,10 +297,10 @@ mod tests {
 
     #[test]
     fn the_slow_loop_applies_as_many_events_a_second_as_the_background_cap() {
-        assert_eq!(event_budget(false), Duration::from_millis(8));
+        assert_eq!(event_budget(false, false), Duration::from_millis(8));
         let per_second = |budget: Duration, fps: f32| budget.as_secs_f32() * fps;
-        let background = per_second(event_budget(false), 15.0);
-        assert!(per_second(event_budget(true), HIDDEN_FPS) >= background - 1e-6);
-        assert!(per_second(event_budget(true), VISIBLE_FPS) >= background);
+        let background = per_second(event_budget(false, false), 15.0);
+        assert!(per_second(event_budget(true, false), HIDDEN_FPS) >= background - 1e-6);
+        assert!(per_second(event_budget(true, false), VISIBLE_FPS) >= background);
     }
 }

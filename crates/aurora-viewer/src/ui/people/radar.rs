@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelradar.cpp, newview/fspanelradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h, newview/fsradarentry.cpp, newview/fsradarentry.h,
+//   newview/fsradarmenu.cpp, newview/fsradarmenu.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarlistctrl.cpp, newview/fsradarlistctrl.h
+//     Copyright (c) 2011 Arrehn Oberlander
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Near you" tab of the People window: Firestorm's radar (columns,
 //! sorting, options and names of panel_fs_radar.xml, fspanelradar.cpp,
 //! fsradarlistctrl.cpp, fsradarentry.cpp and menu_fs_radar_options.xml,
@@ -157,7 +179,7 @@ pub struct RadarSettings {
     /// The seven UISndRadar* sounds all play: a mirror of the preferences
     /// (set by the app each frame, written back when the menu changes it),
     /// not a setting of its own. An Aurora entry: the Legacy Viewer sets
-    /// them one by one in Preferences â€º Chat â€º Radar only.
+    /// them one by one in Preferences › Chat › Radar only.
     #[serde(skip)]
     pub alert_sounds: bool,
     /// RadarEnterChannelAlert / RadarLeaveChannelAlert: the arrivals and
@@ -251,7 +273,7 @@ pub fn radar_name(world: &World, id: &Uuid, format: u8) -> String {
     }
     let names = &world.social.avatar_names;
     let Some(name) = names.get(id) else {
-        return world.person_name(id).unwrap_or_else(|| "â€¦".into());
+        return world.person_name(id).unwrap_or_else(|| "…".into());
     };
     let user = name.user_name_for_display(&names.options);
     let display = &name.display_name;
@@ -1129,7 +1151,7 @@ mod tests {
                 aurora_net::AvatarNameData {
                     id: Uuid::from_u128(1),
                     username: "jane.doe".into(),
-                    display_name: "Ã‰toile âœ§".into(),
+                    display_name: "Étoile ✧".into(),
                     legacy_first: "Jane".into(),
                     legacy_last: "Doe".into(),
                     ..Default::default()
@@ -1194,7 +1216,7 @@ mod tests {
     fn people_name_filter_matches_all_names_in_every_radar_format() {
         let (mut world, radar) = name_filter_world();
         for format in 0..=3 {
-            for query in ["  JANE DOE  ", "JaNe.DoE", "doe", "Ã‰TOILE", "âœ§"] {
+            for query in ["  JANE DOE  ", "JaNe.DoE", "doe", "ÉTOILE", "✧"] {
                 assert_eq!(
                     filtered_ids(&world, &radar, format, query),
                     vec![Uuid::from_u128(1)],
@@ -1309,7 +1331,7 @@ mod tests {
             assert_eq!(filtered_ids(&world, &radar, 0, query), vec![id]);
         }
         assert!(
-            filtered_ids(&world, &radar, 0, "Ã©toile").is_empty(),
+            filtered_ids(&world, &radar, 0, "étoile").is_empty(),
             "an alias still replaces the chosen display name"
         );
     }
@@ -1321,7 +1343,7 @@ mod tests {
         world.social.avatar_names.set_aliases(HashMap::from([(id, "Best friend".into())]));
         world.social.avatar_names.set_rlva_privacy(true, Default::default());
         for format in 0..=3 {
-            for query in ["jane doe", "jane.doe", "Ã©toile", "best friend"] {
+            for query in ["jane doe", "jane.doe", "étoile", "best friend"] {
                 assert!(filtered_ids(&world, &radar, format, query).is_empty());
             }
             let anonymous = radar_name(&world, &id, format);

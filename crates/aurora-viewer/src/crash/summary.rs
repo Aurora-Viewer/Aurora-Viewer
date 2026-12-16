@@ -1,12 +1,15 @@
 //! Public text of a crash report, built from the stopped session's files.
 //! It is meant for a public GitHub issue, so only values of a known shape
-//! are copied: module + offset frames, module identities, a source location
-//! and the closed log vocabulary of `privacy.rs`. Raw addresses, panic
-//! messages, paths and the log itself stay in the local session folder.
+//! are copied: module + offset frames, module identities, a source location,
+//! the number of an OS error a panic's message names and the closed log
+//! vocabulary of `privacy.rs`. Raw addresses, the text of panic messages,
+//! paths and the log itself stay in the local session folder.
 //! Headings and values stay in English for the repository's triage workflow.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+
+use super::LOSS_CHAIN_S;
 
 /// Recognised by the repository's crash triage.
 pub const MARKER: &str = "<!-- aurora-crash v1 -->";
@@ -29,6 +32,21 @@ pub fn build(record: &super::Record, dir: &Path) -> Summary {
 /// followed this soon by a start of Windows went down with the system.
 const RESTART_WINDOW: u64 = 180;
 
+/// A freeze the window came out of this soon before the end (s) is named in
+/// the Window row; an older one is past history. The real reports that
+/// showed it logged the window answering again 1 to 12 s before their last
+/// log line, so at least that long before the end.
+const LATE_FREEZE: u64 = 60;
+
+/// A state row's value as the report shows it.
+fn shown(key: &str, value: String) -> String {
+    if key == "loss_cause" && value == "other" {
+        "unexpected Vulkan result (code not kept by wgpu-hal)".to_owned()
+    } else {
+        value
+    }
+}
+
 fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summary {
     let text = |name: &str| super::read_limited(&dir.join(name), super::MAX_TRACE).unwrap_or_default();
     let (native_text, panic, freeze_text) = (text("native.txt"), text("panic.txt"), text("freeze.txt"));
@@ -36,8 +54,30 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let freeze = threads(&freeze_text);
     let stall = threads(&text("gpu-stall.txt"));
     let location = panic.lines().next().and_then(panic_location);
+    let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
     let value = |key: &str| alive.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str());
+    // The state at the loss that began the last run of losses, when the
+    // session ended on a loss: after a recovery `alive.txt` follows the new
+    // renderer (the safe graphics level after a second loss), and its
+    // preset and effects would describe the recovery, not the loss (#2968).
+    // A session that ended otherwise (a panic hours after a recovered loss)
+    // keeps its own last state. Told by `gpu-lost.txt`, written at once on
+    // the closing path and again at exit: `alive.txt` follows every 5 s
+    // (never on macOS), so a viewer closed sooner leaves the recovery's.
+    let ended_lost = dir.join("gpu-lost.txt").exists();
+    let at_loss = if ended_lost {
+        super::watchdog::read_state_at_loss(dir)
+    } else {
+        Vec::new()
+    };
+    let loss_value = |key: &str| {
+        if at_loss.is_empty() {
+            value(key)
+        } else {
+            at_loss.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_str())
+        }
+    };
     let number = |key: &str| value(key).and_then(|v| v.parse::<u64>().ok());
     let stopped = super::read_limited(&dir.join("stopped-unix.txt"), 32)
         .ok()
@@ -47,7 +87,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         .and_then(|code| code.trim().strip_prefix("0x").and_then(hex32));
     // A failed allocation counts only when the process then failed fast (or
     // nobody saw how it ended): one that was handled leaves a note too.
-    let oom = out_of_memory(&text("oom.txt")).filter(|_| matches!(exit_code, None | Some(FAST_FAIL)));
+    // Nor does one before the window was given up, which ended the session.
+    let window_refused = super::ended_window_refused(dir);
+    let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
     } else if let Some((size, _)) = &oom {
@@ -61,6 +103,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         (format!("Native exception 0x{code:08X}"), format!("native exception 0x{code:08X}"))
     } else if let Some((number, name)) = native_text.lines().next().and_then(native_signal) {
         (format!("Native signal {name} ({number})"), format!("native signal {name}"))
+    } else if window_refused {
+        (
+            "Window refused by the graphics driver".to_owned(),
+            "window refused by the graphics driver".to_owned(),
+        )
     } else if dir.join("failure.txt").exists() {
         // Its text is an error chain with paths: the kind alone is public.
         (
@@ -118,24 +165,53 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("Session duration", format!("{duration} s{approximate}")));
     }
     if stopped.is_none() {
-        rows.push(("End of session", unseen_end(seen, boot_unix).to_owned()));
+        // The crashed session's system, as the System row names it.
+        let windows = if record.os.is_empty() {
+            cfg!(windows)
+        } else {
+            // `std::env::consts::OS` ("windows") when sysinfo names none.
+            record.os.get(..7).is_some_and(|os| os.eq_ignore_ascii_case("windows"))
+        };
+        let end = oom_kill_end(&text(super::os_events::OOM_KILL)).unwrap_or_else(|| unseen_end(seen, boot_unix, windows));
+        rows.push(("End of session", end.to_owned()));
     }
     // `freeze.txt` is the watchdog's word that the window was frozen at the
     // end; it answers for 5 s more than its last `responsive`, itself up to
-    // 5 s older than the end of the session.
+    // 5 s older than the end of the session. A freeze the window came out
+    // of shortly before the end is told too: Windows ends a window it took
+    // for hung even after it answers again (0xCFFFFFFF; #4553, #5262, #5278
+    // logged the window answering again 1 to 12 s before their last log
+    // line, so at least that long before the end, and read "answering until
+    // the end"). An `answered_at` after
+    // the end (the clock stepped back) tells nothing.
+    // The wording starts with "answering" so crash triage keeps such a
+    // report in its "window answering" group.
     if let (Some(end), Some(_)) = (end, tick) {
+        let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
             Some(at) if !freeze.is_empty() => format!(
                 "not answering for the last {} s",
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
-            Some(_) => "answering until the end".to_owned(),
+            Some(_) => match answered {
+                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => format!(
+                    "answering again {} s before the end, after not answering for about {after_s} s",
+                    end - at
+                ),
+                _ => "answering until the end".to_owned(),
+            },
             None => "never shown".to_owned(),
         };
         rows.push(("Window", window));
     }
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
+    }
+    if !record.cpu.is_empty() {
+        rows.push(("CPU", cpu_label(&record.cpu)));
+    }
+    if record.pc_ram_mb > 0 {
+        rows.push(("PC memory total (MB)", record.pc_ram_mb.to_string()));
     }
     let (head, tail) = log(&dir.join("session.log"));
     let gpu_error_ring = gpu_error_ring(&tail, stopped.or(tick));
@@ -146,8 +222,18 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(gpu) = &gpu {
         rows.push(("GPU", gpu.clone()));
     }
-    if let Some(notice) = gpu_notice_in(&head) {
-        rows.push(("GPU notice", label(notice, 160)));
+    let notice = gpu_notice_in(&head);
+    // no GPU drew at the start: the CPU did (#3740); its line names the card
+    // and the error, longer than the other notices
+    let software = notice.is_some_and(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG));
+    if let Some(notice) = notice {
+        // the software renderer's line without a driver's error text nor
+        // the name asked for, which stay in the session log
+        let public = aurora_render::adapter_choice::public_line(notice);
+        rows.push((
+            "GPU notice",
+            label(public.as_deref().unwrap_or(notice), if software { 320 } else { 160 }),
+        ));
     }
     if let Some(descriptors) = logged(&head, "] GPU descriptors: ") {
         rows.push(("GPU descriptors", label(descriptors, 160)));
@@ -164,6 +250,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 rows.push(("GPU work at the later losses", later));
             }
         }
+        // an open-file limit reached looks like video memory out (#2970)
+        if let Some(open) = open_files_in(&tail) {
+            rows.push(("Open files at the loss", open));
+        }
     }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
@@ -179,14 +269,15 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("GPU errors", "none in the retained session log".into()));
     }
     if has_gpu_trouble {
+        // at the loss that began the last run of losses, as the GPU work row
         let risk = risk_factors(
-            value("effects"),
-            number("session_s"),
-            value("vram_mb").and_then(vram_headroom),
-            value("region_s").and_then(|v| v.parse().ok()),
+            loss_value("effects"),
+            loss_value("session_s").and_then(|v| v.parse().ok()),
+            loss_value("vram_mb").and_then(vram_headroom),
+            loss_value("region_s").and_then(|v| v.parse().ok()),
             // the same filter as the Last state rows: a value the watchdog
             // wrote is published only in a known shape
-            value("preset").and_then(state_value).as_deref(),
+            loss_value("preset").and_then(state_value).as_deref(),
             gpu.as_deref().and_then(driver_version),
             !text("overlay-hooks.txt").trim().is_empty(),
         );
@@ -194,15 +285,33 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    if let Some(seconds) = text("gpu-stall.txt").lines().next().and_then(|line| {
+    let stall_text = text("gpu-stall.txt");
+    if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
             .parse::<u64>()
             .ok()
     }) {
+        // the header's lines, before the stacks
+        let header = || stall_text.lines().skip(1).take_while(|line| !line.starts_with("Thread: "));
+        // the render thread's setup inside the hold (DLSS's start after a
+        // driver update); plain words only, the session folder being local
+        // data and the summary published
+        let setup = header()
+            .find_map(|line| line.strip_prefix("In setup: "))
+            .filter(|setup| setup.len() <= 120 && setup.chars().all(|c| c.is_ascii_alphanumeric() || " ',()_.-".contains(c)))
+            .map(|setup| format!("; the render thread's setup: {setup}"))
+            .unwrap_or_default();
+        // the renderer drawing at the stall, not the start's: a reset may
+        // have moved it to or from the CPU (#3740)
+        let software = header().any(|line| line == super::watchdog::STALL_SOFTWARE);
         rows.push((
             "GPU not responding",
-            format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering"),
+            if software {
+                format!("noticed after {seconds} s, the window still answering{setup}; no GPU hung: the CPU was drawing the frames (software renderer)")
+            } else {
+                format!("noticed after {seconds} s (how long the GPU hung is unknown), the window still answering{setup}")
+            },
         ));
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
@@ -253,13 +362,19 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
 
     let mut body = format!(
-        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
+        "{MARKER}\nSent from the crash window of Aurora Viewer. Raw addresses, the text of messages, paths and the log stay on the tester's PC.\n\n| Field | Value |\n|---|---|\n"
     );
     for (field, value) in rows {
         body.push_str(&format!("| {field} | {value} |\n"));
     }
+    if location.is_some() || os_error.is_some() {
+        body.push_str("\n### Rust panic\n\n");
+    }
     if let Some(location) = &location {
-        body.push_str(&format!("\n### Rust panic\n\nLocation: `{location}`\n"));
+        body.push_str(&format!("Location: `{location}`\n"));
+    }
+    if let Some(code) = os_error {
+        body.push_str(&format!("OS error: `{}`\n", os_error_text(code)));
     }
     // The panic's own stack when there is one, else the exception's, else
     // the render thread's held in the GPU, else the frozen threads' (the
@@ -300,20 +415,30 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     let state: Vec<_> = STATE_ROWS
         .iter()
-        .filter_map(|&(key, label)| {
-            value(key).and_then(state_value).map(|v| {
-                let v = if key == "loss_cause" && v == "other" {
-                    "unexpected Vulkan result (code not kept by wgpu-hal)".to_owned()
-                } else {
-                    v
-                };
-                (label, v)
-            })
-        })
+        .filter_map(|&(key, label)| value(key).and_then(state_value).map(|v| (label, shown(key, v))))
         .collect();
     if !state.is_empty() {
         body.push_str("\n### Last state\n\nNoted by the viewer every few seconds.\n\n| | |\n|---|---|\n");
         for (label, value) in state {
+            body.push_str(&format!("| {label} | {value} |\n"));
+        }
+    }
+    // what differed at the loss that began the end of the session, the
+    // same keys and filter as the Last state
+    let differed: Vec<_> = STATE_ROWS
+        .iter()
+        .filter_map(|&(key, label)| {
+            let then = at_loss.iter().find(|(k, _)| k == key).and_then(|(_, v)| state_value(v))?;
+            (value(key).and_then(state_value).as_deref() != Some(then.as_str())).then(|| (label, shown(key, then)))
+        })
+        .collect();
+    if !differed.is_empty() {
+        body.push_str(
+            "\n### State at the GPU loss\n\nAt the loss that began the last run of losses, where it differs from the Last state, \
+             which is noted every few seconds and, after a recovery, follows the new renderer (the safe graphics level \
+             after a second loss).\n\n| | |\n|---|---|\n",
+        );
+        for (label, value) in differed {
             body.push_str(&format!("| {label} | {value} |\n"));
         }
     }
@@ -542,10 +667,12 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("swapchain_10s", "Swapchain recreations in 10 s (up to a GPU loss)"),
     ("window_state", "Window state"),
     ("effects", "Effects on (graphics switches)"),
+    ("options", "Graphics options (switches on, levels; fractions in hundredths)"),
     ("gpu_ms", "Last GPU frame time (ms)"),
     ("gpu_peak_ms", "Longest GPU frame in 10 s (ms, up to a GPU loss)"),
     ("gpu_peak_pass", "Heaviest pass of that frame"),
     ("gpu_peak_ao_contact", "Ambient occlusion / contact shadows of that frame (ms)"),
+    ("gpu_peak_traced", "Ray-traced passes of that frame, reflections aside (ms)"),
     ("gpu_last_pass", "Heaviest pass of the last frame"),
     ("uploads", "Texture uploads since the previous note (count / MB)"),
     ("upload_peak_mb", "Largest upload of one frame (MB)"),
@@ -560,6 +687,10 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("card_used_mb", "Card memory in use by all programs (MB)"),
     ("card_others_mb", "Card memory in use by other programs (MB)"),
     ("loading", "Still loading (textures in flight / awaiting upload / geometry)"),
+    (
+        "web_pages",
+        "Web page plugins running (count / seconds since the newest and the oldest started)",
+    ),
 ];
 
 /// Loader enumeration reports installed layers, not which layer was active
@@ -697,18 +828,83 @@ fn repeated_count(line: &str) -> Option<(usize, &str)> {
 /// message names one, else the operation that failed, else `other`.
 fn wgpu_error_name(error: &WgpuError<'_>) -> String {
     let out_of_memory = error.lines.first().is_some_and(|line| line.starts_with("Out of Memory"));
-    let operation = error
-        .lines
-        .iter()
-        .skip(1)
-        .find_map(|line| line.trim_start().strip_prefix("In "))
-        .and_then(gpu_operation);
+    let operation = error_operation(&error.lines[1..]);
     match (out_of_memory, operation) {
         (true, Some(operation)) => format!("out-of-memory in {operation}"),
         (true, None) => "out-of-memory".to_owned(),
-        (false, Some(operation)) => operation.to_owned(),
+        (false, Some(operation)) => operation,
         (false, None) => "other".to_owned(),
     }
+}
+
+/// The operation an error's message names, from its first `In …` line.
+/// `CommandEncoder::finish` and `Queue::submit` also name the kind of object
+/// they could not use when the message says so (`Queue::submit: invalid
+/// Texture`): a command buffer that recorded an invalid object is refused at
+/// both (#5550, #5659), and only the object's kind tells which part of the
+/// viewer recorded it. The other operations are refused for the object they
+/// were given, which their name already says. The label stays out, as free
+/// text.
+fn error_operation(lines: &[&str]) -> Option<String> {
+    let operation = lines
+        .iter()
+        .find_map(|line| line.trim_start().strip_prefix("In "))
+        .and_then(gpu_operation)?;
+    let object = ["CommandEncoder::finish", "Queue::submit"]
+        .contains(&operation)
+        .then(|| lines.iter().find_map(|line| unusable_object(line)))
+        .flatten();
+    Some(match object {
+        Some(object) => format!("{operation}: {object}"),
+        None => operation.to_owned(),
+    })
+}
+
+/// `invalid Texture` from wgpu's `Texture with '…' label is invalid`, and
+/// `destroyed Buffer` from `Buffer with '…' label has been destroyed`
+/// (wgpu-core resource.rs, `InvalidResourceError`, `DestroyedResourceError`,
+/// `ResourceErrorIdent`): the kind of object, one of wgpu's own type names,
+/// never its label.
+fn unusable_object(line: &str) -> Option<String> {
+    // wgpu-core's `ResourceType::TYPE` names: those of `impl_resource_type!`,
+    // and `Surface` (instance.rs)
+    const KINDS: [&str; 26] = [
+        "Adapter",
+        "BindGroup",
+        "BindGroupLayout",
+        "Blas",
+        "Buffer",
+        "CommandBuffer",
+        "CommandEncoder",
+        "ComputePass",
+        "ComputePipeline",
+        "Device",
+        "ExternalTexture",
+        "PipelineCache",
+        "PipelineLayout",
+        "QuerySet",
+        "Queue",
+        "RenderBundle",
+        "RenderBundleEncoder",
+        "RenderPass",
+        "RenderPipeline",
+        "Sampler",
+        "ShaderModule",
+        "StagingBuffer",
+        "Surface",
+        "Texture",
+        "TextureView",
+        "Tlas",
+    ];
+    let (kind, rest) = line.trim().split_once(" with '")?;
+    let state = if rest.ends_with("' label is invalid") {
+        "invalid"
+    } else if rest.ends_with("' label has been destroyed") {
+        "destroyed"
+    } else {
+        return None;
+    };
+    KINDS.contains(&kind).then(|| format!("{state} {kind}"))
 }
 
 /// The part of the log's head its tail does not hold too. A log shorter
@@ -758,10 +954,8 @@ fn gpu_error_ring(log: &str, loss_unix: Option<u64>) -> Vec<String> {
                 (Ok(at), Some(end)) => format!("{}s before session end", end.signed_duration_since(at).num_seconds().max(0)),
                 _ => "age unavailable".into(),
             };
-            let operation = body
-                .lines()
-                .find_map(|line| line.trim_start().strip_prefix("In ").and_then(gpu_operation))
-                .unwrap_or("other");
+            let lines: Vec<_> = body.lines().collect();
+            let operation = error_operation(&lines).unwrap_or_else(|| "other".to_owned());
             format!("time={at} operation={operation} count={count} age={age}\n{body}")
         })
         .collect()
@@ -792,7 +986,8 @@ fn log_header(line: &str) -> bool {
 
 /// `Queue::write_buffer` from wgpu's `Queue::write_buffer, label = '…'`
 /// (wgpu-core error.rs, `ContextError`): an object wgpu names and a method's
-/// name, nothing else.
+/// name, nothing else. wgpu calls `CommandEncoder::finish` `a
+/// CommandEncoder` (wgpu backend wgpu_core.rs, `command_encoder_finish`).
 fn gpu_operation(text: &str) -> Option<&str> {
     const OBJECTS: [&str; 13] = [
         "Blas",
@@ -810,6 +1005,9 @@ fn gpu_operation(text: &str) -> Option<&str> {
         "Texture",
     ];
     let operation = text.split(',').next()?.trim_end();
+    if operation == "a CommandEncoder" {
+        return Some("CommandEncoder::finish");
+    }
     let (object, method) = operation.split_once("::")?;
     (operation.len() <= 64
         && OBJECTS.contains(&object)
@@ -820,9 +1018,10 @@ fn gpu_operation(text: &str) -> Option<&str> {
 
 /// A state value as the watchdog writes it: a number (a `-` before it for
 /// a headroom gone negative), numbers joined by `/` or `x`, a list of the
-/// effect words, or one of the fixed names; anything else is not published.
+/// effect words or of the option words, or one of the fixed names; anything
+/// else is not published.
 pub(crate) fn state_value(value: &str) -> Option<String> {
-    use super::watchdog::{EFFECT_WORDS, WINDOW_STATES};
+    use super::watchdog::{EFFECT_WORDS, OPTION_WORDS, WINDOW_STATES};
     let names = [
         "yes",
         "no",
@@ -857,23 +1056,45 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
         let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
         EFFECT_WORDS.contains(&word) && token.len() <= 24
     };
+    let option = |token: &str| {
+        let word = token.trim_end_matches(|c: char| c.is_ascii_digit());
+        OPTION_WORDS.contains(&word) && token.len() <= 32
+    };
     let ok = names.contains(&value)
         || screens.contains(&value)
         || passes.contains(&value)
         || WINDOW_STATES.contains(&value)
         || numeric(value)
         || (value.contains(['/', 'x']) && value.split(['/', 'x']).count() <= 3 && value.split(['/', 'x']).all(numeric))
-        || (value.len() <= 400 && value.split(',').all(effect));
+        || (value.len() <= 400 && value.split(',').all(effect))
+        || (value.len() <= 2000 && value.split(',').all(option));
     ok.then(|| value.to_owned())
 }
 
-/// What a missing watcher's word means.
-fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>) -> &'static str {
+/// What a missing watcher's word means. Only Windows gives a boot time
+/// (crash/native.rs). Off Windows no watcher outlives the viewer: the words
+/// the crash triage keys on stay ("stopped together"), the system is not
+/// named.
+fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>, windows: bool) -> &'static str {
     match (tick, boot_unix) {
         (Some(tick), Some(boot)) if boot > tick && boot - tick <= RESTART_WINDOW => {
             "not seen: Windows started again right after (system crash, power loss or forced restart)"
         }
-        _ => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ if windows => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ => "not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped)",
+    }
+}
+
+/// The end the kernel's out-of-memory kill line (crash/os_events.rs) tells:
+/// a fixed text, the line itself stays private.
+fn oom_kill_end(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    if line.is_empty() {
+        None
+    } else if line.contains("Memory cgroup out of memory") {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group)")
+    } else {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer")
     }
 }
 
@@ -911,6 +1132,10 @@ fn exit_code_name(code: u32) -> Option<&'static str> {
         0xC000_0374 => "heap corruption",
         0xC000_0409 => "fast fail: abort, out of memory or a security check",
         0xC000_013A => "ended by Ctrl+C",
+        // STATUS_APPLICATION_HANG: Windows judged the window hung and ended
+        // the process, as when "Close the program" is chosen on a window
+        // marked "Not responding".
+        0xCFFF_FFFF => "ended by Windows as not responding",
         _ => return None,
     })
 }
@@ -1050,6 +1275,57 @@ fn panic_location(line: &str) -> Option<String> {
         .then(|| format!("{file}:{row}:{column}"))
 }
 
+/// The operating system's error number named by the message of the first
+/// panic of `panic.txt`: `Os { code: 10022, kind: … }` when the panic
+/// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
+/// polling the I/O driver", an `unwrap` or `expect` on an I/O result), or
+/// `(os error 10022)` with `{}`. Only the number is read: the message's
+/// text stays on the PC. A message that names several gives its last. The
+/// message ends where the panic's stack, or a later panic, begins.
+fn panic_os_error(panic: &str) -> Option<i32> {
+    panic
+        .lines()
+        .skip(1)
+        .take_while(|line| {
+            let frame = line
+                .trim_start()
+                .split_once(": ")
+                .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
+            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):"
+        })
+        .filter_map(os_error_code)
+        .last()
+}
+
+fn os_error_code(line: &str) -> Option<i32> {
+    // The last one on the line: the error ends a message, and the text
+    // before it (a file name the message quotes) may hold the same words.
+    let (at, start, end) = [("Os { code: ", ", kind: "), ("(os error ", ")")]
+        .into_iter()
+        .filter_map(|(start, end)| Some((line.rfind(start)?, start, end)))
+        .max_by_key(|&(at, ..)| at)?;
+    let rest = &line[at + start.len()..];
+    let number = &rest[..rest.find(end)?];
+    let digits = number.strip_prefix('-').unwrap_or(number);
+    // An i32, as the standard library holds it: Windows prints an HRESULT
+    // as a negative number.
+    (!digits.is_empty() && digits.len() <= 10 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+/// The number and what this system's standard library calls it (the report
+/// is written on the PC that crashed), e.g. `10022 (InvalidInput)`. The
+/// kind is computed here, never taken from the message.
+fn os_error_text(code: i32) -> String {
+    let kind = format!("{:?}", std::io::Error::from_raw_os_error(code).kind());
+    if kind.bytes().all(|b| b.is_ascii_alphanumeric()) && !kind.is_empty() {
+        format!("{code} ({kind})")
+    } else {
+        code.to_string()
+    }
+}
+
 /// Fixed identifiers of our own build (version, commit, profile).
 fn token(value: &str, max: usize) -> String {
     let value: String = value
@@ -1068,6 +1344,13 @@ fn label(value: &str, max: usize) -> String {
         .take(max)
         .collect();
     value.trim().to_owned()
+}
+
+/// The CPU row: `label`'s characters, with the "@" of a brand such as
+/// "CPU @ 3.60GHz" turned into a space first (`label` drops it, which would
+/// glue "KX-U6780A@2.7GHz" together), and every run of spaces made one.
+fn cpu_label(cpu: &str) -> String {
+    label(&cpu.replace('@', " "), 120).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The overlay hooks that came into the process (`overlay-hooks.txt`, one
@@ -1126,22 +1409,28 @@ fn gpu_in(log: &str) -> Option<&str> {
         .copied()
 }
 
-/// The warning about the cards, when there is one (adapter_choice.rs).
+/// The warning about the cards, when there is one (adapter_choice.rs). A
+/// software renderer drawing comes after the other warnings and says more
+/// (#3740): it is taken first. Only the warnings of the first device opened,
+/// the one the GPU row names: they all come before its line, and a recovery
+/// that opens another later writes its own.
 fn gpu_notice_in(log: &str) -> Option<&str> {
-    log.lines()
-        .filter(|line| line.contains(" WARN "))
-        .find_map(|line| line.split_once("] GPU: "))
-        .map(|(_, notice)| notice)
+    let notices = || {
+        log.lines()
+            .take_while(|line| line.contains(" WARN ") || !line.contains("] GPU: "))
+            .filter(|line| line.contains(" WARN "))
+            .filter_map(|line| line.split_once("] GPU: "))
+            .map(|(_, notice)| notice)
+    };
+    notices()
+        .find(|notice| notice.starts_with(aurora_render::adapter_choice::SOFTWARE_LOG))
+        .or_else(|| notices().next())
 }
 
 fn device_lost_in(tail: &str) -> bool {
     tail.lines().any(|line| line.contains("] GPU device lost ("))
 }
 
-/// Losses this close to the next one belong to the same end of the
-/// session: the recovery counts them together over the same span
-/// (`LOSS_SPAN`, app/gpu_recovery.rs).
-const LOSS_CHAIN_S: i64 = 5 * 60;
 /// Later losses published at most (the recovery closes at the third).
 const MAX_LATER_LOSSES: usize = 4;
 
@@ -1224,7 +1513,11 @@ fn gpu_work_row(text: &str) -> Option<String> {
         }
     };
     let verdict = aurora_render::GPU_WORK_VERDICTS.iter().find(|v| **v == verdict)?;
-    let detection_note = if verdict.starts_with("a hang") || verdict.starts_with("undecided") {
+    // a watchdog's latency, unmeasured; not after the stalled GPU's hang,
+    // which the viewer saw itself: its ending says the card finished
+    // nothing for 0.5 s or more before the loss
+    let stalled = *verdict == aurora_render::GPU_WORK_VERDICTS[4];
+    let detection_note = if (verdict.starts_with("a hang") && !stalled) || verdict.starts_with("undecided") {
         "; noticed after about 1 s (detection latency; actual hang duration unknown)"
     } else {
         ""
@@ -1232,6 +1525,68 @@ fn gpu_work_row(text: &str) -> Option<String> {
     Some(format!(
         "last submission frame {frame}, {age} s before, {state}, {last}, {verdict}{detection_note}"
     ))
+}
+
+/// The "Open files at the loss" row, from the line open_files.rs logged
+/// at the loss that began the end of the session (the
+/// oldest of the last lines less than [`LOSS_CHAIN_S`] apart, as
+/// [`gpu_work_in`]); rebuilt by [`open_files_row`].
+fn open_files_in(tail: &str) -> Option<String> {
+    let lines: Vec<(Option<i64>, String)> = tail
+        .lines()
+        .filter_map(|line| {
+            let (head, text) = line.split_once(&format!("] {}", super::open_files::LINE_PREFIX))?;
+            if !head.ends_with(" ERROR aurora_viewer::crash::open_files") {
+                return None;
+            }
+            let at = head
+                .strip_prefix('[')
+                .and_then(|head| head.split_whitespace().next())
+                .and_then(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).ok())
+                .map(|at| at.timestamp());
+            Some((at, open_files_row(text)?))
+        })
+        .collect();
+    let mut start = lines.len().checked_sub(1)?;
+    while start > 0 {
+        let apart = match (lines[start - 1].0, lines[start].0) {
+            (Some(before), Some(after)) => after - before,
+            _ => 0,
+        };
+        if apart > LOSS_CHAIN_S {
+            break;
+        }
+        start -= 1;
+    }
+    Some(lines[start].1.clone())
+}
+
+/// `<count> of <limit> (<kind> <n>, …)`, rebuilt from its numbers and the
+/// kinds open_files.rs names (`OPEN_FILE_KINDS`); a line that does not
+/// parse whole gives nothing.
+fn open_files_row(text: &str) -> Option<String> {
+    let number = |s: &str| {
+        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| s.parse::<u64>().ok())
+            .flatten()
+    };
+    let (total, rest) = text.trim().split_once(" of ")?;
+    let total = number(total)?;
+    let (limit, rest) = rest.split_once(" (")?;
+    let limit = match limit {
+        "unknown" => "unknown".to_owned(),
+        l => number(l)?.to_string(),
+    };
+    let kinds = rest.strip_suffix(')')?;
+    let mut parts = Vec::new();
+    if !kinds.is_empty() {
+        for part in kinds.split(", ") {
+            let (kind, n) = part.rsplit_once(' ')?;
+            let kind = super::open_files::OPEN_FILE_KINDS.iter().find(|k| **k == kind)?;
+            parts.push(format!("{kind} {}", number(n)?));
+        }
+    }
+    Some(format!("{total} of {limit} ({})", parts.join(", ")))
 }
 
 /// An age as the line writes it: digits, a point, three digits.
@@ -1267,6 +1622,46 @@ fn log(path: &Path) -> (String, String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_cpu_row_keeps_a_brand_readable_without_an_at_sign() {
+        assert_eq!(
+            cpu_label("Intel(R) Core(TM) i7-9700K CPU @ 3.60GHz (8 threads)"),
+            "Intel(R) Core(TM) i7-9700K CPU 3.60GHz (8 threads)"
+        );
+        assert_eq!(cpu_label("KX-U6780A@2.7GHz (8 threads)"), "KX-U6780A 2.7GHz (8 threads)");
+        assert_eq!(
+            cpu_label("AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"),
+            "AMD Ryzen 9 9950X3D 16-Core Processor (32 threads)"
+        );
+        assert_eq!(cpu_label("Intel(R) Xeon(R) CPU      E5-2670 | x"), "Intel(R) Xeon(R) CPU E5-2670 x");
+    }
+
+    #[test]
+    fn the_open_files_row_is_rebuilt_from_the_census_s_own_line() {
+        const OPEN: &str = "1024 of 1024 (sockets 812, sync files 3, files 209)";
+        let at =
+            |stamp: &str, level: &str, module: &str, text: &str| format!("[{stamp} {level} {module}] open files at the loss: {text}\n");
+        let own = |stamp: &str, text: &str| at(stamp, "ERROR", "aurora_viewer::crash::open_files", text);
+        assert_eq!(super::open_files_in(&own("t", OPEN)).as_deref(), Some(OPEN));
+        // another module or level carrying the marker: nothing
+        assert_eq!(super::open_files_in(&at("t", "WARN ", "aurora_viewer::chat", OPEN)), None);
+        assert_eq!(
+            super::open_files_in(&at("t", "INFO ", "aurora_viewer::crash::open_files", OPEN)),
+            None
+        );
+        // a kind not named by open_files.rs, a word for a number: nothing
+        assert_eq!(super::open_files_in(&own("t", "5 of 1024 (Alice Resident 5)")), None);
+        assert_eq!(super::open_files_in(&own("t", "five of 1024 (sockets 5)")), None);
+        assert_eq!(super::open_files_in(&own("t", "5 of 1024 (sockets 5) secret")), None);
+        assert_eq!(
+            super::open_files_in(&own("t", "7 of unknown (pipes 7)")).as_deref(),
+            Some("7 of unknown (pipes 7)")
+        );
+        // the loss that began the end, not a recovery's a second later
+        let chain = own("2026-11-19T10:00:00Z", OPEN) + &own("2026-11-19T10:00:01Z", "300 of 1024 (files 300)");
+        assert_eq!(super::open_files_in(&chain).as_deref(), Some(OPEN));
+    }
+
     use super::*;
 
     #[test]
@@ -1336,6 +1731,8 @@ mod tests {
             log_path: dir.join("PRIVATE_LOG_PATH.log"),
             demo: false,
             os: "Windows 11 Pro (26200, x86_64)".into(),
+            cpu: "Intel(R) Core(TM) i9-14900KF (32 threads)".into(),
+            pc_ram_mb: 65_441,
             crash_reports: Default::default(),
         };
         (dir, record)
@@ -1355,6 +1752,60 @@ mod tests {
             Some("Intel(R) Iris(R) Xe Graphics (Vulkan, driver Intel Corporation 101.7092)")
         );
         assert_eq!(gpu_notice_in(&log), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+        // a recovery that later opened the software renderer: its warning
+        // belongs to another device than the GPU row's
+        let later = format!(
+            "{log}[t WARN  aurora_render::main_thread] GPU: {}\n",
+            aurora_render::adapter_choice::Software::NoGpu { asked: None }.log_line()
+        );
+        assert_eq!(gpu_notice_in(&later), Some("no discrete GPU visible to Vulkan: on a hybrid PC"));
+    }
+
+    #[test]
+    fn a_software_renderer_drawing_is_the_notice_and_names_the_stall() {
+        // #3740: the HD 5500 failed to open, llvmpipe drew
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("session.log"),
+            format!(
+                "{NOTICE}\n[t WARN  aurora_render::main_thread] GPU adapter 0 (Intel(R) HD Graphics 5500 (BDW GT2)) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t WARN  aurora_render::main_thread] GPU: drawing on the CPU (software renderer): Intel(R) HD Graphics 5500 (BDW GT2) could not be opened: device request failed: the GPU driver lacks descriptor indexing (texture binding arrays)\n[t INFO  aurora_render::main_thread] GPU: llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7)\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, true)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| GPU | llvmpipe (LLVM 19.1.7, 256 bits) (Vulkan, driver llvmpipe Mesa 25.0.7) |",
+            "| GPU notice | drawing on the CPU (software renderer) Intel(R) HD Graphics 5500 (BDW GT2) could not be opened the GPU driver lacks descriptor indexing (texture binding arrays) |",
+            "| GPU not responding | noticed after 9 s, the window still answering; no GPU hung: the CPU was drawing the frames (software renderer) |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        // a reset gave the viewer a graphics card back before the stall: the
+        // stall's own line says who drew, not the start's notice
+        std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, None, false)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_after_a_reset_to_the_software_renderer_says_the_cpu_drew() {
+        // the start had a graphics card (no notice); a reset fell back to
+        // the software renderer, and the stall came after; the setup line
+        // and the stacks around the renderer's line change nothing
+        let (dir, record) = session();
+        let header = super::super::watchdog::stall_header(9, Some("2 s of it, all over"), true);
+        std::fs::write(dir.join("gpu-stall.txt"), format!("{header}\nThread: render\n  0x0\n")).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s, the window still answering; the render thread's setup: 2 s of it, all over; no GPU hung: the CPU was drawing the frames (software renderer) |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -1394,6 +1845,31 @@ mod tests {
             Some("Intel(R) UHD Graphics (integrated, 512 MB, cannot present to the window)")
         );
         assert_eq!(gpu_in("[t INFO  viewer] nothing about the card\n"), None);
+    }
+
+    #[test]
+    fn a_refused_window_has_its_own_title_and_other_failures_stay_private() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("failure.txt"), super::super::WINDOW_REFUSED).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(
+            summary.body.contains("| Crash | Window refused by the graphics driver |"),
+            "{}",
+            summary.body
+        );
+        // an allocation that failed earlier and was handled is not the cause
+        std::fs::write(dir.join("oom.txt"), OOM).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("Out of memory ("), "{}", summary.body);
+        std::fs::remove_file(dir.join("oom.txt")).unwrap();
+        // any other failure: the kind alone, never its text
+        std::fs::write(dir.join("failure.txt"), "Viewer startup / event loop error: PRIVATE_TEXT").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: startup or event loop failure (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("PRIVATE_TEXT"), "{}", summary.body);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1487,6 +1963,17 @@ mod tests {
         );
     }
 
+    /// A GPU that finished nothing while the render thread went on
+    /// submitting (#3240): its hang ending names no frame, and is
+    /// published as it is, without the watchdog's latency note: the viewer
+    /// saw that hang itself, and its ending says so.
+    #[test]
+    fn a_stalled_gpu_s_hang_is_published() {
+        const STALL: &str = "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more)";
+        let own = format!("[t ERROR aurora_render::main_thread] GPU work at the loss: {STALL}\n");
+        assert_eq!(gpu_work_in(&own), Some((STALL.to_owned(), None)));
+    }
+
     /// The RX 9070 XT reports of 0.9.3 (#2238): a hang, then each
     /// recovery's new device lost before its first frame. The row is the
     /// hang; the recoveries' losses follow it. A loss more than five minutes
@@ -1540,6 +2027,8 @@ mod tests {
             "| Commit | abcdef0123 |",
             "| Session duration | 42 s |",
             "| System | Windows 11 Pro (26200, x86_64) |",
+            "| CPU | Intel(R) Core(TM) i9-14900KF (32 threads) |",
+            "| PC memory total (MB) | 65441 |",
             "| GPU | NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57) |",
             "00 aurora_viewer+0x1b2c3d4\n01 ?\n02 nvoglv64+0x9abc\n",
             "aurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000",
@@ -1554,6 +2043,45 @@ mod tests {
         for private in ["0x00007", "PRIVATE_LOG_PATH", "SECRET", "Alice", "Demo session"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// As crash/native.rs writes a call to an address where no code is:
+    /// the stack is unwound from the fault, so the address comes first,
+    /// then the caller, with none of the exception filter's frames. The
+    /// fault and its caller are written, raw and by module, before the
+    /// frames below them are unwound; those follow in a part of their own.
+    const NO_MODULE: &str = "Native exception 0xC0000005\nFault address: 0x000001F2A0B4C000\nNative stack (addresses):\n00: 0x000001F2A0B4C000\n01: 0x00007FF6A1B2C3D4\nFault: ?\nNative stack (modules):\n00: ?\n01: aurora_viewer+0x1b2c3d4\nModules:\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\n";
+    const NO_MODULE_BELOW: &str = "02: 0x00007FF6A1B00010\n03: 0x00007FFB12345678\nNative stack (modules):\n02: aurora_viewer+0x1b00010\n03: KERNEL32+0x5678\nModules:\nKERNEL32 id=0123456789ABCDEF0123456789ABCDEF1 code=6712ABCD3f0000\n";
+
+    #[test]
+    fn a_native_crash_in_no_module_publishes_the_code_that_called_it() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), format!("{NO_MODULE}{NO_MODULE_BELOW}")).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: native exception 0xC0000005 (0.7.1+3.gabcdef)");
+        let body = &summary.body;
+        assert!(
+            body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n02 aurora_viewer+0x1b00010\n03 KERNEL32+0x5678\n"),
+            "{body}"
+        );
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
+        assert!(body.contains("KERNEL32 id=0123456789ABCDEF0123456789ABCDEF1"), "{body}");
+        assert!(!body.contains("0x000001F2") && !body.contains("0x00007FF"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_crash_in_no_module_keeps_its_caller_when_the_walk_below_fails() {
+        // The unwind of the frames below faulted in the filter: the file
+        // ends after the fault and its caller.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), NO_MODULE).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n"), "{body}");
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1618,6 +2146,94 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_publishes_the_os_error_number_of_its_message_and_nothing_else() {
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join("panic.txt"),
+            "Rust panic: panicked at C:\\Users\\Private Name\\.cargo\\registry\\src\\index.crates.io-1949cf8c6b5b557f\\tokio-1.54.1\\src\\runtime\\io\\driver.rs:207:9:\nunexpected error when polling the I/O driver: Os { code: 2, kind: PRIVATE_KIND, message: \"PRIVATE_MESSAGE 4242\" }\n   0: <unknown>\nNative stack (modules):\n00: aurora_viewer+0x1000\n",
+        )
+        .unwrap();
+        let body = build(&record, &dir).body;
+        // 2 is "not found" on Windows, Linux and macOS alike.
+        assert!(
+            body.contains("\n### Rust panic\n\nLocation: `tokio-1.54.1/src/runtime/io/driver.rs:207:9`\nOS error: `2 (NotFound)`\n"),
+            "{body}"
+        );
+        for private in ["Private", "PRIVATE_KIND", "PRIVATE_MESSAGE", "4242", "polling"] {
+            assert!(!body.contains(private), "leaked {private}:\n{body}");
+        }
+        // A panic with no location still gives its number.
+        std::fs::write(dir.join("panic.txt"), "Rust panic: something else\nfailed (os error 2)\n").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("\n### Rust panic\n\nOS error: `2 (NotFound)`\n"), "{body}");
+        // No number, no line.
+        std::fs::write(dir.join("panic.txt"), "Rust panic: panicked at crates/a.rs:1:2:\nboom\n").unwrap();
+        assert!(!build(&record, &dir).body.contains("OS error"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_os_error_number_is_read_from_the_first_panic_message_only() {
+        for (panic, expected) in [
+            (
+                "Rust panic: panicked at a.rs:1:2:\nx: Os { code: 10022, kind: InvalidInput, message: \"m\" }\n",
+                Some(10022),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\ncalled `Result::unwrap()` on an `Err` value: Os {\n    code: 5,\n",
+                None,
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nx: Os { code: -2147024891, kind: Uncategorized, message: \"m\" }\n",
+                Some(-2147024891),
+            ),
+            ("Rust panic: panicked at a.rs:1:2:\nAccess is denied. (os error 5)\n", Some(5)),
+            // The last one of a line: the text before the error may quote the same words.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\": No such file or directory (os error 2)\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nOs { code: 5, x: Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\n(os error 5) Os { code: 2, kind: NotFound, message: \"m\" }\n",
+                Some(2),
+            ),
+            ("Rust panic: panicked at a.rs:1:2:\n(os error 5) then (os error x)\n", None),
+            // The last line that names one, for the same reason.
+            (
+                "Rust panic: panicked at a.rs:1:2:\nopen \"x (os error 5)\"\nNo such file or directory (os error 2)\n",
+                Some(2),
+            ),
+            // The standard library's own shape, or nothing.
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5, name: \"x\" }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 5 or 6, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: 99999999999, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nOs { code: Alice, kind: X }\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\n(os error )\n", None),
+            ("Rust panic: panicked at a.rs:1:2:\nboom\n", None),
+            // The first line is the location, never a message.
+            ("Rust panic: (os error 5)\n", None),
+            // Past the message: the panic's stack, the module stack, a later panic.
+            ("Rust panic: panicked at a.rs:1:2:\nboom\n   0: f (os error 5)\n", None),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nboom\nNative stack (modules):\n(os error 5)\n",
+                None,
+            ),
+            (
+                "Rust panic: panicked at a.rs:1:2:\nboom\nRust panic: panicked at b.rs:1:2:\n(os error 5)\n",
+                None,
+            ),
+            ("", None),
+        ] {
+            assert_eq!(panic_os_error(panic), expected, "{panic}");
+        }
+        assert_eq!(os_error_text(2), "2 (NotFound)");
+    }
+
+    #[test]
     fn panic_locations_keep_only_paths_inside_the_sources() {
         for (line, expected) in [
             (
@@ -1656,10 +2272,14 @@ mod tests {
         let (dir, mut record) = session();
         record.version = "| <b>".into();
         record.os.clear();
+        record.cpu.clear();
+        record.pc_ram_mb = 0;
         let summary = build(&record, &dir);
         assert_eq!(summary.title, "Crash: unexpected shutdown (b)");
         assert!(!summary.body.contains("### Stack"));
         assert!(!summary.body.contains("| System |"));
+        assert!(!summary.body.contains("| CPU |"));
+        assert!(!summary.body.contains("| PC memory total"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1704,7 +2324,7 @@ mod tests {
         std::fs::write(dir.join("vulkan-layers.txt"), "VK_LAYER_OBS_HOOK,VK_LAYER_NV_optimus\n").unwrap();
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nlayers_note=/home/someone\n",
+            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nweb_pages=2/12/185\nlayers_note=/home/someone\n",
         )
         .unwrap();
         let summary = build_at(&record, &dir, Some(10));
@@ -1739,6 +2359,7 @@ mod tests {
             "| Other Aurora viewers on this card (count / in front) | 2/1 |",
             "| Card memory in use by all programs (MB) | 6100 |",
             "| Card memory in use by other programs (MB) | 3200 |",
+            "| Web page plugins running (count / seconds since the newest and the oldest started) | 2/12/185 |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
@@ -1748,6 +2369,66 @@ mod tests {
         for private in ["Private", "secret", "region_name", "someone", "layers_note", "OLD_NOTE"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_linux_session_end_names_no_windows_and_an_out_of_memory_kill() {
+        let (dir, mut record) = session();
+        record.os = "Linux (Pop!_OS 24.04) (7.2.15, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let end = |body: &str| {
+            body.lines()
+                .find(|line| line.starts_with("| End of session |"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        // Kept words the crash triage groups by, and no Windows.
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped) |"
+        );
+        // The kernel's kill line: a fixed text, never the line's name, user or sizes.
+        let line = "1765480000.123456 host kernel: Out of memory: Killed process 4242 (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0";
+        std::fs::write(dir.join(super::super::os_events::OOM_KILL), line).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |"
+        );
+        assert!(body.contains("| Session duration | 500 s (last sign of life) |"), "{body}");
+        for private in ["4242", "total-vm", "UID:1000", "host kernel"] {
+            assert!(!body.contains(private), "leaked {private}:\n{body}");
+        }
+        std::fs::write(
+            dir.join(super::super::os_events::OOM_KILL),
+            line.replace("Out of memory:", "Memory cgroup out of memory:"),
+        )
+        .unwrap();
+        assert_eq!(
+            end(&build_at(&record, &dir, None).body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |"
+        );
+        // A session that told its end keeps its own word.
+        std::fs::write(dir.join("stopped-unix.txt"), "1510").unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("End of session"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_windows_session_the_system_named_only_as_windows_keeps_its_windows_end() {
+        let (dir, mut record) = session();
+        // sysinfo named no version: `std::env::consts::OS`, in lower case.
+        record.os = "windows (26200, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains(
+                "| End of session | not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped) |"
+            ),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1768,6 +2449,140 @@ mod tests {
             body.contains("| End of session | not seen: the viewer and its watcher stopped together"),
             "{body}"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_windows_ended_as_not_responding_names_its_exit_code() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nresponsive=1098\nscreen=world\nfps=0.4\n").unwrap();
+        let summary = build_at(&record, &dir, Some(10));
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        let body = &summary.body;
+        for expected in [
+            "| Crash | Unexpected shutdown |",
+            "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |",
+            "| Window | answering until the end |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_stall_names_the_render_threads_setup_in_it_in_plain_words_only() {
+        let (dir, record) = session();
+        let stall = |setup: Option<&str>| {
+            std::fs::write(dir.join("gpu-stall.txt"), super::super::watchdog::stall_header(9, setup, false)).unwrap();
+            build_at(&record, &dir, None).body
+        };
+        let body = stall(Some("7 s of it, DLSS's start still running"));
+        assert!(
+            body.contains("| GPU not responding | noticed after 9 s (how long the GPU hung is unknown), the window still answering; the render thread's setup: 7 s of it, DLSS's start still running |"),
+            "{body}"
+        );
+        let body = stall(None);
+        assert!(body.contains("the window still answering |") && !body.contains("setup:"), "{body}");
+        // the session folder is local data: no markup reaches the summary
+        let body = stall(Some("[x](https://example.com) | `y`"));
+        assert!(body.contains("the window still answering |") && !body.contains("example"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_that_answered_again_just_before_windows_ended_it_tells_its_freeze() {
+        // #5278's shape: the window answered again a second or so before
+        // Windows ended the viewer as not responding.
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1099\nanswered_after_s=12\nscreen=world\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Crash | Unexpected shutdown |"), "{body}");
+        assert!(body.contains("| Exit code | 0xCFFFFFFF"), "{body}");
+        assert!(
+            body.contains("| Window | answering again 1 s before the end, after not answering for about 12 s |"),
+            "{body}"
+        );
+        // The watchdog's keys are no rows of their own.
+        assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_long_before_the_end_or_none_leaves_the_window_answering_until_the_end() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        for alive in [
+            // came out of it 61 s before the end: past history
+            "tick=1099\nresponsive=1099\nanswered_at=1039\nanswered_after_s=8\n",
+            // an `alive.txt` of a version without the keys
+            "tick=1099\nresponsive=1099\n",
+            // answered after the end: the clock stepped back in between
+            "tick=1099\nresponsive=1099\nanswered_at=1101\nanswered_after_s=8\n",
+        ] {
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains("| Window | answering until the end |"), "{alive}\n{body}");
+        }
+        // exactly at the limit, it is still told
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1040\nanswered_after_s=8\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains("| Window | answering again 60 s before the end, after not answering for about 8 s |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn without_the_watchers_end_the_last_sign_of_life_dates_a_late_freeze() {
+        // Linux, or a watcher that stopped with the viewer: no `stopped-unix.txt`.
+        let (dir, record) = session();
+        for (alive, window) in [
+            // ended within 5 s of answering: the recovery's note is the last
+            (
+                "tick=1099\nresponsive=1099\nanswered_at=1099\nanswered_after_s=8\n",
+                "answering again 0 s before the end, after not answering for about 8 s",
+            ),
+            // the 5 s notes after it keep the freeze
+            (
+                "tick=1119\nresponsive=1119\nanswered_at=1099\nanswered_after_s=8\n",
+                "answering again 20 s before the end, after not answering for about 8 s",
+            ),
+            // one key without the other tells nothing
+            ("tick=1099\nresponsive=1099\nanswered_at=1099\n", "answering until the end"),
+        ] {
+            std::fs::write(dir.join("alive.txt"), alive).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains(&format!("| Window | {window} |")), "{alive}\n{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_frozen_again_after_answering_is_not_answering_at_the_end() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("freeze.txt"), FREEZE).unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1094\nresponsive=1090\nanswered_at=1080\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | not answering for the last 15 s |"), "{body}");
+        assert!(!body.contains("answering again"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1871,6 +2686,80 @@ mod tests {
                 .iter()
                 .all(|h| !h.program.contains('|') && !h.file.contains('|'))
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_ended_on_a_loss_after_safe_graphics_names_the_state_at_the_first_loss() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        // the last state is the recovery's: the safe graphics after a second loss
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1098\nscreen=world\npreset=potato\neffects=scale100,draw64\nsession_s=900\nloss_cause=device-lost\nweb_pages=0\n",
+        )
+        .unwrap();
+        // the loss that began the run, on the graphics the user chose
+        std::fs::write(
+            dir.join(super::super::STATE_AT_LOSS),
+            "screen=world\npreset=high\neffects=shadows3,contact-shadows,scale100,draw192\nsession_s=600\nweb_pages=1/181/181\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Graphics preset | potato |"), "{body}");
+        let at_loss = body.split("### State at the GPU loss").nth(1).expect("the section");
+        assert!(at_loss.contains("| Graphics preset | high |"), "{body}");
+        assert!(
+            at_loss.contains("| Effects on (graphics switches) | shadows3,contact-shadows,scale100,draw192 |"),
+            "{body}"
+        );
+        // the web page that had started 181 s before the loss, ended since
+        let web = "| Web page plugins running (count / seconds since the newest and the oldest started) |";
+        assert!(body.contains(&format!("{web} 0 |")), "{body}");
+        assert!(at_loss.contains(&format!("{web} 1/181/181 |")), "{body}");
+        // only what differs: the screen was the same
+        assert!(!at_loss.contains("| Screen |"), "{body}");
+        let risk = body.lines().find(|l| l.starts_with("| Risk factors |")).expect("risk row");
+        assert!(risk.contains("contact shadows") && risk.contains("high preset"), "{risk}");
+        assert!(!risk.contains("potato"), "{risk}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_viewer_closed_before_its_last_state_named_the_loss_still_reports_the_state_at_it() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        // closed before the next 5 s note: the recovery's state, no loss fields
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\npreset=potato\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::STATE_AT_LOSS),
+            "screen=world\npreset=high\nloss_cause=other\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        let at_loss = body.split("### State at the GPU loss").nth(1).expect("the section");
+        assert!(at_loss.contains("| Graphics preset | high |"), "{body}");
+        assert!(at_loss.contains("unexpected Vulkan result (code not kept by wgpu-hal)"), "{body}");
+        assert!(!at_loss.contains("| other |"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_session_that_did_not_end_on_a_loss_keeps_its_own_last_state() {
+        let (dir, record) = session();
+        // ended on a GPU stall, not a loss: Risk factors are still given
+        std::fs::write(dir.join("gpu-stall.txt"), "").unwrap();
+        // a loss recovered long before: no loss fields in the last state
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\npreset=low\neffects=scale100\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::STATE_AT_LOSS),
+            "screen=world\npreset=high\neffects=contact-shadows\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("### State at the GPU loss"), "{body}");
+        let risk = body.lines().find(|l| l.starts_with("| Risk factors |")).expect("risk row");
+        assert!(risk.contains("low preset") && !risk.contains("contact"), "{risk}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2014,6 +2903,35 @@ mod tests {
         // the private file counts the same
         let ring = gpu_error_ring(&log, None);
         assert!(ring.iter().all(|entry| entry.contains(" count=7 ")), "{ring:?}");
+    }
+
+    /// A command buffer that recorded an invalid object, as wgpu 30 reports it
+    /// on a device (an invalid texture copied from, an invalid bind group set
+    /// in a pass, a destroyed buffer copied from): once at the encoder's
+    /// finish, `In a CommandEncoder`, and once at the submit (#5550, #5659).
+    #[test]
+    fn a_refused_command_buffer_names_the_kind_of_object_never_its_label() {
+        let e = WGPU_ERROR;
+        let log = format!(
+            "{e}Validation Error\n\nCaused by:\n  In a CommandEncoder, label = 'Private Place'\n    Texture with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Texture with 'Private Place' label is invalid\n (repeated 41 times in the last 10 s)\n\
+             {e}Validation Error\n\nCaused by:\n  In a CommandEncoder\n    In a set_bind_group command\n      BindGroup with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    In a set_bind_group command\n      BindGroup with 'Private Place' label is invalid\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Buffer with 'Private Place' label has been destroyed\n\n\
+             {e}Validation Error\n\nCaused by:\n  In Queue::submit\n    Private with 'Private Place' label is invalid\n\n"
+        );
+        assert_eq!(
+            gpu_errors_in(&log, "").as_deref(),
+            Some(
+                "CommandEncoder::finish: invalid Texture (x1), Queue::submit: invalid Texture (x41), \
+                 CommandEncoder::finish: invalid BindGroup (x1), Queue::submit: invalid BindGroup (x1), \
+                 Queue::submit: destroyed Buffer (x1), Queue::submit (x1)"
+            )
+        );
+        // the private file names them the same, its message keeps the label
+        let ring = gpu_error_ring(&log, None);
+        assert!(ring[0].contains(" operation=CommandEncoder::finish: invalid Texture "), "{ring:?}");
+        assert!(ring[0].contains("'Private Place'"), "{ring:?}");
     }
 
     #[test]

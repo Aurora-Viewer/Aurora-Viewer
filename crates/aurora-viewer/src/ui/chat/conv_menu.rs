@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   newview/llfloaterimcontainer.cpp, newview/llfloaterimcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The right-click menu of a conversation in the list (the workspace's
 //! column and its rail, the tabs of the Bubbles and Lines styles), after
 //! the Legacy Viewer's conversation items (menu_conversation.xml,
@@ -43,15 +62,20 @@ pub(super) fn items(ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut
     };
     // in its own window, or back into Conversations (`popout.rs`)
     super::popout::menu_row(ui, p, actions, conversation);
-    // CONV_SESSION_NEARBY: its transcript only
+    if let Some(id) = conversation
+        && menu::item(ui, p, "x", close_tip(world, &id))
+    {
+        actions.push(ConvAction::Close(id));
+    }
+    if super::close_all::menu_item(ui, p, !world.social.ims.is_empty()) {
+        actions.push(ConvAction::CloseAll);
+    }
+    // Nearby chat itself always stays open.
     let Some(id) = conversation else {
         history(ui);
         return;
     };
     let kind = sidebar::kind(world, &id);
-    if menu::item(ui, p, "x", close_tip(world, &id)) {
-        actions.push(ConvAction::Close(id));
-    }
     // "Snooze Session" of a group's chiclet menu (menu_fs_imchiclet_group.xml)
     if super::can_snooze(world, &id) && menu::item(ui, p, super::SNOOZE_ICON, aurora_i18n::tr!("ui-chat-snooze")) {
         actions.push(ConvAction::Snooze(id));

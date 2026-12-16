@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerstats.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The renderer as the scene sees it: the main thread's half.
 //!
 //! Who owns what:
@@ -78,9 +89,23 @@ pub struct GpuInfo {
     /// Why the dedicated GPU may not be the one drawing (shown under that
     /// choice too).
     pub notice: Option<crate::adapter_choice::Notice>,
+    /// Why a software renderer draws, when one does (#3740): the login
+    /// screen, Preferences, the stall box and the crash report say it.
+    pub software: Option<crate::adapter_choice::Software>,
     /// The Vulkan driver's version and limits (Linden Lab's viewer
     /// statistics); None on another backend.
     pub vulkan: Option<VulkanLimits>,
+    /// Whether this device ray-traces (Preferences › Graphics › Ray
+    /// tracing).
+    pub ray_tracing: crate::RayTracingSupport,
+    /// Whether DLSS can draw (Preferences › Graphics › FSR).
+    pub dlss: crate::DlssSupport,
+    /// The folder DLSS looks in for the user's files; None without the
+    /// `dlss` feature.
+    pub dlss_folder: Option<String>,
+    /// Whether Apple MetalFX can draw (Preferences › Graphics ›
+    /// Anti-aliasing), on a Mac.
+    pub metalfx: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -118,6 +143,70 @@ fn skin_binds_range(dirty: std::ops::Range<usize>, len: usize) -> std::ops::Rang
     dirty.start.min(len)..dirty.end.min(len)
 }
 
+/// Merge changes to the current palettes in place and return the ranges
+/// to seed in the previous palettes. Every range is in matrices. With a
+/// larger buffer all slots start from this pose. If growth failed the
+/// retained prefix still gets one full upload, but its history is valid
+/// except for the slots that have just changed hands.
+fn palette_uploads(
+    current: &mut Vec<std::ops::Range<usize>>,
+    posed: &[usize],
+    fresh: &[usize],
+    per: usize,
+    len: usize,
+    capacity: usize,
+    grew: bool,
+) -> Vec<std::ops::Range<usize>> {
+    let fits = len.min(capacity);
+    let mut previous = Vec::new();
+    let slot = |&s: &usize| {
+        let start = s.saturating_mul(per);
+        start..start.saturating_add(per).min(fits)
+    };
+    if grew {
+        previous.push(0..fits);
+    } else {
+        previous.extend(fresh.iter().map(slot).filter(|r| r.start < r.end));
+        crate::rt_shadows::merge(&mut previous);
+    }
+    if grew || fits < len {
+        current.clear();
+        if fits != 0 {
+            current.push(0..fits);
+        }
+    } else {
+        current.extend_from_slice(&previous);
+        current.extend(posed.iter().map(slot));
+        current.retain_mut(|r| {
+            r.end = r.end.min(fits);
+            r.start < r.end
+        });
+        crate::rt_shadows::merge(current);
+    }
+    previous
+}
+
+/// Only the GPU needs the bits of a live morph mask. RT's CPU motion
+/// estimate compares palette values as distances, so keep its original
+/// 0/1 moving flags. Only skeleton slots have them, never the static
+/// delta bank or slots of rigid movers.
+fn rt_moving_flags(palettes: &mut [[[f32; 4]; 4]], slots: impl Iterator<Item = u32>, count: usize) {
+    if palettes.is_empty() || count == 0 {
+        return;
+    }
+    let end = crate::types::AVATAR_SNOW as usize;
+    let first = end - count.div_ceil(16);
+    debug_assert!(first >= crate::types::LIVE_MORPH_WEIGHTS as usize);
+    for slot in slots {
+        let base = slot as usize * crate::types::PALETTE_STRIDE as usize;
+        if let Some(tail) = palettes.get_mut(base + first..base + end) {
+            for flag in tail.iter_mut().flatten().flatten().rev().take(count) {
+                *flag = f32::from(*flag != 0.0);
+            }
+        }
+    }
+}
+
 /// Packet buffers kept for the next frames (one in flight, one being built).
 const SPARE_PACKETS: usize = 2;
 
@@ -133,6 +222,29 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// The longest the frame pacing waits for the GPU (pacing.rs): a frame of
 /// 10 frames per second, well past any frame drawn in a busy region.
 pub(crate) const GPU_WAIT: Duration = Duration::from_millis(100);
+/// AURORA_PROFILE: a wait for the GPU this long or more, and at least
+/// twice the GPU's time for a frame's passes, is named in the log with what
+/// the frames around it carried (`gpu wait:`); at most [`WAIT_LINES`] a
+/// second.
+const LONG_WAIT_MS: f32 = 10.0;
+const WAIT_LINES: u32 = 10;
+
+/// A GPU wait worth a `gpu wait:` line: long, and long for this GPU (a GPU
+/// that takes 12 ms a frame keeps the main thread waiting about that long
+/// in every frame).
+fn long_gpu_wait(waited_ms: f32, gpu_ms: f32) -> bool {
+    waited_ms >= LONG_WAIT_MS && waited_ms >= 2.0 * gpu_ms
+}
+
+/// Bytes of the interface's textures a frame writes (egui: fonts, images).
+fn ui_texture_bytes(delta: &egui::TexturesDelta) -> u64 {
+    delta
+        .set
+        .values()
+        .flatten()
+        .map(|d| (d.image.width() * d.image.height() * d.image.bytes_per_pixel()) as u64)
+        .sum()
+}
 
 /// Interface texture changes kept while the GPU is stalled. Cleared when
 /// dropped with the renderer: egui's debug builds refuse to drop a delta
@@ -146,6 +258,62 @@ impl Drop for HeldTextures {
     }
 }
 
+/// The device as the viewer's exit leaves it: once told it is the exit
+/// (`Renderer::leak_device_at_exit`), it decides as it is dropped, after
+/// the host (the renderer's field before it). The render thread has then
+/// finished its last frame and been joined, so a window outside whose
+/// first swapchain that frame made counts too; a thread left behind in the
+/// GPU keeps the device anyway, its frame unfinished.
+struct ExitDevice {
+    device: wgpu::Device,
+    at_exit: bool,
+}
+
+impl Drop for ExitDevice {
+    fn drop(&mut self) {
+        if !self.at_exit {
+            return;
+        }
+        if let Some(why) = crate::outside::device_kept_at_exit() {
+            log::info!("the device is left to the process at exit: {why}");
+            std::mem::forget(self.device.clone());
+        }
+    }
+}
+
+/// Only the two header marks read by `avatar_snowed` and `avatar_water`.
+/// Track what actually reached the palette buffer, even on a device with
+/// no ray tracing. A partial pose upload may touch neither header, or just
+/// one. In particular a dry sky says nothing about snow or water still
+/// on an avatar, its clothes or an attached animesh.
+#[derive(Default)]
+struct AvatarWeather {
+    marks: Vec<[bool; 2]>,
+}
+
+impl AvatarWeather {
+    fn write(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let end = b.div_ceil(stride);
+        if self.marks.len() < end {
+            self.marks.resize(end, [false; 2]);
+        }
+        for (slot, marks) in self.marks[..end].iter_mut().enumerate().skip(a / stride) {
+            for (mark, offset) in marks.iter_mut().zip([AVATAR_SNOW, AVATAR_WATER]) {
+                let i = slot * stride + offset as usize;
+                if (a..b).contains(&i) {
+                    *mark = mats[i][3][3] == AVATAR_SNOW_MARK;
+                }
+            }
+        }
+    }
+
+    fn dry(&self) -> bool {
+        !self.marks.as_flattened().contains(&true)
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -155,21 +323,26 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
+    dry_avatars: bool,
     bind_generation: u64,
 ) -> SceneGpu {
+    debug_assert!(prev_palettes.size() >= palettes.size());
+    let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
+        dry_avatars,
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
+        skin_products: records.skin_products.frame(),
         prev_models: records.prev_models.clone(),
         prev_palettes: prev_palettes.clone(),
         records_key: (records.generation, bind_generation),
         faces: records.faces.buffer().clone(),
-        face_count: records.faces.len(),
+        face_count,
         objects: cull.objects.buffer().clone(),
-        object_count: cull.objects.len(),
+        object_count: cull.objects.gpu_len(),
         joint_boxes: cull.boxes.buffer().clone(),
-        record_slots: records.slot_count(),
+        record_slots,
         textures: textures.bind_group.clone(),
         vertices: geometry.vertex_buffer.clone(),
         skin: geometry.skin_buffer.clone(),
@@ -181,6 +354,9 @@ pub struct Renderer {
     /// Where the backend runs. First field: dropped first, so the render
     /// thread has left before the scene's stores go.
     host: Host,
+    /// Right after the host: the device kept at the exit is decided once
+    /// the render thread has left (`ExitDevice`).
+    exit_device: ExitDevice,
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     _xr_graphics: Option<crate::xr_device::Graphics>,
@@ -196,7 +372,16 @@ pub struct Renderer {
     /// them (vram.rs).
     pub video_memory: crate::vram::VideoMemoryProbe,
     /// The skin bind or palette buffer could not grow: when to try again.
-    table_backoff: crate::gpu_alloc::Backoff,
+    palette_backoff: crate::gpu_alloc::Backoff,
+    previous_backoff: crate::gpu_alloc::Backoff,
+    /// Use the current pose for both samples until the history can
+    /// accommodate every joint the vertex and compute shaders can read.
+    history_short: bool,
+    /// Keep optional skinning allocations behind pending uploads, even
+    /// while a failed allocation is waiting for its retry.
+    palettes_short: bool,
+    binds_short: bool,
+    skin_bind_backoff: crate::gpu_alloc::Backoff,
     /// The scene's tables of the GPU-driven draw lists (gpu_cull.rs).
     pub cull: CullTables,
     /// Queue writes of the frame being built (writes.rs).
@@ -207,10 +392,28 @@ pub struct Renderer {
     /// (`motion_history.rs`). The same size, unless video memory was full
     /// when the palettes grew.
     prev_palette_buffer: wgpu::Buffer,
+    avatar_weather: AvatarWeather,
+    /// What `palette_buffer` holds, kept when the device traces: the
+    /// ray-traced shadows build a skeleton again only when it moved
+    /// (rt_shadows.rs).
+    rt_palettes: Vec<[[f32; 4]; 4]>,
+    /// Its entries written since the ray tracer last read it.
+    rt_written: Vec<std::ops::Range<usize>>,
+    rt_poses: crate::rt_shadows::PoseTracker,
+    /// The last frame's `Faces::waiting` and `Faces::behind`.
+    rt_waiting: (u32, f32),
     /// The next frame starts the motion history again (`cut_motion_history`).
     motion_cut: bool,
     /// `shift_world`'s moves not yet sent with a frame.
     world_shift: [f32; 2],
+    /// `rebase_world` was called since the last frame.
+    rt_rebased: bool,
+    /// The last frame gathered the faces to trace.
+    rt_gathered: bool,
+    /// The ray tracer the render thread last drew with (`FrameResult::rt`,
+    /// 0 without one), and the one the faces were last gathered for.
+    rt_made: u32,
+    rt_followed: u32,
     /// Palette bytes written since the last frame (AURORA_PROFILE).
     palettes_uploaded: u64,
     /// Bytes of vertices deformed in place this frame (profile).
@@ -225,7 +428,11 @@ pub struct Renderer {
     /// The device can draw the GPU lists (and AURORA_CPU_CULL is not set).
     gpu_cull: bool,
     size: (u32, u32),
+    /// The window is 0 x 0 (minimised): `size` keeps the last real size.
+    minimised: bool,
     vsync: bool,
+    /// `SurfaceState::fg_allowed`.
+    fg_allowed: bool,
     settings: RenderSettings,
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
@@ -240,6 +447,8 @@ pub struct Renderer {
     /// Pixel to read the depth of in the next frame, and the last answer.
     hover_request: Option<(u32, u32)>,
     hover_latest: Option<Vec3>,
+    /// The camera and the far terrain last drawn (`past_real_terrain`).
+    far_pick: Option<(Vec3, crate::far_terrain::FarFrame)>,
     /// Clicks whose depth leaves with the next frame, the answers that
     /// came back, and the ticket of the next click.
     pick_requests: Vec<crate::pick::ClickRequest>,
@@ -247,6 +456,9 @@ pub struct Renderer {
     pick_ticket: u64,
     /// The same for the faces drawn under a pixel (`request_drawn`).
     drawn_requests: Vec<crate::drawn_pick::DrawnRequest>,
+    /// Those already handed over and given up since: told to the render
+    /// thread with the next frame.
+    drawn_forgotten: Vec<u64>,
     drawn_answers: Vec<crate::drawn_pick::DrawnAnswer>,
     /// The poser's part pick read back last (`take_part_pick`).
     part_pick: Option<(u32, [u32; 2])>,
@@ -260,12 +472,36 @@ pub struct Renderer {
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
     gpu_waited: Duration,
+    /// AURORA_PROFILE: the video memory work of the last frames handed over
+    /// (index, work, journal bytes), for the line of a long GPU wait.
+    recent_work: std::collections::VecDeque<(u64, crate::types::MemoryWork, u64)>,
+    /// Lines of long GPU waits written: since when, how many.
+    wait_lines: (Instant, u32),
+    /// DLSS frame generation on sl-ngx's presenter (Linux): the last frame
+    /// handed over for the window (no output, no capture), whose taking by
+    /// the presenter the next frame's input waits for (`reflex_sleep`),
+    /// and that wait.
+    #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
+    window_frame: Option<u64>,
+    present_paced: Duration,
     /// When the frame being built began reading its input.
     input_at: Option<Instant>,
     /// The same for the pacing's gate (`input_at` leaves with the packet),
     /// and the gate: whether the GPU alone sets the pace (pacing.rs).
     frame_began: Option<Instant>,
     pace_gate: crate::pacing::Gate,
+    /// When the frame handed over last read its input.
+    handed_input: Option<Instant>,
+    /// The bound of the wait for the GPU after the frame handed over last
+    /// (pacing.rs, `Gate::period_cap`); the render thread has it from
+    /// `GpuFrames::bound`.
+    pace_until: Option<Instant>,
+    /// When the frame before read its input: the frames' pace for the gate
+    /// while they do not wait for the GPU.
+    last_input: Option<Instant>,
+    /// The last `wait_for_gpu`, between that input and the next, waited
+    /// (the gate on).
+    paced: bool,
     spare: Vec<Spent>,
     failed: bool,
     /// The render thread has held a frame past [`STALL_AFTER`]: frames are
@@ -275,6 +511,14 @@ pub struct Renderer {
     /// they leave with the next one (a lost font atlas update would leave
     /// glyphs missing for the rest of the session).
     held_textures: HeldTextures,
+    /// The instance the device comes from: the surfaces of the interface's
+    /// windows outside the viewer's are made from it (outside.rs).
+    instance: wgpu::Instance,
+    /// Windows outside opened and closed, and their frames, since the last
+    /// frame handed over; they leave with the next one.
+    outside: crate::outside::Packet,
+    /// What the render thread answered about them, until the caller takes it.
+    outside_events: Vec<crate::OutsideEvent>,
     /// Set to request a copy of the next presented frame.
     pub capture_request: bool,
     /// Capture the 3D view without the interface (next frame) into `captured`.
@@ -323,6 +567,12 @@ pub struct Renderer {
     pub thumbnail_request: Option<u64>,
     /// The small pictures made, until the caller takes them.
     pub thumbnails: Vec<crate::Thumbnail>,
+    /// The sea grid's shore maps made (`DrawLists::water_shore`), until the
+    /// caller takes them.
+    pub shore_maps: Vec<crate::water_shore::ShoreMap>,
+    /// Slots whose texture writes the render thread could not make, until
+    /// the caller takes them (`take_lost_textures`).
+    lost_textures: Vec<u32>,
     /// The second camera's view to draw after the next frame
     /// (second_view.rs); asked again every frame the window is open.
     pub second_view: Option<crate::second_view::SecondViewJob>,
@@ -331,7 +581,7 @@ pub struct Renderer {
     /// AURORA_DEMO_GPU_LOST: the frame the device is taken as lost at.
     demo_lost: Option<u64>,
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
-    /// the queue it goes on.
+    /// the queue it goes on, let go once it is submitted.
     demo_hang: Option<(u64, wgpu::Queue)>,
 }
 
@@ -352,7 +602,23 @@ impl Renderer {
     /// driver of their own that crashes the start on PCs that never use VR
     /// (#2309: SteamVR's `vrclient` into AMD's `amdlvr64`). VR then asks
     /// for a restart (`VrState::Unavailable`).
-    pub fn new<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
+    ///
+    /// The device is opened with ray queries where the graphics card has
+    /// them, whatever the settings ask (`GpuInfo::ray_tracing`): ray
+    /// tracing turned on later needs no other device.
+    ///
+    /// `start`: the settings of the first frames, asked once the card is
+    /// known. The scene's pipelines are compiled for them, once;
+    /// `apply_settings` applies the rest of them, or others.
+    pub fn new<W>(
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        gpu: &str,
+        xr: bool,
+        start: impl FnOnce(&GpuInfo) -> RenderSettings,
+    ) -> Result<Renderer, RenderError>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -363,6 +629,12 @@ impl Renderer {
             desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
             desc
         };
+        // the card opened through the VR runtime, watched by the viewer
+        // (`start_progress::VrStep`): over once the device is open and the
+        // runtime's eye size read, or as soon as the start goes on without
+        // the runtime
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let mut vr_step = xr.then(crate::start_progress::VrStep::begin);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows AMD-layer fallback below
         let mut xr_graphics = {
@@ -378,6 +650,7 @@ impl Renderer {
                         if demo_xr {
                             return Err(RenderError::Device(e.to_string()));
                         }
+                        vr_step = None;
                         None
                     }
                 }
@@ -385,9 +658,10 @@ impl Renderer {
         };
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows enumeration retries below
-        let mut instance = xr_graphics
-            .as_ref()
-            .map_or_else(|| wgpu::Instance::new(desc()), |g| g.instance.clone());
+        let mut instance = xr_graphics.as_ref().map_or_else(
+            || crate::dlss::instance(&desc()).unwrap_or_else(|| wgpu::Instance::new(desc())),
+            |g| g.instance.clone(),
+        );
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let _ = xr; // no VR on the other systems
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
@@ -447,7 +721,10 @@ impl Renderer {
                 // and cannot later open an adapter from a different one.
                 drop(instance);
                 xr_graphics = None;
+                vr_step = None;
                 instance = wgpu::Instance::new(desc());
+                // a device from the plain instance has no DLSS extensions
+                crate::dlss::forget_instance();
                 adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
                 if adapters.is_empty() {
                     log::warn!(
@@ -529,6 +806,7 @@ impl Renderer {
             log::warn!("{w}");
         }
         let mut opened = None;
+        let mut failed: Vec<(usize, String)> = Vec::new();
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -548,11 +826,18 @@ impl Renderer {
                 }
                 Err(e) => {
                     log::warn!("GPU adapter {i} ({}) could not be opened: {e}", candidates[i].name);
+                    failed.push((i, e.to_string()));
                     failure = e;
                 }
             }
         }
         let (index, o) = opened.ok_or(failure)?;
+        let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
+        if let Some(s) = &software {
+            // a warning, so the crash report's GPU row skips it and its
+            // notice row finds it (aurora-viewer's crash/summary.rs)
+            log::warn!("GPU: {}", s.log_line());
+        }
         let adapter = adapters.swap_remove(index);
         let (dedicated_mb, shared_mb) = memories[index];
         let vram_mb = candidates[index].vram_mb;
@@ -578,16 +863,38 @@ impl Renderer {
             timestamps,
             adapter_specific,
             max_textures,
+            ray_tracing,
         } = o;
+        // the runtime's own eye size, its last call of the VR step; the
+        // renderer's setup after it is not the runtime's
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let xr_resolution = xr_graphics.as_ref().and_then(|g| {
+            let (runtime, system) = g.binding();
+            crate::xr_frame::default_resolution(&runtime, system, device.limits().max_texture_dimension_2d)
+        });
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        drop(vr_step);
         let adapters: Vec<String> = candidates.into_iter().filter(|c| c.surface).map(|c| c.name).collect();
         // The same error every frame (a write into a buffer that could not
         // be made) wrote millions of lines a minute: once, then a count.
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            let text = error_text(&e);
+            // (a submit rejected is no news of the GPU's work, device_lost.rs)
+            crate::device_lost::note_gpu_error();
+            // (a frame rejected for a ray-tracing level never built: the
+            // levels are made again, rt_levels.rs)
+            crate::rt_levels::note_gpu_error(&text);
+            // (a frame rejected for a folded pipeline: the generic ones
+            // draw from the next, pipeline_fold.rs)
+            crate::renderer::note_fold_gpu_error(&text);
+            if matches!(e, wgpu::Error::OutOfMemory { .. }) {
+                crate::gpu_alloc::note_full();
+            }
             let line = throttle
                 .lock()
                 .ok()
-                .and_then(|mut t| t.note(&format!("wgpu error: {}", error_text(&e)), std::time::Instant::now()));
+                .and_then(|mut t| t.note(&format!("wgpu error: {text}"), std::time::Instant::now()));
             if let Some(line) = line {
                 log::error!("{line}");
             }
@@ -596,8 +903,7 @@ impl Renderer {
         // GPU: said in the log, where the crash report finds it, and nothing
         // waits on the device any more (device_lost.rs). `Destroyed` is the
         // device's own end at shutdown.
-        let lost = DeviceLost::default();
-        crate::device_lost::forget_details();
+        let lost = DeviceLost::for_new_renderer();
         // AURORA_GPU_START_FAIL=lost: as if the driver lost the device now
         if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode == "lost") {
             log::error!("GPU device lost (Unknown): AURORA_GPU_START_FAIL");
@@ -607,12 +913,19 @@ impl Renderer {
         device.set_device_lost_callback(move |reason, message| match reason {
             wgpu::DeviceLostReason::Destroyed => log::info!("GPU device released: {message}"),
             _ => {
-                crate::device_lost::note_reason(reason, &message);
+                on_lost.note_reason(reason, &message);
                 on_lost.set_by("callback");
-                crate::pipeline_cache::device_lost();
+                // hang or fault, for the crash report (device_lost.rs): read
+                // before the log writes, since a submit another thread makes
+                // after the loss still adds its submission to the record
+                let work = on_lost.work_at_loss();
+                // a replaced renderer's device lost late leaves the running
+                // renderer's cache in use
+                if on_lost.is_current() {
+                    crate::pipeline_cache::device_lost();
+                }
                 log::error!("GPU device lost ({reason:?}): {message}");
-                // hang or fault, for the crash report (device_lost.rs)
-                log::error!("GPU work at the loss: {}", on_lost.work_at_loss());
+                log::error!("GPU work at the loss: {work}");
             }
         });
         let info = GpuInfo {
@@ -630,7 +943,14 @@ impl Renderer {
             max_texture_size: alim.max_texture_dimension_2d,
             adapters,
             notice,
+            software,
             vulkan: vulkan_limits(&adapter),
+            ray_tracing,
+            // (of this device: one opened before it for DLSS says nothing of
+            // a VR headset's opened without the DLSS extensions)
+            dlss: crate::dlss::support_on(&device),
+            dlss_folder: crate::dlss::folder_named(),
+            metalfx: crate::metalfx::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -675,7 +995,7 @@ impl Renderer {
             }
         );
         let anim_clock = crate::tex_anim::AnimClock::new(Instant::now());
-        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone());
+        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone(), &device);
         let pacing = std::env::var("AURORA_FRAME_PACING").ok();
         let gpu_frames = Arc::new(crate::pacing::GpuFrames::new(crate::pacing::wanted(pacing.as_deref())));
         let pace_gate = crate::pacing::Gate::new(crate::pacing::always(pacing.as_deref()));
@@ -684,12 +1004,8 @@ impl Renderer {
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let vr = Arc::new(crate::vr_control::Control::new(false));
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some((runtime, system)) = xr_graphics.as_ref().map(|g| g.binding()) {
-            vr.set_default_resolution(crate::xr_frame::default_resolution(
-                &runtime,
-                system,
-                device.limits().max_texture_dimension_2d,
-            ));
+        if xr_graphics.is_some() {
+            vr.set_default_resolution(xr_resolution);
         }
         // the compiled pipelines of the earlier starts (pipeline_cache.rs),
         // before the first one is made
@@ -702,12 +1018,20 @@ impl Renderer {
         )
         .filter(|_| !crate::device_lost::DEMO_HANG_TAKEN.swap(true, std::sync::atomic::Ordering::Relaxed))
         .map(|frame| (frame, queue.clone()));
+        // The six single texels are allocated in order, followed by a
+        // 256x256 ramp. If any allocation failed, the last single texel
+        // is missing or occupied by that ramp. Don't trust the reserved
+        // alpha values in a partially populated table, even before replay.
+        let missing_defaults = textures.size_of(crate::textures::MISSING) != Some((1, 1));
         let backend = Backend::new(BackendInit {
             vr: vr.clone(),
+            lost_fixed_alpha: Arc::new(missing_defaults.into()),
             gpu_frames: gpu_frames.clone(),
+            small_mappable: mappable_mb.is_some_and(|mb| mb < crate::vram::SMALL_MAPPABLE_MB),
             device: device.clone(),
             queue,
-            surface: Arc::new(surface),
+            surface: Some(Arc::new(surface)),
+            window: crate::present::WindowHandles::wayland(&instance, &*window),
             external: false,
             output_format: None,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
@@ -722,6 +1046,7 @@ impl Renderer {
             tex_layout: textures.layout.clone(),
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
+            start: start(&info),
             scene: scene_gpu(
                 &records,
                 &cull,
@@ -730,6 +1055,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
+                true,
                 0,
             ),
             anim_clock,
@@ -756,6 +1082,10 @@ impl Renderer {
         crate::pipeline_cache::log_start();
         Ok(Renderer {
             host,
+            exit_device: ExitDevice {
+                device: device.clone(),
+                at_exit: false,
+            },
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             _xr_graphics: xr_graphics,
@@ -766,21 +1096,37 @@ impl Renderer {
             records,
             textures,
             video_memory,
-            table_backoff: Default::default(),
+            palette_backoff: Default::default(),
+            previous_backoff: Default::default(),
+            history_short: false,
+            palettes_short: false,
+            binds_short: false,
+            skin_bind_backoff: Default::default(),
             cull,
             writes,
             palette_buffer,
             prev_palette_buffer,
             motion_cut: false,
             world_shift: [0.0; 2],
+            rt_rebased: false,
+            rt_gathered: false,
+            rt_made: 0,
+            rt_followed: 0,
             palettes_uploaded: 0,
+            rt_palettes: Vec::new(),
+            avatar_weather: AvatarWeather::default(),
+            rt_written: Vec::new(),
+            rt_poses: Default::default(),
+            rt_waiting: (0, 0.0),
             vertices_uploaded: 0,
             geometry_uploaded: 0,
             skin_bind_buffer,
             bind_generation: 0,
             gpu_cull,
             size: (width.max(1), height.max(1)),
+            minimised: width == 0 || height == 0,
             vsync,
+            fg_allowed: true,
             settings: RenderSettings::default(),
             msaa_supported,
             blend_exact_supported,
@@ -791,10 +1137,12 @@ impl Renderer {
             last_view: Mat4::IDENTITY,
             hover_request: None,
             hover_latest: None,
+            far_pick: None,
             pick_requests: Vec::new(),
             pick_answers: Vec::new(),
             pick_ticket: 0,
             drawn_requests: Vec::new(),
+            drawn_forgotten: Vec::new(),
             drawn_answers: Vec::new(),
             part_pick: None,
             frames: 0,
@@ -802,13 +1150,24 @@ impl Renderer {
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
+            recent_work: std::collections::VecDeque::with_capacity(4),
+            wait_lines: (Instant::now(), 0),
+            window_frame: None,
+            present_paced: Duration::ZERO,
             input_at: None,
             frame_began: None,
             pace_gate,
+            handed_input: None,
+            pace_until: None,
+            last_input: None,
+            paced: false,
             spare: Vec::new(),
             failed: false,
             stalled: false,
             held_textures: HeldTextures::default(),
+            instance,
+            outside: Default::default(),
+            outside_events: Vec::new(),
             capture_request: false,
             capture_scene: false,
             captured: None,
@@ -826,6 +1185,8 @@ impl Renderer {
             histogram: None,
             thumbnail_request: None,
             thumbnails: Vec::new(),
+            shore_maps: Vec::new(),
+            lost_textures: Vec::new(),
             second_view: None,
             lost,
             // one of the list for each renderer of the run (a recovery's
@@ -847,8 +1208,13 @@ impl Renderer {
             &self.textures,
             &self.geometry,
             &self.palette_buffer,
-            &self.prev_palette_buffer,
+            if self.history_short {
+                &self.palette_buffer
+            } else {
+                &self.prev_palette_buffer
+            },
             &self.skin_bind_buffer,
+            self.avatar_weather.dry(),
             self.bind_generation,
         )
     }
@@ -866,57 +1232,38 @@ impl Renderer {
         }
     }
 
-    /// A larger table buffer (skin binds, palettes), or None when video
-    /// memory is full: the caller keeps the one it has and writes what fits
-    /// in it, and the growth is tried again a little later.
-    fn grow_table(&mut self, desc: &wgpu::BufferDescriptor) -> Option<wgpu::Buffer> {
-        let now = std::time::Instant::now();
-        if !self.table_backoff.ready(now) {
-            return None;
-        }
-        match crate::gpu_alloc::try_buffer(&self.device, desc) {
-            Ok(b) => {
-                self.table_backoff.succeeded();
-                Some(b)
-            }
-            Err(e) => {
-                if !self.table_backoff.waiting() {
-                    log::warn!(
-                        "{} not grown to {} MB ({e}): video memory is full, what does not fit is not drawn until it grows",
-                        desc.label.unwrap_or("buffer"),
-                        desc.size >> 20
-                    );
-                }
-                self.table_backoff.failed(now);
-                None
-            }
-        }
-    }
-
     /// Upload the skin bindings (inverse bind matrix + palette joint per
     /// mesh joint) referenced by `DrawRecord::flags[2]` of skinned records.
     /// Only the `dirty` entries of the list are written (a rigged mesh sets
     /// the range of its joints, at the end or in the place of a mesh gone),
     /// unless the buffer had to grow. The whole list sent again for every
     /// new rigged mesh was megabytes a frame while a crowd loads.
-    pub fn set_skin_binds(&mut self, binds: &[SkinBind], dirty: std::ops::Range<usize>) {
+    /// Call even with no dirty ranges to retry a failed allocation.
+    pub fn set_skin_binds(&mut self, binds: &[SkinBind], dirty: &[std::ops::Range<usize>]) {
         let size = std::mem::size_of::<SkinBind>();
-        let mut dirty = skin_binds_range(dirty, binds.len());
-        if std::mem::size_of_val(binds) as u64 > self.skin_bind_buffer.size() {
-            let mut n = (self.skin_bind_buffer.size() as usize / size).max(1);
-            while n < binds.len() {
-                n *= 2;
-            }
-            if let Some(b) = self.grow_table(&Self::skin_bind_desc(n)) {
-                self.skin_bind_buffer = b;
-                self.bind_generation += 1;
-                dirty = 0..binds.len();
-            }
+        let bytes = std::mem::size_of_val(binds) as u64;
+        self.binds_short = false;
+        if bytes > self.skin_bind_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.skin_bind_buffer,
+                &mut self.skin_bind_backoff,
+                "skin binds",
+                bytes,
+            )
+        {
+            self.bind_generation += 1;
+            self.writes.write_buffer(&self.skin_bind_buffer, 0, bytemuck::cast_slice(binds));
+            return;
         }
         // (what the buffer has no room for waits for its growth)
         let fits = self.skin_bind_buffer.size() as usize / size;
-        let dirty = dirty.start.min(fits)..dirty.end.min(fits);
-        if !dirty.is_empty() {
+        self.binds_short = binds.len() > fits;
+        for range in dirty {
+            let dirty = skin_binds_range(range.clone(), binds.len().min(fits));
+            if dirty.is_empty() {
+                continue;
+            }
             self.writes.write_buffer(
                 &self.skin_bind_buffer,
                 (dirty.start * size) as u64,
@@ -948,24 +1295,6 @@ impl Renderer {
         }
     }
 
-    /// Palette slots given to new skeletons, after this frame's palette
-    /// uploads: each is written whole, as its pose and as its previous
-    /// pose, or it would seem to come from the last owner's (or from
-    /// nothing).
-    pub fn seed_palette_slots(&mut self, mats: &[[[f32; 4]; 4]], slots: &[usize], per: usize) {
-        let fits = mats.len().min(self.palette_buffer.size() as usize / 64);
-        let prev_fits = fits.min(self.prev_palette_buffer.size() as usize / 64);
-        for &slot in slots {
-            let a = slot * per;
-            for (buffer, end) in [(&self.palette_buffer, fits), (&self.prev_palette_buffer, prev_fits)] {
-                let b = ((slot + 1) * per).min(end);
-                if a < b {
-                    self.writes.write_buffer(buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-                }
-            }
-        }
-    }
-
     /// The next frame has no motion: the scene moved as a whole (a new main
     /// region shifts every position), so last frame's matrices are not
     /// where this frame's things came from. The renderer takes the current
@@ -985,79 +1314,151 @@ impl Renderer {
         self.world_shift[1] += by.y;
     }
 
-    /// Upload joint palettes (column-major matrices). Indices referenced by
-    /// `DrawRecord::flags[1]` of skinned records.
-    pub fn set_palettes(&mut self, mats: &[[[f32; 4]; 4]]) {
-        if mats.is_empty() {
-            return;
-        }
-        let bytes = (mats.len() * 64) as u64;
-        if bytes > self.palette_buffer.size() {
-            let mut n = (self.palette_buffer.size() / 64) as usize;
-            while n * 64 < bytes as usize {
-                n *= 2;
-            }
-            if let Some(b) = self.grow_table(&Self::palette_desc(n)) {
-                self.palette_buffer = b;
-                self.bind_generation += 1;
-                // (the whole set is written below: the previous palettes
-                // start from it, no skeleton moves in this frame)
-                match crate::gpu_alloc::try_buffer(&self.device, &Self::prev_palette_desc(n)) {
-                    Ok(prev) => self.prev_palette_buffer = prev,
-                    Err(e) => log::warn!("previous joint palettes not grown ({e}): the skeletons past them get no motion"),
-                }
-                let prev = &mats[..mats.len().min(self.prev_palette_buffer.size() as usize / 64)];
-                self.writes.write_buffer(&self.prev_palette_buffer, 0, bytemuck::cast_slice(prev));
-            }
-        }
-        let mats = &mats[..mats.len().min(self.palette_buffer.size() as usize / 64)];
-        self.writes.write_buffer(&self.palette_buffer, 0, bytemuck::cast_slice(mats));
-        self.palettes_uploaded += (mats.len() * 64) as u64;
+    /// The main region changed (a border crossing, a teleport): the scene
+    /// writes every position again, relative to the new one, over the next
+    /// frames. The ray-traced shadows then take a face's new place as an
+    /// arrival and not as a move (rt_shadows.rs `StillTracker::rebase`).
+    pub fn rebase_world(&mut self) {
+        self.rt_rebased = true;
     }
 
-    /// Upload only some palettes (`per` matrices each, by slot index): the
-    /// skeletons posed this frame. Everything when the buffer must grow.
-    pub fn set_palette_slots(&mut self, mats: &[[[f32; 4]; 4]], slots: &[usize], per: usize) {
-        if (mats.len() * 64) as u64 > self.palette_buffer.size() {
-            self.set_palettes(mats);
+    /// The skeletons whose ray-traced level had to be built again last
+    /// frame and waits for a later one, and the farthest one of them stands
+    /// from where its level shows it (m; a level follows its anchor, so
+    /// this is what its pose moved it): how far behind it its traced
+    /// shadow is.
+    pub fn rt_skeletons_waiting(&self) -> (u32, f32) {
+        self.rt_waiting
+    }
+
+    /// The same distance for one avatar, the one whose palette starts at
+    /// matrix `base`: 0 when its levels are those of last frame's pose.
+    pub fn rt_avatar_behind(&self, base: u32) -> f32 {
+        self.rt_poses.behind(base, &self.rt_palettes)
+    }
+
+    /// Finish the CPU mirror after the upload, and prioritise our avatar
+    /// when rebuilding traced levels (rt_shadows.rs `choose_rebuilds`).
+    pub fn set_rt_avatar_palettes(&mut self, own: Option<u32>, slots: impl Iterator<Item = u32>, moving_flags: usize) {
+        self.rt_poses.own = own;
+        rt_moving_flags(&mut self.rt_palettes, slots, moving_flags);
+    }
+
+    /// Whether the ray tracer drew the last frame that came back: not while
+    /// it is being made, after ray tracing was turned on.
+    pub fn rt_tracing(&self) -> bool {
+        self.rt_made != 0
+    }
+
+    /// Remember the weather headers and, for ray tracing, the pose itself.
+    fn mirror_palettes(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
+        let b = b.min(mats.len());
+        if a >= b {
             return;
         }
-        let mut sorted = slots.to_vec();
-        sorted.sort_unstable();
-        sorted.dedup();
-        let mut i = 0;
-        while i < sorted.len() {
-            // neighbouring slots in one write
-            let first = sorted[i];
-            let mut last = first;
-            while i + 1 < sorted.len() && sorted[i + 1] == last + 1 {
-                i += 1;
-                last = sorted[i];
-            }
-            i += 1;
-            let (a, b) = (first * per, ((last + 1) * per).min(mats.len()));
-            if a < b {
+        self.avatar_weather.write(mats, a, b);
+        if !self.device.features().contains(crate::rt_shadows::FEATURES) {
+            return;
+        }
+        if self.rt_palettes.len() < b {
+            self.rt_palettes.resize(b, glam::Mat4::IDENTITY.to_cols_array_2d());
+        }
+        self.rt_palettes[a..b].copy_from_slice(&mats[a..b]);
+        self.rt_written.push(a..b);
+    }
+
+    /// On logout no pose batch follows. Clear the retired headers in the
+    /// existing allocation. The next owners seed their own motion history.
+    pub fn clear_palette_headers(&mut self, mats: &[[[f32; 4]; 4]], headers: &[usize]) {
+        let end = mats.len().min((self.palette_buffer.size() / 64) as usize);
+        for &i in headers {
+            if i < end {
                 self.writes
-                    .write_buffer(&self.palette_buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-                self.palettes_uploaded += ((b - a) * 64) as u64;
+                    .write_buffer(&self.palette_buffer, (i * 64) as u64, bytemuck::bytes_of(&mats[i]));
+                self.palettes_uploaded += 64;
+                self.mirror_palettes(mats, i, i + 1);
             }
         }
     }
 
-    /// Upload one range of the palette matrices (the anchors of the objects
-    /// an avatar wears, when its joints were not posed again). Everything
-    /// when the buffer must grow.
-    pub fn set_palette_range(&mut self, mats: &[[[f32; 4]; 4]], range: std::ops::Range<usize>) {
-        if (mats.len() * 64) as u64 > self.palette_buffer.size() {
-            self.set_palettes(mats);
+    /// Upload the final matrices of this frame in one batch. Each posed
+    /// slot already includes its anchors, weights, snow and water. A new
+    /// slot, even one whose pose is held, also seeds its motion history.
+    pub fn set_palette_updates(
+        &mut self,
+        mats: &[[[f32; 4]; 4]],
+        posed: &[usize],
+        fresh: &[usize],
+        per: usize,
+        mut moved: Vec<std::ops::Range<usize>>,
+    ) {
+        if mats.is_empty() {
+            self.palettes_short = false;
             return;
         }
-        let (a, b) = (range.start.min(mats.len()), range.end.min(mats.len()));
-        if a < b {
-            self.writes
-                .write_buffer(&self.palette_buffer, (a * 64) as u64, bytemuck::cast_slice(&mats[a..b]));
-            self.palettes_uploaded += ((b - a) * 64) as u64;
+        let bytes = std::mem::size_of_val(mats) as u64;
+        let grew = bytes > self.palette_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.palette_buffer,
+                &mut self.palette_backoff,
+                "joint palettes",
+                bytes,
+            );
+        if grew {
+            self.avatar_weather.marks.clear();
         }
+        // History can fail to grow independently. Retry it even when the
+        // current poses already fit. Reading both samples from the same
+        // palette meanwhile avoids bogus motion from an out-of-range read.
+        // A newly bound mesh can have a job in the unused tail before
+        // its first pose. Give both bindings the same addressable range.
+        let history_bytes = self.palette_buffer.size();
+        self.palettes_short = bytes > history_bytes;
+        let history_grew = history_bytes > self.prev_palette_buffer.size()
+            && crate::gpu_alloc::grow_upload_buffer(
+                &self.device,
+                &mut self.prev_palette_buffer,
+                &mut self.previous_backoff,
+                "previous joint palettes",
+                history_bytes,
+            );
+        let short = history_bytes > self.prev_palette_buffer.size();
+        let reset = grew || history_grew || short != self.history_short;
+        if reset {
+            self.bind_generation += 1;
+            self.history_short = short;
+        }
+        let capacity = (self.palette_buffer.size() / 64) as usize;
+        let previous = palette_uploads(&mut moved, posed, fresh, per, mats.len(), capacity, reset);
+        for r in moved {
+            self.writes
+                .write_buffer(&self.palette_buffer, (r.start * 64) as u64, bytemuck::cast_slice(&mats[r.clone()]));
+            self.palettes_uploaded += (r.len() * 64) as u64;
+            self.mirror_palettes(mats, r.start, r.end);
+        }
+        if short {
+            return;
+        }
+        for r in previous {
+            self.writes
+                .write_buffer(&self.prev_palette_buffer, (r.start * 64) as u64, bytemuck::cast_slice(&mats[r]));
+        }
+    }
+
+    /// Write block `block` of the avatars' wet memory (`cells`: at most
+    /// `AVATAR_WET_JOINTS` entries, types.rs).
+    pub fn set_avatar_wet(&mut self, block: usize, cells: &[[u32; 4]]) {
+        use crate::types::{AVATAR_WET_BLOCKS, AVATAR_WET_JOINTS};
+        if block >= AVATAR_WET_BLOCKS || cells.is_empty() {
+            return;
+        }
+        let cells = &cells[..cells.len().min(AVATAR_WET_JOINTS)];
+        self.writes.write_buffer(
+            &self.records.skin_products.buffer,
+            (block * AVATAR_WET_JOINTS * 16) as u64,
+            bytemuck::cast_slice(cells),
+        );
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -1084,17 +1485,22 @@ impl Renderer {
     }
 
     /// The window was resized: the swapchain and the render targets follow
-    /// with the next frame.
+    /// with the next frame. Minimised (0 x 0), the last real size stays and
+    /// the frames stop asking the swapchain for an image until it is back.
     pub fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.size = (width, height);
+        (self.size, self.minimised) = follow_window(self.size, width, height);
     }
 
     /// The draw lists can be culled on the GPU (`DrawLists::gpu`).
     pub fn gpu_culling(&self) -> bool {
         self.gpu_cull && GpuCull::fits(&self.device, self.records.faces.len(), self.cull.objects.len())
+    }
+
+    /// Whether build selection can draw the edges of the actual mesh triangles.
+    pub fn supports_selection_wireframe(&self) -> bool {
+        self.device
+            .features()
+            .intersects(wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS)
     }
 
     /// Supported MSAA sample counts (besides 1).
@@ -1135,6 +1541,37 @@ impl Renderer {
         self.stalled.then(|| owner.held_for()).flatten()
     }
 
+    /// [`Renderer::stalled_for`] less the render thread's setup during the
+    /// hold (`setup_work.rs`: NGX's start after a driver update held a frame
+    /// 13 s on a card that answered), once that is still past
+    /// [`STALL_AFTER`]: what the stall notice counts. The frames still wait
+    /// the whole hold, and the crash records count it all (closed during a
+    /// setup that hangs, the next start offers the safe graphics), naming
+    /// the setup ([`Renderer::stall_setup`]).
+    pub fn stalled_outside_setup(&self) -> Option<Duration> {
+        let Host::Thread { owner, .. } = &self.host else {
+            return None;
+        };
+        self.stalled
+            .then(|| owner.held_outside_setup())
+            .flatten()
+            .filter(|held| *held >= STALL_AFTER)
+    }
+
+    /// The setup inside the frame held now ([`Renderer::stalled_for`]):
+    /// how long (up to `SETUP_CAP`), and the setup running now if one is,
+    /// for the crash records. `None` without a stall or without setup in it.
+    pub fn stall_setup(&self) -> Option<(Duration, Option<&'static str>)> {
+        let Host::Thread { owner, .. } = &self.host else {
+            return None;
+        };
+        if !self.stalled {
+            return None;
+        }
+        let (_, setup) = owner.held_and_setup()?;
+        (!setup.is_zero()).then(|| (setup, owner.setup_running().map(|(what, _)| what)))
+    }
+
     /// Before a frame is built: wait for the render thread to be free, at
     /// most [`STALL_AFTER`] (then [`STALL_POLL`] while it stays stuck).
     /// False when it is still held: the stores keep their writes for the
@@ -1155,10 +1592,15 @@ impl Renderer {
             }
             Ok(false) => {
                 if !std::mem::replace(&mut self.stalled, true) {
-                    log::warn!(
-                        "the graphics card has not finished a frame for {:?}: frames wait, the window keeps answering",
-                        owner.held_for().unwrap_or(STALL_AFTER)
-                    );
+                    let held = owner.held_for().unwrap_or(STALL_AFTER);
+                    match owner.setup_running() {
+                        Some((what, running)) => log::warn!(
+                            "the render thread has held a frame for {held:?}, {running:?} of it in {what}: frames wait, the window keeps answering"
+                        ),
+                        None => {
+                            log::warn!("the graphics card has not finished a frame for {held:?}: frames wait, the window keeps answering")
+                        }
+                    }
                 }
                 false
             }
@@ -1177,8 +1619,14 @@ impl Renderer {
     }
 
     /// Apply quality settings: pipelines and targets are rebuilt by the
-    /// backend with the next frame, only when needed.
+    /// backend with the next frame, only when needed. The lamps' quality
+    /// `AURORA_RT_LAMPS` forces is applied here, so that the settings the
+    /// frames report are the ones kept (`settings_applied`).
     pub fn apply_settings(&mut self, s: RenderSettings) {
+        let s = RenderSettings {
+            rt_tuning: crate::rt_shadows::forced_tuning(s.rt_tuning),
+            ..s
+        };
         if s.anisotropy != self.settings.anisotropy {
             self.textures.set_anisotropy(&self.device, s.anisotropy);
         }
@@ -1195,6 +1643,14 @@ impl Renderer {
         self.vsync = vsync;
     }
 
+    /// DLSS frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run. Behind another workspace it
+    /// stops, and the window presents in the vsync setting's mode until it
+    /// is in front again (`Renderer::fg_on` on the render thread).
+    pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
+        self.fg_allowed = allowed;
+    }
+
     pub fn vsync(&self) -> bool {
         self.vsync
     }
@@ -1205,6 +1661,13 @@ impl Renderer {
         self.last_stats.present_mode
     }
 
+    /// DLSS drew the last frame the backend finished, and in which mode:
+    /// None when FSR stood in for it (Help › About and the crash report
+    /// name the upscaler that drew, not the setting's FSR 3.1).
+    pub fn dlss_drawing(&self) -> Option<crate::DlssDrawing> {
+        self.last_stats.dlss_drawing
+    }
+
     /// Aurora Weather: snow lay on the ground in the last frame the backend
     /// finished. The app's footprints and snow work wait for it, or for snow
     /// falling.
@@ -1213,10 +1676,18 @@ impl Renderer {
     }
 
     /// The last frame the backend finished was drawn with the settings last
-    /// applied: false while the pipelines for new MSAA samples or SSR compile
-    /// on their worker (#1746), and until the backend has seen them.
+    /// applied: false while the pipelines for new MSAA samples, SSR,
+    /// another G-buffer format or a shader path turned on (the soft or sun
+    /// shadows, the traced light: `ShaderPaths`) compile on their worker
+    /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         self.last_stats.settings == Some(self.settings)
+    }
+
+    /// Enhanced water's settings last applied (the scene's camera waterline,
+    /// as the frame's: `WaterGround::camera_level`).
+    pub fn water_effects(&self) -> crate::water_effects::WaterEffects {
+        self.settings.water_effects
     }
 
     // ------------------------------------------------------------ resources
@@ -1282,6 +1753,16 @@ impl Renderer {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
     }
 
+    /// At the viewer's exit only, before the renderer is dropped (winit's
+    /// `exiting`): the device is left to the process when destroying it
+    /// would fault in the driver (`outside::device_kept_at_exit`), decided
+    /// as the renderer drops, once its render thread has left
+    /// (`ExitDevice`). Never on a renderer a recovery or a remake replaces:
+    /// each would keep a device more.
+    pub fn leak_device_at_exit(&mut self) {
+        self.exit_device.at_exit = true;
+    }
+
     /// Staging memory shared with the background jobs (upload.rs).
     pub fn staging_pool(&self) -> Arc<StagingPool> {
         self.uploads.pool().clone()
@@ -1305,6 +1786,28 @@ impl Renderer {
         self.textures.write_region(&mut self.writes, slot, x, y, w, h, rgba)
     }
 
+    /// The texture slots whose texels were not written: video memory had
+    /// no staging buffer for a texture write (write_staging.rs). A texture
+    /// written over in place keeps its older texels. One the lost write
+    /// gave a new layer shows the loading placeholder again (or the
+    /// reserved texture it showed before) once the frame is answered: until
+    /// then, a frame or two, what an earlier texture left in the layer. Its
+    /// owner sends it again, through
+    /// `replace_texture` or as when it was made, after a wait (memory is
+    /// short). A slot freed or given to another texture since may be in the
+    /// list: sending that one again costs an upload, nothing more.
+    pub fn take_lost_textures(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.lost_textures)
+    }
+
+    /// A lost slot of the renderer's own (`take_lost_textures`): white, the
+    /// flat normal, the placeholders, the terrain ramp. They are written at
+    /// start-up, before anything else is on the GPU, and sent again here.
+    /// False for a slot of the viewer's.
+    pub fn send_texture_again(&mut self, slot: u32) -> bool {
+        self.textures.send_reserved_again(&mut self.writes, slot)
+    }
+
     pub fn free_texture(&mut self, slot: u32) {
         self.textures.free(slot);
     }
@@ -1325,6 +1828,7 @@ impl Renderer {
         }
         self.pick_answers.append(&mut r.picks);
         self.drawn_answers.append(&mut r.drawn);
+        self.outside_events.append(&mut r.outside);
         if let Some(joint) = r.part_pick {
             self.part_pick = Some(joint);
         }
@@ -1342,6 +1846,10 @@ impl Renderer {
         self.thumbnails.append(&mut r.thumbnails);
         if self.thumbnails.len() > KEPT {
             self.thumbnails.drain(..self.thumbnails.len() - KEPT);
+        }
+        self.shore_maps.append(&mut r.shore_maps);
+        if self.shore_maps.len() > KEPT {
+            self.shore_maps.drain(..self.shore_maps.len() - KEPT);
         }
         if let Some(e) = r.equirect.take() {
             self.equirect = Some(e);
@@ -1361,7 +1869,16 @@ impl Renderer {
         }
         self.films_answered += r.films.len() as u64;
         self.films.append(&mut r.films);
+        // (before the owners send them again: a texture given a layer of
+        // its own by that frame shows the loading grey meanwhile, not what
+        // an earlier texture left in the layer)
+        let back = self.textures.lost_in_frame(r.index, &r.lost_textures);
+        if back > 0 {
+            log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
+        }
+        crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {
             self.spare.push(r.spent);
@@ -1388,6 +1905,7 @@ impl Renderer {
         self.pick_answers.extend(asked);
         let asked = self.drawn_requests.drain(..).map(|(ticket, _, _, _)| (ticket, Default::default()));
         self.drawn_answers.extend(asked);
+        self.drawn_forgotten.clear();
     }
 
     /// Close the frame and have it drawn: with a render thread the packet
@@ -1426,6 +1944,73 @@ impl Renderer {
 
     pub fn render(&mut self, params: FrameParams, lists: &DrawLists, ui: Option<crate::EguiFrame>) -> RenderStats {
         self.render_output(params, lists, ui, None)
+    }
+
+    /// A window of the interface outside the viewer's (outside.rs): a
+    /// surface on `window`, drawn by this renderer from the next frame on.
+    /// `key` names it in the calls below. `sync` synchronizes it with its
+    /// screen, which a window outside never is otherwise: only to measure.
+    /// The render thread answers a surface it cannot draw to with
+    /// [`crate::OutsideEvent::Failed`].
+    pub fn open_outside<W>(&mut self, key: u64, window: Arc<W>, width: u32, height: u32, sync: bool) -> Result<(), RenderError>
+    where
+        W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
+    {
+        // SAFETY: `window` goes with the surface, in the change then in the
+        // backend's entry, and both drop the surface first (their field
+        // order, outside.rs).
+        #[cfg(not(windows))]
+        let surface = unsafe {
+            let target =
+                wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window).map_err(|e| RenderError::Surface(e.to_string()))?;
+            self.instance.create_surface_unsafe(target)
+        }
+        .map_err(|e| RenderError::Surface(e.to_string()))?;
+        // Windows: made by the render thread, which destroys it too
+        // (outside.rs `NewSurface`, #5344), from the handles read here
+        // (winit gives them to this thread alone); a surface that cannot
+        // be made comes back as `Failed`
+        #[cfg(windows)]
+        let surface: crate::outside::NewSurface = {
+            // SAFETY: as above
+            let target = unsafe { wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window) }
+                .map_err(|e| RenderError::Surface(e.to_string()))?;
+            let handles = crate::outside::Handles(target);
+            let instance = self.instance.clone();
+            // SAFETY: the change's `keep` holds the window past the surface
+            Box::new(move || unsafe { handles.surface(&instance) })
+        };
+        self.outside.changes.push(crate::outside::Change::Open {
+            key,
+            surface,
+            keep: window,
+            width,
+            height,
+            sync,
+        });
+        Ok(())
+    }
+
+    /// The window outside `key` is over: its surface is destroyed by the
+    /// render thread, which answers [`crate::OutsideEvent::Closed`]. The
+    /// native window is kept until then.
+    pub fn close_outside(&mut self, key: u64) {
+        self.outside.frames.retain(|(k, _)| *k != key);
+        self.outside.changes.push(crate::outside::Change::Close(key));
+    }
+
+    /// What the window outside `key` shows from now on: drawn after the
+    /// next frame of the viewer. Hand one when what it shows changed. The
+    /// texture changes of its pass leave with the viewer's own interface,
+    /// before it is drawn.
+    pub fn draw_outside(&mut self, key: u64, mut frame: crate::OutsideFrame) {
+        self.held_textures.0.append(std::mem::take(&mut frame.ui.textures_delta));
+        self.outside.hand(key, frame);
+    }
+
+    /// What became of the windows outside since the last call.
+    pub fn outside_events(&mut self) -> Vec<crate::OutsideEvent> {
+        std::mem::take(&mut self.outside_events)
     }
 
     /// Draw a frame into a caller-owned texture instead of presenting the window.
@@ -1471,10 +2056,14 @@ impl Renderer {
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
-        if let Some((frame, queue)) = &self.demo_hang
-            && *frame == self.frames
+        self.far_pick = params.far_terrain.clone().map(|far| (params.camera_pos, far));
+        if self.demo_hang.as_ref().is_some_and(|(frame, _)| *frame == self.frames)
+            && let Some((_, queue)) = self.demo_hang.take()
         {
-            crate::device_lost::demo_hang(&self.device, queue);
+            crate::device_lost::demo_hang(&self.device, &queue);
+            // the clone goes now: kept for the renderer's life it dropped
+            // after `host`, so wgpu's last `Queue::drop` ran outside the
+            // lost backend's guarded drop (render_thread.rs, #3915)
         }
         if self.demo_lost == Some(self.frames) && !self.lost.get() {
             self.lost.set_by("demo");
@@ -1519,12 +2108,28 @@ impl Renderer {
             ui.textures_delta = held;
         }
         // ---- the scene's mirrors join the journal of this frame
-        self.records.flush(&self.device, &mut self.writes);
         self.cull.objects.flush(&self.device, &mut self.writes);
         self.cull.boxes.flush(&self.device, &mut self.writes);
+        let budget = if self.binds_short || self.palettes_short {
+            crate::skin_products::Budget::Direct
+        } else if self.history_short
+            || self.cull.objects.gpu_len() < self.cull.objects.len()
+            || self.cull.boxes.gpu_len() < self.cull.boxes.len()
+        {
+            crate::skin_products::Budget::Existing
+        } else {
+            crate::skin_products::Budget::Grow
+        };
+        self.records.flush_frame(&self.device, &mut self.writes, budget);
         self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
+        // (what the frame asks of video memory besides its passes)
+        let mut memory_work = self.textures.take_work();
+        memory_work.staged_bytes = self.uploads.take_copied();
+        memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
+        memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
         let uploads = self.uploads.take_frame();
         let mut stats = RenderStats {
+            memory_work,
             records_uploaded: self.records.uploaded,
             palettes_uploaded: std::mem::take(&mut self.palettes_uploaded),
             cull_uploaded: self.records.faces.uploaded + self.cull.objects.uploaded + self.cull.boxes.uploaded,
@@ -1543,6 +2148,7 @@ impl Renderer {
         if self.failed {
             // nobody replays any more
             self.writes.clear();
+            self.textures.writes_dropped();
             self.fail_picks();
             return stats;
         }
@@ -1550,7 +2156,16 @@ impl Renderer {
         // the memory of an earlier frame) takes its place
         let mut spent = self.spare.pop().unwrap_or_default();
         std::mem::swap(&mut self.writes, &mut spent.writes);
+        self.textures.writes_sent(self.frames);
         spent.lists.copy_from(lists);
+        // A late material edit may have changed a tint since sorting.
+        // Use the records that went into this packet, not a scene hint.
+        let rigged = &lists.blend[..lists.blend_depth.min(lists.blend.len())];
+        spent.lists.blend_coverage.clear();
+        spent
+            .lists
+            .blend_coverage
+            .extend(rigged.iter().map(|cmd| self.records.rigged_coverage(cmd.record)));
         // a photo first: the other captures wait for the next frame (and
         // for the answer of a photo still on the GPU)
         let capture = match self.snapshot_request {
@@ -1565,7 +2180,11 @@ impl Renderer {
             // a film's frame next, sent and not waited for (film_readback.rs)
             None => match self.film_request.take() {
                 Some(film) => {
-                    self.films_sent += 1;
+                    // (a sub-frame before a shutter's last is answered by
+                    // nothing: the last carries the frame)
+                    if film.shutter.is_none_or(|s| s.last()) {
+                        self.films_sent += 1;
+                    }
                     let spec = film.size.map(|(width, height)| crate::SnapshotSpec {
                         width,
                         height,
@@ -1574,14 +2193,64 @@ impl Renderer {
                         photo: (width, height),
                         cube: None,
                     });
-                    Some(crate::packet::Capture::Film(film.tag, spec))
+                    Some(crate::packet::Capture::Film(film.tag, spec, film.shutter))
                 }
                 None => capture_for(self.capture_scene, self.capture_request, self.can_capture),
             },
         };
         self.last_inv_vp = (params.proj * params.view).inverse();
         self.last_view = params.view;
+        let rt_camera = params.camera_pos;
+        let rt_far = params.shadow_distance;
+        let rt_shifted = std::mem::take(&mut self.rt_rebased) || self.world_shift != [0.0; 2];
+        // Gathered for the ray tracer the render thread has: none while its
+        // worker makes it (renderer.rs `RtBuild`). The levels a frame's
+        // faces ask for are built by the one that draws it, and are not
+        // asked for again while they stand.
+        let rt_on = crate::rt_shadows::traced(&self.device, false, self.settings.ray_tracing).shadows && self.rt_made != 0;
+        // and on the frames that draw the sun shadows: not those of the
+        // loading screen, nor while Shadows is off, which the render thread
+        // would not trace. What changes meanwhile is still followed, and
+        // the next frame gathered takes it, a moved world origin included.
+        let rt_gather = rt_on && params.shadows;
+        if !rt_on || self.rt_made != self.rt_followed {
+            // turned off, or another ray tracer: nothing is followed for
+            // it, and it starts from nothing
+            if std::mem::take(&mut self.rt_gathered) {
+                self.records.unwatch_changes();
+                self.cull.objects.unwatch();
+                self.rt_poses = Default::default();
+            }
+            self.rt_written.clear();
+        }
+        if rt_on && !rt_gather {
+            self.rt_rebased = rt_shifted;
+            // (the palettes' writes, kept as few ranges)
+            crate::rt_shadows::merge(&mut self.rt_written);
+        }
+        self.rt_followed = self.rt_made;
+        self.rt_gathered = rt_on;
         let index = self.frames;
+        if crate::renderer::profile() {
+            if self.recent_work.len() == 3 {
+                self.recent_work.pop_front();
+            }
+            self.recent_work.push_back((index, stats.memory_work, stats.journal_bytes));
+        }
+        if output.is_none() && capture.is_none() {
+            self.window_frame = Some(index);
+        }
+        self.handed_input = self.frame_began;
+        // the video memory free, for Linux's frame generation to be made
+        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // sample, when its query began and wgpu's bytes allocated as it ran
+        // (none without them), no driver call here. Each frame,
+        // not only once frame generation is ready: DLSS turned on makes it
+        // on its first frame
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        {
+            crate::dlss::fg_memory(self.video_memory.fg_reading());
+        }
         let packet = FramePacket {
             output,
             index,
@@ -1591,15 +2260,19 @@ impl Renderer {
             params,
             lists: spent.lists,
             ui,
+            outside: std::mem::take(&mut self.outside),
             surface: SurfaceState {
                 width: self.size.0,
                 height: self.size.1,
                 vsync: self.vsync,
+                fg_allowed: self.fg_allowed,
+                minimised: self.minimised,
             },
             settings: self.settings,
             hover: self.hover_request.take(),
             picks: std::mem::take(&mut self.pick_requests),
             drawn: std::mem::take(&mut self.drawn_requests),
+            drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
@@ -1608,9 +2281,39 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
+            rt: rt_gather.then(|| {
+                let mut faces = crate::rt_shadows::Faces::default();
+                let free = self.video_memory.read(&self.device);
+                crate::rt_shadows::budget_memory(free.map(|m| crate::gpu_alloc::ahead_allowance(m.budget, m.usage)));
+                crate::rt_shadows::gather(
+                    &mut self.records,
+                    &mut self.cull,
+                    &self.rt_palettes,
+                    &mut self.rt_written,
+                    rt_camera,
+                    rt_far,
+                    rt_shifted,
+                    crate::rt_shadows::posed_ceiling(&self.device.limits()),
+                    &mut self.rt_poses,
+                    &mut faces,
+                );
+                self.rt_waiting = (faces.waiting, faces.behind);
+                std::sync::Arc::new(faces)
+            }),
         };
         self.frames += 1;
         let built = t0.elapsed();
+        // Reflex by Streamline (Windows): the frame leaves this thread, the
+        // end of its simulation, whose start its sleep marked (dlss.rs
+        // `win_simulation_end`); before the hand-over's wait for the render
+        // thread, which is not the simulation's work. Every frame: its sleep
+        // came before the main thread knew whether it would be the window's
+        // or a photo drawn offscreen, and a start is never left open (the
+        // render thread marks the submit of the window's frames alone)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            crate::dlss::win_simulation_end(index as u32);
+        }
 
         // ---- to the backend
         let mut results: [Option<Box<FrameResult>>; 2] = [None, None];
@@ -1674,8 +2377,10 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
+                gpu_photo_ms: self.last_stats.gpu_photo_ms,
                 gpu_elements: self.last_stats.gpu_elements,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
@@ -1684,9 +2389,13 @@ impl Renderer {
                 gpu_depth: self.last_stats.gpu_depth,
                 gpu_ssao: self.last_stats.gpu_ssao,
                 gpu_contact: self.last_stats.gpu_contact,
+                gpu_traced: self.last_stats.gpu_traced,
                 gpu_clouds: self.last_stats.gpu_clouds,
+                gpu_far: self.last_stats.gpu_far,
+                far_terrain: self.last_stats.far_terrain,
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
+                gpu_fg: self.last_stats.gpu_fg,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
                 occluded: self.last_stats.occluded,
@@ -1703,6 +2412,7 @@ impl Renderer {
         stats.cull_uploaded = main.cull_uploaded;
         stats.vertices_uploaded = main.vertices_uploaded;
         stats.journal_bytes = main.journal_bytes;
+        stats.memory_work = main.memory_work;
         stats.textures = main.textures;
         stats.texture_bytes = main.texture_bytes;
         stats.texture_pages = main.texture_pages;
@@ -1722,15 +2432,27 @@ impl Renderer {
             stats.packet_ms = ms(built);
             stats.cpu_encode_ms += stats.packet_ms;
         }
-        stats.pace_ms = ms(self.gpu_waited);
+        stats.pace_ms = ms(self.gpu_waited + self.present_paced);
         // the pacing's gate (pacing.rs): this frame's main-thread time, from
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain
         // wait left out (the GPU's pace, not work)
+        let mut on = None;
         if fresh && let Some(began) = self.frame_began.take() {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
-            let on = self.pace_gate.update(main, render, stats.gpu_ms);
+            on = Some(self.pace_gate.update(main, render, stats.gpu_ms, Instant::now()));
+        }
+        // the bound of the waits after the frame just handed over while a
+        // queue drains (pacing.rs): its input and the frames' pace and a
+        // quarter. Set before the waits are turned on, so that the first
+        // wait once the gate turns on, the longest, is bounded too
+        self.pace_until = self
+            .handed_input
+            .zip(self.pace_gate.period_cap())
+            .map(|(began, cap)| began + cap.min(GPU_WAIT));
+        self.gpu_frames.set_bound(self.frames.saturating_sub(1), self.pace_until);
+        if let Some(on) = on {
             self.gpu_frames.set_active(on);
         }
         stats
@@ -1741,34 +2463,120 @@ impl Renderer {
     pub fn mark_input(&mut self, at: Instant) {
         self.input_at = Some(at);
         self.frame_began = Some(at);
+        // the frames' pace while they do not wait for the GPU: the bound of
+        // the waits once the gate turns on (pacing.rs)
+        if let Some(last) = self.last_input.replace(at)
+            && !self.paced
+        {
+            self.pace_gate
+                .unpaced_period(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        }
+    }
+
+    /// Once a frame is handed over and the frame limiter has waited, last
+    /// before the next frame reads its input, while DLSS frame generation
+    /// or Reflex alone runs on sl-ngx's presenter (Linux): the presenter's
+    /// pace, until it has taken the last frame handed over for the window
+    /// (dlss.rs `present_pace`, counted in the profile's pace), then
+    /// Reflex's sleep, with Reflex (dlss.rs `reflex_sleep`); by Streamline
+    /// (Windows, frame generation or Reflex alone): Reflex's sleep. The
+    /// time it took; nothing without them, on a lost device, or while the
+    /// render thread holds a frame.
+    pub fn reflex_sleep(&mut self) -> Duration {
+        self.present_paced = Duration::ZERO;
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if let Some(last) = self.window_frame
+                && crate::dlss::present_pace(last.wrapping_add(1) as u32)
+            {
+                self.present_paced = t.elapsed();
+            }
+            crate::dlss::reflex_sleep();
+            return t.elapsed();
+        }
+        // Windows: Streamline's, with the next frame's index (dlss.rs
+        // `win_reflex_sleep`)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            let t = Instant::now();
+            if crate::dlss::win_reflex_sleep(self.frames as u32) {
+                return t.elapsed();
+            }
+        }
+        Duration::ZERO
     }
 
     /// Once a frame is handed over, before the next one reads its input:
     /// wait until the GPU has finished the frame before it (pacing.rs), at
-    /// most [`GPU_WAIT`]. The time it took (nothing when the GPU is not the
+    /// most until the frame's input is `Gate::period_cap` old, and
+    /// [`GPU_WAIT`]. The time it took (nothing when the GPU is not the
     /// limit, or with AURORA_FRAME_PACING=0).
     pub fn wait_for_gpu(&mut self) -> Duration {
         self.gpu_waited = Duration::ZERO;
+        self.paced = false;
         if !self.gpu_frames.active() || self.failed || self.stalled || self.lost.get() {
             return Duration::ZERO;
         }
+        self.paced = true;
         // the frame handed over last, and the one before it
         let Some(before) = self.frames.checked_sub(2) else {
             return Duration::ZERO;
         };
         let t = Instant::now();
-        match &self.host {
+        // a queue left from the gate being off drains over several frames
+        let until = self.pace_until.map_or(t + GPU_WAIT, |u| u.min(t + GPU_WAIT));
+        if until <= t {
+            return Duration::ZERO;
+        }
+        let news = match &self.host {
             // the render thread waits on the device and sends the news; a
-            // timeout is a GPU that fell behind: the frames go on, the stall
-            // notice is the render thread's (`stalled_for`)
-            Host::Thread { .. } => {
-                self.gpu_frames.wait_finished(before, t + GPU_WAIT);
-            }
+            // timeout is a GPU that fell behind, or a queue that drains:
+            // the frames go on, the stall notice is the render thread's
+            // (`stalled_for`)
+            Host::Thread { .. } => self.gpu_frames.wait_finished(before, until),
             // alone on the device: the wait is this thread's
-            Host::Inline(backend, _) => backend.finish_frames_before(before + 1, GPU_WAIT),
+            Host::Inline(backend, _) => {
+                backend.finish_frames_before(before + 1, until);
+                Instant::now() < until
+            }
+        };
+        if news {
+            // before the bound: the queue has drained
+            self.pace_gate.drained();
         }
         self.gpu_waited = t.elapsed();
+        self.note_long_wait(before);
         self.gpu_waited
+    }
+
+    /// AURORA_PROFILE: a wait for frame `before` far longer than the GPU's
+    /// frames, named with what the last frames handed over carried besides
+    /// their passes. The GPU's own side, the time outside its passes, is in
+    /// the `gpu outside:` lines (gpu_outside.rs, AURORA_PROFILE_FRAMES).
+    fn note_long_wait(&mut self, before: u64) {
+        let waited = self.gpu_waited.as_secs_f32() * 1000.0;
+        let gpu = self.last_stats.gpu_ms.unwrap_or(0.0);
+        if !crate::renderer::profile() || !long_gpu_wait(waited, gpu) {
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.wait_lines.0) >= Duration::from_secs(1) {
+            self.wait_lines = (now, 0);
+        }
+        if self.wait_lines.1 >= WAIT_LINES {
+            return;
+        }
+        self.wait_lines.1 += 1;
+        let frames: Vec<String> = self
+            .recent_work
+            .iter()
+            .map(|(i, work, journal)| format!("frame {i}: {}, journal {:.0} KB", work.text(), *journal as f64 / 1024.0))
+            .collect();
+        log::info!(
+            "gpu wait: {waited:.1} ms for frame {before} (gpu {gpu:.2} ms a frame); {}",
+            frames.join("; ")
+        );
     }
 
     /// Ask for the world position of the opaque surface under a pixel of
@@ -1800,7 +2608,8 @@ impl Renderer {
             self.collect();
         }
         let i = self.pick_answers.iter().position(|(t, _)| *t == ticket)?;
-        Some(self.pick_answers.swap_remove(i).1)
+        let point = self.pick_answers.swap_remove(i).1;
+        Some(point.filter(|p| !self.past_real_terrain(*p)))
     }
 
     /// Take in the result of the frame handed over if the render thread is
@@ -1860,10 +2669,15 @@ impl Renderer {
         self.part_pick.take()
     }
 
-    /// Give up a [`Self::request_drawn`] nobody waits for any more.
+    /// Give up a [`Self::request_drawn`] nobody waits for any more: here,
+    /// and on the render thread when it has left with a frame.
     pub fn forget_drawn(&mut self, ticket: u64) {
+        let held = self.drawn_requests.len() + self.drawn_answers.len();
         self.drawn_requests.retain(|(t, _, _, _)| *t != ticket);
         self.drawn_answers.retain(|(t, _)| *t != ticket);
+        if self.drawn_requests.len() + self.drawn_answers.len() == held {
+            self.drawn_forgotten.push(ticket);
+        }
     }
 
     /// Like [`Self::request_pick`], waiting for the answer: for the frame in
@@ -1904,7 +2718,7 @@ impl Renderer {
         if gone {
             self.fail();
         }
-        hit
+        hit.filter(|p| !self.past_real_terrain(*p))
     }
 
     /// Like `pick_world` for the hover cursor, without waiting for the GPU:
@@ -1916,23 +2730,19 @@ impl Renderer {
             return None;
         }
         self.hover_request = Some((x as u32, y as u32));
-        self.hover_latest
+        self.hover_latest.filter(|p| !self.past_real_terrain(*p))
+    }
+
+    /// Whether a point read back from the depth is the far terrain's:
+    /// nothing there can be pointed at or clicked.
+    fn past_real_terrain(&self, p: Vec3) -> bool {
+        self.far_pick.as_ref().is_some_and(|(eye, far)| far.covers(*eye, p))
     }
 
     /// World ray under a pixel of the last frame: origin on the near plane,
     /// unit direction.
     pub fn cursor_ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
-        let (w, h) = (self.size.0 as f32, self.size.1 as f32);
-        let ndc = |z: f32| Vec4::new(x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, z, 1.0);
-        let un = |v: Vec4| {
-            let p = self.last_inv_vp * v;
-            (p.w.abs() > 1e-9).then(|| p.truncate() / p.w).filter(|v| v.is_finite())
-        };
-        // reverse-Z: 1 is the near plane, small values far away
-        let near = un(ndc(1.0))?;
-        let far = un(ndc(0.001))?;
-        let dir = (far - near).try_normalize()?;
-        Some((near, dir))
+        crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y)
     }
 
     /// Camera/axes of the submitted frame, matching particle_vs billboards.
@@ -1974,6 +2784,19 @@ struct OpenedDevice {
     timestamps: bool,
     adapter_specific: bool,
     max_textures: u32,
+    ray_tracing: crate::RayTracingSupport,
+}
+
+/// Whether a device ray-traces: `card` has ray queries, the device was
+/// `opened` with them, and it is the VR runtime's (`vr`).
+fn ray_tracing_support(card: bool, opened: bool, vr: bool) -> crate::RayTracingSupport {
+    use crate::RayTracingSupport as Support;
+    match (vr, card, opened) {
+        (true, ..) => Support::Vr,
+        (false, true, true) => Support::Ready,
+        (false, true, false) => Support::NotOpened,
+        (false, false, _) => Support::Unsupported,
+    }
 }
 
 /// The blocks of video memory wgpu's allocator carves resources out of
@@ -2003,27 +2826,39 @@ fn open_device(
         wgpu::Features::TEXTURE_BINDING_ARRAY | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING;
     let bindless = afeat.contains(bindless_feats) && alim.max_binding_array_elements_per_shader_stage >= 64;
     if !bindless {
-        return Err(RenderError::Device(
-            "the GPU driver lacks descriptor indexing (texture binding arrays)".into(),
-        ));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::DescriptorIndexing.message()));
     }
     let mut features = bindless_feats;
     if afeat.contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
         features |= wgpu::Features::INDIRECT_FIRST_INSTANCE;
     } else {
-        return Err(RenderError::Device("INDIRECT_FIRST_INSTANCE unsupported".into()));
+        return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
-    // The fragment stage of the world passes reads five storage buffers
+    // The fragment stage of the world passes reads six storage buffers
     // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
-    // the records; the texture pages), one more than wgpu's downlevel
-    // minimum. Drivers with descriptor indexing give far more: say so here
-    // rather than fail when the pipelines are made.
-    const FRAGMENT_STORAGE_BUFFERS: u32 = 5;
+    // the records and their fades at the draw distance; the texture
+    // pages), two more than wgpu's downlevel minimum. Drivers with
+    // descriptor indexing give far more: say so here rather than fail when
+    // the pipelines are made.
+    const FRAGMENT_STORAGE_BUFFERS: u32 = 6;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
-        return Err(RenderError::Device(format!(
-            "the GPU driver allows {} storage buffers per shader stage, {FRAGMENT_STORAGE_BUFFERS} are needed",
-            alim.max_storage_buffers_per_shader_stage
-        )));
+        return Err(RenderError::Device(
+            crate::adapter_choice::Lack::StorageBuffers {
+                found: alim.max_storage_buffers_per_shader_stage,
+                needed: FRAGMENT_STORAGE_BUFFERS,
+            }
+            .message(),
+        ));
+    }
+    // ray tracing (rt_shadows.rs), not with VR: its ray queries from the
+    // start, so that turning it on needs no other device
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    let vr = xr.is_some();
+    #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+    let vr = false;
+    let ray_queries = afeat.contains(crate::rt_shadows::FEATURES);
+    if !vr && ray_queries && crate::rt_shadows::wanted_at_open() {
+        features |= crate::rt_shadows::FEATURES;
     }
     let timestamps = afeat.contains(wgpu::Features::TIMESTAMP_QUERY);
     if timestamps {
@@ -2043,10 +2878,21 @@ fn open_device(
     if adapter_specific {
         features |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
     }
-    // debug wireframe
-    if afeat.contains(wgpu::Features::POLYGON_MODE_LINE) {
-        features |= wgpu::Features::POLYGON_MODE_LINE;
+    // the G-buffer's High precision in 16 normalized bits (renderer.rs
+    // `gbuf_format`): asked whatever the settings say, so that Preferences
+    // changes the precision on this device
+    let gbuf_wide = crate::renderer::gbuf_wide(adapter);
+    if gbuf_wide {
+        features |= crate::renderer::GBUF_WIDE;
     }
+    // (at the sample counts the card draws them at; the format in use is
+    // in the renderer's "compiling the pipelines" line)
+    log::info!(
+        "G-buffer at High precision: {}",
+        if gbuf_wide { "16 normalized bits" } else { "16-bit floats" }
+    );
+    // Debug wireframe and depth-tested edges of selected triangles.
+    features |= afeat & (wgpu::Features::POLYGON_MODE_LINE | wgpu::Features::SHADER_BARYCENTRICS);
     // Keep the actual water triangles across the near plane. The portable
     // shader path restores their real depth when hardware clamp is absent.
     let portable_water =
@@ -2098,26 +2944,65 @@ fn open_device(
         alim.max_sampled_textures_per_shader_stage,
         in_all_pools.map_or_else(|| "unknown".to_string(), |n| n.to_string()),
     );
-    let descriptor = wgpu::DeviceDescriptor {
+    let descriptor = |features: wgpu::Features| wgpu::DeviceDescriptor {
         label: Some("aurora"),
         required_features: features,
         required_limits: alim.clone(),
-        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        experimental_features: if features.contains(crate::rt_shadows::FEATURES) {
+            // SAFETY: wgpu's ray queries are experimental (its API may still
+            // change). The device takes them on every card that has them, so
+            // that ray tracing turns on without a new device; a ray is only
+            // traced while that option, itself experimental, is on.
+            unsafe { wgpu::ExperimentalFeatures::enabled() }
+        } else {
+            wgpu::ExperimentalFeatures::disabled()
+        },
         memory_hints: wgpu::MemoryHints::Manual {
             suballocated_device_memory_block_size: MEMORY_BLOCK..MEMORY_BLOCK,
         },
         trace: wgpu::Trace::Off,
     };
+    // A driver that lists ray queries and does not open with them keeps its
+    // card: the device is opened without, and ray tracing is not offered.
+    let asked = features;
+    // (frame generation opens Vulkan with a second queue for its presents,
+    // frame_gen_present.rs; a driver that refuses it opens as usual, and
+    // frame generation then presents on wgpu's queue)
+    crate::frame_gen_present::device_opening();
+    let open = |features: wgpu::Features| {
+        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+            Some(Ok(opened)) => return Ok(opened),
+            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            None => {}
+        }
+        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+    };
+    let mut request = || match open(features) {
+        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
+            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
+            features.remove(crate::rt_shadows::FEATURES);
+            open(features).map_err(RenderError::Device)
+        }
+        opened => opened.map_err(RenderError::Device),
+    };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
-        let graphics = xr.open(adapter, &descriptor).map_err(|e| RenderError::Device(e.to_string()))?;
+        // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
+        // dlss.rs, as request_device does below)
+        let graphics = xr
+            .open(adapter, &descriptor(asked))
+            .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
+    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone()) {
+        // (the instance carries the DLSS extensions, dlss.rs)
+        opened
     } else {
-        pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| RenderError::Device(e.to_string()))?
+        request()?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let (device, queue) = pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| RenderError::Device(e.to_string()))?;
+    let (device, queue) = request()?;
+    let ray_queries = ray_queries && features.contains(crate::rt_shadows::FEATURES) == asked.contains(crate::rt_shadows::FEATURES);
     Ok(OpenedDevice {
         device,
         queue,
@@ -2126,6 +3011,7 @@ fn open_device(
         timestamps,
         adapter_specific,
         max_textures,
+        ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
     })
 }
 
@@ -2295,6 +3181,16 @@ fn texture_page_limit(limits: &wgpu::Limits, descriptors_in_all_pools: Option<u3
     }
 }
 
+/// The size to draw at and whether the window is minimised, for a window
+/// now `width` x `height`: 0 x 0 (minimised) keeps the last real size.
+fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool) {
+    if width == 0 || height == 0 {
+        (size, true)
+    } else {
+        ((width, height), false)
+    }
+}
+
 fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
     if validation {
         wgpu::InstanceFlags::debugging()
@@ -2309,6 +3205,69 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Minimised (0 x 0), the window keeps its last real size and is marked
+    /// minimised, so frames stop asking for a swapchain image; restored, it
+    /// takes its size back and the mark goes.
+    #[test]
+    fn a_minimised_window_keeps_its_size_and_is_marked() {
+        let size = (1920, 1009);
+        assert_eq!(follow_window(size, 0, 0), (size, true));
+        assert_eq!(follow_window(size, 0, 600), (size, true));
+        assert_eq!(follow_window(size, 1920, 1009), (size, false));
+        assert_eq!(follow_window(size, 1280, 720), ((1280, 720), false));
+    }
+
+    /// A wait is named when it is long, and long for this GPU.
+    #[test]
+    fn long_gpu_waits_are_named() {
+        assert!(long_gpu_wait(22.0, 6.0));
+        assert!(long_gpu_wait(10.0, 0.0), "no GPU time read yet");
+        assert!(!long_gpu_wait(9.9, 2.0), "short");
+        // a GPU at 12 ms a frame keeps every frame waiting about that long
+        assert!(!long_gpu_wait(13.0, 12.0));
+        assert!(long_gpu_wait(24.0, 12.0));
+    }
+
+    /// Each image the interface writes, at its size and depth.
+    #[test]
+    fn interface_texture_bytes() {
+        let mut delta = egui::TexturesDelta::default();
+        assert_eq!(ui_texture_bytes(&delta), 0);
+        let image = |w, h| egui::epaint::ImageDelta::full(egui::ColorImage::filled([w, h], egui::Color32::BLACK), Default::default());
+        delta.set.insert(egui::TextureId::Managed(1), vec![image(4, 2)].into());
+        delta.set.insert(egui::TextureId::Managed(2), vec![image(1, 1), image(2, 2)].into());
+        assert_eq!(ui_texture_bytes(&delta), (8 + 1 + 4) * 4);
+        // (a delta dropped unapplied fails a debug assertion of epaint)
+        delta.clear();
+    }
+
+    #[test]
+    fn dry_avatars_follow_only_uploaded_headers_in_each_palette() {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let mut mats = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 3 * stride];
+        let snow = AVATAR_SNOW as usize;
+        let water = stride + AVATAR_WATER as usize;
+        let mut weather = AvatarWeather::default();
+        weather.write(&mats, 0, mats.len());
+        assert!(weather.dry());
+        mats[snow][3][3] = AVATAR_SNOW_MARK;
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, 0, snow);
+        assert!(weather.dry());
+        weather.write(&mats, snow, water + 1);
+        assert!(!weather.dry());
+        mats.fill([[0.0; 4]; 4]);
+        weather.write(&mats, water, water + 1);
+        assert!(!weather.dry(), "another slot still carries snow");
+        weather.write(&mats, snow, snow + 1);
+        assert!(weather.dry());
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, water, water + 1);
+        weather.write(&mats, stride, water);
+        assert!(!weather.dry(), "a partial pose must keep the wet memory");
+    }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
     #[derive(Debug)]
@@ -2395,6 +3354,53 @@ mod tests {
         // a smaller total, and never under the 64 pages of the bindless minimum
         assert_eq!(texture_page_limit(&limits, Some(262_144)), 4094);
         assert_eq!(texture_page_limit(&limits, Some(1000)), 64);
+    }
+
+    #[test]
+    fn rt_palette_motion_ignores_mask_bits_but_keeps_real_weights() {
+        let stride = crate::types::PALETTE_STRIDE as usize;
+        let last = stride + crate::types::AVATAR_SNOW as usize - 1;
+        let mut palettes = vec![[[3.0; 4]; 4]; 3 * stride];
+        palettes[last][2] = [-1.25, 2.5, 0.5, 257.0];
+        palettes[last][3] = [0.0, 1.0, 256.0, 16777215.0];
+        let mut expected = palettes.clone();
+        expected[last][2][3] = 1.0;
+        expected[last][3] = [0.0, 1.0, 1.0, 1.0];
+        // Slot zero is the bank, two contains movers, three did not fit.
+        rt_moving_flags(&mut palettes, [1, 3].into_iter(), 5);
+        assert_eq!(palettes, expected);
+        palettes[last][2][3] = 0.0;
+        palettes[last][3][1] = 257.0;
+        rt_moving_flags(&mut palettes, [1].into_iter(), 5);
+        expected[last][2][3] = 0.0;
+        assert_eq!(palettes, expected);
+    }
+
+    #[test]
+    fn palette_uploads_keep_the_union_without_filling_gaps_in_held_poses() {
+        // The bank, two changes on a held pose, and tails covered by a
+        // new and a posed slot. The last new slot is still unsized.
+        let mut current = vec![0..10, 23..25, 24..26, 28..29, 34..36, 44..46, 60..62];
+        let previous = palette_uploads(&mut current, &[1, 4, 1], &[3, 5, 3, 7], 10, 60, 80, false);
+        assert_eq!(current, [0..20, 23..26, 28..29, 30..60]);
+        assert_eq!(previous, [30..40, 50..60]);
+    }
+
+    #[test]
+    fn palette_growth_seeds_the_whole_history_only_on_success() {
+        let mut current = vec![12..15, 20..24, 31..32];
+        let previous = palette_uploads(&mut current, &[1], &[2, 3, 4], 10, 50, 37, false);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0], 0..37);
+        assert_eq!(previous.len(), 1);
+        assert_eq!(previous[0], 20..37);
+
+        // No changes left when the retry finally succeeds.
+        current.clear();
+        let previous = palette_uploads(&mut current, &[], &[], 10, 50, 64, true);
+        assert_eq!(current.len(), 1);
+        assert_eq!(current[0], 0..50);
+        assert_eq!(previous, current);
     }
 
     #[test]

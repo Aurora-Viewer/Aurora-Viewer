@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, llui/lltextbase.cpp,
+//   llui/lltextbase.h, llui/lltexteditor.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/llautoreplace.cpp, newview/llautoreplace.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Spelling in a text field, called right after the field is shown: the
 //! auto-replace of the word typed (LLLineEditor::handleUnicodeCharHere's
 //! mAutoreplaceCallback, FIRE-11373) and the red squiggles under the
@@ -47,7 +62,7 @@ fn cache_id(field: Id) -> Id {
 /// pass or this one (for the text menu).
 pub fn marked(ctx: &egui::Context, field: Id) -> Option<Marked> {
     let cache: Cache = ctx.data(|d| d.get_temp(cache_id(field)))?;
-    (ctx.cumulative_pass_nr() <= cache.pass + 1).then_some(cache.marked)
+    (ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT) <= cache.pass + 1).then_some(cache.marked)
 }
 
 /// After an editable field: `replace` asks for the auto-replace (the
@@ -75,7 +90,7 @@ pub fn field(ui: &egui::Ui, p: &Palette, output: &mut TextEditOutput, text: &mut
         cache.revision = revision;
         cache.marked = Arc::new(crate::spelling::misspelled(text));
     }
-    cache.pass = ctx.cumulative_pass_nr();
+    cache.pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let marked = cache.marked.clone();
     let edited = cache.edited;
     ctx.data_mut(|d| d.insert_temp(cache_id(id), cache));

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The column at the left of Aurora's medium and wide window: the
 //! shortcuts (the Legacy Viewer's tabs: everything, recent, worn,
 //! favourites, received items), the tree of the folders alone, and the
@@ -32,7 +43,9 @@ pub struct Sidebar {
     pub(super) rows: Vec<Row>,
     /// The explorer's folder last shown: a new one opens its ancestors and
     /// scrolls into sight.
-    shown: Uuid,
+    pub(super) shown: Uuid,
+    /// `persist` has read the layout, and the revision it last wrote.
+    keep: super::super::rows::OpenKeep,
     #[cfg(test)]
     pub(super) drawn: std::collections::HashMap<Uuid, Rect>,
     #[cfg(test)]
@@ -53,6 +66,12 @@ impl Sidebar {
             id = rules::parent(inv, parent);
         }
         true
+    }
+
+    /// The main window's open folders, shared with the plain tree
+    /// (`rows::OpenKeep`).
+    fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
     }
 
     fn set_open(&mut self, id: Uuid, open: bool) {
@@ -131,7 +150,8 @@ fn entry_tinted(
     }
     let icon_center = Pos2::new(rect.left() + left + ICON / 2.0, rect.center().y);
     let tint = color.unwrap_or(if selected { p.violet_pale } else { p.muted });
-    widgets::paint_glyph(ui.painter(), icon, icon_center, ICON, tint);
+    let size = super::super::category::row_icon_size(icon, ICON);
+    widgets::paint_glyph(ui.painter(), icon, icon_center, size, tint);
     let mut end = rect.right() - 8.0;
     if waiting > 0 {
         let badge = widgets::unread_count(
@@ -188,6 +208,114 @@ fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
     st.browse = folder;
     // A pointer selection is already in sight, even if its row is partly clipped.
     st.side.shown = folder;
+}
+
+/// A pinned folder being dragged to another place among the pins.
+#[derive(Clone, Copy, Debug)]
+struct PinDrag(Uuid);
+
+/// Where `moved` goes among `pins` when dropped on `onto` (before it, or
+/// after it when it was above), as Windows Explorer's Quick access.
+pub(super) fn reorder(pins: &mut Vec<Uuid>, moved: Uuid, onto: Uuid) {
+    let (Some(from), Some(to)) = (pins.iter().position(|id| *id == moved), pins.iter().position(|id| *id == onto)) else {
+        return;
+    };
+    let id = pins.remove(from);
+    pins.insert(to, id);
+}
+
+/// The folders pinned to the column (Windows Explorer's Quick access,
+/// Dolphin's Places), in the order given: a click shows one, cargo dropped
+/// on one goes into it, a pin dragged onto another takes its place, a
+/// folder dragged onto the heading is pinned. Its menu is the folder's,
+/// whose "Unpin from Quick access" takes it off. Aurora's: the Legacy
+/// Viewer has its Favorites (starred items), which stay a shortcut of their
+/// own.
+#[allow(clippy::too_many_arguments)]
+fn quick_access(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    prefs: &mut InventoryPreferences,
+    facts: &Facts,
+    actions: &mut Vec<InvAction>,
+) {
+    let pins: Vec<Uuid> = prefs.pinned.iter().copied().filter(|id| inv.folders.contains_key(id)).collect();
+    let carrying = egui::DragAndDrop::payload::<FolderDrag>(ui.ctx()).map(|f| f.0);
+    if pins.is_empty() && carrying.is_none() {
+        return;
+    }
+    ui.add_space(10.0);
+    let heading = ui
+        .scope(|ui| menu::section(ui, p, aurora_i18n::tr!("inventory-quick-access")))
+        .response;
+    // a folder dropped on the heading (or the hint under it) is pinned
+    let mut zone = heading.rect;
+    if pins.is_empty() {
+        let (hint, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
+        widgets::paint_row_text(
+            ui.painter(),
+            ui.painter().layout_no_wrap(
+                aurora_i18n::tr!("inventory-quick-access-drop").to_owned(),
+                egui::FontId::proportional(12.0),
+                p.muted,
+            ),
+            hint.left() + 8.0,
+            hint.center().y,
+            p.muted,
+        );
+        zone = zone.union(hint);
+    }
+    if let Some(folder) = carrying
+        && ui.rect_contains_pointer(zone)
+    {
+        tree::drop_outline(ui, p, zone, !prefs.pinned.contains(&folder) && folder != inv.root);
+        if ui.input(|i| i.pointer.any_released()) && folder != inv.root && !prefs.pinned.contains(&folder) {
+            egui::DragAndDrop::clear_payload(ui.ctx());
+            prefs.pinned.push(folder);
+            st.preferences_dirty = true;
+        }
+    }
+    ui.add_space(2.0);
+    for id in pins {
+        let Some(folder) = inv.folders.get(&id) else { continue };
+        let name = folder_name(inv, id);
+        let icon = tree::folder_icon(folder.info.type_default, false);
+        let color = folder_colors::tint(prefs, id);
+        let selected = st.tab == 0 && st.browse == id;
+        // a pin is moved by dragging it. The handle is laid out under the
+        // row, and senses clicks too: egui gives the row on top its clicks
+        // (left and right) and the handle the drag; a drag-only widget on
+        // top would take every press for a drag (egui's hit_test)
+        let at = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), ROW));
+        let handle = ui.interact(at, ui.scope_id().with(("aurora_pin_drag", id)), Sense::click_and_drag());
+        let response = entry_tinted(ui, p, icon, &name, None, 0, selected, 8.0, color);
+        #[cfg(test)]
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora_pin", id)), response.rect));
+        if response.clicked() {
+            browse(st, prefs, id);
+        }
+        if handle.drag_started() {
+            handle.dnd_set_drag_payload(PinDrag(id));
+        }
+        if let Some(moved) = response.dnd_hover_payload::<PinDrag>()
+            && moved.0 != id
+        {
+            ui.painter()
+                .hline(response.rect.x_range(), response.rect.top(), egui::Stroke::new(2.0, p.violet));
+        }
+        if let Some(moved) = handle
+            .dnd_release_payload::<PinDrag>()
+            .or_else(|| response.dnd_release_payload::<PinDrag>())
+        {
+            reorder(&mut prefs.pinned, moved.0, id);
+            st.preferences_dirty = true;
+        }
+        let mut open = false;
+        folder_target(ui, p, inv, id, &response, &mut open, st, prefs, facts, actions);
+    }
 }
 
 /// The account's saved smart searches: a click shows one over the whole
@@ -379,6 +507,9 @@ pub(super) fn show(
             set_tab(st, prefs, tab);
         }
     }
+    if !scoped {
+        quick_access(ui, p, inv, st, prefs, facts, actions);
+    }
     let saved = if scoped { Vec::new() } else { super::super::smart_store::list() };
     if !saved.is_empty() || (st.finding_similar() && !scoped) {
         ui.add_space(10.0);
@@ -391,6 +522,13 @@ pub(super) fn show(
     ui.add_space(2.0);
     // The folders.
     st.view.prepare(inv, prefs.sort_for(st.tab));
+    // the main window's folders, shared with the plain tree and kept with
+    // the layout: read before this frame changes them, so what the compact
+    // list opened or closed is not written over (#6180)
+    let shared = st.is_main() && !scoped;
+    if shared {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     let follow = st.side.follow(inv, st.browse, base);
     let mut collapsed = false;
     if !st.result_view()
@@ -399,12 +537,23 @@ pub(super) fn show(
         for id in super::super::rows::folders(&st.view, inv, base, false, prefs.show_library) {
             st.side.set_open(id, open);
             if open {
-                inv.request(id);
+                inv.retry(id);
             }
         }
         collapsed = !open;
     }
+    if shared {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     st.side.prepare(&st.view, inv, base, prefs.show_library);
+    // an open folder asks for its contents, with the plain tree's paced
+    // retry of a failed read (`rows::scroll`)
+    let now = std::time::Instant::now();
+    for row in &st.side.rows {
+        if row.open {
+            inv.request_shown(row.id, now);
+        }
+    }
     let trash = rules::system(inv, 14).filter(|_| !scoped);
     let foot = if trash.is_some() { ROW + 8.0 } else { 0.0 };
     let height = (ui.available_height() - foot).max(ROW);
@@ -436,12 +585,7 @@ pub(super) fn show(
             let left = 4.0 + row.depth as f32 * INDENT + CARET + 4.0;
             let selected = st.tab == 0 && st.browse == row.id;
             let name = folder_name(inv, row.id);
-            let icon = match tree::folder_icon(folder.info.type_default, row.open) {
-                "Inv_TrashClosed" => "trash-filled",
-                "Inv_SuitcaseOpen" | "Inv_SuitcaseClosed" => "briefcase-filled",
-                "Inv_FolderOpen" => "folder-open-filled",
-                _ => "folder-filled",
-            };
+            let icon = tree::folder_icon(folder.info.type_default, row.open);
             let color = folder_colors::tint(prefs, row.id);
             let response = entry_tinted(ui, p, icon, &name, None, 0, selected, left, color);
             #[cfg(test)]
@@ -469,6 +613,7 @@ pub(super) fn show(
                 }
             }
             if response.clicked() {
+                inv.open_folder(row.id);
                 browse(st, prefs, row.id);
             }
             if response.double_clicked() && row.branches {
@@ -483,7 +628,7 @@ pub(super) fn show(
                         .get(&row.id)
                         .is_some_and(|f| matches!(f.state, FetchState::Unknown | FetchState::Failed))
                 {
-                    inv.request(row.id);
+                    inv.open_folder(row.id);
                 }
             }
         }
@@ -521,8 +666,111 @@ mod tests {
     use crate::world::inventory::Folder;
     use aurora_net::inventory::InvFolder;
 
+    #[test]
+    fn a_pin_dropped_on_another_takes_its_place() {
+        let mut pins: Vec<Uuid> = (1..=4).map(Uuid::from_u128).collect();
+        reorder(&mut pins, id(4), id(2));
+        assert_eq!(pins, vec![id(1), id(4), id(2), id(3)]);
+        reorder(&mut pins, id(1), id(3));
+        assert_eq!(pins, vec![id(4), id(2), id(3), id(1)]);
+        reorder(&mut pins, id(9), id(1));
+        assert_eq!(pins.len(), 4, "an unknown pin moves nothing");
+    }
+
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn the_column_and_the_plain_tree_share_their_open_folders() {
+        let key = egui::Id::unique("test_shared_open");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)), "opened in the column, open in the list");
+        plain.set_open(id(3), true);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+    }
+
+    /// A tree with a change not written yet lays it over the other tree's
+    /// newer set, instead of writing over it or losing its own.
+    #[test]
+    fn both_trees_changed_in_one_frame_keep_both_changes() {
+        let key = egui::Id::unique("test_shared_both");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.set_open(id(1), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        plain.set_open(id(1), false);
+        plain.set_open(id(3), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+        assert!(plain.is_open(id(2)) && plain.is_open(id(3)) && !plain.is_open(id(1)));
+    }
+
+    /// A folder opened before the tree first read the layout (a search
+    /// result, the Open button) stays open over the restored set.
+    #[test]
+    fn a_folder_opened_before_the_first_read_stays_open() {
+        let key = egui::Id::unique("test_shared_first");
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_persisted(key, HashSet::from([id(1)])));
+        let mut plain = super::super::super::rows::PlainTree::default();
+        plain.set_open(id(4), true);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(1)) && plain.is_open(id(4)));
+        let mut side = Sidebar::default();
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(1), id(4)]));
+    }
+
+    /// The column reads the shared set before its frame opens the
+    /// ancestors of a folder browsed to, so what the compact list opened
+    /// meanwhile stays open (the order of `show`).
+    #[test]
+    fn the_column_keeps_what_the_list_opened_when_it_follows_a_folder() {
+        let key = egui::Id::unique("test_shared_follow");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        plain.set_open(id(2), true);
+        plain.persist(&ctx, key);
+        // the column's next frame: read, then follow the browsed folder
+        side.persist(&ctx, key);
+        side.set_open(id(5), true);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(5)]));
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)) && plain.is_open(id(5)));
+    }
+
+    #[test]
+    fn the_open_folders_come_back_in_a_new_session() {
+        let key = egui::Id::unique("test_side_open");
+        let ctx = egui::Context::default();
+        let mut first = Sidebar::default();
+        first.persist(&ctx, key);
+        first.set_open(id(2), true);
+        first.set_open(id(3), true);
+        first.set_open(id(3), false);
+        first.persist(&ctx, key);
+        let mut second = Sidebar::default();
+        second.persist(&ctx, key);
+        assert_eq!(second.open, HashSet::from([id(2)]));
     }
 
     #[test]

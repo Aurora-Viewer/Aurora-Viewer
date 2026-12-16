@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llfontgl.cpp, llrender/llfontgl.h, newview/llhudtext.cpp,
+//   newview/llhudtext.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::scene::{Scene, avatar::AvatarLibrary};
 use crate::ui::{fonts, hud};
@@ -76,7 +88,7 @@ fn block(text: &str, font: &str, scale: f32, native: f32, zoom: f32, color: Colo
 fn a_single_line_uses_the_legacy_baseline_not_the_bottom_of_its_box() {
     // LLHUDText updateSize/renderText leaves 12 after subtracting its rows;
     // hud_render_text draws at y=1. Baseline: 500 - (12 + 1) = 487.
-    for font in fonts::BUILTINS {
+    for font in &fonts::BUILTINS {
         for scale in [0.8, 1.0, 1.5, 2.0] {
             for native in [1.0, 1.25, 1.5, 2.0] {
                 let (shapes, shift) = block("Hg", font.name, scale, native, 1.0, Color32::WHITE);
@@ -283,7 +295,7 @@ fn tessellated_glyphs_stay_on_physical_pixels_without_resizing_the_font() {
     // egui snaps a TextShape's origin but trusts its row offsets to have
     // remained pixel-aligned. Fractional offsets blur a raster font atlas.
     let sample = "Visitor Gray\nFloating text Hg";
-    for font in fonts::BUILTINS {
+    for font in &fonts::BUILTINS {
         for scale in [1.0, 1.5] {
             for native in [1.0, 1.25, 1.5, 2.0] {
                 for zoom in [1.0, 0.5, 0.63] {

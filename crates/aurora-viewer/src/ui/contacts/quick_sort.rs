@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Quick sort: the friends in no contact set, one at a time, to put in
 //! sets (Aurora's own; the Legacy Viewer adds residents to a set from its
 //! panel or their menus only). The queue is taken when the window opens
@@ -116,7 +135,7 @@ fn queue(world: &World) -> Vec<Uuid> {
     let mut ids = world
         .contact_sets
         .members(contact_sets::NO_SETS, &friends, |id| world.social.is_friend(id));
-    let online = |id: &Uuid| world.social.friends.iter().any(|f| f.id == *id && f.online);
+    let online = |id: &Uuid| world.social.friends.any_entry(id, |f| f.online);
     ids.sort_by_cached_key(|id| (!online(id), crate::natural_order::key(&world.social.name_in(NameScope::Roster, id))));
     ids
 }
@@ -308,7 +327,7 @@ fn current(
     let id = qs.current()?;
     let mut new_set = None;
     let name = world.social.name_in(NameScope::Roster, &id);
-    let online = world.social.friends.iter().any(|f| f.id == id && f.online);
+    let online = world.social.friends.any_entry(&id, |f| f.online);
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 18.0;

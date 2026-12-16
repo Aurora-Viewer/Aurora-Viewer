@@ -27,6 +27,8 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
     };
 
     crate::ui::fonts::FONT_LIST_HELD.set(true);
+    // (the window's first frame measures it, not shown)
+    frame(&mut st);
     let shown = frame(&mut st);
     crate::ui::fonts::FONT_LIST_HELD.set(false);
     assert!(st.system_fonts.is_none(), "the frame took the list itself");
@@ -39,6 +41,116 @@ fn a_search_reaching_the_system_fonts_row_does_not_wait_for_the_list() {
         frame(&mut st);
     }
     assert!(!frame(&mut st), "the row still waits once the list is there");
+}
+
+/// The Online status menu's "Auto-reply messages…" opens the tab that holds
+/// the auto-reply texts, and asks for their first row.
+#[test]
+fn auto_reply_messages_open_the_away_and_replies_tab() {
+    assert_eq!(
+        super::pages::tabs(Page::Chat)[super::AWAY_AND_REPLIES_TAB],
+        aurora_i18n::tr!("ui-options-tab-away-and-replies")
+    );
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("autoresponse.dnd_text".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Chat, super::AWAY_AND_REPLIES_TAB, Some(_)))));
+    st.open_auto_replies();
+    assert_eq!((st.page, st.tab), (Page::Chat, super::AWAY_AND_REPLIES_TAB));
+    assert_eq!(
+        st.reveal,
+        Some((
+            Page::Chat,
+            super::AWAY_AND_REPLIES_TAB,
+            aurora_i18n::tr!("ui-options-in-do-not-disturb-mode")
+        ))
+    );
+}
+
+#[test]
+fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let original = settings.chat_timestamps_nearby;
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+
+    st.open_setting("chat_timestamps_nearby".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Chat, 0, Some(_)))));
+    assert!(st.pending_setting.is_none());
+    assert_eq!(settings.chat_timestamps_nearby, original);
+    assert!(!result.changed);
+
+    // A setting inside a collapsed cog also opens its parent.
+    st.open_setting("name_tag_show_seconds".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
+    assert!(st.open_parent.is_some());
+}
+
+#[test]
+fn a_dotted_preference_link_finds_its_graphics_tab_and_translated_label() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("parcel_visibility.mode".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(matches!(st.go_to, Some((Page::Graphics, 6, Some(RowFlash::Link(_))))));
+    assert_eq!(
+        setting_link_label("parcel_visibility.mode"),
+        format!(
+            "{} › {}",
+            aurora_i18n::tr!("common-preferences"),
+            aurora_i18n::tr!("parcel-visibility-mode")
+        )
+    );
+    assert!(!result.setting_unavailable);
+}
+
+#[test]
+fn unavailable_preference_links_preserve_the_current_search_and_show_a_notice_once() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        page: Page::Sound,
+        query: "volume".into(),
+        ..Default::default()
+    };
+    settings.chat_style = crate::settings::ChatStyle::Legacy;
+    for path in ["removed.setting", "keybinds", "audio.ui", "show_recent_emojis"] {
+        st.open_setting(path.into());
+        for expected_notice in [true, false] {
+            let mut result = OptionsResult::default();
+            run_ui(&ctx, egui::RawInput::default(), |ui| {
+                count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+            });
+            assert_eq!(result.setting_unavailable, expected_notice, "{path}");
+            assert!(st.go_to.is_none());
+            assert_eq!(st.page, Page::Sound);
+            assert_eq!(st.query, "volume");
+        }
+    }
 }
 
 #[test]
@@ -154,11 +266,18 @@ const BEFORE: &[&str] = &[
     "language_is_public",
     "update_mode",
     "ui_scale",
+    "bar_scale",
+    "pointer.size",
+    "pointer.look",
+    "pointer.touch_size",
+    "pointer.touch_look",
     "use_pie_menu",
     "snap_windows",
+    "window_display_recovery",
     "windows_stop_left",
     "windows_stop_right",
     "windows_stop_bottom",
+    "windows_tear_off",
     "show_perf",
     "show_minimap",
     "show_bug_report",
@@ -176,6 +295,7 @@ const BEFORE: &[&str] = &[
     "confirm_object_bonus",
     "confirm_return_to_owner",
     "confirm_attachment_drop",
+    "confirm_close_all_ims",
     "confirm_script_modify",
     "region_check_texture_heights",
     "sim_version_alert",
@@ -247,9 +367,11 @@ const BEFORE: &[&str] = &[
     "chat_bar",
     "chat_toast_seconds",
     "chat_console_max_lines",
+    "chat_lines_direction",
     "chat_bubbles",
     "chat_bubbles_hide_console",
     "typing_bubbles",
+    "object_chat_bubbles",
     "chat_bubble_opacity",
     "window_opacity_active",
     "window_opacity_inactive",
@@ -290,7 +412,6 @@ const BEFORE: &[&str] = &[
     "reopen_ims",
     "log_dated_names",
     "log_import_at_login",
-    "log_legacy_layout",
     "autoresponse",
     "mute_all_groups",
     "mute_groups_without_notices",
@@ -366,6 +487,8 @@ const BEFORE: &[&str] = &[
     "classic_pay_window",
     "legacy_money_tracker",
     "classic_controls",
+    "compact_controls",
+    "compact_movement_controls",
     "classic_restart_alert",
     "classic_rez_effect",
     "classic_hover_tips",
@@ -515,6 +638,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     s.inventory.recent_sort.by_date = false;
     s.inventory.filter_defaults.types = 0;
     s.inventory.tab_filter_defaults[1].hours = 72;
+    s.inventory.tab_filters_saved = [true; 4];
     reset_page_settings(Page::Graphics, &mut s);
     let d = Settings::default();
     assert_eq!(s.draw_distance, d.draw_distance);
@@ -537,6 +661,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert!(!s.inventory.sort.by_date, "other pages keep both inventory orders");
     assert!(s.inventory.received_sort.folders_by_name);
     assert!(!s.inventory.recent_sort.by_date);
+    assert_eq!(s.inventory.tab_filters_saved, [true; 4], "and the saved filters' marks");
     assert_eq!(s.plate_click, crate::settings::PlateClick::Profile);
     assert_eq!(s.plate_shift_click, crate::settings::PlateClick::InstantMessage);
     assert_eq!(s.plate_ctrl_click, crate::settings::PlateClick::Menu);
@@ -553,6 +678,10 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert_eq!(s.inventory.recent_sort, d.inventory.recent_sort);
     assert_eq!(s.inventory.filter_defaults, d.inventory.filter_defaults);
     assert_eq!(s.inventory.tab_filter_defaults, d.inventory.tab_filter_defaults);
+    assert_eq!(
+        s.inventory.tab_filters_saved, d.inventory.tab_filters_saved,
+        "the reset slots are unmarked with them"
+    );
     reset_page_settings(Page::Layout, &mut s);
     assert_eq!(s.ui_scale, d.ui_scale);
 }
@@ -733,6 +862,85 @@ fn the_search_finds_settings_on_their_pages() {
     assert!(counts(&mut s, "zzzzzz").hits.is_empty());
 }
 
+/// The rows a search for `query` draws on the Graphics page, by their
+/// labels.
+fn searched_on_graphics(query: &str) -> Vec<String> {
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let (mut s, d) = (Settings::default(), Settings::default());
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let texts = frames.run(Vec::new(), |ui| {
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Search, query);
+        run_page(&mut cx, Page::Graphics, None);
+    });
+    texts.into_iter().map(|t| t.source).collect()
+}
+
+/// Power saving where no power state is reported (Windows and Linux without
+/// a launch variable): its rows are not on their page, so a search does not
+/// find them either, nor count them.
+///
+/// The switch and its rate are each searched by their own label. English
+/// gives them the same one, French does not ("Limiter…", "Limite…"): the
+/// hits expected are the rows that label finds, by the search's own rule
+/// (`Cx::matches`, on the name and the help), so that the test holds in the
+/// language of the PC that runs it. The rate, behind its switch, is drawn
+/// after the switch's name in a search ("switch › rate", `Cx::draw_row`).
+#[test]
+fn power_saving_is_out_of_the_search_where_no_power_state_is_reported() {
+    use aurora_i18n::tr;
+    // (name, help) of the switch and of its rate
+    let rows = [
+        (tr!("ui-options-low-power-limit"), tr!("ui-options-low-power-limit-tip")),
+        (tr!("ui-options-low-power-limit-value"), ""),
+    ];
+    for (label, _) in rows {
+        let query = cx::fold(label);
+        let words = cx::words(&query);
+        let found = rows
+            .iter()
+            .filter(|(name, help)| cx::found(&format!("{name} {help}"), &words))
+            .count();
+        let crumbed = format!(" › {label}");
+        let search = |reported: bool| {
+            crate::power_state::REPORTED.set(Some(reported));
+            let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
+            let shown = searched_on_graphics(&query).iter().any(|t| t == label || t.ends_with(&crumbed));
+            crate::power_state::REPORTED.set(None);
+            (hits, shown)
+        };
+        assert_eq!(search(true), (found, true), "{label}: where the system reports a power state");
+        assert_eq!(search(false), (0, false), "{label}: where it reports none");
+    }
+}
+
+/// ... while a reset still puts them back and they stay declared: the
+/// settings exist there all the same.
+#[test]
+fn power_saving_is_still_reset_and_declared_where_no_power_state_is_reported() {
+    crate::power_state::REPORTED.set(Some(false));
+    let mut s = Settings {
+        low_power_fps_cap: false,
+        low_power_fps_limit: 45,
+        heat_fps_cap: true,
+        heat_fps_limit: 20,
+        ..Settings::default()
+    };
+    let modified = counts(&mut s, "").modified(Page::Graphics);
+    reset_page_settings(Page::Graphics, &mut s);
+    let declared = collected();
+    crate::power_state::REPORTED.set(None);
+    assert_eq!(modified, 4, "the modified view counts them");
+    let d = Settings::default();
+    assert_eq!(
+        (s.low_power_fps_cap, s.low_power_fps_limit, s.heat_fps_cap, s.heat_fps_limit),
+        (d.low_power_fps_cap, d.low_power_fps_limit, d.heat_fps_cap, d.heat_fps_limit)
+    );
+    for path in ["low_power_fps_cap", "low_power_fps_limit", "heat_fps_cap", "heat_fps_limit"] {
+        assert!(declared.contains(&(Page::Graphics, path.to_owned())), "{path} is declared");
+    }
+}
+
 #[test]
 fn the_modified_settings_are_counted_on_their_pages() {
     let mut s = Settings::default();
@@ -762,20 +970,94 @@ fn the_simulator_version_notice_has_a_switch_off_by_default() {
 
 #[test]
 fn the_pages_are_counted_again_only_when_something_may_have_changed() {
+    use super::Counting::{All, Next, Wait};
     let mut st = OptionsUi::default();
-    assert!(count_due(&st, 10.0, false), "never counted");
+    assert_eq!(counting(&st, 10.0, false, true), Wait, "the opening frame keeps the last counts");
+    assert_eq!(counting(&st, 10.0, true, true), Wait, "even for the click that opened it");
+    assert_eq!(counting(&st, 10.0, false, false), Next, "never counted: the round");
     st.counted = Some((10.0, String::new()));
-    assert!(!count_due(&st, 10.1, false), "nothing happened");
-    assert!(count_due(&st, 10.1, true), "a click or a key this frame");
+    assert_eq!(counting(&st, 10.01, false, false), Wait, "nothing happened");
+    assert_eq!(counting(&st, 10.01, true, false), All, "a click or a key this frame");
     st.count_stale = true;
-    assert!(count_due(&st, 10.1, false), "a click or a change in the last frame");
+    assert_eq!(counting(&st, 10.01, false, false), All, "a click or a change in the last frame");
     st.count_stale = false;
     st.query = "ombre".into();
-    assert!(count_due(&st, 10.1, false), "another search");
+    assert_eq!(counting(&st, 10.01, false, true), All, "another search, even when opening");
     st.query.clear();
-    assert!(count_due(&st, 10.0 + COUNT_REFRESH, false), "the app's state behind the rows");
+    // the app's state behind the rows: a page at a time
+    let page = COUNT_REFRESH / Page::ALL.len() as f64;
+    assert_eq!(counting(&st, 10.0 + page * 1.5, false, false), Next, "the round's first page");
+    st.count_next = 1;
+    assert_eq!(counting(&st, 10.0 + page * 1.5, false, false), Wait, "the next one waits its turn");
+    assert_eq!(counting(&st, 10.0 + COUNT_REFRESH, false, false), Next);
+    assert_eq!(counting(&st, 9.0, false, false), Next, "a clock started again");
     st.reveal = Some((Page::Graphics, 0, "x"));
-    assert!(count_due(&st, 10.1, false), "a row asked by its label");
+    assert_eq!(counting(&st, 10.01, false, true), All, "a row asked by its label");
+}
+
+#[test]
+fn the_first_opening_runs_the_interface_once_per_frame() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let icons = Icons::load(&ctx, None);
+    let mut s = Settings::default();
+    let mut st = OptionsUi::default();
+    let frame = |s: &mut Settings, st: &mut OptionsUi| {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(raw, |ui| {
+            let mut open = true;
+            show(ui.ctx(), &p, &icons, s, st, &mut open);
+        });
+        output.textures_delta.clear();
+        output.platform_output.num_completed_passes
+    };
+    let passes: Vec<usize> = (0..4).map(|_| frame(&mut s, &mut st)).collect();
+    // the first frame measures the rows unseen (egui's sizing pass), the
+    // next ones show them measured: no second pass of the whole interface
+    assert_eq!(passes, [1, 1, 1, 1]);
+    // and the round counts every page in the frames after the opening
+    for _ in 0..Page::ALL.len() {
+        if st.counted.is_some() {
+            break;
+        }
+        assert_eq!(frame(&mut s, &mut st), 1, "one pass while the round counts");
+    }
+    assert!(st.counted.is_some(), "a page a frame at least");
+}
+
+#[test]
+fn a_round_of_pages_counts_as_much_as_all_of_them() {
+    let mut s = Settings::default();
+    s.draw_distance = 300.0;
+    s.chat_timestamps_nearby = !s.chat_timestamps_nearby;
+    s.water_effects.caustics = false;
+    s.anti_spam.enabled = true;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut st = OptionsUi::default();
+    let mut r = OptionsResult::default();
+    // the counts of an earlier opening, taken again page by page
+    st.counts.modified = vec![(Page::Chat, 7), (Page::Sound, 2)];
+    let mut frames = 0;
+    while st.counted.is_none() {
+        frames += 1;
+        assert!(frames <= Page::ALL.len(), "a page a frame at least");
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            count_round(ui, &p, &mut s, &d, &mut st, &mut r, 10.0)
+        });
+    }
+    assert_eq!(st.count_next, 0, "the next round starts again from the first page");
+    let all = counts(&mut s, "");
+    for page in Page::ALL {
+        assert_eq!(st.counts.modified(page), all.modified(page), "{page:?}");
+    }
+    assert_eq!(st.counts.total_modified(), 4);
 }
 
 #[test]
@@ -791,7 +1073,11 @@ fn every_page_names_its_tabs() {
     assert_eq!(Page::parse("9"), None, "the former Debug page is the Dev Toolbox");
     assert_eq!(
         Page::Graphics.tabs()[5..],
-        [aurora_i18n::tr!("ui-options-smoothness"), aurora_i18n::tr!("region-parcels")]
+        [
+            aurora_i18n::tr!("ui-options-smoothness"),
+            aurora_i18n::tr!("region-parcels"),
+            aurora_i18n::tr!("ui-options-tab-ray-tracing")
+        ]
     );
 }
 
@@ -920,7 +1206,7 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
             })
             .collect();
         frames.run(events, |ui| {
-            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale));
+            assert!(scale_keyboard(ui.ctx(), &mut s.ui_scale, &mut s.bar_scale));
         });
         frames.ctx.set_zoom_factor(s.ui_scale);
         let mut texts = Vec::new();
@@ -947,6 +1233,8 @@ fn keyboard_scale_survives_an_unrelated_preference_change_and_reload() {
         let saved = serde_json::to_string(&s).expect("serialize settings");
         let restored: Settings = serde_json::from_str(&saved).expect("reload settings");
         assert_eq!(restored.ui_scale, expected);
+        // the keys move the bars' scale by the same step
+        assert_eq!((s.bar_scale, restored.bar_scale), (expected, expected));
     }
 }
 
@@ -1699,6 +1987,8 @@ fn the_demo_opens_the_page_asked() {
     demo(&mut st, "0:tonemap");
     assert_eq!(st.page, Page::Graphics);
     assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
+    demo(&mut st, "graphics/4:reflex");
+    assert!(st.reveal.is_some_and(|(page, tab, _)| page == Page::Graphics && tab == 4));
     demo(&mut st, "graphics:search=ombre");
     assert_eq!(st.query, "ombre");
     demo(&mut st, "7:voice");
@@ -1795,6 +2085,91 @@ fn the_graphics_card_group_shows_the_startup_notice() {
     }
 }
 
+/// Graphics › Fluidity › Graphics card (#3740): a software renderer drawing
+/// is said in place of the hybrid PC notice, with the card that could not
+/// be opened and why.
+#[test]
+fn the_graphics_card_group_says_a_software_renderer_draws() {
+    use aurora_render::adapter_choice::{Notice, Software};
+    let fluidity = 5;
+    let failed = Software::Failed {
+        gpu: "Intel(R) HD Graphics 5500 (BDW GT2)".into(),
+        why: "the GPU driver lacks descriptor indexing".into(),
+    };
+    let says = crate::ui::login::software_notice::text(&failed);
+    let why = crate::ui::login::software_notice::reason(&failed).expect("a reason");
+    let no_discrete = aurora_i18n::tr!("ui-options-graphics-card-no-discrete").to_string();
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    st.gpus = vec!["llvmpipe (LLVM 19.1.7, 256 bits)".into()];
+    st.gpu_in_use = "llvmpipe (LLVM 19.1.7, 256 bits)".into();
+    st.gpu_notice = Some(Notice::NoDiscrete);
+    st.gpu_software = Some(failed);
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, fluidity, Vec::new());
+    }
+    let shows = |text: &str| texts.iter().any(|t| t.source == text);
+    assert!(shows(&says), "the software renderer note");
+    assert!(shows(&why), "the reason the card could not be opened");
+    assert!(!shows(&no_discrete), "not the hybrid PC notice as well");
+}
+
+/// Graphics › Light › Ray tracing: the rows are there whatever the graphics
+/// card, and the reason it cannot trace shows under the group's title, only
+/// when there is one.
+#[test]
+fn the_ray_tracing_group_says_why_the_card_cannot_trace() {
+    use aurora_render::RayTracingSupport as Support;
+    let tab = 7;
+    let unsupported = aurora_i18n::tr!("ui-options-ray-tracing-unsupported").to_string();
+    let vr = aurora_i18n::tr!("ui-options-ray-tracing-vr").to_string();
+    let row = aurora_i18n::tr!("ui-options-ray-traced-shadows").to_string();
+    for (support, shown) in [
+        (Support::Unsupported, Some(&unsupported)),
+        (Support::Vr, Some(&vr)),
+        (Support::NotOpened, None),
+        (Support::Ready, None),
+    ] {
+        let mut frames = Frames::new();
+        let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+        st.ray_tracing = support;
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, tab, Vec::new());
+        }
+        let shows = |text: &str| texts.iter().any(|t| t.source == text);
+        assert!(shows(&row), "the ray tracing row is on the Ray tracing tab with {support:?}");
+        for text in [&unsupported, &vr] {
+            assert_eq!(shows(text), shown == Some(text), "{text} with {support:?}");
+        }
+        // nothing traced by default, and nothing here changes it
+        assert_eq!(s.ray_tracing, crate::settings::RayTracingSettings::OFF);
+    }
+    // found by the words people type, its options behind the cog too
+    let mut s = Settings::default();
+    assert!(counts(&mut s, "raytracing").hits(Page::Graphics) >= 1);
+    s.ray_tracing.reflections = true;
+    assert_eq!(counts(&mut s, "").modified(Page::Graphics), 1);
+}
+
+/// Deluxe (RT) is out of reach, with the Ray tracing tab's reason, where the
+/// card cannot trace; elsewhere it can be chosen.
+#[test]
+fn deluxe_rt_says_why_the_card_cannot_take_it() {
+    use aurora_render::RayTracingSupport as Support;
+    assert_eq!(
+        super::deluxe_rt_blocked(Support::Unsupported),
+        Some(aurora_i18n::tr!("ui-options-ray-tracing-unsupported"))
+    );
+    assert_eq!(
+        super::deluxe_rt_blocked(Support::Vr),
+        Some(aurora_i18n::tr!("ui-options-ray-tracing-vr"))
+    );
+    assert_eq!(super::deluxe_rt_blocked(Support::Ready), None);
+    assert_eq!(super::deluxe_rt_blocked(Support::NotOpened), None);
+}
+
 /// Accessibility gathers rows of other pages: each one is drawn there, and
 /// only there besides its own page (the search and the counts keep it on
 /// its page).
@@ -1809,7 +2184,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
     }
     let shows = |key: &str| texts.iter().any(|t| t.source == key);
     for key in [
-        tr!("ui-options-interface-scale"),
+        tr!("ui-options-window-scale"),
+        tr!("ui-options-bar-scale"),
         tr!("ui-options-text-size"),
         tr!("ui-options-bundled-fonts"),
         tr!("ui-options-high-contrast"),
@@ -1821,9 +2197,6 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-color-vision"),
         tr!("ui-options-chat-bubble-duration"),
         tr!("ui-options-toast-duration"),
-        tr!("ui-options-hover-tips-show"),
-        tr!("ui-options-hover-tips-delay"),
-        tr!("inventory-hover-pictures"),
         tr!("ui-options-reduce-motion"),
         tr!("ui-options-flash-unread"),
         tr!("ui-options-dof-enable"),
@@ -1831,6 +2204,10 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-interface-sounds"),
         tr!("voice-show-visualizers"),
         tr!("ui-options-video-subtitles"),
+        tr!("ui-options-hover-tips-show"),
+        tr!("ui-options-hover-tips-delay"),
+        tr!("inventory-hover-tooltips"),
+        tr!("inventory-hover-pictures"),
     ] {
         assert!(shows(key), "{key} on Accessibility");
     }
@@ -1841,6 +2218,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
         tr!("ui-options-dof-edit"),
         tr!("voice-show-self"),
         tr!("ui-options-all-interface-colors"),
+        tr!("ui-options-hover-tips-land"),
+        tr!("inventory-folder-colors"),
     ] {
         assert!(!shows(key), "{key} stays on its page");
     }
@@ -1862,6 +2241,8 @@ fn the_accessibility_page_shows_the_settings_of_other_pages() {
 #[test]
 fn a_borrowed_row_edits_the_setting_of_its_page() {
     let mut frames = Frames::new();
+    // the whole page, its two scales included, without the window's scroll area
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.flash_unread_conversations = !s.flash_unread_conversations;
     s.audio.perceptual_volume = !s.audio.perceptual_volume;
@@ -1905,6 +2286,8 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
 fn the_confirmations_page_lists_every_question_and_warning() {
     use aurora_i18n::tr;
     let mut frames = Frames::new();
+    // This fixture draws the entire page without the preferences window's scroll area.
+    frames.screen_size.y = 1400.0;
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     s.gpu_driver_dismissed = "32.0.15.6094".into();
     s.debug_settings_warning_ignored = true;
@@ -1915,6 +2298,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
     }
     let shows = |key: &str| texts.iter().any(|t| t.source == key);
     for key in [
+        tr!("ui-chat-confirm-close-all-ims"),
         tr!("task-transfer-warn-move"),
         tr!("task-transfer-warn-scripted"),
         tr!("ui-options-confirm-no-transfer-settings"),
@@ -1926,6 +2310,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
         tr!("ui-options-fly-override-caution"),
         tr!("ui-options-driver-warning"),
         tr!("ui-options-skipped-update"),
+        tr!("ui-options-warn-live-preview"),
         "32.0.15.6094",
     ] {
         assert!(shows(key), "{key} on Confirmations");
@@ -1960,7 +2345,7 @@ fn the_confirmations_page_lists_every_question_and_warning() {
         })
         .expect("a Show again button")
         .rect;
-    assert!(again.bottom() < 900.0, "the button is on the test screen");
+    assert!(again.bottom() < frames.screen_size.y, "the button is on the test screen");
     for events in click(again.center()) {
         page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Confirmations, 0, events);
     }
@@ -2372,4 +2757,744 @@ fn the_selected_system_font_stays_in_view() {
         texts = draw(vec![], &mut state, &mut settings);
     }
     assert!(drawn(&texts, "Font 35"), "the list opens on the chosen font");
+}
+
+/// Every "Copy link to setting" destination can be shared and leads to one
+/// row (#5146): a link id must be a valid link, never ambiguous.
+#[test]
+fn every_preference_link_is_valid_and_leads_to_one_row() {
+    let mut ids: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    for (id, label, sole) in collect_links() {
+        ids.entry(id).or_default().push((label, sole));
+    }
+    for (id, rows) in &ids {
+        assert!(crate::slapp::preference_link(id).is_some(), "{id} is not a valid link");
+        assert!(LinkDest::choose(rows).is_some(), "{id} is ambiguous: {rows:?}");
+    }
+}
+
+/// Every Preferences row that shows its label can copy a link to itself,
+/// so a row added later is shareable without a follow-up (#5146). A row
+/// failing here needs `cx.link_as("<page>.<row>")` before its `row`/
+/// `row_with`: an id of its own, letters, digits, `_` and `.`, unique.
+#[test]
+fn every_preference_row_has_a_link() {
+    let (links, rows) = collect_link_rows();
+    let mut ids: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    for (id, label, sole) in links {
+        ids.entry(id).or_default().push((label, sole));
+    }
+    let dests: HashMap<String, Option<LinkDest>> = ids
+        .into_iter()
+        .map(|(id, rows)| {
+            let dest = LinkDest::choose(&rows);
+            (id, dest)
+        })
+        .collect();
+    let mut missing: Vec<String> = rows
+        .iter()
+        .filter(|(_, label, links)| {
+            !links.iter().any(|(id, sole)| {
+                dests
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|dest| !dest.shared || (dest.label == *label && dest.sole == *sole))
+            })
+        })
+        .map(|(page, label, links)| format!("{page:?} › {label} {links:?}"))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "these rows cannot copy a link; give each its own id with cx.link_as(…):\n{}",
+        missing.join("\n")
+    );
+}
+
+#[test]
+fn link_ids_take_indexes_and_stable_keys() {
+    let mut out = String::new();
+    cx::link_id("joystick.mapping[0]", &mut out);
+    assert_eq!(out, "joystick.mapping.0");
+    cx::link_id("gamepad.flycam.gain[5]", &mut out);
+    assert_eq!(out, "gamepad.flycam.gain.5");
+    assert_eq!(cx::LinkPart("Strafe left/right").to_string(), "strafe_left_right");
+    assert_eq!(cx::LinkPart("  Zoom -/+ ").to_string(), "zoom_minus_plus");
+    assert_eq!(cx::LinkPart("Zoom +").to_string(), "zoom_plus");
+    assert_eq!(cx::LinkPart("Push-to-talk").to_string(), "push_to_talk");
+}
+
+#[test]
+fn a_setting_on_two_rows_links_to_the_row_that_edits_it_alone() {
+    let row = |label: &str, sole| (label.to_owned(), sole);
+    // Camera position edits the offset alone; the preset moves it too.
+    let dest = LinkDest::choose(&[row("Preset", false), row("Camera position", true)]).expect("one row");
+    assert_eq!((dest.label.as_str(), dest.sole, dest.shared), ("Camera position", true, true));
+    // The same row on two pages: the first.
+    let dest = LinkDest::choose(&[row("Colored sky ambient", true), row("Colored sky ambient", true)]).expect("one row");
+    assert_eq!(dest.label, "Colored sky ambient");
+    // Two different rows of one setting: no link.
+    assert!(LinkDest::choose(&[row("Main", true), row("Voice", true)]).is_none());
+    assert!(LinkDest::choose(&[row("Only", true)]).is_some_and(|dest| !dest.shared));
+}
+
+/// The rows #4414 could not link: one that edits no saved setting, one of
+/// many sharing a setting, one setting on two rows, an indexed setting;
+/// and the rows only some states draw (another game-control mode than the
+/// edited one, a controller, a maturity, SOCKS credentials, a window kind of
+/// the resident's own title-bar choices).
+#[test]
+fn rows_without_a_path_of_their_own_open_from_their_link() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    settings.proxy.socks_auth = aurora_proxy::SocksAuth::UserPass;
+    // a kind no window of the tests draws: a drawn one is named after its title
+    settings.title_buttons.windows.insert(
+        "link_test_window".to_owned(),
+        [(crate::ui::widgets::title_buttons::COLLAPSE.to_owned(), false)].into(),
+    );
+    let defaults = Settings::default();
+    // (link, page, tab); the very row is the one the link is copied from,
+    // in whatever language the tests run
+    let mut cases = vec![
+        ("system.backup_save", Page::System, 0),
+        ("privacy.show_in_search", Page::Privacy, 0),
+        ("network.clear_cache", Page::Network, 0),
+        ("keybinds.Forward", Page::Shortcuts, 0),
+        ("audio.volume.music", Page::Sound, 0),
+        ("audio.ui.TeleportOut", Page::Sound, 1),
+        ("game_control.avatar.strafe_left_right", Page::GameControls, 0),
+        ("joystick.mapping.0", Page::Controls, 1),
+        ("camera.camera_offset", Page::Camera, 0),
+        // another mode than the one edited, and two bindings side by side
+        ("game_control.flycam.enabled", Page::GameControls, 0),
+        ("game_control.flycam.zoom_in", Page::GameControls, 0),
+        ("game_control.flycam.zoom_out", Page::GameControls, 0),
+        ("game_control.flycam_allow_roll", Page::GameControls, 0),
+        ("game_controls.restore_actions.flycam", Page::GameControls, 0),
+        ("game_controls.device", Page::GameControls, 1),
+        ("privacy.content_rated", Page::Privacy, 0),
+        ("proxy.credentials", Page::Network, 0),
+        ("spelling.auto_replace_keywords", Page::Chat, 6),
+        ("title_buttons.sync", Page::Layout, 0),
+        ("title_buttons.window.link_test_window", Page::Layout, 0),
+    ];
+    if crate::url_scheme::supported() {
+        cases.push(("system.slurl_links", Page::System, 0));
+    }
+    let preferences = aurora_i18n::tr!("common-preferences");
+    for (id, page, tab) in cases {
+        // logged in: the account rows of Privacy show only then
+        let mut st = OptionsUi {
+            account: Some(privacy::Account::default()),
+            maturity: Some(aurora_net::search::AgentAccess::default()),
+            ..Default::default()
+        };
+        st.game_control.devices.push(crate::game_control::DeviceView {
+            id: "pad".to_owned(),
+            ..Default::default()
+        });
+        let mut result = OptionsResult::default();
+        st.open_setting(id.into());
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+        });
+        assert!(
+            matches!(st.go_to, Some((found, t, Some(RowFlash::Link(_)))) if found == page && t == tab),
+            "{id}: {:?}",
+            st.go_to.map(|(page, tab, _)| (page, tab))
+        );
+        let row = st.link_row.clone().unwrap_or_else(|| panic!("{id} opened no row"));
+        if id.starts_with("title_buttons.window.") {
+            // (a window kind is the resident's own: the catalogue cannot name it)
+            assert_eq!(row, "link_test_window");
+        } else {
+            assert_eq!(
+                setting_link_label(id),
+                format!("{preferences} › {row}"),
+                "{id}: not the row copied from"
+            );
+        }
+        if let Some(mode) = pages::game_controls::mode_of_link(id) {
+            assert_eq!(st.game_control_mode, Some(mode), "{id} shows its mode");
+        }
+        assert!(!result.setting_unavailable, "{id}");
+        assert!(!result.changed, "{id} changed a value");
+    }
+}
+
+/// A game-control link that finds no row leaves the editor as it was: the
+/// mode edited and a binding waiting for input.
+#[test]
+fn a_refused_game_control_link_keeps_the_editor() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Captive,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
+    };
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Captive),
+        game_control_capture: Some(capture),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.no_such_binding".into());
+    // (still waiting before the link is checked: the controller's input
+    // stays away from the world)
+    assert_eq!(st.game_control_capture, Some(capture));
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    assert_eq!(st.game_control_capture, Some(capture));
+}
+
+/// A binding waiting for input keeps the editor on its mode: a link to
+/// another mode (it may come from outside the viewer) is refused, never
+/// cancels the capture.
+#[test]
+fn a_game_control_link_never_cancels_a_waiting_capture() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Captive,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
+    };
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Captive),
+        game_control_capture: Some(capture),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    assert_eq!(st.game_control_capture, Some(capture));
+}
+
+/// Another window that opens a page of its own before a found link opens
+/// drops the link and puts back the mode it showed.
+#[test]
+fn a_page_opened_by_another_window_drops_a_waiting_link() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    // the folded section the link would unfold is dropped with it
+    st.open_parent = Some(egui::Id::unique("folded section of the link"));
+    st.open_videos();
+    assert!(st.go_to.is_none() && st.pending_setting.is_none());
+    assert!(st.open_parent.is_none());
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+    assert_eq!((st.page, st.tab), (Page::Chat, 0));
+    // the same for a page opened plainly (the sound panel's cog), and the
+    // next frame stays on it
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    st.open(Page::Sound, 0);
+    let mut close = false;
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
+    });
+    assert_eq!((st.page, st.tab), (Page::Sound, 0));
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+}
+
+/// A link to a row behind a folded cog unfolds it and lights that very row.
+#[test]
+fn a_folded_row_link_unfolds_and_lights_that_row() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut close = false;
+    let mut st = OptionsUi::default();
+    let mut result = OptionsResult::default();
+    st.open_setting("name_tag_show_seconds".to_owned());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    let parent = st.open_parent.expect("the row sits behind a cog");
+    let row = st.link_row.clone().expect("the link found its row");
+    for _ in 0..2 {
+        run_ui(&ctx, egui::RawInput::default(), |ui| {
+            body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
+        });
+    }
+    assert!(st.open_subs.contains(&parent));
+    assert!(!result.setting_unavailable);
+    assert_eq!(st.page, Page::Avatars);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+}
+
+/// Closing Preferences drops a link found but not opened yet: the next
+/// opening shows the page left, with the mode the resident had.
+#[test]
+fn closing_preferences_drops_a_waiting_link() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Avatar),
+        ..Default::default()
+    };
+    st.open(Page::System, 0);
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some());
+    let mut open = false;
+    let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        show(ui.ctx(), &p, &Icons::default(), &mut settings, &mut st, &mut open);
+    });
+    crate::ui::login::test_output(output);
+    assert!(st.go_to.is_none() && st.pending_setting.is_none());
+    assert_eq!(st.page, Page::System);
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+}
+
+/// While a binding waits for input or a device calibrates, every link is
+/// refused: one to another Game Controls tab would end them too.
+#[test]
+fn no_link_opens_while_game_controls_capture_or_calibrate() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Avatar,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Avatar)[0],
+    };
+    let calibration = || pages::game_controls::Calibration {
+        device: "pad".to_owned(),
+        samples: Vec::new(),
+    };
+    for (capture, calibration) in [(Some(capture), None), (None, Some(calibration()))] {
+        for id in ["game_controls.device", "game_control.avatar.enabled", "system.backup_save"] {
+            let mut st = OptionsUi {
+                game_control_mode: Some(Gc::Avatar),
+                game_control_capture: capture,
+                game_control_calibration: calibration.clone(),
+                ..Default::default()
+            };
+            st.game_control.devices.push(crate::game_control::DeviceView {
+                id: "pad".to_owned(),
+                ..Default::default()
+            });
+            let mut result = OptionsResult::default();
+            st.open_setting(id.into());
+            run_ui(&ctx, egui::RawInput::default(), |ui| {
+                count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+            });
+            assert!(result.setting_unavailable, "{id}");
+            assert!(st.go_to.is_none(), "{id}");
+            assert_eq!(st.game_control_capture, capture, "{id}");
+            assert_eq!(st.game_control_mode, Some(Gc::Avatar), "{id}");
+        }
+    }
+}
+
+#[test]
+fn a_game_control_link_names_its_mode() {
+    use crate::game_control::Mode as Gc;
+    assert_eq!(pages::game_controls::mode_of_link("game_control.flycam.zoom_in"), Some(Gc::Flycam));
+    assert_eq!(
+        pages::game_controls::mode_of_link("game_controls.restore_actions.captive"),
+        Some(Gc::Captive)
+    );
+    assert_eq!(pages::game_controls::mode_of_link("game_control.cursor.enabled"), Some(Gc::Cursor));
+    // the switches drawn only in Flycam's section
+    for id in [
+        "game_control.flycam_allow_roll",
+        "game_control.flycam_hide_cursor",
+        "game_control.flycam_crosshair",
+    ] {
+        assert_eq!(pages::game_controls::mode_of_link(id), Some(Gc::Flycam), "{id}");
+    }
+    assert_eq!(pages::game_controls::mode_of_link("game_controls.device"), None);
+    assert_eq!(pages::game_controls::mode_of_link("keybinds.Forward"), None);
+}
+
+#[test]
+fn legacy_layout_status_shows_shared_folder_append_rule_and_login_prompt() {
+    fn render(s: &mut Settings, st: &mut OptionsUi) -> Vec<String> {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let d = Settings::default();
+        let mut r = OptionsResult::default();
+        frames
+            .run(Vec::new(), |ui| {
+                ui.set_width(700.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut cx = Cx::new(ui, p, s, &d, st, &mut r, Mode::Show, "");
+                run_page(&mut cx, Page::Chat, Some(3));
+            })
+            .into_iter()
+            .map(|t| t.source)
+            .collect()
+    }
+
+    let mut s = Settings::default();
+    let mut st = OptionsUi::default();
+    let no_account_line = aurora_i18n::tr!("ui-options-chat-logs-no-account");
+    let append_line = aurora_i18n::tr!("ui-options-chat-logs-legacy-append-only");
+    let sharing_line = aurora_i18n::tr!("ui-options-chat-logs-legacy-sharing", folder = "jane_doe");
+    let switch_label = aurora_i18n::tr!("ui-options-chat-logs-switch-to", folder = "jane_doe");
+    let rejected_line = aurora_i18n::tr!("ui-options-chat-logs-other-account", folder = "other_resident");
+
+    // Logged out: Account folder row prompts login and no sharing status or switch offer is shown
+    let off_texts = render(&mut s, &mut st);
+    assert!(off_texts.iter().any(|t| t == no_account_line), "{off_texts:?}");
+    assert!(!off_texts.iter().any(|t| t == &sharing_line));
+    assert!(!off_texts.iter().any(|t| t == &switch_label));
+
+    // Logged in on Aurora's default folder: sharing status stays absent and login note clears
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let default_texts = render(&mut s, &mut st);
+    assert!(!default_texts.iter().any(|t| t == no_account_line));
+    assert!(!default_texts.iter().any(|t| t == &sharing_line));
+
+    // Sharing an empty or existing Legacy folder shows sharing status & append-only rule
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/SecondLife/jane_doe"));
+    let logged_in_texts = render(&mut s, &mut st);
+    assert!(logged_in_texts.iter().any(|t| t == &sharing_line), "{logged_in_texts:?}");
+    assert!(logged_in_texts.iter().any(|t| t == append_line), "{logged_in_texts:?}");
+
+    // A Legacy Viewer's folder picked: the question, with Share and Cancel
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let question = aurora_i18n::tr!("ui-options-chat-logs-legacy-found", folder = "jane_doe", count = 3);
+    st.chat_log_share_offer = Some(crate::ui::options::ShareOffer {
+        root: std::path::PathBuf::from("/data/SecondLife"),
+        folder: "jane_doe".into(),
+        count: 3,
+    });
+    let question_texts = render(&mut s, &mut st);
+    for line in [
+        question.as_str(),
+        aurora_i18n::tr!("common-share"),
+        aurora_i18n::tr!("common-cancel"),
+    ] {
+        assert!(question_texts.iter().any(|t| t == line), "{line:?} in {question_texts:?}");
+    }
+    assert!(!question_texts.iter().any(|t| t == &sharing_line));
+    // a Legacy root without the account's folder yet: the same question, worded for it
+    st.chat_log_share_offer = Some(crate::ui::options::ShareOffer {
+        root: std::path::PathBuf::from("/data/SecondLife"),
+        folder: "jane_doe".into(),
+        count: 0,
+    });
+    let empty_question = aurora_i18n::tr!("ui-options-chat-logs-legacy-folder-found", folder = "jane_doe");
+    let empty_texts = render(&mut s, &mut st);
+    assert!(empty_texts.iter().any(|t| t == &empty_question), "{empty_texts:?}");
+    st.chat_log_share_offer = None;
+
+    // Foreign folder rejected while on default folder: warning callout & switch button render
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    st.chat_log_status = rejected_line.clone();
+    st.chat_log_status_warn = true;
+    st.chat_log_switch_offer = Some((std::path::PathBuf::from("/data/SecondLife"), "jane_doe".into()));
+    let offer_texts = render(&mut s, &mut st);
+    assert!(offer_texts.iter().any(|t| t == &rejected_line), "{offer_texts:?}");
+    assert!(offer_texts.iter().any(|t| t == &switch_label), "{offer_texts:?}");
+
+    let mut frames = Frames::new();
+    let p = crate::theme::Theme::default().palette();
+    let d = Settings::default();
+    let mut r = OptionsResult::default();
+    let shapes = frames.shapes(Vec::new(), |ui| {
+        ui.set_width(700.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut cx = Cx::new(ui, p, &mut s, &d, &mut st, &mut r, Mode::Show, "");
+        run_page(&mut cx, Page::Chat, Some(3));
+    });
+    assert!(
+        shapes.iter().any(|shape| matches!(
+            shape,
+            egui::Shape::Rect(rect)
+                if rect.fill == p.warn.gamma_multiply(0.16) && rect.stroke.color == p.warn.gamma_multiply(0.75)
+        )),
+        "expected the shared warning notice around rejected folder status"
+    );
+}
+
+#[test]
+fn dated_files_is_greyed_while_sharing_and_keeps_its_value() {
+    // Chat › History as painted
+    fn frame(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi, events: Vec<egui::Event>) -> Vec<egui::Shape> {
+        let p = crate::theme::Theme::default().palette();
+        let d = Settings::default();
+        let mut r = OptionsResult::default();
+        frames.shapes(events, |ui| {
+            ui.set_width(700.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            count(ui, &p, s, &d, st, &mut r);
+            let mut cx = Cx::new(ui, p, s, &d, st, &mut r, Mode::Show, "");
+            run_page(&mut cx, Page::Chat, Some(3));
+        })
+    }
+    fn settled(frames: &mut Frames, s: &mut Settings, st: &mut OptionsUi) -> Vec<egui::Shape> {
+        let mut shapes = Vec::new();
+        for _ in 0..3 {
+            shapes = frame(frames, s, st, Vec::new());
+        }
+        shapes
+    }
+    // the switch at the right of the Dated files label: its place and its
+    // face (a disabled switch is painted faded)
+    fn switch(shapes: &[egui::Shape]) -> (egui::Pos2, egui::Color32) {
+        let label = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == aurora_i18n::tr!("ui-options-chat-logs-dated") => {
+                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .expect("the row of Dated files");
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(r)
+                    if r.rect.size() == crate::ui::widgets::SWITCH_SIZE
+                        && r.rect.left() > label.right()
+                        && (r.rect.center().y - label.center().y).abs() < 2.0 =>
+                {
+                    Some((r.rect, r.fill))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.left().total_cmp(&b.0.left()))
+            .map(|(rect, fill)| (rect.center(), fill))
+            .expect("its switch")
+    }
+    fn shown(shapes: &[egui::Shape], text: &str) -> bool {
+        shapes
+            .iter()
+            .any(|shape| matches!(shape, egui::Shape::Text(t) if t.galley.text() == text))
+    }
+    let hint = aurora_i18n::tr!("ui-options-chat-logs-dated-shared");
+    let mut frames = Frames::new();
+    let mut s = Settings::default();
+    let mut st = OptionsUi {
+        chat_log_dir: Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni")),
+        ..Default::default()
+    };
+
+    // Aurora's own folder: the switch works, no hint
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    assert!(!shown(&shapes, hint));
+    for events in click(switch(&shapes).0) {
+        frame(&mut frames, &mut s, &mut st, events);
+    }
+    assert!(s.log_dated_names, "turned on in Aurora's own folder");
+    let (_, on) = switch(&settled(&mut frames, &mut s, &mut st));
+
+    // sharing: greyed, the click changes nothing, and the sharing status
+    // says why
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/SecondLife/jane_doe"));
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    let (at, greyed) = switch(&shapes);
+    assert_ne!(greyed, on, "the switch is painted greyed");
+    assert!(shown(&shapes, hint), "the hint under the sharing status");
+    for events in click(at) {
+        frame(&mut frames, &mut s, &mut st, events);
+    }
+    assert!(s.log_dated_names, "the stored value is kept while sharing");
+
+    // sharing stopped: the same value applies again
+    st.chat_log_custom = false;
+    st.chat_log_shared = false;
+    st.chat_log_dir = Some(std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni"));
+    let shapes = settled(&mut frames, &mut s, &mut st);
+    assert_eq!(switch(&shapes).1, on);
+    assert!(!shown(&shapes, hint));
+    assert!(s.log_dated_names);
+}
+
+#[test]
+fn clicking_switch_to_offer_updates_account_folder_row() {
+    let mut frames = Frames::new();
+    let ctx = frames.ctx.clone();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    let p = theme.palette();
+    let icons = Icons::load(&ctx, None);
+    let mut settings = Settings::default();
+    let mut st = OptionsUi::default();
+    let initial_dir = std::path::PathBuf::from("/data/aurora/accounts/0001/chat_logs/agni");
+    let switched_root = std::path::PathBuf::from("/data/SecondLife");
+    let switched_dir = switched_root.join("jane_doe");
+    st.open(Page::Chat, 3);
+    st.chat_log_dir = Some(initial_dir.clone());
+    st.chat_log_status = aurora_i18n::tr!("ui-options-chat-logs-other-account", folder = "other_resident");
+    st.chat_log_status_warn = true;
+    st.chat_log_switch_offer = Some((switched_root.clone(), "jane_doe".into()));
+
+    let switch_label = aurora_i18n::tr!("ui-options-chat-logs-switch-to", folder = "jane_doe");
+    let default_label = aurora_i18n::tr!("ui-options-default-folder");
+    let mut draw = |events: Vec<egui::Event>, settings: &mut Settings, st: &mut OptionsUi| {
+        let mut accepted = false;
+        let shapes = frames.shapes(events, |ui| {
+            let mut open = true;
+            let res = show(ui.ctx(), &p, &icons, settings, st, &mut open);
+            accepted |= res.accept_chat_log_offer;
+        });
+        let texts: Vec<(String, egui::Rect)> = shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        (accepted, texts)
+    };
+
+    let mut texts = Vec::new();
+    for _ in 0..4 {
+        (_, texts) = draw(Vec::new(), &mut settings, &mut st);
+    }
+    let initial_text = initial_dir.to_string_lossy().into_owned();
+    assert!(texts.iter().any(|(t, _)| t == &initial_text), "{texts:?}");
+    let button_rect = texts
+        .iter()
+        .find(|(t, _)| t == &switch_label)
+        .expect("Switch to button in Preferences › Chat")
+        .1;
+
+    let pos = button_rect.center();
+    let pointer_button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut accepted = false;
+    for events in [
+        vec![egui::Event::PointerMoved(pos)],
+        vec![pointer_button(true)],
+        vec![pointer_button(false)],
+    ] {
+        let (clicked, latest) = draw(events, &mut settings, &mut st);
+        accepted |= clicked;
+        texts = latest;
+    }
+    assert!(accepted, "clicking {switch_label:?} should set accept_chat_log_offer");
+
+    settings.chat_log_location = switched_root.to_string_lossy().into_owned();
+    st.chat_log_dir = Some(switched_dir.clone());
+    st.chat_log_custom = true;
+    st.chat_log_shared = true;
+    st.chat_log_switch_offer = None;
+    st.set_chat_log_status(aurora_i18n::tr!("ui-options-chat-logs-legacy-sharing", folder = "jane_doe"), false);
+
+    for _ in 0..3 {
+        (_, texts) = draw(Vec::new(), &mut settings, &mut st);
+    }
+    let switched_text = switched_dir.to_string_lossy().into_owned();
+    assert!(
+        texts.iter().any(|(t, _)| t == &switched_text),
+        "expected switched path {switched_text:?} in Account folder row, got {texts:?}"
+    );
+    assert!(!texts.iter().any(|(t, _)| t == &initial_text), "{texts:?}");
+    assert!(!texts.iter().any(|(t, _)| t == &switch_label), "{texts:?}");
+    assert!(texts.iter().any(|(t, _)| t == default_label), "{texts:?}");
+}
+
+/// #4942: the Chat page leads to the Conversations style of the Aurora page
+/// (Compact: one row per message), which its search finds too, without
+/// changing it.
+#[test]
+fn the_chat_page_leads_to_the_conversations_style() {
+    let mut s = Settings::default();
+    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // The new row itself answers the search (the page already had other
+    // rows naming "compact", so the page's hit count alone proves nothing).
+    let row = format!(
+        "{} {}",
+        aurora_i18n::tr!("ui-options-chat-people-look"),
+        aurora_i18n::tr!("ui-options-chat-people-look-hint")
+    );
+    assert!(cx::found(&row, &cx::words(query)), "{row}");
+    // How many of the page's other rows share the word depends on the
+    // language ("compacts" does not start with "compacte" in French): the
+    // row checked above is the one that matters, the page only has to answer.
+    assert!(counts(&mut s, query).hits(Page::Chat) >= 1, "the Chat page answers the search");
+
+    let mut frames = Frames::new();
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, Vec::new());
+    }
+    let label = texts
+        .iter()
+        .find(|t| t.source == aurora_i18n::tr!("ui-options-chat-people-look"))
+        .expect("the link row")
+        .rect;
+    let button = texts
+        .iter()
+        .filter(|t| t.source == Page::Aurora.name())
+        .min_by(|a, b| {
+            (a.rect.center().y - label.center().y)
+                .abs()
+                .total_cmp(&(b.rect.center().y - label.center().y).abs())
+        })
+        .expect("the link's button")
+        .rect
+        .center();
+    let style = s.chat_style;
+    for events in click(button).into_iter().chain([Vec::new()]) {
+        page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, events);
+    }
+    assert!(
+        matches!(st.go_to, Some((Page::Aurora, 0, Some(RowFlash::Link(_))))),
+        "{:?}",
+        st.go_to.map(|g| (g.0, g.1))
+    );
+    assert_eq!(s.chat_style, style);
+    assert!(!r.changed);
 }

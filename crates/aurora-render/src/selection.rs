@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llface.cpp, newview/llface.h, newview/pipeline.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selected material faces: visible coverage, an exterior halo, and a brief
 //! selection pulse. The mask uses the posed triangles, so closed surfaces,
 //! holes and disconnected mesh islands work without topology reconstruction.
@@ -17,8 +28,19 @@
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
+pub(crate) mod outline_batches;
+mod prim_outlines;
+pub(crate) use prim_outlines::PrimOutlines;
 #[cfg(test)]
 mod tests;
+
+/// A selection pass only reads depth. With reversed Z a viewport at depth 1
+/// passes every in-frustum fragment, including through another selected prim.
+/// Clipping, XY projection and the scene depth texture are unchanged.
+pub(crate) fn selection_viewport(pass: &mut wgpu::RenderPass<'_>, size: [u32; 2], occlusion: bool) {
+    let min_depth = if occlusion { 0.0 } else { 1.0 };
+    pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, min_depth, 1.0);
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]

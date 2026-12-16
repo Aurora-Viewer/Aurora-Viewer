@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llimage/llimage.cpp, newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_snapshot_inventory.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use std::sync::atomic::AtomicU32;
 
@@ -703,6 +717,7 @@ fn a_photo_is_posted_to_the_web_profile() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 256) as u8, 40, 90, 255]).collect();
@@ -718,6 +733,13 @@ fn a_photo_is_posted_to_the_web_profile() {
             ..web.clone()
         };
         assert_eq!(profile::auth_cookie(&stranger).await, Err(profile::Error::NoCookie));
+        // the OpenID cookie kept from the sign-in's host: no session either
+        // (what failed on the grid, #5142)
+        let profile_only = profile::Web {
+            openid_host: "sign-in.invalid".into(),
+            ..web.clone()
+        };
+        assert_eq!(profile::auth_cookie(&profile_only).await, Err(profile::Error::NoCookie));
     });
     let posts = server.posts.lock();
     let post = posts.last().expect("a post");
@@ -730,6 +752,49 @@ fn a_photo_is_posted_to_the_web_profile() {
     assert!(post.cookies.iter().any(|c| c.contains("_my_session=demo-auth")));
 }
 
+/// The OpenID cookie and the Referer go to the profile's host and the
+/// sign-in's (the Second Life viewer's libcurl keeps them across hosts),
+/// never to a third host, and never over plain HTTP but on this computer.
+#[test]
+fn the_openid_cookie_stays_on_the_grids_sites() {
+    let web = profile::Web {
+        profile: "https://my.secondlife.com/".into(),
+        openid: "session=1".into(),
+        openid_host: "id.secondlife.com".into(),
+        user_agent: "test".into(),
+    };
+    let trusted = |web: &profile::Web, url: &str| web.trusted_step(&reqwest::Url::parse(url).expect("url"));
+    assert!(trusted(&web, "https://my.secondlife.com/"));
+    assert!(trusted(&web, "https://ID.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "https://example.com/"));
+    assert!(!trusted(&web, "https://secondlife.com.example.com/"));
+    assert!(!trusted(&web, "http://id.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "http://my.secondlife.com/"));
+    // a custom grid over plain HTTP: the cookie stays home
+    let custom = profile::Web {
+        profile: "http://profile.grid.example/".into(),
+        openid_host: "id.grid.example".into(),
+        ..web.clone()
+    };
+    assert!(!trusted(&custom, "http://profile.grid.example/"));
+    assert!(!trusted(&custom, "http://id.grid.example/openid"));
+    assert!(trusted(&custom, "https://id.grid.example/openid"));
+    // the demo's web profile, on this computer, is plain HTTP
+    let demo = profile::Web {
+        profile: "http://127.0.0.1:1/".into(),
+        openid_host: "localhost".into(),
+        ..web.clone()
+    };
+    assert!(trusted(&demo, "http://localhost:1/openid/check"));
+    assert!(trusted(&demo, "http://127.0.0.1:1/"));
+    assert!(!trusted(&demo, "http://example.com/"));
+    let ipv6 = profile::Web {
+        profile: "http://[::1]:1/".into(),
+        ..demo.clone()
+    };
+    assert!(trusted(&ipv6, "http://[::1]:1/"));
+}
+
 #[test]
 fn a_refused_configuration_stops_the_post() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
@@ -737,6 +802,7 @@ fn a_refused_configuration_stops_the_post() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let result = rt.block_on(profile::post(&web, "_my_session=demo-auth", vec![1, 2, 3], "", false));

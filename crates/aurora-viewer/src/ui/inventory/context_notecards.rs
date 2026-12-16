@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewnotecard.cpp, newview/llpreviewnotecard.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory menu presentation only. Native notecard transfers follow
 //! LLPreviewNotecard::loadAsset/saveIfNeeded; callbacks must match their request.
 use super::{
@@ -282,7 +293,7 @@ pub(super) fn show(
                 .on_hover_text(aurora_i18n::tr!("common-close"))
                 .clicked();
         });
-        ui.label(aurora_i18n::tr!("inventory-menu-notecard-help"));
+        crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("inventory-menu-notecard-help"));
         ui.label(aurora_i18n::tr!("common-name-2"));
         ui.add(
             egui::TextEdit::singleline(&mut state.name)
@@ -290,7 +301,7 @@ pub(super) fn show(
                 .char_limit(63),
         );
         if !state.message.is_empty() {
-            ui.label(&state.message);
+            crate::ui::widgets::dialog_text(ui, &state.message);
         }
         ui.horizontal(|ui| {
             close |= ui.button(aurora_i18n::tr!("common-cancel")).clicked();

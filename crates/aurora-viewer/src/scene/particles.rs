@@ -1,3 +1,29 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/cloud.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llfloater360capture.cpp, newview/llfloater360capture.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerpartsim.cpp, newview/llviewerpartsim.h,
+//   newview/llviewerpartsource.h, newview/llviewerregion.cpp,
+//   newview/llviewerregion.h, newview/llvopartgroup.cpp,
+//   newview/llvopartgroup.h, newview/llwind.cpp, newview/llwind.h,
+//   newview/llworld.cpp, newview/llworld.h, newview/pipeline.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/particleeditor.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llviewerpartsource.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Particle sources attached to objects: simulation (aurora_prim::particles)
 //! and per-frame instance lists for the renderer.
 
@@ -15,8 +41,6 @@ use uuid::Uuid;
 
 struct Source {
     ps: ParticleSource,
-    texture: Uuid,
-    slot: u32,
     /// Loading cloud of an avatar (not an object's particle system).
     cloud: bool,
     owner: Uuid,
@@ -24,6 +48,11 @@ struct Source {
     /// The object (or avatar) whose place it follows: its own key, except for
     /// the particle editor's preview (`ParticleManager::set_preview`).
     emitter: Uuid,
+}
+
+struct ParticleImage {
+    slot: u32,
+    drawn_slot: Option<u32>,
 }
 
 /// Key of the particle editor's preview source of `object`, beside the
@@ -105,6 +134,8 @@ fn cloud_data(avatar: Uuid) -> ps::PartSysData {
 #[derive(Default)]
 pub struct ParticleManager {
     sources: HashMap<Uuid, Source>,
+    /// One streamer reference per image used by the current particle list.
+    images: HashMap<Uuid, ParticleImage>,
     property_owners: HashMap<Uuid, Uuid>,
     seed: u64,
     /// The frame's instances in source order, and their back to front
@@ -117,6 +148,11 @@ pub struct ParticleManager {
     /// meanwhile, so that what shows is what the editor sets.
     preview: Option<Uuid>,
     pub live: usize,
+    /// The world's origin the positions were last relative to, and its
+    /// regions then: handle, where the region begins from that origin, its
+    /// size (`follow_world`).
+    origin: Option<(u32, u32)>,
+    regions: Vec<(u64, Vec3, glam::Vec2)>,
 }
 
 fn to_u8(c: f32) -> u8 {
@@ -162,8 +198,6 @@ impl ParticleManager {
                 *id,
                 Source {
                     ps: ParticleSource::new(cloud_data(*id), self.seed ^ id.as_u128() as u64),
-                    texture: Uuid::nil(),
-                    slot: 0,
                     cloud: true,
                     owner: Uuid::nil(),
                     object: *id,
@@ -175,12 +209,10 @@ impl ParticleManager {
 
     /// The clouds of `avatars` go at once, their particles too (the rez
     /// effect draws those avatars instead).
-    pub fn drop_clouds(&mut self, textures: &mut TextureStreamer, avatars: &[Uuid]) {
+    pub fn drop_clouds(&mut self, avatars: &[Uuid]) {
         for id in avatars {
-            if self.sources.get(id).is_some_and(|s| s.cloud)
-                && let Some(s) = self.sources.remove(id)
-            {
-                textures.release(&s.texture);
+            if self.sources.get(id).is_some_and(|s| s.cloud) {
+                self.sources.remove(id);
             }
         }
     }
@@ -228,8 +260,7 @@ impl ParticleManager {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
                 }
-                let Some((pos, right, up)) = pick_geometry(p, view) else { continue };
-                let Some(t) = quad_hit(origin, dir, right, up, pos) else {
+                let Some(t) = pick_distance(p, origin, dir, view) else {
                     continue;
                 };
                 if t <= max && best.is_none_or(|hit| t < hit.distance) {
@@ -284,13 +315,10 @@ impl ParticleManager {
             return;
         }
         self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        // the texture is acquired by the update's texture change
         self.sources.insert(
             key,
             Source {
                 ps: ParticleSource::new(data, self.seed ^ key.as_u128() as u64),
-                texture: Uuid::nil(),
-                slot: 0,
                 cloud: false,
                 owner: Uuid::nil(),
                 object,
@@ -299,14 +327,71 @@ impl ParticleManager {
         );
     }
 
-    /// Release every source (region change, logout).
+    /// The particles follow the world from a frame to the next. Their
+    /// positions are relative to the agent's region: when that region
+    /// changes (a border crossed, a teleport), they are moved to keep their
+    /// place in the world, as LLWorld::shiftRegions does through
+    /// LLViewerPartSim::shift (indra/newview/llworld.cpp,
+    /// llviewerpartsim.cpp); left where they were, the particles of the
+    /// place left showed around the avatar at its arrival. And the
+    /// particles in a region that left the world go with it at once, as
+    /// with LLViewerPartSim::cleanupRegion (called by ~LLViewerRegion,
+    /// llviewerregion.cpp): they no longer count in the limit of the
+    /// place of arrival. (After a teleport the region left stays until its
+    /// simulator closes it: until then its particles are far away, where
+    /// the new origin put them.)
+    fn follow_world(&mut self, world: &World) {
+        let Some(origin) = world.main_origin() else {
+            return;
+        };
+        if let Some(old) = self.origin.replace(origin)
+            && old != origin
+        {
+            let shift = Vec3::new(
+                (old.0 as f64 - origin.0 as f64) as f32,
+                (old.1 as f64 - origin.1 as f64) as f32,
+                0.0,
+            );
+            for s in self.sources.values_mut() {
+                s.ps.shift(shift);
+            }
+            for (_, min, _) in &mut self.regions {
+                *min += shift;
+            }
+        }
+        let gone: Vec<(Vec3, glam::Vec2)> = self
+            .regions
+            .iter()
+            .filter(|(handle, ..)| !world.regions.contains_key(handle))
+            .map(|&(_, min, size)| (min, size))
+            .collect();
+        if !gone.is_empty() {
+            let in_one_gone = |at: Vec3| {
+                gone.iter()
+                    .any(|(min, size)| at.x >= min.x && at.y >= min.y && at.x < min.x + size.x && at.y < min.y + size.y)
+            };
+            for s in self.sources.values_mut() {
+                s.ps.remove_particles(in_one_gone);
+            }
+        }
+        self.regions.clear();
+        self.regions.extend(world.regions.values().filter_map(|region| {
+            let size = glam::Vec2::new(region.heightmap.size_x as f32, region.heightmap.size_y as f32);
+            Some((region.handle, world.region_offset(region.handle)?, size))
+        }));
+    }
+
+    /// Release every source and image (logout).
     pub fn clear(&mut self, textures: &mut TextureStreamer) {
-        for (_, s) in self.sources.drain() {
-            textures.release(&s.texture);
+        self.sources.clear();
+        for (image, _) in self.images.drain() {
+            textures.release(&image);
         }
         self.live = 0;
         self.property_owners.clear();
         self.preview = None;
+        self.origin = None;
+        self.regions.clear();
     }
 
     /// Apply object updates, simulate and build the sorted instance list.
@@ -316,7 +401,10 @@ impl ParticleManager {
     /// LLViewerPartSim::enable(false), whose zero particle count makes
     /// shouldAddPart refuse every new particle; llviewerpartsim.cpp,
     /// originally LGPL 2.1). The avatars' loading clouds go on, like the
-    /// rez effects.
+    /// rez effects. `paused`: the 3D drawing is paused (gaming mode,
+    /// busy_pause.rs): the object updates still set up and stop the
+    /// systems, nothing is simulated nor listed, and the particles go on
+    /// from where they were once the world is drawn again.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -325,6 +413,7 @@ impl ParticleManager {
         world: &mut World,
         dt: f32,
         frozen: bool,
+        paused: bool,
         eye: Vec3,
         max_particles: usize,
         draw_distance: f32,
@@ -335,6 +424,7 @@ impl ParticleManager {
     ) {
         let t = Instant::now();
         out.clear();
+        self.follow_world(world);
         // ---- particle system changes carried by object updates: the store
         // lists those objects (no walk over every object each frame), taken
         // in slot order so that the sources keep the seeds a walk gave them
@@ -361,14 +451,10 @@ impl ParticleManager {
                 (Some(d), Some(s)) => s.ps.set_data(d),
                 (Some(d), None) => {
                     self.seed = self.seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                    let texture = d.part_image_id;
-                    let slot = textures.acquire(renderer, texture, TexSource::Asset);
                     self.sources.insert(
                         o.full_id,
                         Source {
                             ps: ParticleSource::new(d, self.seed ^ o.full_id.as_u128() as u64),
-                            texture,
-                            slot,
                             cloud: false,
                             owner: o.owner_id,
                             object,
@@ -385,6 +471,9 @@ impl ParticleManager {
         let t = parts.lap(Part::ParamsPartSources, t);
         if max_particles == 0 {
             self.clear(textures);
+            return;
+        }
+        if paused {
             return;
         }
 
@@ -465,34 +554,24 @@ impl ParticleManager {
             } else {
                 s.update(dt, &ctx, &mut budget, world);
             }
-            // texture changes
-            let tex = world.rlva.camera_texture().unwrap_or_else(|| s.ps.texture());
-            if tex != s.texture {
-                textures.release(&s.texture);
-                s.slot = textures.acquire(renderer, tex, TexSource::Asset);
-                s.texture = tex;
-            }
             if s.ps.is_dead() {
                 dead.push(*id);
             }
         }
         for id in dead {
-            if let Some(s) = self.sources.remove(&id) {
-                textures.release(&s.texture);
-            }
+            self.sources.remove(&id);
         }
         let t = parts.lap(Part::ParamsPartSim, t);
 
         // ---- instances, back to front
         self.inst_tmp.clear();
         self.order_tmp.clear();
+        for image in self.images.values_mut() {
+            image.drawn_slot = None;
+        }
+        let forced_image = world.rlva.camera_texture();
         for s in self.sources.values() {
-            let slot = if s.texture.is_nil() || !(textures.is_loaded(&s.texture) || textures.is_local(&s.texture)) {
-                0
-            } else {
-                s.slot
-            };
-            textures.note_usage(&s.texture, 128.0);
+            let (mut last_texture, mut slot) = (Uuid::nil(), 0);
             for p in s.ps.particles() {
                 if p.flags & ps::LL_PART_HUD != 0 {
                     continue;
@@ -504,23 +583,54 @@ impl ParticleManager {
                 if p.blend_dst == ps::LL_PART_BF_ONE {
                     flags |= particle_flags::ADDITIVE;
                 }
-                let Some((pos, axis, size, shape)) = geometry(p) else {
+                let Some(quad) = geometry(p) else {
                     continue;
                 };
-                flags |= shape;
+                let texture = forced_image.unwrap_or(p.texture);
+                if texture != last_texture {
+                    last_texture = texture;
+                    slot = if texture.is_nil() {
+                        0
+                    } else {
+                        let image = self.images.entry(texture).or_insert_with(|| ParticleImage {
+                            slot: textures.acquire(renderer, texture, TexSource::Asset),
+                            drawn_slot: None,
+                        });
+                        *image.drawn_slot.get_or_insert_with(|| {
+                            textures.note_usage(&texture, 128.0);
+                            if textures.is_loaded(&texture) || textures.is_local(&texture) {
+                                image.slot
+                            } else {
+                                0
+                            }
+                        })
+                    };
+                }
+                flags |= quad.shape;
                 let inst = ParticleInstance {
-                    pos: pos.to_array(),
+                    pos: quad.pos.to_array(),
                     texture: slot,
-                    size,
+                    size: quad.size,
                     flags,
-                    color: [to_u8(p.color[0]), to_u8(p.color[1]), to_u8(p.color[2]), to_u8(p.color[3])],
-                    axis: axis.to_array(),
+                    color: p.color.map(to_u8),
+                    axis: quad.axis.to_array(),
                     glow: p.glow,
+                    prev_pos: quad.prev_pos.to_array(),
+                    prev_glow: p.prev_glow,
+                    prev_axis: quad.prev_axis.to_array(),
+                    prev_color: p.prev_color.map(to_u8),
                 };
-                self.order_tmp.push(far_first_key(pos.distance_squared(eye), self.inst_tmp.len()));
+                self.order_tmp
+                    .push(far_first_key(quad.centre().distance_squared(eye), self.inst_tmp.len()));
                 self.inst_tmp.push(inst);
             }
         }
+        self.images.retain(|texture, image| {
+            if image.drawn_slot.is_none() {
+                textures.release(texture);
+            }
+            image.drawn_slot.is_some()
+        });
         self.live = self.inst_tmp.len();
         // the order is sorted as plain integers (8 bytes each, not the
         // 48-byte instances), then the instances are gathered
@@ -530,63 +640,134 @@ impl ParticleManager {
     }
 }
 
-/// Quad of a particle: centre, axis, size and `particle_flags` shape bits,
-/// or `None` when it covers nothing (LLVOPartGroup::getGeometry).
+/// What a particle draws, as `ParticleInstance` takes it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Quad {
+    /// The centre of a quad facing the camera; a ribbon's end at its
+    /// particle.
+    pos: Vec3,
+    /// The velocity a quad follows; a ribbon's width at `pos`: its
+    /// direction, as long as the ribbon is wide there.
+    axis: Vec3,
+    size: [f32; 2],
+    /// `particle_flags` shape bits.
+    shape: u32,
+    /// Ribbons: the parent's end of the segment and its width.
+    prev_pos: Vec3,
+    prev_axis: Vec3,
+}
+
+impl Quad {
+    /// Where it is, for the back to front order.
+    fn centre(&self) -> Vec3 {
+        if self.shape == particle_flags::RIBBON {
+            (self.pos + self.prev_pos) * 0.5
+        } else {
+            self.pos
+        }
+    }
+
+    /// A ribbon segment's two triangles, as LLVOPartGroup lays them: the
+    /// parent's two corners with the particle's corner on the side of the
+    /// axis, then the particle's two with the parent's corner on the other
+    /// side (object.wgsl::vs_particle draws the same two).
+    fn ribbon_triangles(&self) -> [[Vec3; 3]; 2] {
+        let (p0, p1) = (self.pos + self.axis * 0.5, self.pos - self.axis * 0.5);
+        let (p2, p3) = (self.prev_pos + self.prev_axis * 0.5, self.prev_pos - self.prev_axis * 0.5);
+        [[p2, p3, p0], [p3, p1, p0]]
+    }
+}
+
+/// Quad of a particle, or `None` when it covers nothing
+/// (LLVOPartGroup::getGeometry, indra/newview/llvopartgroup.cpp, originally
+/// LGPL 2.1).
 ///
-/// A ribbon segment runs to its parent particle and is `size.x` wide: its
-/// `size.y` is never used. Particles emitted in the same frame (several per
-/// burst, or several bursts in one frame) share their position and motion,
+/// A ribbon's segment runs from its particle to the parent (the next newer
+/// link, or the source for the newest), flat in the world: each end is as
+/// wide as its own x scale, along the Z axis the source had when that link
+/// left it, and `size.y` is never used. The oldest link of a chain has no
+/// axis, so a trail ends in a point. It does not turn to the camera: a
+/// kart's skid marks lie on the road and a blade's trail follows the blade
+/// (#4995), where a segment facing the camera stood half in the ground.
+///
+/// Particles emitted in the same frame (several per burst, or several
+/// bursts in one frame) share their position, their motion and their axis,
 /// so a segment between two of them stays empty all its life; the Legacy
 /// Viewer draws it as a zero-area quad. Drawing it as a billboard instead
 /// stood each such link of a leash chain up `size.y` tall (#1049).
-fn geometry(p: &ps::Particle) -> Option<(Vec3, Vec3, [f32; 2], u32)> {
+fn geometry(p: &ps::Particle) -> Option<Quad> {
     if p.is_ribbon() {
-        let seg = p.prev_pos - p.pos;
-        if seg.length_squared() <= 1e-8 {
-            return None;
-        }
-        return Some((p.pos + seg * 0.5, seg, [p.size.x, seg.length()], particle_flags::AXIS));
+        let quad = Quad {
+            pos: p.pos,
+            axis: p.axis * p.size.x,
+            size: [p.size.x, p.pos.distance(p.prev_pos)],
+            shape: particle_flags::RIBBON,
+            prev_pos: p.prev_pos,
+            prev_axis: p.prev_axis * p.prev_width,
+        };
+        let flat = |[a, b, c]: [Vec3; 3]| (b - a).cross(c - a).length_squared() <= 1e-12;
+        return (!quad.ribbon_triangles().into_iter().all(flat)).then_some(quad);
     }
+    let billboard = |axis, shape| Quad {
+        pos: p.pos,
+        axis,
+        size: [p.size.x, p.size.y],
+        shape,
+        prev_pos: p.pos,
+        prev_axis: Vec3::ZERO,
+    };
     if p.flags & ps::LL_PART_FOLLOW_VELOCITY_MASK != 0 && p.vel.length_squared() > 1e-8 {
-        return Some((
-            p.pos,
-            p.vel.normalize() * p.size.y,
-            [p.size.x, p.size.y],
-            particle_flags::FOLLOW_VELOCITY,
-        ));
+        return Some(billboard(p.vel.normalize() * p.size.y, particle_flags::FOLLOW_VELOCITY));
     }
-    Some((p.pos, Vec3::ZERO, [p.size.x, p.size.y], 0))
+    Some(billboard(Vec3::ZERO, 0))
 }
 
-/// Full quad axes from object.wgsl::particle_vs, not an approximation facing
-/// the click ray. Picking must follow the geometry actually visible on screen.
-fn pick_geometry(p: &ps::Particle, (eye, mut right, mut up): (Vec3, Vec3, Vec3)) -> Option<(Vec3, Vec3, Vec3)> {
-    let (pos, axis, size, shape) = geometry(p)?;
-    if shape == particle_flags::FOLLOW_VELOCITY {
-        let to_cam = (eye - pos).try_normalize()?;
+/// Where the ray `origin` + t·`dir` crosses what the particle shows: the
+/// geometry of object.wgsl::vs_particle, not an approximation facing the
+/// click ray. Picking must follow what is visible on screen.
+fn pick_distance(p: &ps::Particle, origin: Vec3, dir: Vec3, (eye, mut right, mut up): (Vec3, Vec3, Vec3)) -> Option<f32> {
+    let quad = geometry(p)?;
+    if quad.shape == particle_flags::RIBBON {
+        return quad
+            .ribbon_triangles()
+            .into_iter()
+            .filter_map(|triangle| triangle_hit(origin, dir, triangle))
+            .min_by(f32::total_cmp);
+    }
+    if quad.shape == particle_flags::FOLLOW_VELOCITY {
+        let to_cam = (eye - quad.pos).try_normalize()?;
         let view_right = Vec3::Z.cross(to_cam);
         if view_right.length_squared() > 1e-8 {
             right = view_right.normalize();
             up = to_cam.cross(right).normalize();
         }
-        let projected = glam::Vec2::new(axis.dot(right), axis.dot(up));
+        let projected = glam::Vec2::new(quad.axis.dot(right), quad.axis.dot(up));
         if projected.length_squared() > 1e-8 {
             let direction = projected.normalize();
             (right, up) = (right * direction.y - up * direction.x, right * direction.x + up * direction.y);
         }
-    } else if shape == particle_flags::AXIS {
-        let to_cam = (eye - pos).try_normalize()?;
-        let side = to_cam.cross(axis.normalize());
-        if side.length_squared() > 1e-6 {
-            right = side.normalize();
-        }
-        return Some((pos, right * size[0], axis));
     }
-    Some((pos, right * size[0], up * size[1]))
+    quad_hit(origin, dir, right * quad.size[0], up * quad.size[1], quad.pos)
 }
 
-/// Ray/parallelogram intersection, with full edge vectors (also handles the
-/// ribbon fallback's non-orthogonal axes). Like LLVOPartGroup triangle picking.
+/// Ray/triangle intersection, from either side (a ribbon has no back).
+fn triangle_hit(origin: Vec3, dir: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f32> {
+    let (e1, e2) = (b - a, c - a);
+    let p = dir.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() <= 1e-10 {
+        return None;
+    }
+    let s = origin - a;
+    let u = s.dot(p) / det;
+    let q = s.cross(e1);
+    let v = dir.dot(q) / det;
+    let t = e2.dot(q) / det;
+    (u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t.is_finite() && t >= 0.0).then_some(t)
+}
+
+/// Ray/parallelogram intersection, with full edge vectors. Like
+/// LLVOPartGroup triangle picking.
 fn quad_hit(origin: Vec3, dir: Vec3, right: Vec3, up: Vec3, pos: Vec3) -> Option<f32> {
     let normal = right.cross(up);
     let norm2 = normal.length_squared();
@@ -621,8 +802,6 @@ mod tests {
         data.part.end_scale = size;
         let mut source = Source {
             ps: ParticleSource::new(data, 1),
-            texture: Uuid::nil(),
-            slot: 0,
             cloud: false,
             owner: Uuid::from_u128(71),
             object: Uuid::from_u128(72),
@@ -829,8 +1008,6 @@ mod tests {
                     },
                     1,
                 ),
-                texture: Uuid::nil(),
-                slot: 0,
                 cloud: false,
                 owner: Uuid::nil(),
                 object: Uuid::from_u128(72),
@@ -891,8 +1068,6 @@ mod tests {
         data.part.flags = ps::LL_PART_WIND_MASK;
         let mut source = Source {
             ps: ParticleSource::new(data, 1),
-            texture: Uuid::nil(),
-            slot: 0,
             cloud: false,
             owner: Uuid::nil(),
             object: Uuid::from_u128(72),
@@ -920,6 +1095,133 @@ mod tests {
         world.regions.clear();
         source.update(0.1, &ctx, &mut budget, &world);
         assert!((source.ps.particles()[0].vel - p.vel * 0.99).length() < 1e-6);
+    }
+
+    /// A world of the regions `handles`, the first one the agent's.
+    fn world_of(handles: &[u64]) -> World {
+        use aurora_net::{NetEvent, terrain::WindGrid};
+        let mut world = World::new(std::sync::Arc::new(super::super::avatar::AvatarLibrary::load()));
+        world.main_region = Some(handles[0]);
+        for &handle in handles {
+            world.apply(NetEvent::Wind {
+                handle,
+                grid: Box::new(WindGrid {
+                    velocities: [Vec3::ZERO; 256],
+                }),
+            });
+        }
+        world
+    }
+
+    /// A manager with one source, a live particle of it at `at`.
+    fn manager_with_a_particle(at: Vec3) -> ParticleManager {
+        let mut manager = ParticleManager::default();
+        let mut source = pick_source(0, glam::Vec2::ONE, Vec3::ZERO);
+        source.ps.shift(at - source.ps.particles()[0].pos);
+        manager.sources.insert(Uuid::from_u128(72), source);
+        manager
+    }
+
+    fn places(manager: &ParticleManager) -> Vec<Vec3> {
+        manager
+            .sources
+            .values()
+            .flat_map(|s| s.ps.particles().iter().map(|p| p.pos))
+            .collect()
+    }
+
+    const HOME: u64 = (1024u64 << 32) | 2048;
+    const EAST: u64 = (1280u64 << 32) | 2048;
+    const FAR: u64 = (256_000u64 << 32) | 512_000;
+
+    /// LLWorld::shiftRegions: walking into the neighbour moves the origin
+    /// of the positions, and the particles keep their place in the world.
+    #[test]
+    fn particles_keep_their_place_in_the_world_when_its_origin_moves() {
+        let mut world = world_of(&[HOME, EAST]);
+        let mut manager = manager_with_a_particle(Vec3::new(250.0, 30.0, 25.0));
+        manager.follow_world(&world);
+        assert_eq!(places(&manager), [Vec3::new(250.0, 30.0, 25.0)]);
+        world.main_region = Some(EAST);
+        manager.follow_world(&world);
+        assert_eq!(places(&manager), [Vec3::new(-6.0, 30.0, 25.0)]);
+        // and nothing more at the next frames
+        manager.follow_world(&world);
+        assert_eq!(places(&manager), [Vec3::new(-6.0, 30.0, 25.0)]);
+    }
+
+    /// A teleport far away: the snow of the place left does not fall in
+    /// the place of arrival (LLViewerPartSim::cleanupRegion, the region
+    /// gone), whichever comes first of the new origin and the region's end.
+    #[test]
+    fn the_particles_of_a_region_that_left_the_world_go_with_it() {
+        for region_first in [false, true] {
+            let mut world = world_of(&[HOME]);
+            let mut manager = manager_with_a_particle(Vec3::new(120.0, 130.0, 40.0));
+            manager.follow_world(&world);
+            if region_first {
+                world.regions.remove(&HOME);
+                manager.follow_world(&world);
+                assert!(places(&manager).is_empty(), "the region gone, its particles too");
+            }
+            let arrival = world_of(&[FAR]);
+            world.main_region = arrival.main_region;
+            world.regions.extend(arrival.regions);
+            manager.follow_world(&world);
+            if !region_first {
+                // still connected for a moment: far away, where it was
+                let [place] = places(&manager)[..] else {
+                    panic!("one particle");
+                };
+                assert!(place.x < -200_000.0 && place.y < -500_000.0, "{place}");
+                world.regions.remove(&HOME);
+                manager.follow_world(&world);
+            }
+            assert!(places(&manager).is_empty(), "region first: {region_first}");
+        }
+    }
+
+    /// The new origin and the end of the region left seen at the same
+    /// frame (a simulator that closes at once, frames skipped at the
+    /// arrival): the region's place moved with its particles, so they go
+    /// and those of the place of arrival stay.
+    #[test]
+    fn a_region_gone_at_the_frame_of_the_new_origin_takes_its_own_particles() {
+        let mut world = world_of(&[HOME]);
+        let mut manager = manager_with_a_particle(Vec3::new(120.0, 130.0, 40.0));
+        // a particle that the new origin puts at (100, 100) of the arrival
+        let mut carried = pick_source(0, glam::Vec2::ONE, Vec3::ZERO);
+        let there = Vec3::new(100.0 + 254_976.0, 100.0 + 509_952.0, 20.0);
+        carried.ps.shift(there - carried.ps.particles()[0].pos);
+        manager.sources.insert(Uuid::from_u128(73), carried);
+        manager.follow_world(&world);
+        let arrival = world_of(&[FAR]);
+        world.main_region = arrival.main_region;
+        world.regions.remove(&HOME);
+        world.regions.extend(arrival.regions);
+        manager.follow_world(&world);
+        assert_eq!(places(&manager), [Vec3::new(100.0, 100.0, 20.0)]);
+    }
+
+    /// The neighbour disconnects: its particles go, those of the regions
+    /// that stay do not, and a teleport inside the region changes nothing.
+    #[test]
+    fn only_the_particles_of_the_region_that_left_go() {
+        let mut world = world_of(&[HOME, EAST]);
+        let mut manager = manager_with_a_particle(Vec3::new(120.0, 130.0, 40.0));
+        let mut over_the_border = pick_source(0, glam::Vec2::ONE, Vec3::ZERO);
+        over_the_border
+            .ps
+            .shift(Vec3::new(300.0, 10.0, 20.0) - over_the_border.ps.particles()[0].pos);
+        manager.sources.insert(Uuid::from_u128(73), over_the_border);
+        manager.follow_world(&world);
+        assert_eq!(places(&manager).len(), 2);
+        // (the arrival of a teleport inside the region: same origin, same regions)
+        manager.follow_world(&world);
+        assert_eq!(places(&manager).len(), 2);
+        world.regions.remove(&EAST);
+        manager.follow_world(&world);
+        assert_eq!(places(&manager), [Vec3::new(120.0, 130.0, 40.0)]);
     }
 
     #[test]
@@ -950,11 +1252,131 @@ mod tests {
         let quads: Vec<_> = source.particles().iter().map(geometry).collect();
         assert!(quads.len() > 20);
         assert!(quads.iter().any(Option::is_none), "links of one burst share their position");
-        for (_, axis, size, shape) in quads.into_iter().flatten() {
-            assert_eq!(shape, particle_flags::AXIS);
-            assert_eq!(size, [0.07, axis.length()]);
-            assert!(size[1] < 0.5, "a segment runs between neighbouring links, not {}", size[1]);
+        for quad in quads.into_iter().flatten() {
+            assert_eq!(quad.shape, particle_flags::RIBBON);
+            assert_eq!(quad.size, [0.07, quad.pos.distance(quad.prev_pos)]);
+            assert!(
+                quad.size[1] < 0.5,
+                "a segment runs between neighbouring links, not {}",
+                quad.size[1]
+            );
+            // as wide as the x scale at most, never the long y scale
+            assert!(quad.axis.length() <= 0.0701 && quad.prev_axis.length() <= 0.0701);
         }
+    }
+
+    /// A trail laid by a source that moves along x, `links` long, its Z
+    /// axis turned to `across` (the width of the trail).
+    fn trail(links: usize, across: Vec3, width: f32) -> ParticleSource {
+        let mut data = ps::PartSysData {
+            pattern: ps::LL_PART_SRC_PATTERN_DROP,
+            burst_rate: 0.05,
+            burst_part_count: 1,
+            ..Default::default()
+        };
+        data.part.flags = ps::LL_PART_RIBBON_MASK | ps::LL_PART_INTERP_COLOR_MASK;
+        data.part.max_age = 10.0;
+        data.part.start_scale = glam::Vec2::new(width, 4.0);
+        data.part.end_scale = data.part.start_scale;
+        data.part.start_color = [0.0, 0.0, 0.0, 1.0];
+        data.part.end_color = [0.0, 0.0, 0.0, 0.0];
+        let mut source = ParticleSource::new(data, 1);
+        let rot = glam::Quat::from_rotation_arc(Vec3::Z, across);
+        let at = |x: f32| SourceContext {
+            pos: Vec3::new(100.0 + x, 50.0, 22.0),
+            rot,
+            ..Default::default()
+        };
+        let mut budget = usize::MAX;
+        for i in 0..links {
+            source.update_with_wind(0.06, &at(i as f32), &mut budget, |_| Vec3::ZERO);
+        }
+        // (the source half a metre past its newest link, which runs to it)
+        source.update_with_wind(0.0, &at(links as f32 - 0.5), &mut 0, |_| Vec3::ZERO);
+        source
+    }
+
+    /// LLVOPartGroup::getGeometry: a ribbon is as wide as its x scale along
+    /// the Z axis its source had, wherever the camera is. Skid marks, laid
+    /// by an emitter whose Z axis lies across the road, are flat on it:
+    /// facing the camera they stood half in the ground, and faded out there.
+    #[test]
+    fn a_ribbon_lies_along_the_axis_of_its_source_not_towards_the_camera() {
+        let source = trail(6, Vec3::Y, 0.3);
+        let links = source.particles();
+        assert_eq!(links.len(), 6);
+        let quads: Vec<Quad> = links.iter().filter_map(geometry).collect();
+        assert_eq!(quads.len(), links.len());
+        for (i, quad) in quads.iter().enumerate() {
+            assert_eq!(quad.shape, particle_flags::RIBBON);
+            // from its link to the next newer one (the source for the newest)
+            assert_eq!(quad.pos, links[i].pos);
+            assert_eq!(quad.prev_pos, links.get(i + 1).map_or(Vec3::new(105.5, 50.0, 22.0), |l| l.pos));
+            // flat on the road: every corner at the height of the source
+            for corner in quad.ribbon_triangles().into_iter().flatten() {
+                assert!((corner.z - 22.0).abs() < 1e-5, "{corner}");
+                assert!((corner.y - 50.0).abs() <= 0.15 + 1e-5, "{corner}");
+            }
+            assert!((quad.prev_axis - Vec3::Y * 0.3).length() < 1e-5, "{}", quad.prev_axis);
+        }
+        // the oldest link has no axis: the trail ends in a point
+        assert_eq!(quads[0].axis, Vec3::ZERO);
+        assert!((quads[1].axis - Vec3::Y * 0.3).length() < 1e-5);
+        // seen from above or from the side, the same quads
+        let hit = |from: Vec3, to: Vec3| {
+            let view = (from, Vec3::X, Vec3::Y);
+            links
+                .iter()
+                .filter_map(|p| pick_distance(p, from, (to - from).normalize(), view))
+                .min_by(f32::total_cmp)
+        };
+        let above = Vec3::new(102.5, 50.1, 30.0);
+        assert!((hit(above, Vec3::new(102.5, 50.1, 22.0)).expect("on the mark") - 8.0).abs() < 1e-3);
+        assert!(hit(above, Vec3::new(102.5, 50.3, 22.0)).is_none(), "beside the mark");
+        // edge on, a flat mark shows nothing above the road
+        assert!(
+            hit(Vec3::new(102.5, 40.0, 22.1), Vec3::new(102.5, 50.0, 22.1)).is_none(),
+            "nothing stands up from the road"
+        );
+    }
+
+    /// Upright, the same trail is a wall the height of its x scale: what a
+    /// source with its Z axis up lays (a blade's trail, a banner).
+    #[test]
+    fn a_ribbon_of_an_upright_source_stands_up() {
+        let source = trail(4, Vec3::Z, 0.5);
+        for quad in source.particles().iter().filter_map(geometry) {
+            for corner in quad.ribbon_triangles().into_iter().flatten() {
+                assert!((corner.y - 50.0).abs() < 1e-5, "{corner}");
+                assert!((corner.z - 22.0).abs() <= 0.25 + 1e-5, "{corner}");
+            }
+        }
+    }
+
+    /// Each end of a segment takes the colour of its own link (the parent's
+    /// for the far end), so a trail fades along its length instead of in
+    /// steps: LLVOPartGroup::getGeometry's pcolor and pglow.
+    #[test]
+    fn a_ribbon_segment_carries_the_colour_of_both_its_ends() {
+        let source = trail(6, Vec3::Y, 0.3);
+        let links = source.particles();
+        for pair in links.windows(2) {
+            assert_eq!(pair[0].prev_color, pair[1].color);
+            assert!(pair[0].color[3] < pair[1].color[3], "the older end is the more faded");
+        }
+        // the newest runs to the source, in the start colour
+        assert_eq!(links[links.len() - 1].prev_color, [0.0, 0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_ray_picks_a_triangle_from_either_side() {
+        let triangle = [Vec3::new(10.0, -1.0, -1.0), Vec3::new(10.0, 1.0, -1.0), Vec3::new(10.0, 0.0, 1.0)];
+        assert_eq!(triangle_hit(Vec3::ZERO, Vec3::X, triangle), Some(10.0));
+        assert_eq!(triangle_hit(Vec3::X * 20.0, Vec3::NEG_X, triangle), Some(10.0));
+        // beside it, behind the eye, and along its plane
+        assert!(triangle_hit(Vec3::new(0.0, 0.9, 0.5), Vec3::X, triangle).is_none());
+        assert!(triangle_hit(Vec3::X * 11.0, Vec3::X, triangle).is_none());
+        assert!(triangle_hit(Vec3::new(10.0, 0.0, -5.0), Vec3::Z, triangle).is_none());
     }
 
     #[test]

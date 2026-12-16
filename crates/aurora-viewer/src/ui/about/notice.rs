@@ -186,4 +186,41 @@ mod tests {
         assert!(checked > 50, "the table's paths were not read");
         assert!(missing.is_empty(), "NOTICE.md credits files that no longer exist: {missing:?}");
     }
+
+    /// A file that names a source of the Second Life viewer or of Firestorm
+    /// carries that source's copyright notice itself (AGENTS.md, section 2):
+    /// the credit travels with the code, not only in NOTICE.md.
+    #[test]
+    fn files_naming_a_ported_source_open_with_its_copyright_notice() {
+        // split, so that this file does not match itself
+        let signs = [concat!("ind", "ra/"), concat!("originally ", "LGPL")];
+        let notice = concat!("// Original copyright ", "notices of the code");
+        let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..")];
+        let (mut checked, mut bare) = (0, Vec::new());
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(&folder).expect("the crates folder is readable") {
+                let path = entry.expect("the crates folder is readable").path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                if !path.extension().is_some_and(|e| e == "rs" || e == "wgsl") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("a source file is UTF-8");
+                let names_a_source = text
+                    .lines()
+                    .filter_map(|line| line.split_once("//").map(|(_, comment)| comment))
+                    .any(|comment| signs.iter().any(|sign| comment.contains(sign)));
+                if names_a_source {
+                    checked += 1;
+                    if !text.trim_start_matches('\u{feff}').starts_with(notice) {
+                        bare.push(path);
+                    }
+                }
+            }
+        }
+        assert!(checked > 500, "the ported files were not read");
+        assert!(bare.is_empty(), "ported files without their copyright notice: {bare:#?}");
+    }
 }

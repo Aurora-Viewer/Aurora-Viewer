@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, newview/llaisapi.h,
+//   newview/llfloaterchangeitemthumbnail.cpp,
+//   newview/llfloaterchangeitemthumbnail.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/llviewerinventory.cpp,
+//   newview/llviewerinventory.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outfit category metadata, following AISAPI::UpdateCategory, favorite_send,
 //! LLFloaterChangeItemThumbnail::setThumbnailId and LLInventoryModel::removeCategory
 //! (Firestorm indra/newview, originally LGPL 2.1). Deletion moves to Trash

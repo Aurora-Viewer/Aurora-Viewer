@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterland.cpp, newview/llfloaterland.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Access" (LLPanelLandAccess::refresh / refresh_ui / onCommitPublicAccess /
 //! onCommitGroupCheck / onCommitAny, access and ban lists, FS:PP export and
 //! import as CSV).
@@ -421,18 +432,26 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
         sel.revision += 1;
         world.land.send_lists(kind);
     }
-    if let Some((file, list)) = export {
+    // one file job at a time: a second one would drop the first's result
+    let busy = s.file_job.is_some() || s.import_waiting.is_some();
+    if let Some((file, list)) = export.filter(|_| !busy) {
         let csv = export_csv(&list, |id| world.social.name_in(crate::world::names::NameScope::Roster, id));
         s.file_job = Some(super::files::save(file, csv));
     }
-    if let Some(kind) = import {
+    if let Some(kind) = import.filter(|_| !busy) {
         s.file_job = Some(super::files::open(kind));
+        s.file_for = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
     }
-    poll_files(s, world);
+    poll_files(s, world, false);
 }
 
 /// The CSV dialogs of export / import: their result once they close.
-pub(super) fn poll_files(s: &mut LandUi, world: &mut World) {
+/// `preview`: People shows "View as": an export's result shows, an
+/// import's list waits for the preview to end.
+pub(super) fn poll_files(s: &mut LandUi, world: &mut World, preview: bool) {
+    if !preview && let Some((kind, text)) = s.import_waiting.take() {
+        apply_import(s, world, kind, &text);
+    }
     if let Some(done) = s.file_job.as_ref().and_then(|j| j.try_take()) {
         s.file_job = None;
         match done {
@@ -442,10 +461,21 @@ pub(super) fn poll_files(s: &mut LandUi, world: &mut World) {
                     path = path.to_string()
                 )));
             }
-            super::files::Done::Opened(kind, text) => import_list(s, world, kind, &text),
+            super::files::Done::Opened(kind, text) if preview => s.import_waiting = Some((kind, text)),
+            super::files::Done::Opened(kind, text) => apply_import(s, world, kind, &text),
             super::files::Done::Failed(e) => s.dialog = Some(Dialog::Message(e)),
             super::files::Done::Cancelled => {}
         }
+    }
+}
+
+/// An imported list goes to the parcel it was started for only.
+fn apply_import(s: &mut LandUi, world: &mut World, kind: u32, text: &str) {
+    let here = world.land.sel.as_ref().and_then(|sel| sel.local_id().map(|id| (sel.handle, id)));
+    if here.is_some() && std::mem::take(&mut s.file_for) == here {
+        import_list(s, world, kind, text);
+    } else {
+        log::info!("land: an import for another parcel was dropped");
     }
 }
 

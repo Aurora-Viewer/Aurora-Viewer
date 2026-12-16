@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterstreamtitle.cpp, newview/fsfloaterstreamtitle.h
+//     Copyright (c) 2022 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/streamtitledisplay.cpp
+//     Copyright (c) 2010 Katharine Berry All rights reserved
+//     Copyright (c) 2013 Cinder Roxley
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! World › Stream title: the title the parcel's radio plays now, and the
 //! titles it played before (`stream_title.rs`). Port of
 //! FSFloaterStreamTitle and FSFloaterStreamTitleHistory
@@ -206,7 +221,9 @@ impl StreamTitleUi {
             Vec2::new(400.0, 240.0),
         );
         floater.min_size = Vec2::new(400.0, 150.0);
-        floater.show(ctx, p, open, |ui| {
+        // the bottom row measured a fraction of a point more than its room
+        // and the window grew to fit it at every frame (#4210)
+        floater.steady_size().show(ctx, p, open, |ui| {
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 ui.horizontal(|ui| {
                     let size = Vec2::new(0.0, 26.0);
@@ -406,5 +423,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(ui.selection_text(&titles), "C\nA");
+    }
+
+    fn played(names: &[&str]) -> (StreamTitleUi, StreamTitles, AudioSettings) {
+        let mut titles = StreamTitles::default();
+        for t in names {
+            titles.update(t, 10);
+        }
+        (StreamTitleUi::default(), titles, AudioSettings::default())
+    }
+
+    /// The history keeps its size, its "Max. entries" row inside it: that
+    /// row measured a fraction of a point more than its room and the window
+    /// grew downward at every frame, out of the user's reach (#4210).
+    #[test]
+    fn the_history_keeps_its_size() {
+        crate::ui::widgets::steady_tests::assert_window_steady(
+            HISTORY,
+            &[Vec2::new(400.0, 240.0), Vec2::new(400.0, 150.0), Vec2::new(520.0, 420.0)],
+            aurora_i18n::tr!("stream-title-max-entries"),
+            || played(&["First title", "Second title", "Third title"]),
+            |(ui, titles, audio), ctx, p| {
+                ui.history(ctx, p, titles, audio, &mut true);
+            },
+        );
+    }
+
+    /// The title's window keeps its size too.
+    #[test]
+    fn the_title_window_keeps_its_size() {
+        crate::ui::widgets::steady_tests::assert_window_steady(
+            WINDOW,
+            &[Vec2::new(400.0, 72.0), Vec2::new(220.0, 72.0)],
+            "Song title",
+            || played(&["Song title"]),
+            |(ui, titles, audio), ctx, p| {
+                ui.show(ctx, p, titles, audio, &mut true, &mut false);
+            },
+        );
     }
 }

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photo posing over the current shaped Bento rig, independent of simulator motions.
 //! Reference: fsfloaterposer.cpp / fsposeranimator.cpp, local joint frames and consent.
 use super::*;
@@ -83,6 +99,8 @@ pub struct Config {
     pub confirm_overwrite: bool,
     /// Ask before a close that stops the pose and loses its edited joints.
     pub confirm_close: bool,
+    /// Move a position-edited joint directly instead of solving its chain.
+    pub move_joint_only: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -101,18 +119,22 @@ impl Default for Config {
             unlock_pelvis: false,
             confirm_overwrite: false,
             confirm_close: true,
+            move_joint_only: false,
         }
     }
 }
-/// What the poser window asks of the app, which owns the consent state
-/// and the bridge: the subject menu lists the nearby avatars with their
-/// consent action.
+/// What the poser window asks of the app, which owns the consent state,
+/// the bridge and the simulator object-property requests: the subject menu
+/// lists the nearby avatars with their consent action, and asks for the
+/// names of your animesh.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Request {
     Ask(Uuid),
     Cancel(Uuid),
     /// The bridge's Repair, offered when its query service is silent or failed.
     RepairBridge,
+    /// Fetch the simulator name for an owned animesh shown in the subject picker.
+    ObjectName(Uuid),
 }
 /// Which side of the paired joints the window edits: the Côté selector. In
 /// `Mirror` the left joint is edited and its counterpart follows (the
@@ -131,6 +153,9 @@ pub(super) struct State {
     settings_loaded: bool,
     subject: Uuid,
     sessions: HashMap<Uuid, data::Session>,
+    subject_names: HashMap<Uuid, String>,
+    subject_name_requested: HashMap<Uuid, Instant>,
+    subject_skip_logged: HashMap<Uuid, Instant>,
     pub(super) transform: usize,
     delta: bool,
     settings_open: bool,
@@ -142,6 +167,25 @@ pub(super) struct State {
     storage: storage::Service,
     preset: usize,
     drag_checkpoint: bool,
+    /// The drag in progress (`data::Gesture`).
+    gesture: Option<data::Gesture>,
+    /// The rotation about to be stored turns the joint about one of its own
+    /// axes (a ring of the handles in the joint's frame): set right before
+    /// `commit_poser_edit`, which takes it. Any other turn is the world's
+    /// (a ring in the world's frame, the roll ring, a free rotation).
+    pub(in crate::ik_edit) own_axis_turn: bool,
+    /// The move in progress with Also .bvh on, by its subject and joint: how
+    /// far the joint went when its chain was shown as exported, at the
+    /// drag's first step. The drag's places were read where the joint stood
+    /// before that, so each one is taken that far too
+    /// (`commit_poser_edit`). It ends with the drag.
+    move_shift: Option<((Uuid, usize), Vec3)>,
+    /// Also .bvh was on at the last look: turning it on releases the joints
+    /// already changed, as one undo step (`keep_export_shown`).
+    export_shown: bool,
+    /// AURORA_DEMO_POSER=bvh: Also .bvh counts as ticked for this launch,
+    /// without touching the setting, which is saved for every viewer.
+    demo_bvh: bool,
     name: String,
     priority: i32,
     pub(super) group: usize,
@@ -200,7 +244,7 @@ pub(super) struct State {
     /// what a close that stops the pose would lose.
     edited_total: usize,
     /// The window's close waits for the confirmation (Minimize or Close
-    /// anyway), and its "Don't ask again" ticked.
+    /// anyway), and its "Don’t ask again" ticked.
     close_asked: bool,
     close_dont_ask: bool,
     /// How the compact window's Load list loads a pose.
@@ -248,9 +292,14 @@ pub(super) struct State {
 pub(super) struct Angles {
     subject: Uuid,
     bone: usize,
-    delta: bool,
     rotation: Quat,
     degrees: Vec3,
+}
+impl State {
+    /// Whether the poses show what an export writes: Also .bvh.
+    fn export_on_screen(&self) -> bool {
+        self.config.also_bvh || self.demo_bvh
+    }
 }
 impl Deref for State {
     type Target = Config;
@@ -290,8 +339,8 @@ pub(super) fn inner_bone(name: &str) -> bool {
 pub(super) fn optional_bone(name: &str) -> bool {
     ["Wing", "Tail", "HindLimb"].iter().any(|part| name.contains(part))
 }
-pub(super) const FULL_WINDOW: &str = "poser";
-pub(super) const COMPACT_WINDOW: &str = "poser-compact";
+pub(crate) const FULL_WINDOW: &str = "poser";
+pub(crate) const COMPACT_WINDOW: &str = "poser-compact";
 pub(super) fn window_id(compact: bool) -> &'static str {
     if compact { COMPACT_WINDOW } else { FULL_WINDOW }
 }
@@ -301,6 +350,20 @@ impl State {
     }
 }
 impl Editor {
+    /// Keeps the names the poser asked for (`Request::ObjectName`), and
+    /// refreshes a name it already keeps from any properties of that object
+    /// (a rename in the build window); the properties of every other object
+    /// (hover tips, area search, the build selection) are not the poser's.
+    pub(crate) fn update_poser_subject_names(&mut self, props: &[aurora_net::build::ObjectProps]) {
+        for prop in props.iter().filter(|p| !p.name.trim().is_empty()) {
+            let asked = self.poser.subject_name_requested.remove(&prop.object_id).is_some();
+            if let Some(name) = self.poser.subject_names.get_mut(&prop.object_id) {
+                name.clone_from(&prop.name);
+            } else if asked {
+                self.poser.subject_names.insert(prop.object_id, prop.name.clone());
+            }
+        }
+    }
     pub fn take_poser_focus_request(&mut self) -> Option<(usize, crate::camera::PoserFraming)> {
         self.poser.focus_requested.take()
     }
@@ -587,6 +650,21 @@ impl Editor {
         self.gizmo.cancel();
         self.poser.scale_gizmo.cancel();
     }
+    /// The IK Edit toolbar button and Build › IK Edit
+    /// (LLFloaterReg::toggleInstance): a minimized window expands, a shown
+    /// one closes, a closed one opens expanded.
+    pub fn toggle_ik(&mut self, ctx: &egui::Context) {
+        let window = self.window_id();
+        if self.open && !self.poser.active && crate::ui::widgets::floater_minimized(ctx, window) {
+            crate::ui::widgets::expand_floater(ctx, window);
+            return;
+        }
+        self.toggle();
+        if self.open {
+            let window = self.window_id();
+            crate::ui::widgets::open_floater(ctx, window, &mut self.open);
+        }
+    }
     pub fn open_ik(&mut self) {
         if self.poser.active || !self.open {
             self.toggle();
@@ -638,12 +716,14 @@ impl Editor {
                     let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
                     session.checkpoint();
                     let current = Arc::make_mut(&mut session.pose);
+                    let mut released = vec![false; edited.len()];
                     for (bone, edited) in edited.iter().enumerate() {
                         if selective && *edited {
                             continue;
                         }
                         // a joint the file drives is the file's, not the capture's
                         if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
+                            released[bone] = !current.exports_in_full(&world.avatar_lib.rig, bone);
                             current.origin[bone] = world.avatar_lib.rig.local_rot[bone];
                         }
                         current.rotations[bone] = pose.rotations[bone];
@@ -652,6 +732,9 @@ impl Editor {
                         }
                         current.locks.remove(&bone);
                     }
+                    // a joint kept in a selective load keeps its lock, unless
+                    // the file now drives its chain (`Pose::forget_locks`)
+                    current.forget_locks(&world.avatar_lib.rig, &released);
                     current.keep_offsets(&world.avatar_lib.rig, &session.base);
                 }
             }
@@ -680,7 +763,48 @@ impl Editor {
             self.poser.joint_open = mode == "poser-compact-sliders";
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
+            self.poser.demo_bvh = mode == "poser-bvh" || mode == "poser-bvh-move";
             self.pose_layers(world);
+        }
+        // arm / bvh: the left shoulder turned over the animation that plays;
+        // with `bvh` the head (450) and the arm show what an export writes
+        if frame == 470
+            && (mode == "poser-arm" || mode == "poser-bvh")
+            && let Some(pose) = self.editor_frame(world)
+        {
+            let rig = &world.avatar_lib.rig;
+            let shoulder = rig.names["mShoulderLeft"];
+            // the head's drag is over
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
+            self.select(shoulder, rig, &pose);
+            if let Some((local, _)) = authoring::local_pose(rig, &pose) {
+                // about the shoulder's own Y axis, as a ring of its handles turns it
+                let turned = local.rotations[shoulder] * Quat::from_rotation_y(-0.5);
+                self.poser.own_axis_turn = true;
+                self.poser_transform(rig, &pose, local.positions[shoulder], turned, true);
+            }
+        }
+        // bvh-move: the left wrist moved a little with Also .bvh on. The
+        // arm it bends shows what an export writes first, and the wrist goes
+        // that far from there (`commit_poser_edit`)
+        if frame == 470
+            && mode == "poser-bvh-move"
+            && let Some(pose) = self.editor_frame(world)
+            && let Some(session) = self.poser.sessions.get(&self.poser.subject)
+        {
+            let rig = &world.avatar_lib.rig;
+            let wrist = rig.names["mWristLeft"];
+            let from = session.pose.matrices(rig, pose.model)[wrist].w_axis.truncate();
+            // the head's drag is over
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
+            self.select(wrist, rig, &pose);
+            self.poser.transform = 1;
+            self.position = from + Vec3::new(0.06, 0.0, 0.08);
+            self.commit_poser_manipulation(rig, &pose, false);
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

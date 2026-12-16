@@ -1,11 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/skins/default/xui/en/panel_preferences_chat.xml,
+//   newview/skins/default/xui/en/panel_preferences_privacy.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Privacy: what the grid shows of us ("Show me in search
-//! results", "Only friends and groups know I'm online" of
-//! panel_preferences_privacy.xml, and "Email me IMs when I'm offline" of
+//! results", "Only friends and groups know I am online" of
+//! panel_preferences_privacy.xml, and "Email me IMs when I am offline" of
 //! panel_preferences_chat.xml; kept by the grid, `world/user_info.rs`),
 //! "Only friends and groups can call or IM me" and the objects' messages
 //! from elsewhere (`world/object_im_filter.rs`), what we send of where we
 //! look (the Legacy Viewer's "Privacy › LookAt"), whether our photos are
-//! heard around ("Quiet snapshots"), what the scripts learn of us, the
+//! heard around ("Quiet photos"), what the scripts learn of us, the
 //! content we see and whether the login screen offers our favourite
 //! landmarks.
 
@@ -48,19 +60,20 @@ fn account_group(cx: &mut Cx) {
     let p = cx.p;
     cx.group(tr!("ui-options-account-visibility"), |cx| {
         let Some(account) = cx.st.account.clone() else {
-            cx.row(tr!("ui-options-account-visibility"), "", &Nothing, |ui, _| {
-                ui.label(
-                    egui::RichText::new(tr!("ui-options-account-visibility-login"))
-                        .size(11.5)
-                        .color(p.muted),
-                );
-                false
-            });
+            cx.link_as("privacy.visibility")
+                .row(tr!("ui-options-account-visibility"), "", &Nothing, |ui, _| {
+                    ui.label(
+                        egui::RichText::new(tr!("ui-options-account-visibility-login"))
+                            .size(11.5)
+                            .color(p.muted),
+                    );
+                    false
+                });
             return;
         };
         let known = account.show_in_search.is_some();
         let mut publish = account.show_in_search.unwrap_or(false);
-        cx.row_with(
+        cx.link_as("privacy.show_in_search").row_with(
             tr!("ui-options-show-me-in-search"),
             tr!("ui-options-show-me-in-search-hint"),
             &Nothing,
@@ -75,7 +88,7 @@ fn account_group(cx: &mut Cx) {
         let info = account.info.clone();
         let mut hide = info.as_ref().is_some_and(UserInfo::hide_online);
         let editable = info.as_ref().is_some_and(UserInfo::visibility_editable);
-        cx.row_with(
+        cx.link_as("privacy.online_friends_only").row_with(
             tr!("ui-options-online-friends-only"),
             tr!("ui-options-online-friends-only-hint"),
             &Nothing,
@@ -88,7 +101,7 @@ fn account_group(cx: &mut Cx) {
         );
         if account.second_life {
             // the setting lives on the account's web page
-            cx.row(
+            cx.link_as("privacy.offline_im_email").row(
                 tr!("ui-options-offline-im-email"),
                 tr!("ui-options-offline-im-email-web-hint"),
                 &Nothing,
@@ -112,7 +125,7 @@ fn account_group(cx: &mut Cx) {
             let mut email = info.as_ref().is_some_and(|i| i.im_via_email);
             let address = info.as_ref().map(|i| shown_email(&i.email)).unwrap_or_default();
             let known = info.is_some();
-            cx.row_with(
+            cx.link_as("privacy.offline_im_email").row_with(
                 &tr!("ui-options-offline-im-email-to", email = address),
                 tr!("ui-options-offline-im-email-hint"),
                 &Nothing,
@@ -140,12 +153,13 @@ fn login_favorites_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-login-favorites-login")
     };
-    cx.row_with(tr!("ui-options-login-favorites"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut shown)).inner {
-            r.login_favorites = Some(shown);
-        }
-        false
-    });
+    cx.link_as("privacy.login_favorites")
+        .row_with(tr!("ui-options-login-favorites"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut shown)).inner {
+                r.login_favorites = Some(shown);
+            }
+            false
+        });
 }
 
 pub(super) fn page(cx: &mut Cx) {
@@ -200,6 +214,11 @@ pub(super) fn page(cx: &mut Cx) {
             &field!(lookat.private_point_at),
         );
         cx.toggle(
+            tr!("ui-options-private-edit-beam"),
+            tr!("ui-options-private-edit-beam-help"),
+            &field!(lookat.private_edit_beam),
+        );
+        cx.toggle(
             tr!("ui-options-limit-look-at-distance"),
             tr!("ui-options-more-distant-targets-are-limited-to-this-distance-from"),
             &field!(lookat.limit_distance),
@@ -236,7 +255,7 @@ pub(super) fn page(cx: &mut Cx) {
         // the account's ceiling, while logged in
         if let Some(access) = cx.st.maturity {
             let p = cx.p;
-            cx.wide().row_with(
+            cx.link_as("privacy.content_rated").wide().row_with(
                 tr!("ui-options-content-rated"),
                 tr!("ui-options-content-rated-help"),
                 &Nothing,
@@ -266,7 +285,7 @@ pub(super) fn page(cx: &mut Cx) {
         // Always offered: reading the credential store at every frame to
         // hide it would cost more than a harmless click.
         let p = cx.p;
-        cx.keywords("GitHub").row(
+        cx.link_as("privacy.crash_github").keywords("GitHub").row(
             tr!("ui-options-crash-github"),
             tr!("ui-options-crash-github-hint"),
             &Nothing,
@@ -282,7 +301,7 @@ pub(super) fn page(cx: &mut Cx) {
     // The project's privacy policy, on the website.
     cx.group(tr!("ui-options-your-data"), |cx| {
         let p = cx.p;
-        cx.row(
+        cx.link_as("privacy.policy").row(
             tr!("ui-options-privacy-policy"),
             tr!("ui-options-privacy-policy-hint"),
             &Nothing,

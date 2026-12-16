@@ -1,13 +1,13 @@
 use super::*;
 
 #[test]
-fn waveform_crop_and_reset_dispatch_the_audio_controls_without_changing_pcm() {
+fn sound_preview_seek_and_crop_dispatch_separate_controls() {
     let ctx = egui::Context::default();
     let theme = crate::theme::Theme::default();
     theme.apply(&ctx, 1.0);
     let source = Sound {
         source_channels: 1,
-        source_bits: 16,
+        source_bits: Some(16),
         mono: vec![0.5; 44100],
     };
     let id = Uuid::from_u128(50);
@@ -98,5 +98,40 @@ fn waveform_crop_and_reset_dispatch_the_audio_controls_without_changing_pcm() {
         output.shapes.iter().any(
             |shape| matches!(&shape.shape, egui::Shape::Text(text) if text.galley.text() == aurora_i18n::tr!("import-sound-clipping"))
         )
+    );
+
+    editor.options.start = 0.125;
+    editor.options.end = Some(0.625);
+    let options = editor.options;
+    let preview = options.render(&source).expect("trimmed preview");
+    editor.start(aurora_audio::SoundClip::from_pcm(&preview.mono, 1, sound::RATE), preview.duration());
+    drop(frame(&mut editor, Vec::new()));
+    let slider = ctx
+        .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique(("sound_seek_slider", id))))
+        .expect("seek slider");
+    assert!(slider.top() >= wave.bottom(), "seek slider is below the waveform");
+    assert_eq!(slider.x_range(), wave.x_range(), "the rail spans the waveform");
+
+    let end = slider.center();
+    let (_, pressed) = frame(&mut editor, click(slider.left_center() + Vec2::new(24.0, 0.0), true));
+    let (drag_frame, dragged) = frame(&mut editor, vec![egui::Event::PointerMoved(end)]);
+    let (_, released) = frame(&mut editor, click(end, false));
+    assert!(pressed.is_empty() && dragged.is_empty(), "the audio keeps playing while dragging");
+    assert!(matches!(&released[..], [Action::SeekSound(entry, position)]
+        if *entry == id && (*position - 0.375).abs() < 0.01));
+    assert_eq!(editor.options, options, "seeking preserves the edited selection");
+    assert!(
+        drag_frame.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::LineSegment { points, stroke }
+            if stroke.color == theme.palette().ink && points.iter().all(|point| (point.x - end.x).abs() < 0.01))
+        }),
+        "the playhead is directly above the dragged thumb even after trimming"
+    );
+    assert!(
+        drag_frame.shapes.iter().any(|shape| {
+            matches!(&shape.shape, egui::Shape::Text(text)
+            if text.galley.text().ends_with("/ 0.50 s") && text.pos.y >= slider.bottom())
+        }),
+        "the playback time is with the controls below the rail"
     );
 }

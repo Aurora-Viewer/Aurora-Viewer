@@ -1,7 +1,46 @@
-//! Contacts window, port of Firestorm's FSFloaterContacts and
-//! FSPanelContactSets (indra/newview/fsfloatercontacts.cpp,
-//! fspanelcontactsets.cpp, floater_fs_contacts.xml,
-//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1): the
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
+//   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
+//   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, llrender/llfontgl.cpp,
+//   llrender/llfontgl.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, llui/llmultifloater.cpp,
+//   llui/llmultifloater.h, llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Contacts window, port of Firestorm's FSFloaterContacts
+//! (indra/newview/fsfloatercontacts.cpp, floater_fs_contacts.xml,
+//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1) and
+//! FSPanelContactSets (fspanelcontactsets.cpp, originally under the Boost
+//! Software License, Copyright (C) 2013 Cinder Roxley: its notice is at the
+//! top of `ui/people/sets.rs` and in NOTICE.md): the
 //! first tab of the Conversations window (or its own window once torn off,
 //! ContactsTornOff) with three tabs:
 //! - "Friends": the friend list (multi-selection, online first, configurable
@@ -289,13 +328,13 @@ impl ContactsUi {
         self.group_filter = text.to_owned();
     }
 
-    /// "Add..." of the friend list: the resident picker.
+    /// "Add…" of the friend list: the resident picker.
     pub fn pick_new_friend(&mut self) {
         self.pick_for = Some(PickFor::Friend);
         self.picker.open(PICKER_ID, false);
     }
 
-    /// "Become friends" of any menu (AddFriendWithMessage).
+    /// "Add friend" of any menu (AddFriendWithMessage).
     pub fn ask_friendship(&mut self, to: Uuid) {
         self.dialog = Some(Dialog::Friendship {
             to,
@@ -303,7 +342,7 @@ impl ContactsUi {
         });
     }
 
-    /// "Remove this friend" of any menu (RemoveFromFriends).
+    /// "Remove friend" of any menu (RemoveFromFriends).
     pub fn ask_remove_friend(&mut self, id: Uuid) {
         self.dialog = Some(Dialog::RemoveFriends(vec![id]));
     }
@@ -356,7 +395,7 @@ impl ContactsUi {
         self.dialog = Some(Dialog::ModifyRights { friend, rights, grant });
     }
 
-    /// "Add..." of a contact set: the resident picker, several at once.
+    /// "Add…" of a contact set: the resident picker, several at once.
     pub fn pick_for_set(&mut self, set: &str) {
         self.pick_for = Some(PickFor::Set(set.to_owned()));
         self.picker.open(PICKER_ID, true);
@@ -374,7 +413,7 @@ impl ContactsUi {
         self.ask_new_set_for(Vec::new());
     }
 
-    /// "New contact setâ€¦" of a resident's menu: the new set's name asked
+    /// "New contact set…" of a resident's menu: the new set's name asked
     /// (AddNewContactSet), then these residents added to it.
     pub fn ask_new_set_for(&mut self, ids: Vec<Uuid>) {
         self.new_set_members = ids;
@@ -787,7 +826,7 @@ pub fn panel(
     actions
 }
 
-/// The torn-off Contacts window (floater_fs_contacts.xml, 396 Ã— 390); its
+/// The torn-off Contacts window (floater_fs_contacts.xml, 396 × 390); its
 /// title bar button docks it back into Conversations. It shows what the
 /// docked tab shows (#961): People's friends tab in Aurora's look
 /// (`friends`, the same pane state as the docked tab, so the filter,
@@ -836,10 +875,10 @@ pub fn window(
 
 /// The resident picker of the contacts window: what it was opened for.
 enum PickFor {
-    /// "Add..." of the friend list (LLFloaterAvatarPicker with
+    /// "Add…" of the friend list (LLFloaterAvatarPicker with
     /// isItemsFreeOfFriends).
     Friend,
-    /// "Add..." of a contact set.
+    /// "Add…" of a contact set.
     Set(String),
 }
 
@@ -850,8 +889,8 @@ const PICKER_ID: &str = "contacts_avatar_picker";
 fn picked(world: &mut World, st: &mut ContactsUi, what: PickFor, ids: Vec<Uuid>) {
     match what {
         PickFor::Friend => {
-            // onAvatarPicked â†’ requestFriendshipDialog; Firestorm's picker
-            // refuses friends (isItemsFreeOfFriends), the shared one does not
+            // onAvatarPicked → requestFriendshipDialog; the Legacy Viewer's
+            // picker refuses friends (isItemsFreeOfFriends), the shared one does not
             match ids.iter().find(|id| **id != world.agent_id && !world.social.is_friend(id)) {
                 Some(to) => {
                     st.dialog = Some(Dialog::Friendship {
@@ -906,7 +945,7 @@ fn friend_rows(world: &World, settings: &ContactsSettings, filter: &str) -> Vec<
                     full_name(n, &o, settings.full_name_display_first),
                 ),
                 None => {
-                    let legacy = world.social.names.get(&f.id).cloned().unwrap_or_else(|| "â€¦".into());
+                    let legacy = world.social.names.get(&f.id).cloned().unwrap_or_else(|| "…".into());
                     (legacy.clone(), legacy.clone(), legacy)
                 }
             };
@@ -1199,7 +1238,7 @@ fn friend_menu(
     id: Uuid,
     actions: &mut Vec<ContactsAction>,
 ) {
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     let online = friend.is_some_and(|f| f.online);
     // The list names the friend: while RLVa hides them around us, nothing
     // of the menu points at them in the world, or it would tell which
@@ -1306,7 +1345,7 @@ fn friend_menu(
     }
 }
 
-/// "Options..." of the friend list menu: columns, sort, name format,
+/// "Options…" of the friend list menu: columns, sort, name format,
 /// and Legacy list presentation (onColumnDisplayModeChanged keeps one name
 /// column). These options never affect Aurora's rich rows.
 fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {
@@ -1405,7 +1444,7 @@ fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {
 fn friend_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let sel = &st.friends_sel;
     let n = sel.len();
-    let all_online = sel.iter().all(|id| world.social.friends.iter().any(|f| f.id == *id && f.online));
+    let all_online = sel.iter().all(|id| world.social.friends.any_entry(id, |f| f.online));
     // FSFloaterContacts::onImButtonClicked: one friend, an IM; several, a
     // conference, only when all are online (refreshRightsChangeList: an
     // offline friend would be dropped from the session without a word).
@@ -1728,6 +1767,13 @@ fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contac
             world.groups.toggle_favorite(id);
         }
     }
+    // Our settings in the group (context::group_settings_rows, shared with
+    // the Legacy People menu), so that the Bubbles and Lines conversations
+    // reach them too
+    if world.groups.group(&id).is_some() {
+        menu::separator(ui, p);
+        context::group_settings_rows(ui, p, world, id, true);
+    }
     menu::separator(ui, p);
     if menu::item_if(
         ui,
@@ -1862,9 +1908,9 @@ fn sets_tab(
             .get_in(NameScope::Roster, id)
             .map(|n| n.complete(&o))
             .or_else(|| social.names.get(id).cloned())
-            .unwrap_or_else(|| "â€¦".into())
+            .unwrap_or_else(|| "…".into())
     };
-    let online = |id: &Uuid| social.friends.iter().any(|f| f.id == *id && f.online);
+    let online = |id: &Uuid| social.friends.any_entry(id, |f| f.online);
     let count = members.len();
     let filter = st.set_filter.trim().to_lowercase();
     members.retain(|id| super::people::matches_name(world, NameScope::Roster, id, &name_of(id), &filter));
@@ -2359,34 +2405,22 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             } else {
                 usize::MAX
             };
-            let message_field = matches!(
-                d,
-                Dialog::Friendship { .. } | Dialog::TeleportRequest { .. } | Dialog::OfferTeleport { .. }
-            );
-            let hint = if message_field {
-                aurora_i18n::tr!("ui-contacts-message-hint")
-            } else {
-                aurora_i18n::tr!("ui-contacts-enter-to-confirm")
-            };
-            let buf = match d {
+            // (a message may stay empty; a set's or an alias's name may not)
+            let (buf, optional) = match d {
                 Dialog::Friendship { message, .. } | Dialog::TeleportRequest { message, .. } | Dialog::OfferTeleport { message, .. } => {
-                    message
+                    (message, true)
                 }
-                Dialog::AddSet(s) => s,
-                Dialog::SetAlias { alias, .. } => alias,
+                Dialog::AddSet(s) => (s, false),
+                Dialog::SetAlias { alias, .. } => (alias, false),
                 _ => unreachable!("dialog without input"),
             };
-            let r = ui
-                .add(
-                    egui::TextEdit::singleline(buf)
-                        .char_limit(limit)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(hint.to_owned()),
-                )
-                .on_hover_text(aurora_i18n::tr!("ui-contacts-enter-to-confirm"));
-            // Enter while the field has focus (or just gave it up) confirms â€”
-            // same pattern as script search. Relying on lost_focus alone missed
-            // presses that left the field focused, so Send never ran.
+            let mut field = egui::TextEdit::singleline(buf).char_limit(limit).desired_width(f32::INFINITY);
+            if optional {
+                field = field.hint_text(aurora_i18n::tr!("ui-contacts-message-optional-hint"));
+            }
+            let r = ui.add(field).on_hover_text(aurora_i18n::tr!("ui-contacts-enter-confirms-tip"));
+            // Enter in the field answers as the main button does, whether
+            // the field still holds the focus or has just given it up
             if (r.has_focus() || r.lost_focus()) && widgets::enter_pressed(ui) {
                 done = Some(true);
             }
@@ -2530,6 +2564,97 @@ mod tests {
         );
     }
 
+    /// Clicks the friend Map button (`friend_buttons`, main's rule from
+    /// #3429) with `sel` selected, and returns the context requests it made:
+    /// a disabled button makes none.
+    fn click_friend_map(world: &World, sel: &[Uuid]) -> Vec<CtxAction> {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, PointerButton};
+
+        let mut st = ContactsUi {
+            friends_sel: sel.to_vec(),
+            ..Default::default()
+        };
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let draw = |ui: &mut egui::Ui, st: &mut ContactsUi| {
+            friend_buttons(ui, &p, world, st, &mut Vec::new());
+        };
+        let labels = frames.run(Vec::new(), |ui| draw(ui, &mut st));
+        let point = labels
+            .iter()
+            .find(|text| text.source == aurora_i18n::tr!("ui-contacts-map"))
+            .expect("map button label is drawn")
+            .rect
+            .center();
+        for pressed in [true, false] {
+            frames.run(
+                vec![
+                    Event::PointerMoved(point),
+                    Event::PointerButton {
+                        pos: point,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                |ui| draw(ui, &mut st),
+            );
+        }
+        context::take_requests(&frames.ctx)
+    }
+
+    fn mappable_friend(world: &mut World, friend: Uuid) {
+        world.social.friends.push(crate::world::social::Friend {
+            id: friend,
+            online: true,
+            rights_given: 0,
+            rights_has: rights::MAP_LOCATION,
+        });
+    }
+
+    #[test]
+    fn friend_map_button_follows_received_map_right() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (friend, other) = (id(2), id(3));
+        mappable_friend(&mut world, friend);
+        let enabled = |world: &World, sel: &[Uuid]| !click_friend_map(world, sel).is_empty();
+        assert!(enabled(&world, &[friend]));
+        assert!(!enabled(&world, &[friend, other]), "one friend at a time");
+
+        world.social.friends[0].online = false;
+        assert!(!enabled(&world, &[friend]), "an offline friend has no position");
+        world.social.friends[0].online = true;
+        world.social.friends[0].rights_has = 0;
+        world.social.friends[0].rights_given = rights::MAP_LOCATION;
+        assert!(!enabled(&world, &[friend]), "only rights received from the friend count");
+
+        world.social.friends[0].rights_has = rights::MAP_LOCATION;
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Controller".into(),
+            source_id: id(4),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            position: glam::Vec3::ZERO,
+            message: "@showworldmap=n".into(),
+            region: None,
+        }));
+        assert!(world.rlva.has("showworldmap"));
+        assert!(!enabled(&world, &[friend]), "@showworldmap hides the map");
+    }
+
+    #[test]
+    fn clicking_the_friend_map_button_requests_map_tracking() {
+        let (friend, mut world) = (id(2), World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load())));
+        mappable_friend(&mut world, friend);
+        assert!(matches!(
+            click_friend_map(&world, &[friend]).as_slice(),
+            [CtxAction::ShowOnMap(id)] if *id == friend
+        ));
+    }
+
     #[test]
     fn full_name_formats() {
         let o = NameOptions::default();
@@ -2580,6 +2705,117 @@ mod tests {
         };
         assert_eq!(to.len(), MAX_LURES);
         assert_eq!(message.chars().count(), LURE_MESSAGE_MAX);
+    }
+
+    /// The Legacy list's group menu (Legacy People, the Bubbles and Lines
+    /// conversations) switches "Show in my profile" and the notices of a
+    /// group we are in, each keeping the other flag, and blocks the chat of a
+    /// group we receive; "none" has no switch.
+    #[test]
+    fn the_group_menu_switches_profile_listing_notices_and_chat() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let group = id(40);
+        world.apply(aurora_net::NetEvent::Groups(vec![aurora_net::GroupMembership {
+            id: group,
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        }]));
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut st = ContactsUi::default();
+        world.groups.take_commands();
+        // draws the menu of `of` with the input `events`: the texts drawn,
+        // with their centres
+        let mut frame = |world: &mut World, of: Uuid, events: Vec<egui::Event>| {
+            let mut actions = Vec::new();
+            let out = crate::ui::login::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 800.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::Area::new(egui::Id::unique("test_group_menu")).show(ui.ctx(), |ui| {
+                        ui.set_width(260.0);
+                        group_menu(ui, &p, world, &mut st, of, &mut actions);
+                    });
+                },
+            ));
+            let mut texts = Vec::new();
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    texts.push((t.galley.text().to_owned(), t.pos + t.galley.rect.center().to_vec2()));
+                }
+            }
+            texts
+        };
+        let label = |key: &'static str| aurora_i18n::text(key);
+        let click = |at: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(at),
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        let none = frame(&mut world, Uuid::nil(), Vec::new());
+        assert!(!none.iter().any(|(t, _)| *t == label("people-groups-in-profile")), "{none:?}");
+
+        for (key, notices, profile) in [
+            ("people-groups-in-profile", true, false),
+            ("people-groups-receive-notices", false, false),
+        ] {
+            let texts = frame(&mut world, group, Vec::new());
+            let want = label(key);
+            let at = texts.iter().find(|(t, _)| *t == want).map(|(_, at)| *at);
+            let at = at.unwrap_or_else(|| panic!("{key} in {texts:?}"));
+            context::take_requests(&ctx);
+            frame(&mut world, group, click(at));
+            // the row asks; the app applies it as context_menu.rs does
+            for asked in context::take_requests(&ctx) {
+                match asked {
+                    CtxAction::GroupInProfile(g, on) if g == group => world.groups.set_list_in_profile(g, on),
+                    CtxAction::GroupNotices(g, on) if g == group => world.groups.set_accept_notices(g, on),
+                    other => panic!("{key}: {other:?}"),
+                }
+            }
+            let g = world.groups.group(&group).expect("still a member");
+            assert_eq!((g.accept_notices, g.list_in_profile), (notices, profile), "{key}");
+            let sent = world.groups.take_commands();
+            assert!(
+                matches!(sent[..], [NetCommand::SetGroupFlags { group: g, accept_notices, list_in_profile }]
+                    if g == group && accept_notices == notices && list_in_profile == profile),
+                "{key}: {sent:?}"
+            );
+        }
+
+        // the chat is received: its row asks to block it (exoGroupMuteList)
+        context::take_requests(&ctx);
+        let texts = frame(&mut world, group, Vec::new());
+        let want = label("people-groups-receive-chat");
+        let at = texts.iter().find(|(t, _)| *t == want).map(|(_, at)| *at);
+        let at = at.unwrap_or_else(|| panic!("people-groups-receive-chat in {texts:?}"));
+        frame(&mut world, group, click(at));
+        let asked = context::take_requests(&ctx);
+        assert!(
+            matches!(asked[..], [CtxAction::GroupChatBlocked(g, true)] if g == group),
+            "{asked:?}"
+        );
+        assert!(world.groups.take_commands().is_empty(), "the chat row sends no group flags");
     }
 
     #[test]

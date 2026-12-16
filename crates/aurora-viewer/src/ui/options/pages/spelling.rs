@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterautoreplacesettings.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+//   newview/llfloaterautoreplacesettings.h
+//     Copyright (c) 2011 LordGregGreg Back
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat › Spelling: the Legacy Viewer's two floaters in one
 //! tab. Spell checking (floater_spellcheck.xml,
 //! LLFloaterSpellCheckerSettings): on / off, the main dictionary, the
@@ -68,7 +83,7 @@ pub fn page(cx: &mut Cx) {
             &field!(spelling.extra),
             |ui, s| extra_dictionaries(ui, &p, &mut s.spelling, &catalogue),
         );
-        cx.wide().below().row_with(
+        cx.link_as("spelling.dictionaries").wide().below().row_with(
             tr!("ui-options-spelling-imported"),
             tr!("ui-options-spelling-imported-hint"),
             &Nothing,
@@ -85,7 +100,7 @@ pub fn page(cx: &mut Cx) {
             &field!(auto_replace),
         );
         // the lists stay editable while it is off: they can be made ready
-        cx.wide().below().row_with(
+        cx.link_as("spelling.auto_replace_lists").wide().below().row_with(
             tr!("ui-options-auto-replace-lists"),
             tr!("ui-options-auto-replace-lists-hint"),
             &Nothing,
@@ -94,7 +109,7 @@ pub fn page(cx: &mut Cx) {
                 false
             },
         );
-        cx.wide().below().row_with(
+        cx.link_as("spelling.auto_replace_keywords").wide().below().row_with(
             tr!("ui-options-auto-replace-keywords"),
             tr!("ui-options-auto-replace-keywords-hint"),
             &Nothing,

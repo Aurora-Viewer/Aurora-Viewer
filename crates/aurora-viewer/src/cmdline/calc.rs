@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/llcalc.cpp, llmath/llcalc.h, llmath/llcalcparser.cpp,
+//   llmath/llcalcparser.h
+//     Copyright 2008 Aimee Walton
+//     Copyright (C) 2008, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llmath/llmath.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/chatbar_as_cmdline.cpp
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Expression evaluator of the `calc` chat command.
 //!
 //! Port of LLCalc / LLCalcParser (indra/llmath/llcalc.cpp, llcalcparser.h,
@@ -5,7 +24,10 @@
 //! recursive descent parser, evaluated in `f32` like the C++ code. Trig
 //! functions take and return degrees (`SIN`, `ASIN`…), their `…R` variants
 //! work in radians (FIRE-14618). `RAND(min,max)` is expanded beforehand by
-//! [`expand_rand`], as in the `calc` branch of cmd_line_chat.
+//! [`expand_rand`], as in the `calc` branch of cmd_line_chat
+//! (indra/newview/chatbar_as_cmdline.cpp, originally BSD-3-Clause, Copyright
+//! (c) 2010 Modular Systems: its notice is at the top of `cmdline/mod.rs` and
+//! in NOTICE.md).
 
 use std::f32::consts::PI;
 

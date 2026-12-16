@@ -97,6 +97,10 @@ pub enum Item {
     MovableOnly,
     #[serde(rename = "surrounding")]
     Surrounding,
+    #[serde(rename = "showDetailedSelection")]
+    ShowDetailedSelection,
+    #[serde(rename = "occludeSelection")]
+    OccludeSelection,
     #[serde(rename = "landGroup")]
     LandGroup,
     #[serde(rename = "followEdit")]
@@ -130,7 +134,7 @@ pub enum Item {
 
 pub const MANIPULATION_ITEMS: [Item; 4] = [Item::MoveMode, Item::RotateMode, Item::StretchMode, Item::AlignMode];
 
-pub const ITEMS: [Item; 29] = [
+pub const ITEMS: [Item; 31] = [
     Item::MoveMode,
     Item::ScaleBoth,
     Item::StretchTextures,
@@ -147,6 +151,8 @@ pub const ITEMS: [Item; 29] = [
     Item::OwnedOnly,
     Item::MovableOnly,
     Item::Surrounding,
+    Item::ShowDetailedSelection,
+    Item::OccludeSelection,
     Item::LandGroup,
     Item::FollowEdit,
     Item::WheelOnHover,
@@ -230,7 +236,14 @@ impl Item {
             Panel::Navigation
         } else if matches!(
             self,
-            Self::OwnedOnly | Self::MovableOnly | Self::Surrounding | Self::LandGroup | Self::FollowEdit | Self::WheelOnHover
+            Self::OwnedOnly
+                | Self::MovableOnly
+                | Self::Surrounding
+                | Self::ShowDetailedSelection
+                | Self::OccludeSelection
+                | Self::LandGroup
+                | Self::FollowEdit
+                | Self::WheelOnHover
         ) {
             Panel::Settings
         } else {
@@ -569,6 +582,9 @@ pub struct Options {
     #[serde(default)]
     pub snap_objects_preferred: bool,
     pub highlight: bool,
+    /// Older layout notecards leave the current selection style in place.
+    pub show_detailed_selection: Option<bool>,
+    pub occlude_selection: Option<bool>,
     pub probes: bool,
     /// Absent from notecards exported before these options existed.
     #[serde(default)]
@@ -583,6 +599,19 @@ pub struct Options {
     /// Absent from notecards exported before it existed: off.
     #[serde(default)]
     pub wheel_on_hover: bool,
+    /// Absent from notecards exported before they existed: add or take out
+    /// the object, the default.
+    #[serde(default)]
+    pub shift_click: crate::build::face_buttons::ModifierClick,
+    #[serde(default)]
+    pub ctrl_click: crate::build::face_buttons::ModifierClick,
+    #[serde(default)]
+    pub ctrl_right_click: crate::build::CtrlRightClick,
+    #[serde(default = "double_click_linked_default")]
+    pub double_click_linked: bool,
+}
+fn double_click_linked_default() -> bool {
+    true
 }
 fn surrounding_default() -> bool {
     true
@@ -626,6 +655,8 @@ impl Profile {
                 object_snap: s.object_snap,
                 snap_objects_preferred: s.snap_objects_preferred,
                 highlight: s.show_highlight,
+                show_detailed_selection: Some(s.show_detailed_selection),
+                occlude_selection: Some(s.occlude_selection),
                 probes: s.select_probes,
                 owned_only: s.select_owned_only,
                 movable_only: s.select_movable_only,
@@ -633,6 +664,10 @@ impl Profile {
                 land_group: s.rez_under_land_group,
                 follow_edit: s.follow_edit_object,
                 wheel_on_hover: s.wheel_on_hover,
+                shift_click: s.shift_click,
+                ctrl_click: s.ctrl_click,
+                ctrl_right_click: s.ctrl_right_click,
+                double_click_linked: s.double_click_linked,
             },
             ruler: Ruler {
                 grid_unit: s.grid_resolution,
@@ -700,6 +735,12 @@ impl Profile {
         s.object_snap = self.options.object_snap && !self.options.snap;
         s.snap_objects_preferred = self.options.snap_objects_preferred;
         s.show_highlight = self.options.highlight;
+        if let Some(detailed) = self.options.show_detailed_selection {
+            s.show_detailed_selection = detailed;
+        }
+        if let Some(occluded) = self.options.occlude_selection {
+            s.occlude_selection = occluded;
+        }
         s.select_probes = self.options.probes;
         s.select_owned_only = self.options.owned_only;
         s.select_movable_only = self.options.movable_only;
@@ -707,6 +748,10 @@ impl Profile {
         s.rez_under_land_group = self.options.land_group;
         s.follow_edit_object = self.options.follow_edit;
         s.wheel_on_hover = self.options.wheel_on_hover;
+        s.shift_click = self.options.shift_click;
+        s.ctrl_click = self.options.ctrl_click;
+        s.ctrl_right_click = self.options.ctrl_right_click;
+        s.double_click_linked = self.options.double_click_linked;
         s.grid_resolution = self.ruler.grid_unit;
         s.grid_draw_size = self.ruler.grid_draw;
         s.decimal_precision = self.ruler.precision;
@@ -930,6 +975,8 @@ mod tests {
                 Item::OwnedOnly,
                 Item::MovableOnly,
                 Item::Surrounding,
+                Item::ShowDetailedSelection,
+                Item::OccludeSelection,
                 Item::LandGroup,
                 Item::FollowEdit,
                 Item::WheelOnHover,

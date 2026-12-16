@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Title-bar drops extend LLFloater::onClickTearOff (indra/llui/llfloater.cpp)
 //! with the same reattachment path. Only a real primary-button title drag
 //! can dock; moving/resizing content or clicking an overlapping title cannot.
@@ -14,7 +29,7 @@ pub(super) fn target(ctx: &egui::Context, visible: bool) {
     let rect = visible
         .then(|| ctx.memory(|m| m.area_rect(egui::Id::unique("conversations"))))
         .flatten();
-    let pass = ctx.cumulative_pass_nr();
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| d.insert_temp(target_id(), (pass, rect)));
 }
 
@@ -51,7 +66,7 @@ pub(crate) fn title_drop(ctx: &egui::Context, p: &Palette, source: &str) -> bool
         return false;
     }
     let target = ctx.data(|d| d.get_temp::<(u64, Option<egui::Rect>)>(target_id()));
-    let Some((_, Some(rect))) = target.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr()) else {
+    let Some((_, Some(rect))) = target.filter(|(pass, _)| *pass == ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT)) else {
         return false;
     };
     let Some(pos) = ctx.pointer_interact_pos().filter(|pos| rect.contains(*pos)) else {

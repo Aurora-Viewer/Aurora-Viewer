@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llpreviewanim.cpp,
+//   newview/llpreviewanim.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLPreviewNotecard document lifecycle (Firestorm, originally LGPL 2.1).
 //! Keep the draft until its own upload is acknowledged, including on close.
 
@@ -271,8 +284,17 @@ impl InventoryUi {
             })
         };
         if let Some((editor, loading)) = existing {
+            // Reopening an existing document should activate it too, even if
+            // another application field currently holds keyboard focus.
+            if kind == 7 {
+                if self.ui_id == editor {
+                    self.notecard_focus_pending = true;
+                } else if let Some(window) = self.windows.iter_mut().find(|w| w.state.ui_id == editor) {
+                    window.state.notecard_focus_pending = true;
+                }
+            }
             let id = preview_window_id(editor, item, kind);
-            super::super::widgets::open_floater(ctx, &id, &mut true);
+            super::super::widgets::bring_floater_front(ctx, &id);
             ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(id)));
             return loading;
         }
@@ -301,6 +323,7 @@ impl InventoryUi {
         self.preview_can_edit = false;
         self.preview_source = None;
         self.notecard_view = Default::default();
+        self.notecard_focus_pending = false;
         self.notecard_markdown = Default::default();
         self.notecard_find.hide();
         self.attachment_preview = None;
@@ -324,6 +347,9 @@ impl InventoryUi {
             self.preview_message.clone_from(reason);
             return;
         }
+        // A newly loaded document is ready to take focus on its first
+        // interactive frame, not while an egui floater is sizing itself.
+        let was_loaded = self.preview_text.as_ref().is_some_and(Result::is_ok);
         self.preview_source = None;
         self.preview_can_edit = false;
         let result = result.as_ref().map_err(Clone::clone).and_then(|data| {
@@ -341,6 +367,9 @@ impl InventoryUi {
         });
         if let Ok(text) = &result {
             self.preview_original.clone_from(text);
+        }
+        if kind == 7 && result.is_ok() && !was_loaded {
+            self.notecard_focus_pending = true;
         }
         self.preview_text = Some(result);
     }
@@ -549,6 +578,34 @@ mod tests {
         assert!(((rects[1].min - rects[0].min) - egui::Vec2::splat(32.0)).length() < 1.0);
         crate::ui::widgets::minimize_floater(&ctx, &ids[0]);
         assert!(!state.open_document(&ctx, items[0], 7, None));
+        assert!(crate::ui::widgets::floater_expand_pending(&ctx, &ids[0]));
+        for _ in 0..8 {
+            frame += 1;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))),
+                    time: Some(frame as f64 / 60.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    for w in &mut state.windows {
+                        show_document(
+                            ui.ctx(),
+                            &crate::theme::Theme::default().palette(),
+                            &Icons::default(),
+                            &inv,
+                            &mut w.state,
+                            &inv,
+                            &Default::default(),
+                            &mut InventoryPreferences::default(),
+                            &Default::default(),
+                        );
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        }
+        assert!(!crate::ui::widgets::floater_minimized(&ctx, &ids[0]));
         assert_eq!(state.windows.len(), 2);
         assert!(state.windows.iter().all(|w| w.root.is_nil() && !w.open && w.state.preview_dirty));
         assert_eq!(state.windows[0].state.preview_text, Some(Ok("Draft 0".into())));

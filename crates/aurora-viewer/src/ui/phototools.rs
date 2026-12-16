@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/quickprefs.cpp
+//     Copyright (C) 2011, WoLf Loonie @ Second Life
+//     Copyright (C) 2013, Zi Ree @ Second Life
+//     Copyright (C) 2013, Ansariel Hiller @ Second Life
+//     Copyright (C) 2013, Cinder Biscuits @ Me too
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Phototools" (the toolbar's `phototools` command): the settings that
 //! matter to a photographer, in one window.
 //!
@@ -297,7 +311,7 @@ impl PhototoolsUi {
                         out.photo_changed |= env.light.env != before;
                         ui.add_space(4.0);
                         if widgets::flat_button(ui, p, tr!("common-personal-lighting")).clicked() {
-                            *env.lighting = true;
+                            widgets::open_floater(ui.ctx(), "personal_lighting", env.lighting);
                         }
                     }
                     None => env

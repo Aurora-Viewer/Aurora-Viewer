@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Mouse and keyboard: the Legacy Viewer's "Move & View ›
 //! Movement" (panel_preferences_move.xml) and what the keys move.
 
@@ -153,12 +165,13 @@ fn friends_only_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
-            r.friends_only = Some(on);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only")
+        .row_with(tr!("toolbar-command-friends-only"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut on)).inner {
+                r.friends_only = Some(on);
+            }
+            false
+        });
 }
 
 /// "Keep 'Show Friends Only' enabled after teleporting" (FSRenderFriendsOnlyPersistsTP of
@@ -174,10 +187,11 @@ fn friends_only_keep_row(cx: &mut Cx) {
     } else {
         tr!("ui-options-friends-only-keep-login")
     };
-    cx.row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
-        if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
-            r.friends_only_keep = Some(kept);
-        }
-        false
-    });
+    cx.link_as("controls.friends_only_keep")
+        .row_with(tr!("ui-options-friends-only-keep"), hint, &Nothing, |ui, _, _, r| {
+            if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut kept)).inner {
+                r.friends_only_keep = Some(kept);
+            }
+            false
+        });
 }

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/settings_per_account.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/fskeywords.cpp, newview/fskeywords.h
+//     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llviewerchat.cpp, newview/llviewerchat.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Keyword alerts in chat and IMs: a list of words that colours the
 //! messages holding one and plays a sound when they arrive. Port of
 //! FSKeywords (indra/newview/fskeywords.cpp), the keyword colour of

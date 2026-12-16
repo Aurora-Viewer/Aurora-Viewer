@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanellogin.cpp, newview/llpanellogin.h,
+//   newview/llsechandler_basic.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm LLPanelLogin::populateUserList / onUserListCommit: independent
 //! credentials per account and grid. Only non-secret catalogue data is here;
 //! hashes remain in the OS credential store. Merge changes under an OS lock.
@@ -68,6 +80,16 @@ pub fn grid(uri: &str) -> crate::settings::GridChoice {
         aurora_net::login::SL_BETA_GRID => GridChoice::SecondLifeBeta,
         _ => GridChoice::Custom,
     }
+}
+
+/// Whether a login is Second Life's: one of the two built-in grids, or a
+/// typed address whose host is Linden Lab's. `grid` knows the built-in
+/// addresses to the letter only, so the same server typed with another
+/// case, port, path or a final `/` is Custom to it; the rules that are
+/// stricter on Second Life (what may be exported, Linden Lab's policy on
+/// third-party viewers, 2.b) must not loosen for a retyped address.
+pub fn second_life(choice: &crate::settings::GridChoice, login_uri: &str) -> bool {
+    *choice != crate::settings::GridChoice::Custom || aurora_net::login::is_linden_login(login_uri)
 }
 
 /// The catalogue, and whether something in it was left out because this
@@ -281,13 +303,14 @@ fn catalogue() -> &'static Catalogue {
 /// The thread that tries again what the user's catalogue owes.
 static RETRY: crate::save_retry::OnDemand = crate::save_retry::OnDemand::new("aurora-login-accounts", "account catalogue");
 
-/// A change of the user's catalogue: the list it makes, saved now or later.
-fn change(change: Change) -> Result<Vec<Account>, std::io::Error> {
+/// A change of the user's catalogue: the list it makes, saved now or later
+/// (true: not yet).
+fn change(change: Change) -> Result<(Vec<Account>, bool), std::io::Error> {
     let (accounts, owed) = catalogue().change(change)?;
     if owed {
         RETRY.ask(|| catalogue().flush());
     }
-    Ok(accounts)
+    Ok((accounts, owed))
 }
 
 /// The viewer closing: what the catalogue still owes is tried once more,
@@ -327,7 +350,7 @@ fn queue(what: &'static str, accounts: &mut Vec<Account>, edit: Change) {
     let number = ISSUED.fetch_add(1, Ordering::Relaxed) + 1;
     crate::saves::change(catalogue_path(), move || {
         let answer = match change(edit) {
-            Ok(accounts) => Answer::Saved(accounts),
+            Ok((accounts, _)) => Answer::Saved(accounts),
             Err(error) => {
                 log::warn!("{what}: {error}");
                 Answer::Failed { reorder }
@@ -369,21 +392,39 @@ fn upsert(accounts: &mut Vec<Account>, previous: &(String, String), mut account:
     accounts.insert(position.unwrap_or(accounts.len()).min(accounts.len()), account);
 }
 
+/// What the catalogue made of a scene capture ([`remember_place`]).
+pub enum Remembered {
+    /// On the disk: the catalogue as it is now.
+    Saved(Vec<Account>),
+    /// Kept, the write was refused: the file still names the picture before.
+    Owed,
+    /// The account is not in the catalogue, or it cannot be rewritten.
+    Refused,
+}
+
 /// A scene capture changes only this account's last-place metadata.
-pub fn remember_place(account: &Account, place: LastPlace) -> bool {
-    change(Change::Place {
+pub fn remember_place(account: &Account, place: LastPlace) -> Remembered {
+    let edit = Change::Place {
         account: account.clone(),
         place: place.clone(),
-    })
-    .map(|accounts| {
-        accounts
-            .iter()
-            .any(|current| current.key() == account.key() && current.last_place.as_ref() == Some(&place))
-    })
-    .unwrap_or_else(|_| {
-        log::warn!("last-place metadata not saved");
-        false
-    })
+    };
+    let (accounts, owed) = match change(edit) {
+        Ok(changed) => changed,
+        Err(error) => {
+            log::warn!("last-place metadata not saved: {error}");
+            return Remembered::Refused;
+        }
+    };
+    if !accounts
+        .iter()
+        .any(|current| current.key() == account.key() && current.last_place.as_ref() == Some(&place))
+    {
+        Remembered::Refused
+    } else if owed {
+        Remembered::Owed
+    } else {
+        Remembered::Saved(accounts)
+    }
 }
 
 pub fn remove(accounts: &mut Vec<Account>, account: &Account) {
@@ -428,6 +469,31 @@ pub fn forget_preference(accounts: &mut Vec<Account>, account: &Account, mfa: bo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_retyped_linden_address_is_still_second_life() {
+        use crate::settings::GridChoice;
+        assert!(second_life(&GridChoice::SecondLife, aurora_net::login::SL_MAIN_GRID));
+        assert!(second_life(&GridChoice::SecondLifeBeta, aurora_net::login::SL_BETA_GRID));
+        for typed in [
+            "https://login.agni.lindenlab.com/cgi-bin/login.cgi/",
+            "https://LOGIN.AGNI.LINDENLAB.COM/cgi-bin/login.cgi",
+            "https://login.agni.lindenlab.com:443/cgi-bin/login.cgi",
+            " https://login.agni.lindenlab.com/cgi-bin/login.cgi?x ",
+            "https://login.aditi.lindenlab.com/cgi-bin/login.cgi/",
+        ] {
+            assert_eq!(grid(typed), GridChoice::Custom, "{typed}: not a built-in address");
+            assert!(second_life(&GridChoice::Custom, typed), "{typed}: Linden Lab's server all the same");
+        }
+        for other in [
+            "https://login.other-grid.example/",
+            "https://other-grid.example/lindenlab.com/login.cgi",
+            "https://lindenlab.com.other-grid.example/",
+            "",
+        ] {
+            assert!(!second_life(&GridChoice::Custom, other), "{other}: another grid");
+        }
+    }
 
     #[test]
     fn ordering_is_scoped_to_grid_identity_and_preserves_hidden_profiles() {

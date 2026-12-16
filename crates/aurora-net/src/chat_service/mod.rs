@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llchatservicehistorycore.cpp, newview/llchatservicehistorycore.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's direct-IM history, as the LL viewer 26.5 reads it from
 //! two region capabilities: the conversation list and the history pages of
 //! one conversation. Port of the wire half of LLChatServiceHistoryCore
@@ -8,8 +20,8 @@
 //! can never move the paging cursor or reach the archive.
 //!
 //! - `wire`: message ids (TimeUUID keys), canonical UUIDs, the conversation
-//!   id, the text and timestamp checks, both response validators and the
-//!   history request body.
+//!   id, the text and timestamp checks, both response validators with the
+//!   reason of a refusal (for the log) and the history request body.
 
 pub mod wire;
 
@@ -93,6 +105,24 @@ impl HistoryRow {
 pub struct ListEntry {
     pub resident_id: Uuid,
     pub last_msg_id: String,
+}
+
+/// An accepted conversation list: the direct conversations that have a
+/// resident history, and how many entries of each type the answer had
+/// (for the log; validateConversationList keeps only the first).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationList {
+    /// Direct conversations with a resident, in list order; the null
+    /// participant (system traffic) and the agent itself are counted in
+    /// `direct` but left out.
+    pub entries: Vec<ListEntry>,
+    pub total: usize,
+    pub direct: usize,
+    pub group: usize,
+    pub adhoc: usize,
+    /// Direct conversations with the agent itself, left out (the LL viewer
+    /// refuses the whole list on one).
+    pub own: usize,
 }
 
 /// A validated history page (LLChatServiceHistoryCore::Page): the rows
