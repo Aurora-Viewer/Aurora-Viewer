@@ -863,7 +863,7 @@ fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) ->
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
-    let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(select(0.04, 0.055, WBOIT_MACOS))) / 1.055, vec3<f32>(2.4));
+    let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
@@ -4003,7 +4003,7 @@ fn ll_sun_linear(a: LLAtmos) -> vec3<f32> {
 fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let cl = max(c, vec3<f32>(0.0));
     let lo = cl * 12.92;
-    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(select(0.04, 0.055, WBOIT_MACOS));
+    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
     return select(hi, lo, cl <= vec3<f32>(0.0031308));
 }
 
