@@ -1046,6 +1046,8 @@ login-accounts-confirm = これは{ $name }にのみ影響します。よろし�
 
 import-title = アセットのインポート
 import-type-title = インポート‐{ $type }
+import-drop-title = ファイル{ $count }個をドロップしてインポート
+import-drop-detail = インポートウィンドウに追加されます。確認するまでアップロードされません。
 import-open-inventory = インベントリに表示
 import-lod-high = 高
 import-lod-medium = 中

@@ -1,0 +1,118 @@
+//! Files dragged onto a viewer window from the system's file manager
+//! (Explorer, Finder, a Linux file manager). They open in the import
+//! window's batch, like the files its own picker chooses: images, sounds,
+//! animations, materials and models, several at once, or one folder.
+//! Nothing is uploaded before the window's own confirmation.
+//!
+//! Neither Firestorm nor the Second Life viewer has this: their window takes
+//! only dropped SLURLs and URLs (LLViewerWindow::handleDragNDrop). Nothing
+//! here is ported from them.
+use super::*;
+
+/// What a drag from the system carries over the viewer.
+#[derive(Default)]
+pub struct Dropped {
+    /// Files dragged over a window and not dropped yet (the system
+    /// announces each one).
+    hovered: usize,
+    /// Files dropped and not loaded yet. The system hands them over one
+    /// event each, all before the next frame, which loads them as one batch.
+    paths: Vec<PathBuf>,
+    /// The import window was opened for these files while an upload or its
+    /// confirmation held them back.
+    shown: bool,
+}
+
+impl Imports {
+    /// A file of a drag entered a window.
+    pub fn drop_hovered(&mut self) {
+        self.dropped.hovered += 1;
+    }
+
+    /// The drag left the window without dropping.
+    pub fn drop_cancelled(&mut self) {
+        self.dropped.hovered = 0;
+    }
+
+    /// A file of a drag was dropped on a window.
+    pub fn drop_file(&mut self, path: PathBuf) {
+        self.dropped.hovered = 0;
+        self.dropped.paths.push(path);
+    }
+
+    /// The number of files dragged over a window, for its hint.
+    pub fn drop_hovering(&self) -> usize {
+        self.dropped.hovered
+    }
+
+    /// Loads the files dropped since the last frame into the import window's
+    /// batch. While another selection is read, an upload runs or its
+    /// confirmation waits, the window opens on it and the files wait their
+    /// turn, as the picker's buttons do.
+    pub fn load_dropped(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, options: import_texture::Options) {
+        if self.dropped.paths.is_empty() {
+            return;
+        }
+        if self.busy() || self.pending_files.is_some() || self.confirm {
+            // once: a window the user closes meanwhile stays closed
+            if !std::mem::replace(&mut self.dropped.shown, true) {
+                self.open_window(ctx);
+                log::info!("dropped files wait for the import under way: {}", self.dropped.paths.len());
+            }
+            return;
+        }
+        self.dropped.shown = false;
+        self.open_folder_import(ctx);
+        let paths = std::mem::take(&mut self.dropped.paths);
+        log::info!("dropped files to import: {}", paths.len());
+        self.load_files(jobs, ctx, options, Choice::Bulk, false, Selection::Paths(paths));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_shows_its_files_until_it_leaves_or_drops() {
+        let mut imports = Imports::default();
+        imports.drop_hovered();
+        imports.drop_hovered();
+        assert_eq!(imports.drop_hovering(), 2);
+        imports.drop_cancelled();
+        assert_eq!(imports.drop_hovering(), 0);
+        imports.drop_hovered();
+        imports.drop_file("a.png".into());
+        assert_eq!(imports.drop_hovering(), 0);
+        assert_eq!(imports.dropped.paths, [PathBuf::from("a.png")]);
+    }
+
+    #[test]
+    fn dropped_files_load_as_one_batch_once_the_importer_is_free() {
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let ctx = egui::Context::default();
+        let mut imports = Imports {
+            choice: Choice::Local,
+            confirm: true,
+            ..Default::default()
+        };
+        for name in ["a.png", "b.wav", "c.bvh"] {
+            imports.drop_file(name.into());
+        }
+        // a confirmation waits: the window shows it, the files wait
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(imports.open);
+        assert!(imports.pending_files.is_none());
+        assert_eq!(imports.dropped.paths.len(), 3);
+        imports.open = false;
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(!imports.open, "the window opens once for files that wait");
+        imports.confirm = false;
+        imports.load_dropped(&jobs, &ctx, Default::default());
+        assert!(imports.open);
+        assert!(imports.pending_files.is_some());
+        assert!(imports.dropped.paths.is_empty());
+        assert_eq!(imports.choice, Choice::Bulk);
+        assert_eq!(imports.tab, ui::Tab::Batch);
+    }
+}
