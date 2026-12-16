@@ -129,8 +129,9 @@ struct State {
     taken: Option<(Instant, Vec3, Vec3)>,
     /// The world axis the picture's up was built from (`up_axis`).
     up_axis: Vec3,
-    /// The picture's own up (`card_axes`).
-    up: Vec3,
+    /// The view its card was drawn along at the frame before, and its up
+    /// (`card_axes`).
+    card: Option<(Vec3, Vec3)>,
     /// The picture shows the silhouette (`Far::silhouette` when taken).
     silhouette: bool,
     seen: Instant,
@@ -199,6 +200,9 @@ impl Impostors {
         let free = &mut self.free;
         self.states.retain(|idx, s| {
             let keep = visible.contains(idx) || now.duration_since(s.seen).as_secs_f32() < 5.0;
+            if !visible.contains(idx) {
+                s.card = None;
+            }
             if !keep {
                 free.push(s.tile);
             }
@@ -236,7 +240,7 @@ impl Impostors {
                         tile,
                         taken: None,
                         up_axis: Vec3::Z,
-                        up: Vec3::Z,
+                        card: None,
                         silhouette: a.silhouette,
                         seen: now,
                     },
@@ -282,8 +286,8 @@ impl Impostors {
             let center = a.center;
             let dir = (center - eye).normalize_or(Vec3::X);
             s.up_axis = up_axis(dir);
+            s.card = None;
             let (_, up) = axes(dir, s.up_axis);
-            s.up = up;
             let eye_c = center - dir * (HALF + 1.0);
             s.taken = Some((now, dir, center));
             s.silhouette = a.silhouette;
@@ -309,9 +313,16 @@ impl Impostors {
         // tens of degrees behind, and each card then stood slanted and
         // jumped by that much at its next picture.
         for a in in_view {
-            let s = self.states.get(&a.idx).filter(|s| s.taken.is_some());
+            let mut s = self.states.get_mut(&a.idx).filter(|s| s.taken.is_some());
             let dir = (a.center - eye).normalize_or(Vec3::X);
-            let (right, up) = s.map_or_else(|| axes(dir, up_axis(dir)), |s| card_axes(dir, s.up_axis, s.up));
+            let (right, up) = match &mut s {
+                Some(s) => {
+                    let (right, up) = card_axes(dir, s.up_axis, s.card);
+                    s.card = Some((dir, up));
+                    (right, up)
+                }
+                None => axes(dir, up_axis(dir)),
+            };
             plan.sprites.push(ImpostorSprite {
                 center: a.center.to_array(),
                 tile: s.map_or(IMPOSTOR_PENDING | IMPOSTOR_FULLBRIGHT, |s| {
@@ -339,48 +350,54 @@ fn axes(dir: Vec3, up_axis: Vec3) -> (Vec3, Vec3) {
     (right, right.cross(dir))
 }
 
-/// From how steep a view along a picture's up axis its card leaves that
-/// axis for the picture's own up, and where it has left it (the cosine
-/// between the two; a picture is taken with the other axis from 0.95).
-const CARD_STEEP: (f32, f32) = (0.95, 0.985);
+/// How far a kept card turns on itself for the angle its view turned
+/// (`card_axes`), and what it may turn besides at each frame: the rounding
+/// of a view that hardly moved (0.0006°).
+const CARD_TURN: f32 = 4.0;
+const CARD_SLACK: f32 = 1e-5;
 
 /// The right and up axes of the card of a picture taken with `up_axis`,
-/// whose own up was `pictured_up`, seen along `dir`: upright by its axis
-/// (`axes`), as long as that agrees with the picture. A view that passes
-/// along the axis before the next picture reverses the axes built from it,
-/// and a small step of the camera turned the kept picture half a turn:
-/// there (from 18° of the axis, wholly from 10°), and wherever the axis
-/// would stand the picture more than a quarter turn from how it was taken
-/// (from 60°), the card keeps the picture's own up, laid on the view's
-/// plane, and turns from one to the other in between. Seen from that
-/// close to its axis a picture shows the avatar from over its head, which
-/// stays as it lies whichever side the view comes from; past it the card
-/// keeps that until its next picture, which is due, and stands upright by
-/// the axis again from it. (Looked along its own up, a picture a quarter
-/// turn behind, it has none on the view's plane: the axis's is taken.)
-fn card_axes(dir: Vec3, up_axis: Vec3, pictured_up: Vec3) -> (Vec3, Vec3) {
+/// seen along `dir`; `last` is the view it was drawn along at the frame
+/// before and the up it had (none at its first frame, at a new picture, and
+/// when it was not drawn). The card stands upright by its axis (`axes`), as
+/// its picture was taken. Where the view passes along that axis before the
+/// next picture, the axes built from it reverse, and a small step of the
+/// camera turned the kept picture half a turn. No rule of the view alone
+/// cures that: a card upright by its axis all around it breaks somewhere
+/// within. So the card follows its own path: the up of the frame before is
+/// carried to the new view by the shortest turn, and turns from there
+/// toward the axis's up by `CARD_TURN` times the angle the view turned, at
+/// most. Away from the axis that reaches it at every frame (the axis's up
+/// turns by the tangent of the view's height over the horizon for each
+/// angle of view: under 4 up to 76°, and a picture takes its other axis
+/// from 72°): the card is `axes`, to the bit. Passing over the avatar it
+/// turns by little, and is upright again 45° of view further, or at its
+/// next picture, which is due. A camera cut of 45° or more is upright at
+/// once. The angle is the view's to the avatar, whichever of the two moved,
+/// and not the time: the frame rate changes nothing. The reference viewers
+/// stand the card by the camera's own up (LLVOAvatar::renderImpostor); here
+/// that would turn the picture, taken by a world axis, with a camera that
+/// turns in place over it.
+fn card_axes(dir: Vec3, up_axis: Vec3, last: Option<(Vec3, Vec3)>) -> (Vec3, Vec3) {
     let (right, up) = axes(dir, up_axis);
-    // (within 0.06° of the picture's own up, what is left of it on the
-    // view's plane is rounding, of no direction)
-    let on_plane = pictured_up - dir * pictured_up.dot(dir);
-    if on_plane.length_squared() < 1e-6 {
+    let Some((was_dir, was_up)) = last else {
+        return (right, up);
+    };
+    let cos = was_dir.dot(dir);
+    let reach = CARD_TURN * was_dir.cross(dir).length().atan2(cos) + CARD_SLACK;
+    if reach >= std::f32::consts::PI {
         return (right, up);
     }
-    let kept = on_plane.normalize();
-    let steep = smoothstep(CARD_STEEP.0, CARD_STEEP.1, dir.dot(up_axis).abs());
-    // (from 60° apart, wholly at 90°)
-    let apart = 1.0 - smoothstep(0.0, 0.5, up.dot(kept));
-    let by = steep.max(apart);
-    if by <= 0.0 {
+    // (the view turned by less than 45°: 1 + cos is over 1.7)
+    let carried = was_up - (was_dir + dir) * (was_up.dot(dir) / (1.0 + cos));
+    let carried = (carried - dir * carried.dot(dir)).normalize_or(up);
+    let off = carried.cross(up).dot(dir).atan2(carried.dot(up));
+    if off.abs() <= reach {
         return (right, up);
     }
-    let up = up.lerp(kept, by).normalize_or(kept);
+    let (sin, cos) = reach.copysign(off).sin_cos();
+    let up = carried * cos + dir.cross(carried) * sin;
     (dir.cross(up), up)
-}
-
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// The direction a picture is taken along, from its view.
@@ -687,82 +704,387 @@ mod tests {
         );
     }
 
-    /// The up of a picture taken along `d`, and the axis it was built from.
-    fn pictured(d: Vec3) -> (Vec3, Vec3) {
-        let axis = up_axis(d.normalize());
-        (axis, axes(d.normalize(), axis).1)
+    /// A card's view, right and up along a walk of views, each drawn from
+    /// the one before, the first as its picture was taken.
+    fn walk(axis: Vec3, views: impl IntoIterator<Item = Vec3>) -> Vec<(Vec3, Vec3, Vec3)> {
+        let mut last = None;
+        views
+            .into_iter()
+            .map(|dir| {
+                let (right, up) = card_axes(dir, axis, last);
+                last = Some((dir, up));
+                (dir, right, up)
+            })
+            .collect()
+    }
+
+    /// The views from `a` around the great circle towards `b`, `degrees` of
+    /// it in steps of `step`.
+    fn arc(a: Vec3, b: Vec3, degrees: f32, step: f32) -> impl Iterator<Item = Vec3> {
+        let b = (b - a * b.dot(a)).normalize_or(a);
+        (0..=(degrees / step).round() as u32).map(move |i| {
+            let (s, c) = (i as f32 * step).to_radians().sin_cos();
+            (a * c + b * s).normalize()
+        })
+    }
+
+    /// The view from `azimuth` around and `elevation` above the horizon.
+    fn view(azimuth: f32, elevation: f32) -> Vec3 {
+        let ((sa, ca), (se, ce)) = (azimuth.to_radians().sin_cos(), elevation.to_radians().sin_cos());
+        Vec3::new(ce * ca, ce * sa, -se)
+    }
+
+    fn degrees_apart(a: Vec3, b: Vec3) -> f32 {
+        a.cross(b).length().atan2(a.dot(b)).to_degrees()
+    }
+
+    fn assert_a_card(dir: Vec3, right: Vec3, up: Vec3) {
+        assert!(
+            (right.length() - 1.0).abs() < 1e-3 && (up.length() - 1.0).abs() < 1e-3,
+            "a card of its size: {right:?} {up:?} along {dir:?}"
+        );
+        assert!(
+            right.dot(dir).abs() < 1e-3 && up.dot(dir).abs() < 1e-3 && right.dot(up).abs() < 1e-3,
+            "that faces the view: {right:?} {up:?} along {dir:?}"
+        );
+        assert!(
+            right.dot(dir.cross(up)) > 0.999,
+            "its picture not mirrored: {right:?} {up:?} along {dir:?}"
+        );
     }
 
     #[test]
     fn a_kept_card_is_not_turned_over_where_the_view_passes_its_up_axis() {
-        // pictured from steeply above, then seen from each side of the
-        // vertical, 1.1° apart, before its next picture
-        let (axis, up) = pictured(Vec3::new(0.3412, 0.0, 0.94));
-        assert_eq!(axis, Vec3::Z);
-        let (before, _) = card_axes(Vec3::new(0.01, 0.0, 1.0).normalize(), axis, up);
-        let (after, _) = card_axes(Vec3::new(-0.01, 0.0, 1.0).normalize(), axis, up);
-        assert!(before.dot(after) > 0.99, "{before:?} {after:?}");
+        // pictured from 70° above, the view then goes over the avatar's head
+        // and down the other side before its next picture
+        let steps = walk(Vec3::Z, arc(view(0.0, 70.0), view(0.0, 90.0), 21.0, 0.1));
+        let (before, after) = (steps[195], steps[205]);
+        assert!(before.0.x > 0.0 && after.0.x < 0.0, "each side of the vertical, 1° apart");
+        assert!(before.1.dot(after.1) > 0.99, "{:?} {:?}", before.1, after.1);
     }
 
     #[test]
     fn a_kept_card_turns_by_little_at_a_time_as_the_view_passes_over_it() {
         // the view passes 0.2° beside the vertical and goes on down the
         // other side, in steps of a ninth of a degree
-        let (axis, up0) = pictured(Vec3::new(0.3412, 0.0, 0.94));
-        let mut last: Option<Vec3> = None;
-        let mut x = 0.36_f32;
-        while x > -0.9 {
-            let dir = Vec3::new(x, 0.004, 1.0).normalize();
-            let (right, up) = card_axes(dir, axis, up0);
-            assert!(right.dot(dir).abs() < 1e-4 && up.dot(dir).abs() < 1e-4, "faces the view at {x}");
-            assert!((right.length() - 1.0).abs() < 1e-4 && (up.length() - 1.0).abs() < 1e-4, "at {x}");
-            if let Some(was) = last {
-                assert!(
-                    up.dot(was) > 0.995,
-                    "turned by {:.1}° at {x}",
-                    up.dot(was).clamp(-1.0, 1.0).acos().to_degrees()
-                );
+        let views = (0..630).map(|i| Vec3::new(0.36 - i as f32 * 0.002, 0.004, 1.0).normalize());
+        let steps = walk(Vec3::Z, views);
+        for pair in steps.windows(2) {
+            let ((_, _, was), (dir, right, up)) = (pair[0], pair[1]);
+            assert_a_card(dir, right, up);
+            assert!(
+                degrees_apart(was, up) < 0.7,
+                "turned by {:.1}° along {dir:?}",
+                degrees_apart(was, up)
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_card_stands_upright_again_once_the_view_has_passed_over_it() {
+        // over the head, 0.2° beside the vertical, and 50° down the other
+        // side: four times what the view turned is the half turn it owed
+        let over = Vec3::new(0.0, 0.0035, -1.0).normalize();
+        let steps = walk(Vec3::Z, arc(view(0.0, 70.0), over, 70.0, 0.1));
+        let (dir, right, up) = steps[steps.len() - 1];
+        assert!(dir.x < -0.7, "the other side: {dir:?}");
+        assert_eq!((right, up), axes(dir, Vec3::Z));
+        // and it was on its way before: 10° past, no longer as it passed
+        let (dir, _, up) = steps[300];
+        let (_, upright) = axes(dir, Vec3::Z);
+        assert!(
+            (30.0..150.0).contains(&degrees_apart(up, upright)),
+            "{:.1}°",
+            degrees_apart(up, upright)
+        );
+    }
+
+    #[test]
+    fn a_kept_card_stands_upright_as_before_away_from_its_up_axis() {
+        // orbits from the horizon to 70° over it, and looking up, in steps
+        // from a hundred thousandth of a degree to five: the axes of `axes`,
+        // to the bit, at every frame
+        for elevation in [-60.0_f32, -20.0, 0.0, 30.0, 55.0, 70.0] {
+            for step in [0.000_01_f32, 0.003, 0.1, 1.0, 5.0] {
+                let views = (0..400).map(|i| view(40.0 + i as f32 * step, elevation));
+                for (dir, right, up) in walk(Vec3::Z, views) {
+                    assert_eq!((right, up), axes(dir, Vec3::Z), "{elevation}° up, steps of {step}°");
+                }
             }
-            last = Some(up);
-            x -= 0.002;
+        }
+        // a view that wanders, up to 70° over the horizon
+        let mut seed = 0x9e37_79b9_u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
+        };
+        let (mut azimuth, mut elevation) = (0.0_f32, 20.0_f32);
+        let views: Vec<Vec3> = (0..20_000)
+            .map(|_| {
+                azimuth += next() * 1.5;
+                elevation = (elevation + next() * 1.5).clamp(-70.0, 70.0);
+                view(azimuth, elevation)
+            })
+            .collect();
+        for (dir, right, up) in walk(Vec3::Z, views) {
+            assert_eq!((right, up), axes(dir, Vec3::Z));
+        }
+        // the same around a picture taken with the other axis
+        let views = (0..2000).map(|i| Vec3::new((i as f32 * 0.01).cos() * 0.3, 0.2, 1.0).normalize());
+        for (dir, right, up) in walk(Vec3::Y, views) {
+            assert_eq!((right, up), axes(dir, Vec3::Y));
+        }
+    }
+
+    #[test]
+    fn a_kept_card_seen_from_elsewhere_after_a_camera_cut_stands_upright_at_once() {
+        // mid-turn past the vertical, then the camera cuts
+        let over = Vec3::new(0.0, 0.0035, -1.0).normalize();
+        let steps = walk(Vec3::Z, arc(view(0.0, 70.0), over, 30.0, 0.1));
+        let (was_dir, _, was_up) = steps[steps.len() - 1];
+        let (_, upright) = axes(was_dir, Vec3::Z);
+        assert!(degrees_apart(was_up, upright) > 30.0, "still turning");
+        for to in [view(200.0, 20.0), view(90.0, 45.0), -was_dir, view(0.0, 10.0)] {
+            assert!(degrees_apart(was_dir, to) >= 45.0);
+            assert_eq!(card_axes(to, Vec3::Z, Some((was_dir, was_up))), axes(to, Vec3::Z));
         }
     }
 
     #[test]
     fn a_kept_card_keeps_its_size_where_the_view_runs_along_its_pictures_up() {
         // pictured from 45° below, then seen a quarter turn further, along
-        // the picture's own up: what is left of it on the view's plane is
-        // rounding, of no direction
+        // the picture's own up, where that up has no direction on the
+        // view's plane
         let center = Vec3::splat(16.0);
-        let pictured_from = (center - Vec3::new(1.857_864_4, 16.0, 1.857_864_4)).normalize();
-        let (axis, up0) = pictured(pictured_from);
-        for eye in [
+        let pictured = (center - Vec3::new(1.857_864_4, 16.0, 1.857_864_4)).normalize();
+        let (_, pictured_up) = axes(pictured, Vec3::Z);
+        let eyes = [
             Vec3::new(30.142_134, 16.0, 1.857_866_3),
             Vec3::new(30.142_136, 16.0, 1.857_864_4),
             Vec3::new(30.14, 16.0, 1.857_864_4),
-        ] {
+        ];
+        for eye in eyes {
             let dir = (center - eye).normalize();
-            let (right, up) = card_axes(dir, axis, up0);
-            assert!(
-                (right.length() - 1.0).abs() < 1e-3 && (up.length() - 1.0).abs() < 1e-3,
-                "{right:?} {up:?}"
-            );
-            assert!(right.dot(dir).abs() < 1e-3 && up.dot(dir).abs() < 1e-3 && right.dot(up).abs() < 1e-3);
+            // at a cut from the picture's view, and at a walk to there
+            let (right, up) = card_axes(dir, Vec3::Z, Some((pictured, pictured_up)));
+            assert_a_card(dir, right, up);
+            for (dir, right, up) in walk(Vec3::Z, arc(pictured, dir, 180.0, 0.1)) {
+                assert_a_card(dir, right, up);
+            }
         }
     }
 
     #[test]
-    fn a_kept_card_stands_upright_as_before_away_from_its_up_axis() {
-        // an orbit 30° above the horizon, the picture 30° behind the view
-        let dir_at = |azimuth: f32| {
-            let (s, c) = azimuth.to_radians().sin_cos();
-            Vec3::new(c * 0.866, s * 0.866, -0.5)
+    fn a_kept_card_stands_the_same_way_each_side_of_the_view_along_its_pictures_up() {
+        // pictured along (1, 0, 1), then seen from two views 0.0001° apart
+        // either side of where that picture's up leaves the view's plane
+        let pictured = Vec3::new(1.0, 0.0, 1.0).normalize();
+        let (_, pictured_up) = axes(pictured, Vec3::Z);
+        let seen = |t: f32| {
+            let dir = (pictured_up + pictured * t).normalize();
+            (
+                card_axes(dir, Vec3::Z, Some((pictured, pictured_up))),
+                walk(Vec3::Z, arc(pictured, dir, 90.0, 0.1)),
+            )
         };
-        let (axis, up) = pictured(dir_at(0.0));
-        assert_eq!(card_axes(dir_at(30.0), axis, up), axes(dir_at(30.0), axis));
-        // and seen from the other side, its picture still to take
-        let (_, up) = card_axes(dir_at(180.0), axis, up);
-        assert!(up.z > 0.8, "upright: {up:?}");
+        let ((cut_a, walk_a), (cut_b, walk_b)) = (seen(0.000_999), seen(0.001_001));
+        assert!(cut_a.0.dot(cut_b.0) > 0.999 && cut_a.1.dot(cut_b.1) > 0.999, "{cut_a:?} {cut_b:?}");
+        let (a, b) = (walk_a[walk_a.len() - 1], walk_b[walk_b.len() - 1]);
+        assert!(a.1.dot(b.1) > 0.999 && a.2.dot(b.2) > 0.999, "{a:?} {b:?}");
+    }
+
+    #[test]
+    fn a_kept_card_turns_by_little_at_a_time_over_the_whole_sphere() {
+        // pictures from the horizon to steeply above and below, each walked
+        // all around in steps of a tenth of a degree: great circles through
+        // its own direction, its up, its axis (over the avatar's head) and
+        // scattered points. No point of the sphere is left out.
+        let mut seed = 0x2545_f491_u32;
+        let mut scattered = || {
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 8) as f32 / (1 << 24) as f32 * 2.0 - 1.0
+            };
+            loop {
+                let v = Vec3::new(next(), next(), next());
+                if (0.05..1.0).contains(&v.length()) {
+                    return v.normalize();
+                }
+            }
+        };
+        let mut walks = 0;
+        for elevation in [-80.0_f32, -60.0, -45.0, -20.0, 0.0, 10.0, 30.0, 45.0, 60.0, 71.0, 75.0, 88.0] {
+            for azimuth in [0.0_f32, 50.0, 200.0] {
+                let pictured = view(azimuth, elevation);
+                let axis = up_axis(pictured);
+                let (right, up) = axes(pictured, axis);
+                let mut circles = vec![(pictured, up), (pictured, right), (pictured, axis), (axis, pictured), (axis, right)];
+                circles.extend((0..40).map(|_| (scattered(), scattered())));
+                for (a, b) in circles {
+                    if a.cross(b).length() < 0.05 {
+                        continue;
+                    }
+                    // from the picture's own view to the circle, then twice around it
+                    let views = arc(pictured, a, degrees_apart(pictured, a), 0.1).chain(arc(a, b, 720.0, 0.1));
+                    let steps = walk(axis, views);
+                    for pair in steps.windows(2) {
+                        let ((was_dir, _, was), (dir, right, up)) = (pair[0], pair[1]);
+                        assert_a_card(dir, right, up);
+                        assert!(degrees_apart(was_dir, dir) < 0.11, "the walk's own step");
+                        assert!(
+                            degrees_apart(was, up) < 0.6,
+                            "a tenth of a degree of view turned a card by {:.1}° along {dir:?}, pictured along {pictured:?}",
+                            degrees_apart(was, up)
+                        );
+                    }
+                    walks += 1;
+                }
+            }
+        }
+        assert!(walks > 1500, "{walks}");
+    }
+
+    #[test]
+    fn a_kept_card_turns_by_the_angle_its_view_turned_whatever_the_frame_rate() {
+        // over the head, 3° beside the vertical, and 20° down the other
+        // side, the card then halfway back upright: the same walk in steps
+        // of 0.1° and of 2°
+        let over = Vec3::new(0.0, 0.0524, -1.0).normalize();
+        let end = |step: f32| {
+            let steps = walk(Vec3::Z, arc(view(0.0, 60.0), over, 50.0, step));
+            steps[steps.len() - 1]
+        };
+        let (fine, coarse) = (end(0.1), end(2.0));
+        assert!(degrees_apart(fine.0, coarse.0) < 0.01, "the same view");
+        let (_, upright) = axes(fine.0, Vec3::Z);
+        assert!(
+            (40.0..140.0).contains(&degrees_apart(fine.2, upright)),
+            "{:.1}°",
+            degrees_apart(fine.2, upright)
+        );
+        assert!(
+            degrees_apart(fine.2, coarse.2) < 2.0,
+            "{:.1}° apart",
+            degrees_apart(fine.2, coarse.2)
+        );
+    }
+
+    /// The plan of a frame where avatar 0 is a card whose picture cannot be
+    /// taken again: as many avatars never pictured as a frame takes pictures
+    /// come first.
+    fn plan_without_a_picture_of(imp: &mut Impostors, a: Far, eye: Vec3, frame: usize, t0: Instant) -> Plan {
+        let mut avatars = vec![a];
+        avatars.extend((0..IMPOSTOR_CAPTURES).map(|i| Far {
+            center: Vec3::new(500.0, 500.0, 0.0),
+            ..far(1000 + frame * IMPOSTOR_CAPTURES + i, false)
+        }));
+        let plan = imp.plan(&avatars, eye, t0 + Duration::from_millis(8 * frame as u64));
+        assert!(!plan.capture.contains_key(&a.idx), "no new picture at frame {frame}");
+        plan
+    }
+
+    fn card_of(plan: &Plan, center: Vec3) -> (Vec3, Vec3) {
+        let sprite = plan
+            .sprites
+            .iter()
+            .find(|s| Vec3::from_array(s.center) == center)
+            .expect("its card");
+        (Vec3::from_array(sprite.right), Vec3::from_array(sprite.up))
+    }
+
+    /// The axes of `axes` at a card's size.
+    fn sized((right, up): (Vec3, Vec3)) -> (Vec3, Vec3) {
+        (right * HALF, up * HALF)
+    }
+
+    #[test]
+    fn a_card_starts_upright_by_its_axis_at_its_first_frame_and_at_each_new_picture() {
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        let a = far(0, false);
+        let from = |d: Vec3| a.center - d * a.distance;
+        let over = Vec3::new(0.0, 0.0035, -1.0).normalize();
+        let views: Vec<Vec3> = arc(view(0.0, 70.0), over, 30.0, 0.1).collect();
+        let first = imp.plan(&[a], from(views[0]), t0);
+        assert!(first.capture.contains_key(&0));
+        assert_eq!(
+            card_of(&first, a.center),
+            sized(axes((a.center - from(views[0])).normalize(), Vec3::Z))
+        );
+        // over its head and 10° down the other side without a new picture:
+        // by little at a time
+        let mut was = card_of(&first, a.center).1;
+        for (frame, dir) in views.iter().enumerate().skip(1) {
+            let (_, up) = card_of(&plan_without_a_picture_of(&mut imp, a, from(*dir), frame, t0), a.center);
+            assert!(
+                degrees_apart(was, up) < 0.7,
+                "turned by {:.1}° at frame {frame}",
+                degrees_apart(was, up)
+            );
+            was = up;
+        }
+        let eye = from(views[views.len() - 1]);
+        let dir = (a.center - eye).normalize();
+        assert!(degrees_apart(was, axes(dir, Vec3::Z).1) > 30.0, "not yet back upright");
+        // its new picture, from the same view: upright by that picture's axis
+        let plan = imp.plan(&[a], eye, t0 + Duration::from_secs(4));
+        assert!(plan.capture.contains_key(&0));
+        assert_eq!(card_of(&plan, a.center), sized(axes(dir, up_axis(dir))));
+    }
+
+    #[test]
+    fn a_card_not_drawn_for_a_frame_starts_upright_again_as_at_a_camera_cut() {
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        let a = far(0, false);
+        let from = |d: Vec3| a.center - d * a.distance;
+        let over = Vec3::new(0.0, 0.0035, -1.0).normalize();
+        let views: Vec<Vec3> = arc(view(0.0, 70.0), over, 30.0, 0.1).collect();
+        imp.plan(&[a], from(views[0]), t0);
+        let mut up = Vec3::ZERO;
+        for (frame, dir) in views.iter().enumerate().skip(1) {
+            up = card_of(&plan_without_a_picture_of(&mut imp, a, from(*dir), frame, t0), a.center).1;
+        }
+        let eye = from(views[views.len() - 1]);
+        let dir = (a.center - eye).normalize();
+        assert!(degrees_apart(up, axes(dir, Vec3::Z).1) > 30.0, "not yet back upright");
+        // out of view for a frame (or drawn in full: not in the list at all)
+        for (n, gone) in [vec![Far { in_view: false, ..a }], vec![]].into_iter().enumerate() {
+            let frame = views.len() + 2 * n;
+            imp.plan(&gone, eye, t0 + Duration::from_millis(8 * frame as u64));
+            let plan = plan_without_a_picture_of(&mut imp, a, eye, frame + 1, t0);
+            assert_eq!(card_of(&plan, a.center), sized(axes(dir, Vec3::Z)), "back after {gone:?}");
+        }
+    }
+
+    #[test]
+    fn a_far_avatar_that_walks_under_a_still_camera_turns_its_card_by_little_as_the_view_to_it_turns() {
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        // the camera 20 m over the ground; the avatar walks under it, 5 cm
+        // beside the vertical, 3 cm a frame, from 70° to past the other side
+        let eye = Vec3::new(0.0, 0.0, 20.0);
+        let at = |frame: usize| Far {
+            center: Vec3::new(7.28 - frame as f32 * 0.03, 0.05, 0.0),
+            ..far(0, false)
+        };
+        let first = imp.plan(&[at(0)], eye, t0);
+        assert!(first.capture.contains_key(&0));
+        let mut was = card_of(&first, at(0).center).1;
+        let mut turned = 0.0_f32;
+        for frame in 1..360 {
+            let a = at(frame);
+            let (right, up) = card_of(&plan_without_a_picture_of(&mut imp, a, eye, frame, t0), a.center);
+            assert_a_card((a.center - eye).normalize(), right / HALF, up / HALF);
+            assert!(
+                degrees_apart(was, up) < 0.7,
+                "turned by {:.1}° at frame {frame}",
+                degrees_apart(was, up)
+            );
+            turned = turned.max(degrees_apart(up, axes((a.center - eye).normalize(), Vec3::Z).1));
+            was = up;
+        }
+        assert!(turned > 90.0, "it passed under the camera: {turned:.0}°");
     }
 
     #[test]
