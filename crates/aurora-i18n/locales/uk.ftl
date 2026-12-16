@@ -15452,7 +15452,6 @@ debug-settings-warning-ignore = Більше не показувати це по
 debug-settings-type-color = Колір
 ui-options-trees = Дерева
 ui-options-trees-hint = Деталізація дерев Linden на відстані (за замовчуванням 0,5). Якщо 0, дерева й трава не малюються.
-ui-options-about-build = Яким стає прим, створений інструментом «Створити».
 ui-options-build-new-objects = Нові об'єкти
 ui-options-build-new-objects-note = Прим, створений інструментом «Створити», під час появи отримує ці налаштування.
 ui-options-build-size-hint = Ширина, глибина й висота в метрах (від 0,01 до 10)

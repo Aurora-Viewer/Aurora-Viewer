@@ -2278,6 +2278,90 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
     assert_eq!(s.font_scale, 1.2, "the text size is reset with Appearance");
 }
 
+/// Preferences › Build gathers the Build window's construction settings and
+/// the script editor's in its tabs. The working toggles stay in the Build
+/// window, and the script rows of Chat and Confirmations keep their page.
+#[test]
+fn the_build_page_gathers_the_construction_and_script_settings() {
+    let paths = collected();
+    let on = |page: Page, path: &str| paths.iter().any(|(p, s)| *p == page && s == path);
+    assert_eq!(Page::Build.tabs().len(), 3);
+    for path in [
+        "build.limit_select_distance",
+        "build.max_select_distance",
+        "build.limit_drag_distance",
+        "build.max_drag_distance",
+        "build.select_owned_only",
+        "build.gizmo_scale",
+        "build.grid_resolution",
+        "build.shift_click",
+        "build.keep_tool",
+        "script_editor.font_size",
+        "script_editor.preprocessor",
+        "script_editor.include_directory",
+        "script_editor.external_editor",
+        "script_editor.websocket_port",
+    ] {
+        assert!(on(Page::Build, path), "`{path}` on Build");
+    }
+    // working toggles, and the probes the Second Life viewer and Firestorm
+    // turn off at each start
+    for path in ["build.select_probes", "build.edit_linked", "build.snap"] {
+        assert!(!paths.iter().any(|(_, s)| s == path), "`{path}` stays in the Build window");
+    }
+    for path in ["script_errors_in_chat", "script_dialog_limit"] {
+        assert!(on(Page::Chat, path), "`{path}` keeps its page");
+    }
+    assert!(on(Page::Confirmations, "script_count_alert"));
+
+    // the page's reset puts its three tabs back, not the borrowed rows
+    let d = Settings::default();
+    let mut s = Settings::default();
+    s.build.limit_select_distance = !d.build.limit_select_distance;
+    s.build.max_drag_distance = 5.0;
+    s.script_editor.websocket_sync = !d.script_editor.websocket_sync;
+    s.script_errors_in_chat = !d.script_errors_in_chat;
+    reset_page_settings(Page::Build, &mut s);
+    assert_eq!(s.build.limit_select_distance, d.build.limit_select_distance);
+    assert_eq!(s.build.max_drag_distance, d.build.max_drag_distance);
+    assert_eq!(s.script_editor.websocket_sync, d.script_editor.websocket_sync);
+    assert_ne!(s.script_errors_in_chat, d.script_errors_in_chat, "reset with Chat");
+}
+
+/// The Scripts tab of Preferences › Build shows the editor's settings and
+/// the script rows of Chat and Confirmations, not their other rows.
+#[test]
+fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
+    use aurora_i18n::tr;
+    let mut frames = Frames::new();
+    frames.screen_size.y = 1400.0;
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(
+            &mut frames,
+            &mut s,
+            &mut st,
+            &mut r,
+            Page::Build,
+            pages::build::SCRIPTS_TAB,
+            Vec::new(),
+        );
+    }
+    let shows = |key: &str| texts.iter().any(|t| t.source == key);
+    for key in [
+        tr!("script-preferences-font-size"),
+        tr!("script-preferences-preprocessor"),
+        tr!("script-preferences-websocket"),
+        tr!("ui-options-script-errors-in-chat"),
+        tr!("ui-options-script-dialog-limit"),
+        tr!("ui-options-script-count-alert"),
+    ] {
+        assert!(shows(key), "{key} on Build › Scripts");
+    }
+    assert!(!shows(tr!("ui-options-gifs-show")), "the other Chat rows stay on Chat");
+}
+
 /// Confirmations lists every "don't ask / don't show again" answer, as the
 /// Legacy Viewer's Alerts tab: the questions of other pages (their own
 /// rows, counted on their page) and the warnings with no page of their

@@ -217,7 +217,7 @@ impl Page {
             Page::Camera => aurora_i18n::tr!("ui-options-about-camera"),
             Page::Vr => aurora_i18n::tr!("vr-preferences-about"),
             Page::Avatars => aurora_i18n::tr!("ui-options-about-avatars"),
-            Page::Build => aurora_i18n::tr!("ui-options-about-build"),
+            Page::Build => aurora_i18n::tr!("ui-options-about-build-page"),
             Page::Chat => aurora_i18n::tr!("ui-options-about-chat"),
             Page::Sound => aurora_i18n::tr!("ui-options-about-sound"),
             Page::Media => aurora_i18n::tr!("ui-options-about-media"),
