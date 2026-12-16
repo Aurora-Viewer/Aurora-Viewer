@@ -131,14 +131,14 @@ type_complexity = "allow"
 # `wgpu-types` and one `naga`. Drop each commit with the release that
 # carries it, and this section once none is left.
 [patch.crates-io]
-naga = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-naga-types = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-core = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-core-deps-apple = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-core-deps-emscripten = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-core-deps-wasm = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-hal = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-naga-bridge = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-wgpu-types = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
