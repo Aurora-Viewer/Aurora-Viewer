@@ -13333,7 +13333,14 @@ impl App {
         } else {
             aspect
         };
-        let mut cull = CullView::new(vp, render_eye, lod_height as f32, render_fov).with_texture_camera(
+        // LODs and texture sizes from the steady angle (camera/speed_fov.rs),
+        // the projection from the widened one
+        let lod_fov = if studio_view.is_some() && self.studio_photo_session.is_none() {
+            render_fov
+        } else {
+            self.camera.steady_fov()
+        };
+        let mut cull = CullView::new(vp, render_eye, lod_height as f32, lod_fov).with_texture_camera(
             studio_view.map_or_else(|| self.camera.forward(), |v| (v.target - v.eye).normalize()),
             texture_aspect,
             camera_fast,

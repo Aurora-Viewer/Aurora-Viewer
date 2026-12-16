@@ -36,9 +36,13 @@ pub struct Frame {
     pub dt: f32,
     /// Our global position, metres (`World::agent_global`).
     pub global: Option<DVec3>,
-    /// The velocity the simulator reports for our avatar standing; none
-    /// while seated (the seat's motion is read from where we are drawn).
+    /// The velocity the simulator reports: our avatar's standing, the
+    /// vehicle's (its root) seated; none or zero, the speed comes from
+    /// where we are drawn.
     pub reported: Option<Vec3>,
+    /// Seated this frame: sitting down or standing up snaps the avatar a few
+    /// metres, which is not speed.
+    pub seated: bool,
     /// The widening the user chose, degrees (0: off).
     pub degrees: f32,
     /// Whether this view may widen at all this frame.
@@ -52,6 +56,8 @@ pub struct SpeedFov {
     current: f32,
     /// When the test log (`AURORA_SPEED_FOV`) last wrote.
     logged: Option<Instant>,
+    /// Seated as of the last frame.
+    seated: Option<bool>,
 }
 
 /// `AURORA_SPEED_FOV=<degrees>`: the setting forced for this launch, so a
@@ -70,9 +76,14 @@ impl SpeedFov {
     /// radians. The speed keeps being measured while the effect is not
     /// allowed, so that it starts from the right value when it is again.
     pub fn advance(&mut self, f: &Frame) -> f32 {
+        if self.seated.is_some_and(|was| was != f.seated) {
+            self.motion = Motion::default();
+        }
+        self.seated = Some(f.seated);
         let speed = match f.global {
             Some(global) => {
-                // (Motion drops a teleport's or a region change's jump)
+                // (positions are global: a region crossing is no jump;
+                // Motion drops a long teleport's, `restart` a short one's)
                 self.motion.advance(f.now, global, f.reported.filter(|v| *v != Vec3::ZERO));
                 self.motion.velocity.length()
             }
@@ -97,10 +108,18 @@ impl SpeedFov {
         self.current
     }
 
-    /// The widening dropped at once (a teleport, a camera of its own taking
-    /// the view): it starts again from nothing.
+    /// The widening dropped at once (a camera of its own taking the view,
+    /// the mouselook zoom): it starts again from nothing.
     pub fn reset(&mut self) {
         self.current = 0.0;
+    }
+
+    /// A teleport: the widening dropped and the speed measured afresh, so
+    /// that a short hop (a double click on the ground) is not read as one
+    /// frame of a very fast move.
+    pub fn restart(&mut self) {
+        self.current = 0.0;
+        self.motion = Motion::default();
     }
 }
 
@@ -138,6 +157,7 @@ mod tests {
             dt: 1.0 / 60.0,
             global: Some(DVec3::new(x, 0.0, 20.0)),
             reported: None,
+            seated: false,
             degrees,
             allowed,
         }
@@ -219,6 +239,30 @@ mod tests {
         let mut x = 2000.0;
         let after = run(&mut fov, start, &mut x, 0.0, 1.0, 10.0, true);
         assert_eq!(after, 0.0);
+    }
+
+    #[test]
+    fn a_short_teleport_after_a_restart_is_not_speed() {
+        let start = Instant::now();
+        let mut fov = SpeedFov::default();
+        fov.advance(&frame(start, 0.0, 10.0, true));
+        // 15 m in a frame at 25 fps: 375 m/s, under Motion's jump limit
+        fov.restart();
+        let mut x = 15.0;
+        let after = run(&mut fov, start + Duration::from_millis(40), &mut x, 0.0, 1.0, 10.0, true);
+        assert_eq!(after, 0.0);
+    }
+
+    #[test]
+    fn sitting_down_is_not_speed() {
+        let start = Instant::now();
+        let mut fov = SpeedFov::default();
+        fov.advance(&frame(start, 0.0, 10.0, true));
+        // the avatar snaps 3 m onto the seat on the frame it sits
+        let mut sat = frame(start + Duration::from_millis(16), 3.0, 10.0, true);
+        sat.seated = true;
+        fov.advance(&sat);
+        assert_eq!(fov.motion.velocity, Vec3::ZERO);
     }
 
     #[test]
