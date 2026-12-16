@@ -115,6 +115,9 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -883,6 +886,9 @@ pub struct App {
     /// Its free camera joysticks this frame: move, look.
     controls_free: (egui::Vec2, egui::Vec2),
     object_view: bool,
+    /// The build tools' state the object view last saw (`app/controls.rs`,
+    /// `object_view_ends`).
+    object_view_build: controls::BuildState,
     /// Double click on the ground (src/autopilot.rs): the presses of the
     /// left button on the world, whether the one being handled is the
     /// second of a double click, and the walk it may have started.
@@ -2553,6 +2559,7 @@ impl App {
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
+            object_view_build: (false, crate::build::Tool::Edit, crate::build::EditMode::Move),
             double_click: Default::default(),
             double_press: false,
             autopilot: None,
@@ -9613,6 +9620,8 @@ impl App {
                 if mode == "ignore-object-view" {
                     self.panels.camera_controls = true;
                     self.object_view = true;
+                    // set with Build already open: not a change of tool
+                    self.object_view_build = controls::build_state(&self.build);
                 }
                 self.on_left_press();
                 self.alt = false;
@@ -10441,13 +10450,65 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, the view behind the avatar.
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+    }
+
+    /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", indra/newview/llfloatercamera.cpp; #4725, #5221):
+    /// Firestorm calls changeCameraToDefault, then switchToPreset("rear_view").
+    /// That name never matches its preset, "Rear View" (PRESETS_REAR_VIEW,
+    /// indra/newview/llpresetsmanager.h): switchToPreset takes
+    /// CAMERA_PRESET_CUSTOM and loadPreset(PRESETS_CAMERA, "rear_view") finds
+    /// no such file, so Rear.xml is never applied and a Firestorm user only
+    /// gets the camera back on the avatar, its zoom reset, in whatever view
+    /// CAMERA_PRESET_CUSTOM holds. Deliberate difference: the camera goes
+    /// back behind the avatar in the Rear view, which is what that code
+    /// plainly means, the way the Rear button gives it (`switch_camera_view`,
+    /// `CameraSettings::reset_view`), plus the view reset (orbit, pitch, zoom,
+    /// the photo free camera; `Camera::reset_controls_view`). No Preferences
+    /// value changes: the Viewing angle and "camera
+    /// tracks the object it is focused on" stay the user's (a loaded "Rear
+    /// View" preset would carry the user's own CameraAngle and
+    /// TrackFocusObject anyway), and so do the limits and the follows.
+    /// Preferences › Camera keeps the full reset (`reset_camera_all`).
+    ///
+    /// Under RLVa's preset lock the view stays (switchToPreset returns), but
+    /// unlike Firestorm the orbit and the zoom still reset: the lock holds
+    /// the view's offsets, which `reset_to_defaults` leaves as they are.
+    fn reset_camera_to_rear_view(&mut self) {
+        if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            // a view forced by RLVa goes even when the Rear view is already
+            // the one in use (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            self.world.rlva.user_chose_camera_view();
+            let before = self.settings.camera.clone();
+            self.settings.camera.reset_view(&self.settings.camera_views);
+            if self.settings.camera != before {
+                self.settings.save();
+            }
+        }
+        // in the headset, exactly what the reset view button did before
+        // (ResetOrbit → reset_gamepad_view): each view's own reset, the
+        // avatar view's pan cleared, a flycam levelled and kept flying
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
+        // first what the old reset view button cleared (ResetOrbit,
+        // reset_camera_view): the autopilot and the joystick's flycam stop
+        self.stop_autopilot(true);
+        self.joystick.active = false;
+        self.camera.clear_flycam();
+        let was = self.camera.mouselook();
+        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
+        if was && !self.camera.mouselook() {
+            self.set_mouselook_grab(false);
+        }
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only
@@ -11097,8 +11158,14 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
+        // a change of the name settings relabels the offers' givers at once:
+        // the refresh after a name packet reads only the givers it names
+        if self.world.social.avatar_names.options != options {
+            self.world.social.avatar_names.options = options;
+            self.world.refresh_all_inventory_offer_names();
+        }
+        let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
-        names.options = options;
         names.notify_changes = s.display_name_notices;
         // nearby avatars, in view or not (tags, radar, minimap)
         for list in self.world.coarse.values() {
@@ -15953,6 +16020,15 @@ impl App {
             crate::crash::failure("The render thread terminated unexpectedly.");
             // the render thread is gone (its panic is in the log): nothing
             // more can be shown, leave cleanly
+            self.gfx = Some(gfx);
+            self.shutdown(event_loop);
+            return;
+        }
+        // the window's surface refused again and again (its reason is in the
+        // log): nothing more can be shown either
+        if stats.window_refused && !gfx.renderer.device_lost() {
+            log::error!("the window can no longer be drawn: ending the session");
+            crate::crash::window_refused();
             self.gfx = Some(gfx);
             self.shutdown(event_loop);
             return;
