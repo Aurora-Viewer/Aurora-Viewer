@@ -109,7 +109,7 @@ pub(crate) fn shortcuts(
             && world
                 .objects
                 .index_of_uuid(&object)
-                .is_some_and(|idx| build.contents_editable(world, idx))
+                .is_some_and(|idx| build.contents_removable(world, idx))
         {
             let ids: Vec<_> = items
                 .iter()
@@ -177,10 +177,10 @@ pub(super) fn show(
 ) -> Vec<ContentsAction> {
     let mut selection = ui.ctx().data(|d| d.get_temp::<Selection>(state_id())).unwrap_or_default();
     selection.sync(object, items.iter().map(|item| item.id).collect(), ui.layer_id());
-    let editable = world
+    let removable = world
         .objects
         .index_of_uuid(&object)
-        .is_some_and(|idx| build.contents_editable(world, idx));
+        .is_some_and(|idx| build.contents_removable(world, idx));
     let mut actions = Vec::new();
     let mut batch = selected_items(&selection, object, items);
     let zone = egui::Frame::new()
@@ -304,7 +304,7 @@ pub(super) fn show(
                                 if menu::item_tip(ui, p, "briefcase-filled", label, transfers.is_ok(), tip) {
                                     actions.push(ContentsAction::Take(object, taken.to_vec()));
                                 }
-                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), editable) {
+                                if menu::item_if(ui, p, "trash-filled", aurora_i18n::tr!("common-delete"), removable) {
                                     actions.push(ContentsAction::Remove(object, taken.iter().map(|item| item.item_id).collect()));
                                     selection.items.clear();
                                 }

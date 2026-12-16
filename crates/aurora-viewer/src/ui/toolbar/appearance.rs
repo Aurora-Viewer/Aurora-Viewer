@@ -262,11 +262,26 @@ pub(super) struct MenuRowContext {
 impl ToolbarUi {
     pub fn prepare(&self, ctx: &egui::Context, settings: &ToolbarSettings) {
         publish(ctx, settings);
-        super::surface_drop::prepare(ctx);
-        super::drop_preview::prepare(ctx, settings);
-        super::blocks::prepare(ctx);
-        crate::ui::bars::location_popup::prepare(ctx, self.open);
+        // the bars' drops, in the bars' points (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::prepare(ctx);
+            super::drop_preview::prepare(ctx, settings);
+            super::blocks::prepare(ctx);
+            crate::ui::bars::location_popup::prepare(ctx, self.open);
+        });
         let editing = self.open;
+        // The Interfaces block closes as the editor opens, its "Customize
+        // interface" clicked or not, and as it closes (human request,
+        // 2026-12-03): a drawer stays open while the bars are edited, and
+        // this one was left over the editor, then over the world. A floating
+        // one is shown and hidden as a window is (`floating::show`).
+        let drawer = settings
+            .drawers
+            .get(super::drawers::INTERFACES)
+            .is_some_and(|drawer| drawer.floating.is_none());
+        if drawer && editing != Self::editing(ctx) {
+            super::drawers::set_open(ctx, super::drawers::INTERFACES, false);
+        }
         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_interface_editing"), editing));
         let islands = self.islands;
         ctx.data_mut(|data| data.insert_temp(super::islands_id(), islands));
@@ -292,8 +307,11 @@ impl ToolbarUi {
             return;
         }
         menu::context_menu_of_button(response, p, |ui| {
-            super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-            self.edit_button_item(ui, p, button, &button.command, locked);
+            // locked, its settings are gone (human request, 2026-11-29)
+            if !locked {
+                super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+                self.edit_button_item(ui, p, button, &button.command, locked);
+            }
             super::native_context::start_group(ui, p);
             self.interface_edit_menu(ui, p, Some(&button.command));
         });
@@ -302,7 +320,7 @@ impl ToolbarUi {
     /// "Edit button…": its window, the same for every button, a menu row's
     /// and an interface's included (human request, 2026-11-26).
     pub(super) fn edit_button_item(&mut self, ui: &mut egui::Ui, p: &Palette, button: &ToolButton, key: &str, locked: bool) {
-        if menu::item_if(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit"), !locked) {
+        if !locked && menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("toolbar-button-edit")) {
             self.appearance_editor.select_as(button, key);
         }
     }
@@ -315,7 +333,13 @@ impl ToolbarUi {
         if response.secondary_clicked() {
             self.menu_row_context = Some(MenuRowContext {
                 button: button.clone(),
-                pos: response.interact_pointer_pos().unwrap_or(response.rect.left_bottom()),
+                // on the screen: the menu it is made in may be at the bars' scale
+                pos: crate::ui::bar_scale::layer_rect_on_screen(
+                    &response.ctx,
+                    response.layer_id,
+                    egui::Rect::from_pos(response.interact_pointer_pos().unwrap_or(response.rect.left_bottom())),
+                )
+                .min,
                 frame: response.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT),
             });
         } else if response.hovered()
@@ -341,8 +365,11 @@ impl ToolbarUi {
         // its toolbar button, then its settings, as any button's
         menu::popup_at(ctx, egui::Id::unique("toolbar_menu_row_context"), context.pos, &mut open, p, |ui| {
             super::menu_membership_item(ui, p, &context.button.command, settings);
-            super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
-            self.edit_button_item(ui, p, &context.button, &key, settings.locked);
+            // locked, its settings are gone (human request, 2026-11-29)
+            if !settings.locked {
+                super::section(ui, p, aurora_i18n::tr!("toolbar-button-settings"));
+                self.edit_button_item(ui, p, &context.button, &key, false);
+            }
             super::native_context::start_group(ui, p);
             self.interface_edit_menu(ui, p, Some(&context.button.command));
         });
@@ -385,13 +412,18 @@ impl ToolbarUi {
         let interface = button.command.starts_with(super::drawers::INTERFACE_PREFIX);
         let placed = settings.placed_button(&button.command, layout).cloned();
         let shown = placed.clone().unwrap_or_else(|| button.clone());
-        // a catalogue command placed somewhere takes a name of its own
-        let named = !menu_row && !interface && placed.is_some() && super::catalogue::find(&button.command).is_some();
-        let hint = super::label(&ToolButton {
-            tooltip: String::new(),
-            ..button.clone()
-        })
-        .to_owned();
+        // a catalogue command placed somewhere takes a name of its own, and
+        // so does an inventory item's button, whose default is its item's
+        let item_name = settings.item_names.get(&button.command);
+        let named =
+            !menu_row && !interface && placed.is_some() && (super::catalogue::find(&button.command).is_some() || item_name.is_some());
+        let hint = item_name.cloned().unwrap_or_else(|| {
+            super::label(&ToolButton {
+                tooltip: String::new(),
+                ..button.clone()
+            })
+            .to_owned()
+        });
         let saved = Some(super::label(&shown))
             .filter(|name| *name != hint)
             .unwrap_or_default()
@@ -410,6 +442,23 @@ impl ToolbarUi {
         window.order = egui::Order::Foreground;
         window.show(ctx, p, &mut open, |ui| {
             ui.label(egui::RichText::new(super::label(&shown)).strong());
+            // the item keeps its own name, whatever its button's
+            if let Some(item) = item_name {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-source", name = item.clone()))
+                        .small()
+                        .color(p.muted),
+                );
+            }
+            // a button that names no asset: where each account looks for
+            // its item (`items::place`)
+            if let Some(place) = settings.item_places.get(&button.command) {
+                ui.label(
+                    egui::RichText::new(aurora_i18n::tr!("toolbar-item-place", folder = super::items::place::folder(place)))
+                        .small()
+                        .color(p.muted),
+                );
+            }
             ui.add_space(8.0);
             ui.add_enabled_ui(!settings.locked, |ui| {
                 if named {
