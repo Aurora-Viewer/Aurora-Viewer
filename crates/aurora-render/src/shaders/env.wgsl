@@ -6140,22 +6140,62 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
     lift *= horizon * open;
 
-    // the veil: drops too fine to see, more the farther the surface behind
-    // (smoothly: a step per layer drew an edge where one met the ground)
-    let veil_from = 22.0 / max(flat_len, 0.05);
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + rain_veil(scene, flat_len, horizon * open);
+    if (a < 0.002) { discard; }
+    let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
+    return vec4<f32>(rain * a, a);
+}
+
+// The veil: drops too fine to see, more the farther the surface behind, at
+// `scene` m (smoothly: a step per layer drew an edge where one met the
+// ground). `flat_len`: the view's length on the ground; `seen`: how much of
+// the air the horizon and the cover leave.
+fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
+    let heavy = frame.rain.x;
+    let from_m = 22.0 / max(flat_len, 0.05);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
-    let veil_reach = select(90.0, 55.0, snow);
-    let veil = (1.0 - exp(-max(scene - veil_from, 0.0) / veil_reach)) * 0.2 * horizon * open * select(1.0, 1.6, snow);
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
-    if (a < 0.002) { discard; }
-    // the rain's own colour: what is behind it lightened toward the sky,
-    // through the fog of where it is
-    let fog_at = cam + d * min(scene, 80.0);
+    let reach = select(90.0, 55.0, snow);
+    let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
+    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
+}
+
+// The distant rain's own colour: what is behind it lightened toward the sky,
+// through the fog of where it is (`fog_at`).
+fn rain_far_colour(behind: vec3<f32>, fog_at: vec3<f32>) -> vec3<f32> {
+    let snow = snowing();
     let toward = select(0.25, 0.7, snow);
     let light = select(1.12, 1.25, snow);
-    let rain = apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
-    return vec4<f32>(rain * a, a);
+    return apply_fog(mix(behind, frame.sky_horizon.rgb, toward) * light, fog_at);
+}
+
+// The distant rain's veil over a blended face's colour `col` at `world`
+// (object.wgsl). The layers are drawn before the blended faces, which are
+// not in the depth they read (#6187): a far see-through tree or window stood
+// out clear from the veiled scene around it. It takes the veil of its own
+// distance, as `fs_rain_far` gives the solid scene; not the streaks, which
+// stay behind it.
+fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
+    if (frame.rain.x <= 0.0 || in_reflection_pass() || camera_underwater()) { return col; }
+    let cam = frame.camera_pos.xyz;
+    let to = world - cam;
+    let dist = length(to);
+    // nearer than the veil starts anywhere (22 m along the ground)
+    if (dist < 22.0) { return col; }
+    let d = to / dist;
+    let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
+    if (horizon <= 0.0) { return col; }
+    // the air open to the sky as `fs_rain_far` finds it (its four points,
+    // all nearer than the face: it is at least 22 m away)
+    var open = 0.0;
+    let reach = array<f32, 4>(12.0, 18.0, 26.0, 36.0);
+    for (var k = 0; k < 4; k++) {
+        if (reach[k] > dist) { break; }
+        open = max(open, 1.0 - rain_sheltered(cam + d * reach[k]));
+    }
+    let a = rain_veil(dist, length(d.xy), horizon * open);
+    if (a < 0.002) { return col; }
+    return mix(col, rain_far_colour(col, cam + d * min(dist, 80.0)), a);
 }
 
 // ------------------------------------------------- deep snow's surface
