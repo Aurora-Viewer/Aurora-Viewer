@@ -1894,7 +1894,12 @@ fn a_high_file_chosen_on_a_live_row_detaches_it_from_blender() {
     };
     imports
         .tx
-        .send(Worker::MeshFile(id, 3, 1, Ok((replacement, HashMap::new(), "dress.dae".into()))))
+        .send(Worker::MeshFile(
+            id,
+            3,
+            1,
+            Ok((replacement, HashMap::new(), "dress.dae".into(), std::time::SystemTime::now())),
+        ))
         .expect("file result");
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
@@ -1931,7 +1936,7 @@ fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stal
             id,
             2,
             1,
-            Ok((replacement, HashMap::new(), "replacement.dae".into())),
+            Ok((replacement, HashMap::new(), "replacement.dae".into(), std::time::SystemTime::now())),
         ))
         .expect("file result");
     imports.tx.send(Worker::PreviewFailed(id, 0, error)).expect("stale result");
@@ -2717,7 +2722,12 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
                 id,
                 level,
                 request,
-                Ok((scene.clone(), Default::default(), PathBuf::from("preset.dae"))),
+                Ok((
+                    scene.clone(),
+                    Default::default(),
+                    PathBuf::from("preset.dae"),
+                    std::time::SystemTime::now(),
+                )),
             ))
             .expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2737,7 +2747,7 @@ fn a_late_collision_file_leaves_the_shape_chosen_since() {
             id,
             8,
             3,
-            Ok((scene, Default::default(), PathBuf::from("preset.dae"))),
+            Ok((scene, Default::default(), PathBuf::from("preset.dae"), std::time::SystemTime::now())),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2854,7 +2864,12 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             0,
-            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"))),
+            Ok((
+                scene.clone(),
+                Default::default(),
+                PathBuf::from("B.dae"),
+                std::time::SystemTime::now(),
+            )),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2873,7 +2888,12 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             0,
-            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"))),
+            Ok((
+                scene.clone(),
+                Default::default(),
+                PathBuf::from("B.dae"),
+                std::time::SystemTime::now(),
+            )),
         ))
         .expect("send");
     imports.poll(&ctx, &jobs, &world, &Default::default());
@@ -2894,7 +2914,7 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
             id,
             8,
             newer,
-            Ok((scene, Default::default(), PathBuf::from("D.dae"))),
+            Ok((scene, Default::default(), PathBuf::from("D.dae"), std::time::SystemTime::now())),
         ))
         .expect("send");
     imports
@@ -2981,7 +3001,7 @@ fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
     let entry = &mut imports.entries[0];
     entry.watch.as_mut().expect("watched").stamp = vec![kept.clone()];
     entry.dependencies.push("C.png".into());
-    files::rewatch(entry);
+    files::rewatch(entry, std::time::SystemTime::now());
     let watch = entry.watch.as_ref().expect("watched");
     assert!(watch.paths.contains(&PathBuf::from("C.png")));
     assert!(watch.stamp.contains(&kept), "a file already watched keeps its stamp");

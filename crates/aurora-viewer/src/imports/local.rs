@@ -691,6 +691,21 @@ impl Watch {
             auto: false,
         }
     }
+    /// For a watch rebuilt over the files a row reads now, after a read that
+    /// started at `started`: a file the old watch knew keeps its stamp in
+    /// `kept` (noticed by the watch, or taken before the read), and a file
+    /// new to it that was written since the read started gets no stamp, so
+    /// the next check loads it again. Its stamp now could be of a save the
+    /// read never saw.
+    pub fn baseline(&mut self, kept: &Stamp, started: SystemTime) {
+        for (path, value) in &mut self.stamp {
+            if let Some((_, before)) = kept.iter().find(|(seen, _)| seen == path) {
+                *value = *before;
+            } else if value.is_some_and(|(time, _)| time >= started) {
+                *value = None;
+            }
+        }
+    }
     /// After a successful reload: the stamp seen when the change was noticed
     /// (`seen`) replaces the one taken after the files were read, path by
     /// path, so a write that landed during the read is reloaded at the next

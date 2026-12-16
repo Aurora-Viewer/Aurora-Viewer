@@ -178,7 +178,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
                 if entry.watch.is_none() {
                     entry.watch = Some(crate::imports::local::Watch::new(crate::imports::files::watch_paths(entry)));
                 } else {
-                    crate::imports::files::rewatch(entry);
+                    crate::imports::files::rewatch(entry, std::time::SystemTime::now());
                 }
             }
         }

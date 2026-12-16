@@ -270,59 +270,8 @@ impl Asset {
                     }
                 }
             }
-            (
-                Some(Parameters::Mesh {
-                    options,
-                    lods,
-                    physics,
-                    physics_preset,
-                    view,
-                    lod,
-                    explode,
-                }),
-                Some(Source::Mesh(draft)),
-            ) => {
-                draft.options = options.clone();
-                for (level, saved) in lods.iter().enumerate() {
-                    let file = if level != 3 && saved.source == mesh::LodSource::File {
-                        let path = saved
-                            .path
-                            .as_ref()
-                            .ok_or_else(|| aurora_i18n::tr!("import-local-file-missing").to_owned())?;
-                        let (scene, _) = files::read(path)
-                            .and_then(|bytes| files::mesh_scene(path, &bytes, self.meters, None, prefs.mesh_model_limit))
-                            .map_err(|error| error.to_string())?;
-                        Some(Arc::new(scene))
-                    } else {
-                        None
-                    };
-                    draft.lods[level] = mesh::Lod {
-                        source: saved.source,
-                        path: saved.path.clone(),
-                        file,
-                        triangles: saved.triangles,
-                        error: saved.error,
-                        error_mode: saved.error_mode,
-                    };
-                }
-                if let Some(path) = physics {
-                    let (scene, _) = files::read(path)
-                        .and_then(|bytes| files::mesh_scene(path, &bytes, self.meters, None, prefs.mesh_model_limit))
-                        .map_err(|error| error.to_string())?;
-                    draft.physics_file = Some(Arc::new(scene));
-                    draft.physics_path = Some(path.clone());
-                    draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
-                }
-                [
-                    draft.preview_physics,
-                    draft.show_textures,
-                    draft.preview_weights,
-                    draft.show_joints,
-                    draft.show_overrides,
-                    entry.local_use_scale,
-                ] = *view;
-                draft.preview_lod = (*lod).min(3);
-                draft.explode = *explode;
+            (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
+                apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
             }
             _ => {}
         }
@@ -344,6 +293,85 @@ impl Asset {
         );
         self.metadata(&mut entry);
         entry
+    }
+}
+
+/// A mesh's chosen level and collision files, its settings and its view, put
+/// over a draft just loaded from its High file: a local preview restored or
+/// reloaded, a mesh of the queue reloaded. A chosen file that cannot be read
+/// is an error, as the High file's would be.
+fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_limit: u32) -> Result<(), String> {
+    let (
+        Parameters::Mesh {
+            options,
+            lods,
+            physics,
+            physics_preset,
+            view,
+            lod,
+            explode,
+        },
+        Some(Source::Mesh(draft)),
+    ) = (parameters, &mut entry.source)
+    else {
+        return Ok(());
+    };
+    draft.options = options.clone();
+    for (level, saved) in lods.iter().enumerate() {
+        let file = if level != 3 && saved.source == mesh::LodSource::File {
+            let path = saved
+                .path
+                .as_ref()
+                .ok_or_else(|| aurora_i18n::tr!("import-local-file-missing").to_owned())?;
+            let (scene, _) = files::read(path)
+                .and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit))
+                .map_err(|error| error.to_string())?;
+            Some(Arc::new(scene))
+        } else {
+            None
+        };
+        draft.lods[level] = mesh::Lod {
+            source: saved.source,
+            path: saved.path.clone(),
+            file,
+            triangles: saved.triangles,
+            error: saved.error,
+            error_mode: saved.error_mode,
+        };
+    }
+    if let Some(path) = physics {
+        let (scene, _) = files::read(path)
+            .and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit))
+            .map_err(|error| error.to_string())?;
+        draft.physics_file = Some(Arc::new(scene));
+        draft.physics_path = Some(path.clone());
+        draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
+    }
+    [
+        draft.preview_physics,
+        draft.show_textures,
+        draft.preview_weights,
+        draft.show_joints,
+        draft.show_overrides,
+        entry.local_use_scale,
+    ] = *view;
+    draft.preview_lod = (*lod).min(3);
+    draft.explode = *explode;
+    Ok(())
+}
+
+/// What a mesh of the queue keeps across a reload (Reload, or Refresh
+/// noticing a save): the choices a local preview keeps (`Asset`).
+pub(super) struct MeshChoices(Parameters);
+impl MeshChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        matches!(entry.source, Some(Source::Mesh(_)))
+            .then(|| Asset::capture(entry).parameters)
+            .flatten()
+            .map(Self)
+    }
+    pub(super) fn apply(&self, entry: &mut Entry, meters: bool, prefs: &Preferences) -> Result<(), String> {
+        apply_mesh(&self.0, entry, meters, prefs.mesh_model_limit)
     }
 }
 

@@ -658,14 +658,16 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
     }
 }
 
-/// A row whose source changed (reloaded, a level or collision file
-/// replaced) watches the files it reads now, if it is watched at all: the
-/// stamps of the files it already watched are kept, so a save made before
-/// is still noticed, and a file it no longer reads is left out.
-pub fn rewatch(entry: &mut Entry) {
+/// A row whose source changed (a level or collision file replaced, Refresh
+/// turned on again) watches the files it reads now, if it is watched at
+/// all: the stamps of the files it already watched are kept, so a save made
+/// before is still noticed, a file new to it is checked against the read
+/// that started at `started` (`local::Watch::baseline`), and a file it no
+/// longer reads is left out.
+pub fn rewatch(entry: &mut Entry, started: std::time::SystemTime) {
     if let Some(old) = entry.watch.take() {
         let mut watch = local::Watch::new(watch_paths(entry));
-        watch.reloaded(&old.stamp);
+        watch.baseline(&old.stamp, started);
         watch.failures = old.failures;
         watch.auto = old.auto;
         entry.watch = Some(watch);
@@ -837,9 +839,10 @@ impl Imports {
                 // numbered once chosen: a picker left open, or closed
                 // without a file, holds back no other request
                 let request = requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                let started = std::time::SystemTime::now();
                 let result = read(&path)
                     .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
-                    .map(|(scene, images)| (Arc::new(scene), images, path))
+                    .map(|(scene, images)| (Arc::new(scene), images, path, started))
                     .map_err(|e| e.to_string());
                 let _ = tx.send(Worker::MeshFile(id, level, request, result));
                 wake.request_repaint();
@@ -862,9 +865,10 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
+            let started = std::time::SystemTime::now();
             let result = read(&path)
                 .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
-                .map(|(scene, images)| (Arc::new(scene), images, path))
+                .map(|(scene, images)| (Arc::new(scene), images, path, started))
                 .map_err(|e| e.to_string());
             let _ = tx.send(Worker::MeshFile(id, 8, request, result));
             wake.request_repaint();
@@ -885,10 +889,14 @@ impl Imports {
         entry.reloading = true;
         entry.status = Status::Preparing;
         if let Some(watch) = &entry.watch {
-            self.reload_stamps.insert(id, local::stamp(&watch.paths));
+            self.reload_stamps
+                .insert(id, (local::stamp(&watch.paths), std::time::SystemTime::now()));
         }
         let path = entry.path.clone();
         let remembered = entry.local.then(|| persistence::Asset::capture(entry));
+        // a mesh of the queue keeps its chosen level and collision files and
+        // its settings, as a local preview does (persistence::Asset)
+        let chosen = (!entry.local).then(|| persistence::MeshChoices::capture(entry)).flatten();
         let options = entry.options;
         let sound_limit = self.sound_limit;
         let prefs = self.load_preferences.clone();
@@ -918,13 +926,18 @@ impl Imports {
             let _ = tx.send(Worker::Reloaded(
                 id,
                 load(&path, choice, options, sound_limit, &prefs, local)
-                    .map(|mut entries| {
+                    .map_err(load_error)
+                    .and_then(|mut entries| {
                         if local {
                             localize(&mut entries, &prefs);
                         }
-                        entries
-                    })
-                    .map_err(load_error),
+                        if let Some(chosen) = &chosen
+                            && let [entry] = entries.as_mut_slice()
+                        {
+                            chosen.apply(entry, false, &prefs)?;
+                        }
+                        Ok(entries)
+                    }),
             ));
             wake.request_repaint();
         });
@@ -1623,6 +1636,134 @@ mod tests {
         settle(&mut imports);
         assert!(matches!(imports.entries[0].status, Status::Error(_)), "the error shows at once");
         assert_eq!(imports.entries[0].watch.as_ref().expect("watch").failures, 0, "no quiet retry");
+    }
+    /// A mesh of the queue reloaded (Reload, or Refresh noticing a save)
+    /// keeps the level and collision files chosen for it, under File and
+    /// under My preset, and its settings, as a local preview does.
+    #[test]
+    fn a_reloaded_queued_mesh_keeps_its_chosen_level_and_collision_files() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let custom = files.0.join("custom-low.dae");
+        std::fs::copy(files.0.join("mesh-demo.dae"), &custom).expect("a level file of any name");
+        for preset in [false, true] {
+            let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+            let id = entries[0].id;
+            let Some(Source::Mesh(draft)) = &mut entries[0].source else {
+                panic!("mesh")
+            };
+            let scene = draft.scene.clone();
+            draft.lods[1].source = mesh::LodSource::File;
+            draft.lods[1].path = Some(custom.clone());
+            draft.lods[1].file = Some(scene.clone());
+            draft.lods[0].triangles = 1;
+            draft.physics_file = Some(scene);
+            draft.physics_path = Some(custom.clone());
+            draft.options.physics_source = if preset { 8 } else { 5 };
+            draft.physics_preset = preset;
+            let mut imports = Imports {
+                entries,
+                ..Default::default()
+            };
+            assert!(imports.reload(id, &jobs, &ctx), "reload starts");
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            for _ in 0..1000 {
+                if !imports.entries[0].reloading {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                imports.poll(&ctx, &jobs, &world, &Default::default());
+            }
+            assert!(matches!(imports.entries[0].status, Status::Ready), "reloaded");
+            let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+                panic!("mesh")
+            };
+            assert_eq!(draft.lods[1].source, mesh::LodSource::File);
+            assert_eq!(draft.lods[1].path.as_ref(), Some(&custom));
+            assert!(draft.lods[1].file.is_some(), "the chosen level file read again");
+            assert_eq!(draft.lods[0].triangles, 1, "the settings kept");
+            assert_eq!(draft.physics_path.as_ref(), Some(&custom));
+            assert!(draft.physics_file.is_some(), "the collision file read again");
+            assert_eq!(draft.options.physics_source, if preset { 8 } else { 5 });
+            assert_eq!(draft.physics_preset, preset);
+        }
+    }
+
+    /// A file new to a watch has no stamp once it may have been saved
+    /// after its read started, so Refresh loads it again; one saved before
+    /// keeps its stamp, and a file watched before keeps the stamp it had:
+    /// for a level file chosen and for a reload that reads a new file.
+    #[test]
+    fn a_file_new_to_the_watch_saved_during_its_read_is_loaded_again() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let high = files.0.join("mesh-demo.dae");
+        let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+        entries[0].local_live = true;
+        entries[0].watch = Some(local::Watch::new(vec![high.clone()]));
+        let before = entries[0].watch.as_ref().expect("watched").stamp.clone();
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &entries[0].source else {
+            panic!("mesh")
+        };
+        let scene = draft.scene.clone();
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        let stamp_of = |imports: &Imports, path: &PathBuf| {
+            let watch = imports.entries[0].watch.as_ref().expect("watched");
+            watch.stamp.iter().find(|(watched, _)| watched == path).map(|(_, value)| *value)
+        };
+        // a level file saved after its read started
+        let saved_during = files.0.join("low-during.dae");
+        let started = std::time::SystemTime::now();
+        std::fs::copy(&high, &saved_during).expect("saved during the read");
+        imports
+            .tx
+            .send(Worker::MeshFile(
+                id,
+                1,
+                1,
+                Ok((scene.clone(), Default::default(), saved_during.clone(), started)),
+            ))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(stamp_of(&imports, &saved_during), Some(None), "checked again");
+        assert_eq!(stamp_of(&imports, &high), before.first().map(|(_, value)| *value), "kept");
+        // a level file saved before its read started
+        let saved_before = files.0.join("medium-before.dae");
+        std::fs::copy(&high, &saved_before).expect("saved before the read");
+        let written = std::fs::metadata(&saved_before).and_then(|m| m.modified()).expect("written");
+        let started = written + std::time::Duration::from_millis(1);
+        imports
+            .tx
+            .send(Worker::MeshFile(
+                id,
+                2,
+                2,
+                Ok((scene.clone(), Default::default(), saved_before.clone(), started)),
+            ))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(matches!(stamp_of(&imports, &saved_before), Some(Some(_))), "taken as read");
+        // a reload whose source reads a file saved after the read started
+        let mut reloaded = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+        let map = files.0.join("map-during.png");
+        let started = std::time::SystemTime::now();
+        std::fs::copy(files.0.join("texture-demo.png"), &map).expect("saved during the reload");
+        reloaded.dependencies = vec![map.clone()];
+        imports
+            .reload_stamps
+            .insert(id, (local::stamp(std::slice::from_ref(&high)), started));
+        imports.tx.send(Worker::Reloaded(id, Ok(vec![reloaded]))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(stamp_of(&imports, &map), Some(None), "checked again");
+        assert_eq!(stamp_of(&imports, &high), before.first().map(|(_, value)| *value), "kept");
     }
     #[test]
     fn long_wav_sources_enable_bounded_splitting_instead_of_uploading_an_oversized_asset() {
