@@ -70,9 +70,16 @@ pub fn created_fits(prim_scale: Vec3, prim_position: Vec3, scale: Vec3, point: O
     (prim_scale - scale).abs().max_element() < 0.001 && point.is_none_or(|point| prim_position.distance(point) <= scale.length() + 1.0)
 }
 
-/// How long a request the build tools stopped waiting for (15 s) is still
-/// counted as able to answer late (`BuildTool::take_late`).
+/// How long a request the build tools stopped waiting for (15 s) keeps a
+/// preview anchor from its place (`BuildTool::late_near`).
 const LATE_SECONDS: u64 = 60;
+
+/// How many requests the build tools stopped waiting for are remembered,
+/// past `LATE_SECONDS` too: nothing bounds when a refused or slow request's
+/// prim comes, so such a prim is never taken for an anchor's
+/// (`take_late`), and an anchor placed where one could still come asks the
+/// person first (`late_unsure_near`).
+const LATE_KEPT: usize = 16;
 
 /// A face with the new objects' look.
 pub fn styled_face(face: &TextureFace, s: &BuildSettings) -> TextureFace {
@@ -129,9 +136,9 @@ impl BuildTool {
 
     /// A created prim of `scale` at `position` (world frame) answers a
     /// request asked before the anchor's that the build tools stopped
-    /// waiting for (`late`), the oldest first: the region answers in the
-    /// order asked, so it is that request's prim. Each late request answers
-    /// once.
+    /// waiting for (`late`, however long ago: `LATE_KEPT`), the oldest
+    /// first: the region answers in the order asked, so it is that
+    /// request's prim. Each late request answers once.
     pub fn take_late(&mut self, scale: Vec3, position: Vec3, now: std::time::Instant) -> bool {
         self.expire(now);
         let Some(at) = self
@@ -167,7 +174,29 @@ impl BuildTool {
         self.expire(now);
         self.late
             .iter()
-            .any(|late| (late.scale - scale).abs().max_element() < 0.001 && late.point.distance(point) <= 2.0 * (scale.length() + 1.0))
+            .any(|late| Self::late_overlaps(late, scale, point) && now.saturating_duration_since(late.at).as_secs() < LATE_SECONDS)
+    }
+
+    /// `late_near` for the requests remembered past `LATE_SECONDS`: their
+    /// prim is not expected any more, but could still come. The import
+    /// window places the anchor there only once the person confirms, and
+    /// then forgets them (`forget_late_near`).
+    pub fn late_unsure_near(&mut self, scale: Vec3, point: Vec3, now: std::time::Instant) -> bool {
+        self.expire(now);
+        self.late.iter().any(|late| Self::late_overlaps(late, scale, point))
+    }
+
+    /// The person placed the anchor where earlier requests' prims could
+    /// still come (`late_unsure_near`): those requests are forgotten, so the
+    /// anchor's own prim is not taken for one of theirs.
+    pub fn forget_late_near(&mut self, scale: Vec3, point: Vec3) {
+        self.late.retain(|late| !Self::late_overlaps(late, scale, point));
+    }
+
+    /// A prim of the anchor's `scale` placed at `point` could stand within
+    /// reach of `late`'s place: the same size, places close enough.
+    fn late_overlaps(late: &Late, scale: Vec3, point: Vec3) -> bool {
+        (late.scale - scale).abs().max_element() < 0.001 && late.point.distance(point) <= 2.0 * (scale.length() + 1.0)
     }
 
     /// The anchor's prim, as the import window takes it each frame
@@ -282,7 +311,7 @@ impl BuildTool {
     /// a created prim: the region refused it), its place and rotation with
     /// it.
     /// A prim asked with its size and place is still counted as able to
-    /// answer late for `LATE_SECONDS` (`take_late`).
+    /// answer late (`take_late`): the last `LATE_KEPT`.
     fn expire(&mut self, now: std::time::Instant) {
         let young = |at: &std::time::Instant| now.saturating_duration_since(*at).as_secs() < 15;
         let late = self.new_asked.iter().filter(|asked| !young(&asked.at)).filter_map(|asked| {
@@ -295,8 +324,9 @@ impl BuildTool {
         self.late.extend(late.collect::<Vec<_>>());
         self.new_asked.retain(|asked| young(&asked.at));
         self.copies_asked.retain(young);
-        self.late
-            .retain(|late| now.saturating_duration_since(late.at).as_secs() < LATE_SECONDS);
+        while self.late.len() > LATE_KEPT {
+            self.late.pop_front();
+        }
     }
 
     /// Whether something asked of the region that comes created-selected (a

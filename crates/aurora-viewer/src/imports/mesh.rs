@@ -203,6 +203,11 @@ pub struct Draft {
     pub lod_suffixes: [String; 5],
     pub upload_timeout: u32,
     pub prepared: Option<Arc<Prepared>>,
+    /// A level's limit moved by a bar still held (`lod_moved`): `prepared`
+    /// is the old limits' until the edit is finished, which a window closed
+    /// mid-drag never does. Pricing and the next look at the card make the
+    /// levels again first.
+    pub lods_moved: bool,
     pub quote: Option<aurora_net::inventory::mesh_upload::Quote>,
     pub quoted_at: Option<std::time::Instant>,
     /// The figures of the last price answer once a change made it stale:
@@ -339,6 +344,7 @@ impl Draft {
             lod_suffixes: Preferences::default().mesh_suffixes,
             upload_timeout: 600,
             prepared: None,
+            lods_moved: false,
             quote: None,
             quoted_at: None,
             previous_quote: None,
@@ -392,6 +398,7 @@ impl Draft {
     pub fn invalidate(&mut self) {
         self.invalidate_quote();
         self.prepared = None;
+        self.lods_moved = false;
     }
     /// Sets a generated level's triangle target: see [`set_lod_target`].
     pub fn set_lod_target(&mut self, level: usize, triangles: usize) -> bool {
@@ -419,8 +426,10 @@ impl Draft {
     }
     /// A level's limit moved while its bar is held: the levels are made
     /// again once it is let go, but the price of the old limits goes at
-    /// once, so a window closed mid-drag never leaves it payable.
+    /// once, and the old levels are marked stale (`lods_moved`), so a window
+    /// closed mid-drag never leaves them payable nor priced again.
     pub fn lod_moved(&mut self) {
+        self.lods_moved = true;
         if self.quote.is_some() || self.pending.is_some() {
             self.invalidate_quote();
         }
@@ -973,6 +982,11 @@ impl Imports {
         if file_missing {
             self.message = aurora_i18n::tr!("import-physics-file-needed").into();
             return;
+        }
+        // levels moved by a bar never let go (the window closed mid-drag):
+        // made again from their new limits, not priced as they were
+        if draft.lods_moved {
+            draft.invalidate();
         }
         draft.invalidate_quote();
         draft.inspector.clear();

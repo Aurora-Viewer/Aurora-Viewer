@@ -662,6 +662,11 @@ fn levels(
             changed = true;
         }
     }
+    // a drag that ended without its bar let go here (the window closed
+    // mid-drag): the edit is finished now
+    if !any_held && draft.lods_moved {
+        changed = true;
+    }
     super::super::studio::hold_place(ui, egui::Id::unique(("import_levels_place", id)), list_top, changed);
     ui.data_mut(|data| match typing {
         Some(typing) => {
@@ -1925,5 +1930,6 @@ mod tests {
         draft.lod_moved();
         assert!(draft.quote.is_none(), "no price for the old limits");
         assert!(draft.previous_quote.is_some(), "its figures dimmed, as for any change");
+        assert!(draft.lods_moved, "the old levels are stale");
     }
 }

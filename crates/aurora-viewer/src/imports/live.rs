@@ -71,6 +71,12 @@ pub struct Follow {
     /// sends (it lists `import-revision`): one that names none was not read
     /// from a captured scene, and is not taken as current.
     pub names_revisions: bool,
+    /// Rows holding levels that named no revision (an older add-on, which
+    /// cannot say what it read): the object's digest when they came. The
+    /// row is not marked current (`LiveStatus::Unverified`), and is not
+    /// asked again on its own until the object changes, so an add-on that
+    /// can never confirm is not asked after every answer; Retry asks.
+    pub unverified: HashMap<Uuid, u64>,
 }
 
 /// How many snapshot revisions `Follow::history` keeps.
@@ -114,6 +120,10 @@ pub enum LiveStatus {
     Gone,
     /// Follow Blender is off.
     Paused,
+    /// Blender sent levels without saying which version of the object it
+    /// read (an older add-on): perhaps not the latest. Asked again once the
+    /// object changes, or with Retry.
+    Unverified,
     Failed(String),
 }
 use crate::blender_live::protocol::{PreparedImage, PreparedSource};
@@ -395,7 +405,8 @@ impl Imports {
                 .live
                 .failed
                 .get(&streamed.id)
-                .is_some_and(|(digest, _)| *digest == streamed.digest);
+                .is_some_and(|(digest, _)| *digest == streamed.digest)
+                || self.live.unverified.get(&streamed.id) == Some(&streamed.digest);
             (row.live_follow
                 && !self.live.applying.contains(&streamed.id)
                 && streamed.digest != row.live_digest
@@ -435,20 +446,22 @@ impl Imports {
         let ask = self.live.asking.filter(|ask| ask.source == source);
         // newer levels: an older wait is over
         self.live.awaiting.remove(&source);
+        self.live.unverified.remove(&source);
         let streamed = self.live.streamed.iter().find(|s| s.id == source).map(|s| (s.digest, s.since));
-        let (digest, awaiting) = match (bundle.revision, ask) {
+        // what the levels were read from: a digest, a revision still to be
+        // reported, or nothing known (`Follow::unverified`)
+        let (digest, awaiting, unverified) = match (bundle.revision, ask) {
             // Blender names the snapshot of the scene it read
-            (Some(revision), _) => self.digest_at(source, bundle.session, revision),
-            // an add-on that names them sent levels it read from no
-            // captured scene: not known to be current, never marked so
-            (None, _) if self.live.names_revisions => (0, None),
-            // an older add-on, which does not: the object changed after it
-            // was asked for (even back to the version asked), so what
-            // Blender prepared is not known; the row is not marked current
-            // and asks again once still
-            (None, Some(ask)) if streamed.is_some_and(|(_, since)| since > ask.at) => (0, None),
-            (None, Some(ask)) => (ask.digest, None),
-            (None, None) => (streamed.map(|(digest, _)| digest).unwrap_or_default(), None),
+            (Some(revision), _) => {
+                let (digest, awaiting) = self.digest_at(source, bundle.session, revision);
+                (digest, awaiting, None)
+            }
+            // an older add-on, the object changed after it was asked for:
+            // asked again once more, for the version it has now
+            (None, Some(ask)) if !self.live.names_revisions && streamed.is_some_and(|(_, since)| since > ask.at) => (0, None, None),
+            // levels that name no version: never marked current, and not
+            // asked again until the object changes
+            (None, _) => (0, None, Some(streamed.map(|(digest, _)| digest).unwrap_or_default())),
         };
         let explicit = ask.is_none_or(|ask| ask.explicit);
         if let Some(row) = self.live_row(source) {
@@ -463,6 +476,9 @@ impl Imports {
             // the levels are taken: their revision's digest is awaited
             if let Some(awaiting) = awaiting {
                 self.live.awaiting.insert(source, awaiting);
+            }
+            if let Some(at) = unverified {
+                self.live.unverified.insert(source, at);
             }
             // Import in the LiveMesh window (or Add): the window comes forward
             // on the row it updated
@@ -515,6 +531,11 @@ impl Imports {
             && streamed.is_none_or(|s| s.digest == *digest)
         {
             LiveStatus::Failed(message.clone())
+        } else if row.live_digest == 0
+            && let Some(s) = streamed
+            && self.live.unverified.get(&source) == Some(&s.digest)
+        {
+            LiveStatus::Unverified
         } else {
             match streamed {
                 None => LiveStatus::Gone,
@@ -794,7 +815,9 @@ mod tests {
         imports.live.names_revisions = true;
         levels(&mut imports, 2, None);
         assert_eq!(imports.entries[0].live_digest, 0, "not marked current");
-        // from an older add-on, which names none: as asked
+        // from an older add-on, which names none: perhaps B's, read while
+        // Blender went from A to B and back before reporting B; never
+        // marked current, and not asked again after every answer
         imports.live.names_revisions = false;
         imports.live.asking = Some(Ask {
             source: source.id,
@@ -803,13 +826,15 @@ mod tests {
             at: start,
         });
         levels(&mut imports, 2, None);
-        assert_eq!(imports.entries[0].live_digest, a);
+        assert_eq!(imports.entries[0].live_digest, 0, "not marked current");
         let id = imports.entries[0].id;
-        assert_eq!(imports.live_status(id), Some(LiveStatus::UpToDate));
-        // those levels were B's, read before Blender reported B: B's
-        // snapshot follows, and the row is no longer current and asks again
-        // (marking such levels unverified instead would ask an older add-on
-        // again after every answer, never settling)
+        assert_eq!(imports.live_status(id), Some(LiveStatus::Unverified));
+        assert_eq!(imports.next_live_ask(start + QUIET * 4), None, "not asked again on its own");
+        // Try again asks
+        imports.want_live(source.id);
+        assert_eq!(imports.next_live_ask(start + QUIET * 4), Some(source.id));
+        imports.live.asking = None;
+        // the object changes: asked again
         let reported = start + QUIET;
         imports.report_streamed([(source.id, source.name.clone(), b, false, 12)], reported);
         assert_eq!(imports.live_status(id), Some(LiveStatus::Waiting));
@@ -837,7 +862,9 @@ mod tests {
         assert_eq!(imports.next_live_ask(start), Some(source.id));
         assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        assert_eq!(imports.entries[0].live_digest, source.digest + 1, "the row took them");
+        // an older add-on's levels, naming no version: taken, held unverified
+        assert_eq!(imports.entries[0].live_digest, 0, "the row took them, not marked current");
+        assert_eq!(imports.live.unverified.get(&source.id), Some(&(source.digest + 1)));
         // following: once the levels are back, nothing is asked again
         // before the row has them
         imports.entries[0].live_follow = true;
@@ -849,7 +876,8 @@ mod tests {
         assert_eq!(imports.next_live_ask(later + QUIET * 2), None, "one preparation");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         assert!(imports.live.applying.is_empty());
-        assert_eq!(imports.entries[0].live_digest, source.digest + 2);
+        assert_eq!(imports.live.unverified.get(&source.id), Some(&(source.digest + 2)));
+        assert_eq!(imports.live_status(imports.entries[0].id), Some(LiveStatus::Unverified));
         // the object changes after it is asked for, and back: what Blender
         // prepared is not known, so the row asks again once still
         let asked = later + QUIET * 4;

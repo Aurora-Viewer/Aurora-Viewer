@@ -357,7 +357,22 @@ impl Imports {
             self.message = waiting.into();
             return false;
         }
-        if self.message == waiting {
+        // a prim asked here long ago could still come: placed only once the
+        // person clicks there again (`BuildTool::late_unsure_near`)
+        let unsure = aurora_i18n::tr!("import-try-anchor-unsure");
+        if build.late_unsure_near(scale, point, now) {
+            let confirmed = self.anchor_confirm.is_some_and(|(at, place)| {
+                now.saturating_duration_since(at) < ANCHOR_CONFIRM && place.distance(point) <= scale.length() + 1.0
+            });
+            if !confirmed {
+                self.anchor_confirm = Some((now, point));
+                self.message = unsure.into();
+                return false;
+            }
+            build.forget_late_near(scale, point);
+        }
+        self.anchor_confirm = None;
+        if self.message == waiting || self.message == unsure {
             self.message.clear();
         }
         log::info!("import: preview anchor placed at {point:?}");
@@ -369,6 +384,22 @@ impl Imports {
             rez.sent(now, scale, point, known);
         }
         true
+    }
+
+    /// What the app runs each frame (`App::poll_local_rez`): `poll_rez`,
+    /// then the prim found takes the row's preview. The row is returned,
+    /// for the app to publish it.
+    pub fn place_rez(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        escape: bool,
+        now: std::time::Instant,
+    ) -> Option<Uuid> {
+        let (pending, target) = self.poll_rez(build, world, s, escape, now)?;
+        self.target_local(pending.entry, target, &[], true);
+        Some(pending.entry)
     }
 
     /// The rez on its way, each frame (`App::poll_local_rez`), after the
@@ -821,6 +852,10 @@ fn prepare(
     }
     Ok(prepared)
 }
+/// How long a click placing the preview where an earlier prim could still
+/// come waits for the click that confirms it (`Imports::send_anchor`).
+pub const ANCHOR_CONFIRM: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The faces' looks of a local mesh (`Prepared::mesh_materials`): what its
 /// upload gives them, and the file's whole material.
 pub const UPLOAD_LOOK: usize = 0;

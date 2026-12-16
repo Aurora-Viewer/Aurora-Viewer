@@ -1530,7 +1530,7 @@ fn batch_mesh_quotes_are_required_and_added_to_the_total() {
     assert_eq!(imports.total(&prices()), Some(10));
 }
 
-pub(super) fn mesh_fixture() -> mesh::Draft {
+pub(crate) fn mesh_fixture() -> mesh::Draft {
     let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::DAE.as_bytes(), &skeleton).expect("synthetic mesh");
     mesh::Draft::new(scene, HashMap::new())
@@ -1632,6 +1632,37 @@ fn mesh_physics_invalid_fee_preparation_keeps_geometry_for_repair_without_networ
     }
     assert_eq!(imports.message, "Unrelated warning");
     assert!(imports.queue.is_empty() && imports.current.is_none());
+}
+
+/// The window closed while a LOD bar was held: the next price is made from
+/// the new limits, never from the levels prepared before the drag.
+#[test]
+fn a_price_after_a_drag_never_let_go_is_made_from_the_new_levels() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.prepared = Some(Arc::new(mesh::prepare(&draft).expect("prepared")));
+    let whole = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
+    // mid-drag: the limit moved, the bar never let go
+    draft.set_lod_target(1, whole / 2);
+    draft.lod_moved();
+    assert!(draft.prepared.is_some(), "kept while the bar is held");
+    let entry = Entry::new("drag.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_some(), "a price is asked");
+    assert!(draft.prepared.is_none(), "the old levels are not priced");
+    assert!(!draft.lods_moved);
 }
 
 #[test]

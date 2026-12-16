@@ -39,7 +39,7 @@ pub mod quick;
 pub mod sound;
 mod stage;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 pub mod try_on;
 pub mod ui;
 pub mod windows;
@@ -813,6 +813,10 @@ pub struct Imports {
     /// Preview anchors sent and then dropped, and the prims that answered
     /// them: never taken by a later placement.
     pub anchors_dropped: Vec<local::Unclaimed>,
+    /// A preview placement refused because an earlier prim could still come
+    /// there (`BuildTool::late_unsure_near`): when and where, for the click
+    /// that confirms it.
+    pub anchor_confirm: Option<(std::time::Instant, glam::Vec3)>,
     /// The watched files' stamps taken as a reload started, before they are
     /// read: what that reload loaded (a save during the reload is then
     /// still seen as a change).
@@ -893,6 +897,7 @@ impl Default for Imports {
             retired_local_slots: Vec::new(),
             local_rez: None,
             anchors_dropped: Vec::new(),
+            anchor_confirm: None,
             reload_stamps: HashMap::new(),
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),
@@ -1648,8 +1653,9 @@ impl Imports {
                         live::follow(entry, *updated, digest, &mut self.discarded_quotes, jobs);
                     } else {
                         // left: what these levels were read from is no
-                        // longer awaited for the row
+                        // longer awaited for the row, nor held unverified
                         self.live.awaiting.remove(&source);
+                        self.live.unverified.remove(&source);
                     }
                 }
                 Worker::Reloaded(id, result) => {

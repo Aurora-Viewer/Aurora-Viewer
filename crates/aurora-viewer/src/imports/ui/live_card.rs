@@ -39,6 +39,11 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, status: &L
             aurora_i18n::tr!("import-live-paused").to_owned(),
             p.muted,
         ),
+        LiveStatus::Unverified => (
+            aurora_i18n::tr!("import-live-note-unverified"),
+            aurora_i18n::tr!("import-live-unverified").to_owned(),
+            p.amber,
+        ),
         LiveStatus::Failed(message) => (
             aurora_i18n::tr!("import-live-note-failed"),
             aurora_i18n::tr!("import-live-failed", error = message.as_str()),
@@ -59,7 +64,7 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, status: &L
         ui.horizontal(|ui| {
             widgets::switch_labeled(ui, p, &mut entry.live_follow, aurora_i18n::tr!("import-live-follow"))
                 .on_hover_text(aurora_i18n::tr!("import-live-follow-help"));
-            if matches!(status, LiveStatus::Failed(_))
+            if matches!(status, LiveStatus::Failed(_) | LiveStatus::Unverified)
                 && let Some(source) = entry.live_source
             {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

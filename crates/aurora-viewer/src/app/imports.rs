@@ -1001,7 +1001,7 @@ impl App {
     /// preview goes on it.
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none());
-        let Some((pending, target)) = self.imports.poll_rez(
+        let Some(entry) = self.imports.place_rez(
             &mut self.build,
             &mut self.world,
             &self.settings.build,
@@ -1010,15 +1010,14 @@ impl App {
         ) else {
             return;
         };
-        self.imports.target_local(pending.entry, target, &[], true);
         if self
             .imports
             .entries
             .iter()
-            .find(|e| e.id == pending.entry)
+            .find(|e| e.id == entry)
             .is_some_and(|e| !e.local_published || e.local_generation != e.preview_generation)
         {
-            self.publish_local_import(pending.entry, ctx);
+            self.publish_local_import(entry, ctx);
         } else {
             self.apply_local_mesh_targets();
             self.imports.apply_appearance_targets(&mut self.world.objects);
