@@ -138,6 +138,44 @@ What each part tells the one who fixes it:
   to the user with `dmesg` restricted, the line pushed out by 1,000 later
   kernel lines or outside the window, the viewer in a container with its
   own process numbers, and systemd-oomd's kills are not kernel lines.
+- **Windows restart**, **Windows error record**, **Windows hang record**
+  (Windows only, when Windows recorded them; read with the OS GPU reset
+  records, under the same two-second budget, `crash/windows_end.rs`):
+  - **Windows restart**, when Windows started again after the session's
+    last sign of life: how that boot ended, from the next boot's records
+    (its start, Kernel-General 12, and up to 15 minutes after it, before
+    any later start): "stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE)"
+    (Kernel-Power 41's code, or the BugCheck record Windows Error
+    Reporting files once it read the dump; a short list of usual
+    bugchecks is named, others are given by code), "unclean shutdown
+    with no bugcheck code recorded" (power loss, a hard hang, the reset
+    button, or a bugcheck Windows could not write; "after the power
+    button was held" when Windows noted it), or "no shutdown record found
+    at the next start" (Windows does not always write one: it tells
+    nothing either way). 0x116, 0x117 and 0x119 point at the video
+    driver, 0x1A and 0x50 at memory, 0x124 at the hardware. The report is
+    built at the viewer's next start, so a BugCheck record Windows had
+    not filed by then is not seen.
+  - **Windows error record**: Windows' "Application Error" record (1000)
+    of the session's own process (its pid and start time), written for
+    a fault no handler of the viewer saw, a fast fail above all (exit
+    code `0xC0000409`): the exception code, the module's file name, its
+    version and the offset of the fault in it ("0xC0000409 in
+    aurora-viewer.exe 0.9.15.50 at +0x9eb96c1"); an offset in
+    `aurora-viewer.exe` can be read against that version's symbols.
+    Where Windows Error Reporting is on, its BEX record adds the fast
+    fail's code: 7 an abort (by Rust or the C runtime), 2 a stack buffer
+    overrun, 5 an invalid argument to the C runtime, 10 Control Flow
+    Guard. That record names no process: it is taken only after the
+    session's own fast fail, at the same module and offset, within two
+    minutes, and left out when two such records disagree.
+  - **Windows hang record**: Windows' "Application Hang" record (1002)
+    of the session's process, when Windows ended it as not responding
+    (exit code `0xCFFFFFFF`), with its kind (the top-level window was
+    idle, waiting to quiesce, or waiting on another process).
+
+  The paths, report ids and the rest of each record stay in the event
+  log; a record of another shape is left out.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows

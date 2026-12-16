@@ -5240,7 +5240,11 @@ limit. `threads.rs` names the
 long-lived background threads the session cannot do without (network
 runtime, texture pages, frees, disk caches, chat history): their panic,
 which used to leave the viewer running without them, ends the session at
-the next frame and the report names the thread.
+the next frame and the report names the thread. `windows_end.rs` reads what Windows recorded of a session's end, from
+the event log queries of `os_events.rs`: how a boot that ended under the
+session stopped (Kernel-Power 41, its bugcheck), and the session's own
+Application Error and Application Hang records, with the fast fail's
+code; fixed shapes only, checked again by the report.
 
 `watchdog.rs` is the session's sign of life, on its own thread: every
 5 seconds `alive.txt` (the time, the last time the window answered, the
