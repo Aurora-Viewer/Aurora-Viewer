@@ -1196,6 +1196,8 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
+    // (`texel_lies` measures the face's turn from the surface behind it)
+    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     return out;
@@ -1312,6 +1314,115 @@ fn water_clip(world_pos: vec3<f32>) {
     }
 }
 
+// Which depth holds the surface behind a blended texel, in the pipelines
+// that draw the blended faces into the lighting depth (the occlusion's and
+// the contact shadows'): 1 the prepass's (`depth_tex`), for the solid
+// texels, which make the solid depth; 2 the solid depth (`solid_depth`),
+// for the others. 0 in every other pipeline: each texel at its own.
+override LAYER_BEHIND: u32 = 0u;
+
+fn behind_depth(px: vec2<i32>) -> f32 {
+    if (LAYER_BEHIND == 1u) {
+        return textureLoad(depth_tex, px, 0);
+    }
+    return textureLoad(solid_depth, px, 0);
+}
+
+// Where the surface of depth `depth` in the pixel `px` stands, from the
+// camera (as common.wgsl `on_occlusion_surface`).
+fn behind_point(px: vec2<i32>, depth: f32) -> vec3<f32> {
+    var size = vec2<f32>(textureDimensions(solid_depth));
+    if (LAYER_BEHIND == 1u) {
+        size = vec2<f32>(textureDimensions(depth_tex));
+    }
+    let uv = (vec2<f32>(px) + 0.5) / size;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let seen = frame.inv_view_proj_rot * vec4<f32>(ndc, max(depth, 1e-7), 1.0);
+    return seen.xyz / seen.w;
+}
+
+// The cosines between which a blended texel turned from the surface behind
+// it stops lying on it (rt_view.wgsl LAYER_TURN_CLEAR and LAYER_TURN, of
+// the sun's rays).
+const LYING_TURN_CLEAR: f32 = 0.8;
+const LYING_TURN: f32 = 0.9;
+
+// The mean opacity from which a face's texture is opaque throughout.
+const LYING_OPAQUE_MEAN: f32 = 254.5 / 255.0;
+
+// How much a blended texel `here` from the camera lies on the solid
+// surface seen `there` behind it, the two turned by the cosine `turn` from
+// each other, the texture of its face being of the mean opacity `mean`: 1
+// for a layer on that surface, which stays out of the lighting depth; 0
+// for a face of its own, which stands in it. A layer as the shading and
+// the sun's rays hold it to be (common.wgsl `layer_on_surface`, within
+// 3 cm or a hundredth of its distance; rt_view.wgsl `lies_on`, turned as
+// the surface): its fainter texels take that surface's occlusion and
+// shadows, and the sun's rays pass it on their way there. Its texels
+// opaque to the eye stood in the depth as islands that far before the
+// surface, and the contact shadows, whose reach grows with the distance,
+// cast dark dashes from them on it: along the clouds of a sky dome whose
+// layer of clouds hangs some metres before its backdrop, hundreds of
+// metres off (2026-12-13, grid).
+// Not a face whose texture is opaque throughout, which has no such
+// islands: the top of a blended crate seen from far above keeps its depth,
+// and its sides theirs beside it. Not a face turned across the surface:
+// the side of a shoe 2 cm over the ground casts on it (issue 988).
+fn lying_share(here: f32, there: f32, turn: f32, mean: f32) -> f32 {
+    if (mean >= LYING_OPAQUE_MEAN) {
+        return 0.0;
+    }
+    return layer_on_surface(here, there) * smoothstep(LYING_TURN_CLEAR, LYING_TURN, turn);
+}
+
+// `lying_share` of the texel of the face of `rec` drawn at `clip`, against
+// the surface behind it in its pixel (`behind_depth`). None of the rigged
+// faces: a layer worn on a body has its own rules (`receiver_coverage`,
+// `risen_depth`).
+fn texel_lies(rec: DrawRecord, uv: vec2<f32>, clip: vec4<f32>, world_pos: vec3<f32>, normal: vec3<f32>) -> f32 {
+    if (LAYER_BEHIND == 0u || (frame_light_mode_w() & LAYER_LYING_OFF) != 0u
+            || (rec.flags.x & (FLAG_SKINNED | FLAG_PORTAL_EFFECT)) != 0u) {
+        return 0.0;
+    }
+    let px = vec2<i32>(clip.xy);
+    let behind = behind_depth(px);
+    // (reversed depth: 0 is the sky; a texel behind the surface is not drawn)
+    if (behind <= 0.0 || behind >= clip.z) {
+        return 0.0;
+    }
+    let here = distance(world_pos, frame.camera_pos.xyz);
+    let at = behind_point(px, behind);
+    let there = length(at);
+    if (layer_on_surface(here, there) <= 0.0) {
+        return 0.0;
+    }
+    let mean = sample_tex_level(rec.tex.x, uv, 32.0).a;
+    if (mean >= LYING_OPAQUE_MEAN) {
+        return 0.0;
+    }
+    // the surface's slope, from its neighbour nearer in depth each way
+    let left = behind_depth(px - vec2<i32>(1, 0));
+    let right = behind_depth(px + vec2<i32>(1, 0));
+    let up = behind_depth(px - vec2<i32>(0, 1));
+    let down = behind_depth(px + vec2<i32>(0, 1));
+    let across = select(
+        behind_point(px + vec2<i32>(1, 0), right) - at,
+        at - behind_point(px - vec2<i32>(1, 0), left),
+        abs(left - behind) < abs(right - behind),
+    );
+    let along = select(
+        behind_point(px + vec2<i32>(0, 1), down) - at,
+        at - behind_point(px - vec2<i32>(0, 1), up),
+        abs(up - behind) < abs(down - behind),
+    );
+    let turn = abs(dot(normalize(normal), normalize(cross(across, along))));
+    // (a slope read across an edge may be none: not a number)
+    if (!(turn > LYING_TURN_CLEAR)) {
+        return 0.0;
+    }
+    return lying_share(here, there, turn, mean);
+}
+
 // Depth of the blended faces from an opacity of DEPTH_CONTACT_ALPHA: those
 // opaque to the eye, drawn over a copy of the prepass for the occlusion
 // and the contact shadows (contact_shadows.rs); the half covered ones of
@@ -1339,6 +1450,9 @@ fn depth_contact(record: u32, uv: vec2<f32>, world_pos: vec3<f32>) -> f32 {
 fn fs_depth_contact(in: VsOut, @builtin(front_facing) front: bool) {
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
+    // (a layer lying on the surface behind it: the rising texels' pass
+    // writes what of its depth there is to write, `fs_depth_occlusion`)
+    if (texel_lies(records[in.record], in.uv, in.clip, in.world_pos, in.normal) > 0.0) { discard; }
 }
 
 // fs_depth_contact with the normal and the motion (FSR's blended faces).
@@ -1346,6 +1460,8 @@ fn fs_depth_contact(in: VsOut, @builtin(front_facing) front: bool) {
 fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     _ = depth_contact(in.record, in.uv, in.world_pos);
+    // (as fs_depth_contact: the surface behind keeps its normal)
+    if (texel_lies(records[in.record], in.uv, in.clip, in.world_pos, in.normal) > 0.0) { discard; }
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
 }
 
@@ -1442,6 +1558,24 @@ fn risen_depth(clip: vec4<f32>, solid: f32, alpha: f32) -> f32 {
     return clip.z * along / (along + gap * (1.0 - risen));
 }
 
+// The depth a blended texel opaque to the eye writes into the lighting
+// depth when it lies by `lies` on the surface behind it (`lying_share`;
+// `behind`, that surface's depth in its pixel): its own at 0, none at 1 (0,
+// the sky's: the surface's own stays), and between the two a depth that
+// goes back from one to the other, so that a layer leaving its surface
+// draws no ledge there. As `risen_depth`, it only ever moves away.
+fn lying_depth(clip: vec4<f32>, behind: f32, lies: f32) -> f32 {
+    if (lies <= 0.0) {
+        return clip.z;
+    }
+    if (lies >= 1.0) {
+        return 0.0;
+    }
+    let along = 1.0 / clip.w;
+    let gap = along * (clip.z / max(behind, 1e-9) - 1.0);
+    return clip.z * along / (along + gap * lies);
+}
+
 // The blended texels not yet solid into the occlusion's depth and the
 // contact shadows' (risen_depth), after the solid ones
 // (fs_depth_contact). Depth alone: a texel rising out of a surface leaves
@@ -1455,6 +1589,14 @@ fn fs_depth_occlusion(in: VsOut, @builtin(front_facing) front: bool) -> @builtin
     let alpha = depth_contact(in.record, in.uv, in.world_pos);
     // (common.wgsl `solid_depth`, of the size of the depth written here)
     let coverage = receiver_coverage(records[in.record], in.uv, alpha);
+    if (coverage >= SCREEN_BLEND_ALPHA) {
+        // opaque to the eye, on the surface behind it: the two passes
+        // before this one left it out
+        let lies = texel_lies(records[in.record], in.uv, in.clip, in.world_pos, in.normal);
+        if (lies > 0.0) {
+            return lying_depth(in.clip, behind_depth(vec2<i32>(in.clip.xy)), lies);
+        }
+    }
     return risen_depth(in.clip, textureLoad(solid_depth, vec2<i32>(in.clip.xy), 0), coverage);
 }
 
