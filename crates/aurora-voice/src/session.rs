@@ -774,6 +774,8 @@ async fn connect_once(
     }
     let mut tasks = std::mem::take(&mut *handler.tasks.lock());
     tasks.shutdown().await;
+    // shutdown can abort send_audio before it clears the last meter value.
+    shared.tx.set_level(0.0);
     outcome
 }
 
@@ -1051,7 +1053,7 @@ async fn session_loop(
                 }
                 Some(Event::DataClosed(dc)) => {
                     if data.as_ref().is_some_and(|active|Arc::ptr_eq(active,&dc)){
-                        shared.set_status(VoiceStatus::Error("voice data channel closed".into()));
+                        shared.set_status(VoiceStatus::DataChannelClosed);
                         return Outcome::Retry;
                     }
                 }
@@ -1062,7 +1064,7 @@ async fn session_loop(
                     // connection); the next update says if it is primary.
                     sent_primary = !spatial;
                     if dc.send_text(&protocol::join_message(sent_primary)).await.is_err(){
-                        shared.set_status(VoiceStatus::Error("voice join failed".into()));
+                        shared.set_status(VoiceStatus::JoinFailed);
                         return Outcome::Retry;
                     }
                     log::debug!("voice: join sent, primary {sent_primary} (data channel open)");

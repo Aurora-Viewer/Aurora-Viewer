@@ -552,6 +552,8 @@ impl Voice {
             VoiceStatus::Unsupported(m) => aurora_i18n::tr!("voice-voice-not-supported", m = m.to_string()),
             VoiceStatus::ChannelFull => aurora_i18n::tr!("voice-voice-channel-full").into(),
             VoiceStatus::ChannelLocked => aurora_i18n::tr!("voice-voice-channel-locked").into(),
+            VoiceStatus::DataChannelClosed => aurora_i18n::tr!("voice-data-channel-closed").into(),
+            VoiceStatus::JoinFailed => aurora_i18n::tr!("voice-join-failed").into(),
             VoiceStatus::Error(e) => aurora_i18n::tr!("voice-voice-error", e = e.to_string()),
             VoiceStatus::Disconnected => aurora_i18n::tr!("voice-voice-disconnected").into(),
         };
@@ -637,7 +639,11 @@ impl Voice {
         };
         let s = &link.session;
         let status = match s.status() {
-            VoiceStatus::Connecting | VoiceStatus::Error(_) | VoiceStatus::Disconnected => ChannelStatus::Connecting,
+            VoiceStatus::Connecting
+            | VoiceStatus::DataChannelClosed
+            | VoiceStatus::JoinFailed
+            | VoiceStatus::Error(_)
+            | VoiceStatus::Disconnected => ChannelStatus::Connecting,
             VoiceStatus::Connected => ChannelStatus::Connected,
             VoiceStatus::ChannelFull | VoiceStatus::ChannelLocked => ChannelStatus::Full,
             VoiceStatus::Unsupported(_) => ChannelStatus::Failed,

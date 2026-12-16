@@ -920,9 +920,13 @@ async fn outage_recovery_wakes_retry_and_shutdown_interrupts_it() {
             tokio::time::sleep(Duration::from_secs(33)).await;
             tx.send_replace(false);
         };
-        let (ready, ()) = tokio::join!(wait_for_link(&mut link, MAX_RETRY_WAIT, &primary), recovery);
-        assert!(ready && at.elapsed() >= Duration::from_secs(45));
-        let delay = at.elapsed() - Duration::from_secs(45);
+        let retry = async {
+            assert!(wait_for_link(&mut link, MAX_RETRY_WAIT, &primary).await);
+            at.elapsed()
+        };
+        let (resumed, ()) = tokio::join!(retry, recovery);
+        assert!(resumed >= Duration::from_secs(45), "retry during outage at {resumed:?}");
+        let delay = resumed - Duration::from_secs(45);
         worst = worst.max(delay);
         assert!(delay <= Duration::from_millis(251));
         tokio::time::sleep(Duration::from_secs(95) - delay).await;
@@ -930,11 +934,17 @@ async fn outage_recovery_wakes_retry_and_shutdown_interrupts_it() {
     eprintln!("223 outages, worst primary retry delay {worst:?}");
     tx.send_replace(true);
     let (cmd, mut cmds) = mpsc::unbounded_channel();
-    cmd.send(Cmd::Shutdown).unwrap();
-    tokio::select! {
-        _=wait_for_link(&mut link,MAX_RETRY_WAIT,&primary)=>panic!("unexpected restart"),
-        _=wait_shutdown(&mut cmds)=>{}
-    }
+    let shutdown = async {
+        tokio::time::sleep(MAX_RETRY_WAIT * 2).await;
+        cmd.send(Cmd::Shutdown).unwrap();
+    };
+    let waiting = async {
+        tokio::select! {
+            _ = wait_for_link(&mut link, MAX_RETRY_WAIT, &primary) => panic!("unexpected restart"),
+            _ = wait_shutdown(&mut cmds) => {}
+        }
+    };
+    tokio::join!(waiting, shutdown);
 }
 
 /// Exercise the real peer, offer, HTTP failure and close path repeatedly
@@ -960,6 +970,8 @@ async fn voice_failure_cycles() {
     let (_tx, mut rx) = mpsc::unbounded_channel();
     let start = Instant::now();
     for cycle in 1..=2000 {
+        // Simulate a level left behind by a sender aborted before its epilogue.
+        shared.tx.set_level(0.75);
         let reply = async {
             let (stream, _) = listener.accept().await.unwrap();
             let mut buf = [0u8; 8192];
@@ -992,6 +1004,7 @@ async fn voice_failure_cycles() {
         .await
         .unwrap();
         assert!(matches!(outcome, Outcome::Retry));
+        assert_eq!(shared.tx.level(), 0.0);
         tokio::task::yield_now().await;
         if cycle % 250 == 0 {
             eprintln!(

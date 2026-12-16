@@ -67,6 +67,10 @@ pub enum VoiceStatus {
     ChannelFull,
     /// Not allowed in this channel (HTTP 401 from provisioning); retrying.
     ChannelLocked,
+    /// The peer closed the data channel before the session ended.
+    DataChannelClosed,
+    /// The viewer could not send the channel join message.
+    JoinFailed,
     /// Something failed; the session retries automatically.
     Error(String),
     /// The session was closed.
