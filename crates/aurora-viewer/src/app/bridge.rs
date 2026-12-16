@@ -102,12 +102,8 @@ impl App {
         let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
         let effective = self.native_anchor.bridge_preferences(*prefs);
         let interrupted = self.net.stats.connectivity.interrupted();
-        if interrupted {
-            self.bridge_runtime
-                .network_interrupted(&effective, self.world.agent.is_sitting(), Instant::now());
-        } else {
-            self.bridge_runtime.update(&mut self.world, &effective, online, Instant::now());
-        }
+        self.bridge_runtime
+            .update_in_world(&mut self.world, &effective, interrupted, Instant::now());
         self.egui_ctx
             .data_mut(|d| d.insert_temp(egui::Id::unique("movelock_requested"), prefs.enabled));
         if self.demo {

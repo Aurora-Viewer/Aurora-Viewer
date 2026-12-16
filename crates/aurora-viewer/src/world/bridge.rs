@@ -410,9 +410,13 @@ impl Bridge {
     pub fn locked(&self) -> bool {
         self.phase == Phase::Ready && self.ack.locked && self.error.is_none()
     }
-    /// Silence during a general outage is not evidence of a halted script.
-    /// Keep the endpoints, releases and sequence numbers intact.
-    pub fn network_interrupted(&mut self, prefs: &Preferences, seated: bool, now: Instant) {
+    /// Process user releases even while simulator silence suspends normal
+    /// bridge work. Silence alone is no evidence of a halted script.
+    pub fn update_in_world(&mut self, world: &mut World, prefs: &Preferences, interrupted: bool, now: Instant) {
+        if !interrupted {
+            self.update(world, prefs, true, now);
+            return;
+        }
         self.watch = Watch::default();
         self.query_watch = Watch::default();
         // Simulator UDP silence need not affect the script's HTTP endpoint.
@@ -426,7 +430,7 @@ impl Bridge {
             }
         };
         if self.ready() && release_due && !prefs.bridge_lock() {
-            self.queue_mode(false, seated, Motion::default(), now);
+            self.queue_mode(false, world.agent.is_sitting(), Motion::default(), now);
         }
     }
     pub fn ready(&self) -> bool {
@@ -932,8 +936,9 @@ impl Bridge {
         self.object = chat.source_id;
         self.accepted = Some((chat.clone(), now));
         self.accepted_renewal = self.ready();
+        // The script keeps gEnabled when its HTTP URL changes. Drop the
+        // old endpoint's pending request, but keep the release obligation.
         self.endpoint = Some(endpoint);
-        self.lock_delivery = LockDelivery::Idle;
         self.candidate = None;
         self.sent = None;
         self.pending = None;

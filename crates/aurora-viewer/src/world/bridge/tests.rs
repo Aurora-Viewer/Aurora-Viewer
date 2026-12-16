@@ -2589,11 +2589,12 @@ fn an_outage_allows_one_explicit_unlock_even_with_a_pending_lock() {
             sim.bridge.commands.clear();
         }
         let sequence = sim.bridge.sequence;
-        sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+        sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
         assert!(sim.bridge.commands.is_empty());
         sim.prefs.enabled = false;
-        sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
-        sim.bridge.network_interrupted(&sim.prefs, false, sim.now + Duration::from_secs(30));
+        sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
+        sim.bridge
+            .update_in_world(&mut sim.world, &sim.prefs, true, sim.now + Duration::from_secs(30));
         assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
             if !command.enabled && command.sequence > sequence && command.motion == Motion::default()));
         assert!(sim.bridge.ready());
@@ -2605,7 +2606,7 @@ fn an_outage_retries_a_failed_unlock_until_the_matching_acknowledgement() {
     let mut sim = Simulator::new();
     sim.ready();
     sim.prefs.enabled = false;
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     let (first, sequence, _) = sim.bridge.pending.unwrap();
     sim.bridge.commands.clear();
     sim.event(NetEvent::BridgeReply {
@@ -2613,10 +2614,10 @@ fn an_outage_retries_a_failed_unlock_until_the_matching_acknowledgement() {
         result: Err("timeout".into()),
     });
     sim.now += MODE_RETRY_INTERVAL - Duration::from_millis(1);
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     assert!(sim.bridge.commands.is_empty());
     sim.now += Duration::from_millis(1);
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     let (retry, next, _) = sim.bridge.pending.unwrap();
     assert!(next > sequence);
     assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
@@ -2631,7 +2632,7 @@ fn an_outage_retries_a_failed_unlock_until_the_matching_acknowledgement() {
         }),
     });
     sim.now += MODE_RETRY_INTERVAL;
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     assert!(sim.bridge.commands.is_empty());
     assert_eq!(sim.bridge.pending.unwrap().0, retry);
     sim.event(NetEvent::BridgeReply {
@@ -2643,9 +2644,35 @@ fn an_outage_retries_a_failed_unlock_until_the_matching_acknowledgement() {
         }),
     });
     sim.now += MODE_RETRY_INTERVAL;
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     assert!(sim.bridge.commands.is_empty() && sim.bridge.pending.is_none());
     assert!(!sim.bridge.locked());
+}
+
+#[test]
+fn a_new_bridge_url_does_not_forget_an_unconfirmed_unlock() {
+    let mut sim = Simulator::new();
+    sim.ready();
+    let (mut hello, _) = sim.bridge.accepted.clone().unwrap();
+    let old = sim.bridge.endpoint.as_ref().unwrap().url.clone();
+    let new = old.replace("11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222");
+    assert_ne!(old, new);
+    hello.message = hello.message.replace(&old, &new);
+    sim.event(NetEvent::Chat(hello));
+    sim.prefs.enabled = false;
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, false, sim.now);
+    let (first, sequence, _) = sim.bridge.pending.unwrap();
+    assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
+        if !command.enabled && command.endpoint.url == new));
+    sim.bridge.commands.clear();
+    sim.event(NetEvent::BridgeReply {
+        request: first,
+        result: Err("timeout".into()),
+    });
+    sim.now += MODE_RETRY_INTERVAL;
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
+    assert!(matches!(sim.bridge.commands.as_slice(), [NetCommand::Bridge { command, .. }]
+        if !command.enabled && command.endpoint.url == new && command.sequence > sequence));
 }
 
 #[test]
@@ -2654,7 +2681,7 @@ fn general_outage_does_not_trigger_script_reinstallation() {
     sim.ready();
     sim.bridge.watch.silent_since = Some(sim.now);
     sim.bridge.query_watch.silent_since = Some(sim.now);
-    sim.bridge.network_interrupted(&sim.prefs, false, sim.now);
+    sim.bridge.update_in_world(&mut sim.world, &sim.prefs, true, sim.now);
     assert!(
         !sim.bridge
             .watch_silence(&mut sim.world, sim.now + SILENCE_LIMIT + Duration::from_secs(45))
