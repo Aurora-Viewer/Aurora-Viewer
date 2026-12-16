@@ -105,8 +105,22 @@ pub struct SessionInfo {
     /// We opened it ourselves (IM_SESSION_GROUP_START), no message did.
     pub(super) started_by_us: bool,
     /// Its recent messages by the path they came by, to drop the second
-    /// copy of one message (#6319, `session_echo`).
+    /// copy of one message (#6319, `session_echo`). They belong to one
+    /// session, not to the record: emptied when it ends (`end`), never
+    /// filled while it is closed.
     pub(super) echoes: super::session_echo::Echoes,
+}
+
+impl SessionInfo {
+    /// The session ended (the grid's close, the accepted invitation's 404, a
+    /// failed start reply, the group left, a conference whose start request
+    /// failed, `calls.rs`) and the record stays for its
+    /// conversation. A rejoin with the same id is a new session: none of
+    /// this one's messages may be taken for the other copy of its (#6319).
+    pub(super) fn end(&mut self) {
+        self.closed = true;
+        self.echoes = Default::default();
+    }
 }
 
 #[derive(Default)]
@@ -453,7 +467,8 @@ impl World {
 
     /// `Some` when this copy of a message of an open group chat repeats one
     /// that came by the other path moments ago (#6319, `session_echo`); an ad
-    /// hoc conference is never matched, as before. The copy is
+    /// hoc conference is never matched, as before, nor a session that ended
+    /// (`SessionInfo::end`): its late messages are not recorded. The copy is
     /// dropped before its sound, unread count, flash and transcript line,
     /// and raises its keyword alert only when the copy shown raised none
     /// (`Echo::alerted`). `text` is the message as received, before the
@@ -470,7 +485,7 @@ impl World {
             .groups
             .sessions
             .get_mut(&session)
-            .filter(|s| s.group)?
+            .filter(|s| s.group && !s.closed)?
             .echoes
             .arrive(path, sender, text, Instant::now())?;
         log::info!(
@@ -839,7 +854,7 @@ impl World {
                 if self.groups.sessions.contains_key(&id) {
                     self.session_system(id, aurora_i18n::tr!("world-groups-you-no-longer-belong-to-this-group"));
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
-                        s.closed = true;
+                        s.end();
                     }
                 }
             }
@@ -879,7 +894,7 @@ impl World {
                         },
                     );
                     if let Some(s) = self.groups.sessions.get_mut(&id) {
-                        s.closed = true;
+                        s.end();
                         s.failed_conference_start = starting_here;
                         s.pending_messages.clear();
                     }
@@ -950,13 +965,10 @@ impl World {
                 self.groups.restoring.remove(&session);
                 // LLIMMgr::showSessionForceClose
                 if let Some(s) = self.groups.sessions.get_mut(&session) {
-                    s.closed = true;
+                    s.end();
                     s.active = false;
                     s.failed_conference_start |= was_starting;
                     s.pending_messages.clear();
-                    // the record outlives the session: a rejoin must not take
-                    // its messages for the other copies of new ones (#6319)
-                    s.echoes = Default::default();
                     self.session_system(
                         session,
                         match session_error(&r) {
@@ -989,7 +1001,7 @@ impl World {
                             aurora_i18n::tr!("world-groups-could-not-join-the-session-it-no-longer-exists"),
                         );
                         if let Some(s) = self.groups.sessions.get_mut(&session) {
-                            s.closed = true;
+                            s.end();
                         }
                     }
                     None => {}

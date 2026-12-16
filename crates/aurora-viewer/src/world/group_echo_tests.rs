@@ -501,3 +501,91 @@ fn an_open_conference_keeps_both_copies_as_before() {
         assert_eq!(w.im_messages.len(), 2, "invitation first: {invitation_first}");
     }
 }
+
+/// How a group chat's session can end without the grid's
+/// ChatterBoxSessionClose, the record kept: the accepted invitation's 404,
+/// a failed start reply, the group left.
+#[derive(Debug, Clone, Copy)]
+enum Ending {
+    NotFound,
+    StartFailed,
+    GroupDropped,
+}
+
+fn end_session(w: &mut World, ending: Ending) {
+    let ev = match ending {
+        Ending::NotFound => NetEvent::ChatSessionReply {
+            method: SessionMethod::AcceptInvitation,
+            session: GROUP,
+            result: None,
+            not_found: true,
+        },
+        Ending::StartFailed => NetEvent::SessionStarted {
+            temp_session: GROUP,
+            session: GROUP,
+            success: false,
+            error: String::new(),
+            agents: Vec::new(),
+        },
+        Ending::GroupDropped => NetEvent::GroupDropped(GROUP),
+    };
+    assert!(w.on_group_event(ev).is_none(), "{ending:?}");
+    assert!(
+        w.groups.sessions.get(&GROUP).is_some_and(|s| s.closed),
+        "{ending:?}: closed, the record kept"
+    );
+}
+
+/// Every ending forgets the session's messages, not only the grid's close:
+/// after a rejoin with the same id, a new message is never taken for the
+/// other copy of one the ended session showed.
+#[test]
+fn a_session_ended_any_way_forgets_its_messages() {
+    for ending in [Ending::NotFound, Ending::StartFailed, Ending::GroupDropped] {
+        let mut w = reopened();
+        assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "hi")));
+        end_session(&mut w, ending);
+        joined(&mut w, GROUP);
+        invited(&mut w, invite(GROUP, TESS, "hi"));
+        assert_eq!(texts(&w, GROUP), ["hi", "hi"], "{ending:?}: a message of the new session");
+    }
+}
+
+/// A message that still comes in once the session ended is not recorded:
+/// the rejoined session's own message, by the other path, is shown.
+#[test]
+fn a_message_after_the_session_ended_is_not_recorded() {
+    for ending in [Ending::NotFound, Ending::StartFailed, Ending::GroupDropped] {
+        let mut w = reopened();
+        end_session(&mut w, ending);
+        assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "late")));
+        joined(&mut w, GROUP);
+        invited(&mut w, invite(GROUP, TESS, "late"));
+        assert_eq!(texts(&w, GROUP), ["late", "late"], "{ending:?}");
+    }
+    let mut w = reopened();
+    assert!(
+        w.on_group_event(NetEvent::SessionClosed {
+            session: GROUP,
+            reason: String::new(),
+        })
+        .is_none()
+    );
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "late")));
+    joined(&mut w, GROUP);
+    invited(&mut w, invite(GROUP, TESS, "late"));
+    assert_eq!(texts(&w, GROUP), ["late", "late"], "after the grid's close");
+}
+
+/// A snoozed chat's reopening message is recorded before its start reply;
+/// the reply keeps it, so its invitation copy after the reply still matches.
+#[test]
+fn a_snoozed_chat_keeps_its_reopening_message_across_the_start_reply() {
+    let mut w = world();
+    invited(&mut w, invite(GROUP, TESS, "hi"));
+    assert!(w.snooze_group_chat(GROUP, 0));
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "back")));
+    joined(&mut w, GROUP);
+    invited(&mut w, invite(GROUP, TESS, "back"));
+    assert_eq!(texts(&w, GROUP), ["back"], "the invitation copy is dropped");
+}

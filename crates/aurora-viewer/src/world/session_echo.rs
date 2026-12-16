@@ -45,6 +45,15 @@
 //! never recorded (`World::on_session_invite`), so a chat opened by its
 //! invitation behaves as before. The dropped copy raises the keyword alert
 //! the copy shown did not ([`Echo::alerted`]).
+//!
+//! The messages belong to one session, not to the conversation's record,
+//! which outlives it: every ending of the session (the grid's close, the
+//! accepted invitation's 404, a failed start reply, the group left) empties
+//! them, and nothing is recorded until the chat is joined again
+//! (`SessionInfo::end` in `world::groups`). A rejoin with the same id is a
+//! new session. The start reply empties nothing: a snoozed chat records the
+//! message that reopens it before that reply, and its invitation copy can
+//! come after it.
 
 use std::time::{Duration, Instant};
 use uuid::Uuid;
