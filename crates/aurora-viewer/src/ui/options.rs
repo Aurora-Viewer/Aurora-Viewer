@@ -510,6 +510,9 @@ pub struct OptionsUi {
     pub query: String,
     was_open: bool,
     focus_search: bool,
+    /// The focus `focus_search` asks for also selects the whole search: a
+    /// search link put a new one there.
+    select_search: bool,
     pub modified_view: bool,
     /// Measured each frame (`Cx`): each row's control size and available
     /// width, the number of rows behind each cog and whether its row is off,
@@ -862,8 +865,15 @@ impl OptionsUi {
     /// query goes into the search field and runs as if typed there, as
     /// LLFloaterPreference::onOpen sets its filter and runs
     /// onUpdateFilterTerm (indra/newview/llfloaterpreference.cpp). Nothing
-    /// is changed: a search only shows rows.
-    pub fn open_search(&mut self, query: String) {
+    /// is changed: a search only shows rows. A search hides the rows a
+    /// waiting binding or a calibration is drawn in, and the app keeps both
+    /// going while Game Controls shows its tab: like a setting link (it may
+    /// come from outside the viewer) it never ends them, so it is refused
+    /// (false) and the resident finishes or cancels them first.
+    pub fn open_search(&mut self, query: String) -> bool {
+        if self.game_control_busy() {
+            return false;
+        }
         self.query = query;
         // what a change typed in the field does (`sidebar`)
         self.modified_view = false;
@@ -875,6 +885,8 @@ impl OptionsUi {
         self.open_parent = None;
         self.count_stale = true;
         self.focus_search = true;
+        self.select_search = true;
+        true
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -2636,6 +2648,14 @@ fn sidebar(
         if st.focus_search && !ui.is_sizing_pass() && ui.is_enabled() {
             st.focus_search = false;
             field.request_focus();
+            // a field that already has the keyboard takes no focus change,
+            // so `select_on_focus` would leave the old caret in a link's text
+            if std::mem::take(&mut st.select_search) {
+                let mut edit = egui::TextEdit::load_state(ui.ctx(), field.id).unwrap_or_default();
+                edit.cursor
+                    .set_char_range(Some(egui::text::CCursorRange::select_all_str(&st.query)));
+                edit.store(ui.ctx(), field.id);
+            }
         }
         if field.changed() {
             st.modified_view = false;

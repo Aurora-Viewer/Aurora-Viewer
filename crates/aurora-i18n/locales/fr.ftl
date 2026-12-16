@@ -8078,6 +8078,7 @@ ui-options-go-to-setting = Aller à ce réglage
 ui-options-copy-setting-link = Copier le lien vers ce réglage
 ui-options-copy-search-link = Copier la recherche comme lien
 ui-options-setting-unavailable = Ce réglage est indisponible.
+ui-options-search-link-busy = Terminez ou annulez d'abord l'affectation ou le calibrage de la manette dans les Préférences, puis rouvrez ce lien de recherche.
 ui-options-show-related = Afficher les { $count } réglages liés
 ui-options-hide-related = Masquer les { $count } réglages liés
 ui-options-section-world = Monde et rendu

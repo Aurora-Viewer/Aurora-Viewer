@@ -48,6 +48,7 @@ impl App {
                 AppLink::Inventory { .. } | AppLink::InventoryShow => "inventory".into(),
                 AppLink::Experience(_) => "experience_profile".into(),
                 AppLink::Classified(_) | AppLink::Event(_) | AppLink::Search { .. } => ui::search::WINDOW.into(),
+                AppLink::PreferencesSearch(_) => ui::options::WINDOW.into(),
                 AppLink::WorldMap { .. } => "worldmap".into(),
                 AppLink::Agent { verb: AgentVerb::Im, .. } => "conversations".into(),
                 AppLink::Agent { verb: AgentVerb::Pay, .. } => if self.settings.classic_pay_window { "pay_classic" } else { "pay" }.into(),
@@ -106,8 +107,18 @@ impl App {
                 ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
             }
             AppLink::PreferencesSearch(query) => {
-                self.options_ui.open_search(query);
-                ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                if self.options_ui.open_search(query) {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                } else {
+                    // like a setting link: a controller input under way is
+                    // the resident's to finish
+                    self.world.notifications.push(
+                        crate::world::notifications::Kind::Info,
+                        aurora_i18n::tr!("ui-options-search-link-busy"),
+                        "",
+                        crate::world::notifications::Data::None,
+                    );
+                }
             }
             AppLink::Experience(id) => self.world.experiences.open_profile(id),
             AppLink::Classified(id) => self.show_search_one(Tab::Classifieds, Key::Id(id)),
