@@ -204,6 +204,10 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         };
         rows.push(("Window", window));
     }
+    // What Windows recorded of the end (crash/windows_end.rs): how a boot
+    // that ended under the session stopped, the fault of a fast fail no
+    // handler of the viewer saw, the hang Windows ended it for.
+    rows.extend(super::windows_end::rows(&text(super::windows_end::FILE)));
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
     }
@@ -1711,6 +1715,32 @@ mod tests {
             assert!(body.contains("Display 4101 at 2026-11-04T10:00:00+00:00"), "{body}");
             std::fs::remove_dir_all(dir).unwrap();
         }
+    }
+
+    #[test]
+    fn windows_end_records_are_published_as_fixed_rows() {
+        let (dir, record) = session();
+        std::fs::write(
+            dir.join(super::super::windows_end::FILE),
+            "restart bugcheck 116\nfault c0000409 nvoglv64.dll 32.0.15.6094 1a2b3c\nfastfail 7\nJane Doe at C:\\Users\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        for expected in [
+            "| Windows restart | stopped on bugcheck 0x116 (VIDEO_TDR_FAILURE) |",
+            "| Windows error record | 0xC0000409 in nvoglv64.dll 32.0.15.6094 at +0x1a2b3c, fast fail code 7 (abort, by Rust or the C runtime) |",
+        ] {
+            assert!(body.contains(expected), "missing {expected:?} in\n{body}");
+        }
+        assert!(!body.contains("Jane"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+        // none without the file
+        let (dir, record) = session();
+        let body = build_at(&record, &dir, None).body;
+        for row in ["| Windows restart |", "| Windows error record |", "| Windows hang record |"] {
+            assert!(!body.contains(row), "{body}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn session() -> (std::path::PathBuf, super::super::Record) {

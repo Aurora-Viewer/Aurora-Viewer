@@ -228,9 +228,12 @@ fn kernel_status(records: &[String], capped: bool) -> String {
 pub fn collect(_dir: &Path, _unix: Option<u64>, _pid: u32, _started: u64) {}
 
 /// Windows' own records are read without the process: its watcher saw how
-/// the viewer ended.
+/// the viewer ended. The same queries give the records of the session's
+/// end that `crash/windows_end.rs` reads: the process `pid` started at
+/// `started` (Application log), and, when Windows started again after the
+/// last sign of life, how that boot ended (System log, up to now).
 #[cfg(windows)]
-pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32, _started: u64) {
+pub fn collect(dir: &Path, unix: Option<u64>, pid: u32, started: u64) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -241,10 +244,27 @@ pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32, _started: u64) {
     let mut events = Vec::new();
     let mut queried = 0u8;
     let mut capped = false;
+    // A Windows start after the last sign of life: the session's boot ended
+    // under it, and the next boot recorded how (crash/windows_end.rs).
+    let restarted = super::native::boot_unix().is_some_and(|boot| boot > unix);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(until, |now| now.as_secs());
+    let exe = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.file_name().map(|name| name.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "aurora-viewer.exe".to_owned());
+    let mut end_records = Vec::new();
     // The window in the query itself: WER files every kind of problem as
     // 1001, and the newest 1000 of them alone can miss a crash some time ago.
-    let query = event_query(since, until);
     for channel in ["System", "Application"] {
+        let query = if channel == "System" {
+            event_query(&[4101, 1001], since, until)
+        } else {
+            // WER's reports (LiveKernelEvent, BEX), Application Error and
+            // Application Hang
+            event_query(&[1001, 1000, 1002], since, until)
+        };
         let result = output_before(
             std::process::Command::new(system_tool("wevtutil.exe")).args([
                 "qe",
@@ -269,7 +289,37 @@ pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32, _started: u64) {
             let (records, records_capped) = parse_windows_events(&xml, since, until);
             capped |= records_capped;
             events.extend(records);
+            if channel == "Application" {
+                end_records.extend(super::windows_end::app_records(&xml, pid, started, &exe, since, until));
+            }
         }
+    }
+    // How the session's boot ended, when Windows started again: a query of
+    // its own, the oldest records first from the last sign of life on, so
+    // that the first start it gives is the next boot's, up to now within
+    // three days (the report is built at the viewer's next start).
+    if restarted {
+        let result = output_before(
+            std::process::Command::new(system_tool("wevtutil.exe")).args([
+                "qe",
+                "System",
+                &restart_query(unix, now.min(unix.saturating_add(3 * 86_400))),
+                "/rd:false",
+                "/f:xml",
+                "/e:Events",
+                "/c:200",
+            ]),
+            deadline,
+        );
+        if let Ok(output) = result
+            && output.status.success()
+        {
+            let xml = String::from_utf8_lossy(&output.stdout);
+            end_records.extend(super::windows_end::restart_record(&xml, unix));
+        }
+    }
+    if !end_records.is_empty() {
+        let _ = std::fs::write(dir.join(super::windows_end::FILE), end_records.join("\n"));
     }
     let (events, records_capped) = bounded_records(events);
     capped |= records_capped;
@@ -288,22 +338,40 @@ pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32, _started: u64) {
     let _ = std::fs::write(dir.join("os-gpu-events.status"), status);
 }
 
-/// The XPath of the GPU reset events between `since` and `until` (Unix
-/// seconds): Display 4101 (a driver reset, System) and Windows Error
-/// Reporting's 1001 (Application), which `parse_windows_events` narrows to
-/// its LiveKernelEvent reports.
+/// The XPath of the events `ids` between `since` and `until` (Unix
+/// seconds): for the GPU resets, Display 4101 (a driver reset, System) and
+/// Windows Error Reporting's 1001 (Application), which
+/// `parse_windows_events` narrows to its LiveKernelEvent reports; the
+/// others are the session's end records (crash/windows_end.rs).
 #[cfg(any(windows, test))]
-fn event_query(since: u64, until: u64) -> String {
-    let time = |unix: u64| {
-        chrono::DateTime::from_timestamp(unix.min(i64::MAX as u64) as i64, 0)
-            .unwrap_or_default()
-            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
-    };
+fn event_query(ids: &[u32], since: u64, until: u64) -> String {
+    let time = windows_time;
+    let ids = ids.iter().map(|id| format!("EventID={id}")).collect::<Vec<_>>().join(" or ");
     format!(
-        "/q:*[System[(EventID=4101 or EventID=1001) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
+        "/q:*[System[({ids}) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
         time(since),
         time(until)
     )
+}
+
+/// The XPath of the records that tell how a boot ended, between `since`
+/// and `until` (Unix seconds): a boot's start (Kernel-General 12), the
+/// unclean-shutdown record (Kernel-Power 41) and WER's BugCheck record
+/// (1001), each of its own provider.
+#[cfg(any(windows, test))]
+fn restart_query(since: u64, until: u64) -> String {
+    format!(
+        "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='{}' and @SystemTime<='{}']]]",
+        windows_time(since),
+        windows_time(until)
+    )
+}
+
+#[cfg(any(windows, test))]
+fn windows_time(unix: u64) -> String {
+    chrono::DateTime::from_timestamp(unix.min(i64::MAX as u64) as i64, 0)
+        .unwrap_or_default()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// A tool of Windows' own, by its full path: a bare name is searched in the
@@ -910,8 +978,17 @@ mod windows_parser_tests {
     fn the_event_query_asks_for_the_window_only() {
         let since = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:58:00Z").unwrap().timestamp() as u64;
         assert_eq!(
-            super::event_query(since, since + 420),
+            super::event_query(&[4101, 1001], since, since + 420),
             "/q:*[System[(EventID=4101 or EventID=1001) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T10:05:00.000Z']]]"
+        );
+    }
+
+    #[test]
+    fn the_restart_query_asks_for_each_record_of_its_own_provider() {
+        let since = chrono::DateTime::parse_from_rfc3339("2026-11-04T09:58:00Z").unwrap().timestamp() as u64;
+        assert_eq!(
+            super::restart_query(since, since + 60),
+            "/q:*[System[((Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=12) or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41) or (Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001)) and TimeCreated[@SystemTime>='2026-11-04T09:58:00.000Z' and @SystemTime<='2026-11-04T09:59:00.000Z']]]"
         );
     }
 

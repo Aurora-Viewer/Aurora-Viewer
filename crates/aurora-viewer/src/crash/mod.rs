@@ -30,6 +30,7 @@ mod summary;
 mod threads;
 mod watchdog;
 mod window;
+mod windows_end;
 
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
@@ -967,6 +968,10 @@ pub fn demo() -> bool {
             demo_overflow(0);
             false
         }
+        // An abort, the fast fail no handler of the process sees (exit code
+        // 0xC0000409 on Windows, whose "Application Error" record the
+        // report reads; SIGABRT elsewhere).
+        Ok("abort") => std::process::abort(),
         Ok("missing" | "recovery") => std::process::exit(9),
         Ok("normal") => true,
         _ => false,
