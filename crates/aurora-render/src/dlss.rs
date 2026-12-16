@@ -2597,6 +2597,11 @@ mod imp {
         }
     }
 
+    /// The capture that began is over.
+    pub(crate) fn snapshot_ends() {
+        snapshot_rr().ends();
+    }
+
     /// The video memory refused the render targets only Ray
     /// Reconstruction reads (renderer.rs, `make_targets`): refused as
     /// Streamline refusing it would be ([`rr_refused`]), so the targets are
@@ -8280,6 +8285,8 @@ mod imp {
 
     pub(crate) fn snapshot_begins(_: Option<i64>, _: u64, _: bool) {}
 
+    pub(crate) fn snapshot_ends() {}
+
     pub(crate) fn rr_wanted(_: bool) -> bool {
         false
     }
@@ -8755,8 +8762,11 @@ struct SnapshotRr {
     /// its largest part.
     room: Option<i64>,
     pixels: u64,
+    /// The largest part the capture under way drew with Ray
+    /// Reconstruction, 0 for none.
+    drew: u64,
     /// The last refusal, until a capture as large draws with Ray
-    /// Reconstruction: a smaller one that does (the Photo window's preview)
+    /// Reconstruction to its end: a smaller one that does (the Photo window's preview)
     /// says nothing of it.
     refused: Option<SnapshotRefused>,
     /// The captures draw super resolution.
@@ -8790,6 +8800,7 @@ impl SnapshotRr {
     const NEW: Self = Self {
         room: None,
         pixels: 0,
+        drew: 0,
         refused: None,
         held: false,
     };
@@ -8828,6 +8839,7 @@ impl SnapshotRr {
 
     /// A capture begins (`snapshot_begins`).
     fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool, now: std::time::Instant) -> Option<SnapshotRrChange> {
+        self.ends();
         (self.room, self.pixels) = (room, pixels);
         self.refused?;
         let fits = self.need(pixels, now).zip(room);
@@ -8848,6 +8860,7 @@ impl SnapshotRr {
             return false;
         }
         self.held = true;
+        self.drew = 0;
         let (before, times) = self.refused.map_or((0, 0), |r| (r.pixels, r.times));
         let pixels = before.max(self.pixels);
         self.refused = Some(SnapshotRefused {
@@ -8859,10 +8872,17 @@ impl SnapshotRr {
         true
     }
 
-    /// A capture's part of `pixels` drew with Ray Reconstruction: one as
-    /// large as the refused ends the refusal.
+    /// A part of `pixels` drew with Ray Reconstruction.
     fn drawn(&mut self, pixels: u64) {
-        if !self.held && self.refused.is_some_and(|r| pixels >= r.pixels) {
+        self.drew = self.drew.max(pixels);
+    }
+
+    /// The capture is over: drawn to its end with Ray Reconstruction, as
+    /// large as the refused, it ends the refusal. Not at its first part: a
+    /// later one refused would count from one again ([`Self::TRIES`]).
+    fn ends(&mut self) {
+        let drew = std::mem::take(&mut self.drew);
+        if !self.held && drew > 0 && self.refused.is_some_and(|r| drew >= r.pixels) {
             self.refused = None;
         }
     }
@@ -8871,6 +8891,7 @@ impl SnapshotRr {
     /// refusal to forget.
     fn forget(&mut self) -> bool {
         self.held = false;
+        self.drew = 0;
         self.refused.take().is_some()
     }
 }
@@ -8890,7 +8911,7 @@ pub(crate) use imp::{
     Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
     folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
     refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_rr_refused,
+    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_ends, snapshot_rr_refused,
     snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -9122,8 +9143,10 @@ mod snapshot_rr_tests {
             })
         );
         assert!(!rr.held);
-        // drawn at that size, the refusal is over
+        // drawn to its end at that size, the refusal is over
         rr.drawn(PHOTO);
+        assert!(rr.refused.is_some());
+        rr.ends();
         assert_eq!(rr.refused, None);
         rr.begins(Some(10 * MB), PHOTO, false, now);
         assert!(!rr.held);
@@ -9137,6 +9160,7 @@ mod snapshot_rr_tests {
         rr.begins(Some(1000 * MB), PREVIEW, false, now);
         assert!(!rr.held);
         rr.drawn(PREVIEW);
+        rr.ends();
         assert!(rr.refused.is_some(), "a preview says nothing of a photo");
         // the next photo, with the same room, is held before it starts
         let held = rr.begins(Some(1000 * MB), PHOTO, false, now);
@@ -9195,7 +9219,24 @@ mod snapshot_rr_tests {
         // (and a preview drawn does not end it)
         rr.begins(Some(512 * MB), PREVIEW, false, now);
         rr.drawn(PREVIEW);
+        rr.ends();
         assert!(rr.refused.is_some());
+    }
+
+    /// A 360° capture, a photo in parts: the first drew, a later one not.
+    #[test]
+    fn a_later_part_refused_still_counts() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        for (times, room) in [(2, 600), (3, 900)] {
+            rr.begins(Some(room * MB), PHOTO, false, now);
+            assert!(!rr.held);
+            rr.drawn(PHOTO);
+            assert!(rr.refuse(now));
+            rr.ends();
+            assert_eq!(rr.refused.map(|r| r.times), Some(times));
+        }
+        assert!(!rr.waits());
     }
 
     #[test]

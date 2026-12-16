@@ -2649,6 +2649,10 @@ pub struct FrameParams {
     /// Ray Reconstruction state it began with until it is over. The pixels
     /// of its largest part, what the video memory has to hold.
     pub photo_job: Option<u64>,
+    /// The Director renders a film offline, the window's frames between
+    /// the film's included: one capture from its first frame to its last
+    /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`).
+    pub film_job: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
