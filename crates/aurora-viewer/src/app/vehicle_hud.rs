@@ -141,9 +141,7 @@ impl VehicleHud {
         let seat_object = seat.and_then(|idx| world.objects.get(idx));
         // what a physical or keyframed vehicle reports: the simulator's own
         // velocity, which the drawn place only follows with corrections
-        let reported = seat_object
-            .filter(|o| physical(o) || o.velocity != Vec3::ZERO)
-            .map(|o| o.velocity);
+        let reported = seat_object.filter(|o| physical(o) || o.velocity != Vec3::ZERO).map(|o| o.velocity);
         if let Some(global) = world.agent_global()
             && let Some(from) = self.motion.advance(now, global, reported)
         {
