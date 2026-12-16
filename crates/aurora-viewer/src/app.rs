@@ -14515,7 +14515,8 @@ impl App {
                 frozen,
                 scene_paused,
                 self.camera.position,
-                self.second_camera_job.map(|job| job.eye),
+                self.second_camera_job
+                    .map(|job| (job.eye, crate::scene::particles::pixel_meter_ratio(job.size[1] as f32, job.fov_y))),
                 pixel_meter_ratio,
                 max_particles,
                 self.settings.draw_distance,

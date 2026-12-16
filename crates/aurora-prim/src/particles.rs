@@ -464,11 +464,11 @@ pub struct Throttle {
     /// per metre at 1 m, at the default field of view). `None`: no throttle
     /// by distance.
     pub camera: Option<(Vec3, f32)>,
-    /// Aurora's second camera, while its window shows our avatar: it draws
-    /// the same particles, so a source is as far as the nearer of the two
-    /// cameras (the Second Life viewer has only one). Its smaller picture
-    /// would allow fewer; the main camera's ratio keeps every one it shows.
-    pub second_eye: Option<Vec3>,
+    /// Aurora's second camera, while its window shows our avatar, as
+    /// `camera`: its own picture's height and field of view. It draws the
+    /// same particles, so a source keeps what the more generous of the two
+    /// views allows (the Second Life viewer has only one camera).
+    pub second: Option<(Vec3, f32)>,
 }
 
 impl Default for Throttle {
@@ -477,7 +477,7 @@ impl Default for Throttle {
             burst_rate: 1.0,
             ref_rate: ParticleSim::START_ADAPTIVE_RATE,
             camera: None,
-            second_eye: None,
+            second: None,
         }
     }
 }
@@ -530,12 +530,12 @@ impl ParticleSim {
     }
 
     /// What the sources read this frame.
-    pub fn throttle(&self, camera: Option<(Vec3, f32)>, second_eye: Option<Vec3>) -> Throttle {
+    pub fn throttle(&self, camera: Option<(Vec3, f32)>, second: Option<(Vec3, f32)>) -> Throttle {
         Throttle {
             burst_rate: self.burst_rate,
             ref_rate: self.adaptive_rate,
             camera,
-            second_eye,
+            second,
         }
     }
 
@@ -1030,8 +1030,10 @@ impl ParticleSource {
     /// them could see them. Within `max_dist` of the camera the particles
     /// cover a pixel or more and lose nothing; beyond it, the faster the
     /// adaptive rate (the nearer the limit), the more a source loses.
+    /// Aurora's second camera draws the same particles: with it, the view
+    /// that keeps more of the burst decides.
     fn distance_throttle(&self, throttle: &Throttle) -> Option<f32> {
-        let Some((eye, pixel_meter_ratio)) = throttle.camera else {
+        let Some(main) = throttle.camera else {
             return Some(0.0);
         };
         let pd = &self.data.part;
@@ -1039,21 +1041,25 @@ impl ParticleSource {
         // the greatest length the shortest side of a particle is expected
         // to have
         let max_short_side = s.x.min(s.y).max(e.x.min(e.y)).max(((s.x + e.x) / 2.0).min((s.y + e.y) / 2.0));
-        let max_dist = max_short_side * pixel_meter_ratio;
-        if max_dist.is_nan() || max_dist < 0.25 {
-            return None;
-        }
-        let dist = self.pos.distance(eye);
-        let dist = throttle.second_eye.map_or(dist, |second| dist.min(self.pos.distance(second)));
-        let beyond = dist - max_dist;
-        if beyond > 0.0 {
-            let travel = throttle.ref_rate.min(1.0);
-            if beyond * travel > pd.max_age - 0.2 {
+        let view = |(eye, pixel_meter_ratio): (Vec3, f32)| {
+            let max_dist = max_short_side * pixel_meter_ratio;
+            if max_dist.is_nan() || max_dist < 0.25 {
                 return None;
             }
-            return Some(beyond * travel / pd.max_age);
+            let beyond = self.pos.distance(eye) - max_dist;
+            if beyond > 0.0 {
+                let travel = throttle.ref_rate.min(1.0);
+                if beyond * travel > pd.max_age - 0.2 {
+                    return None;
+                }
+                return Some(beyond * travel / pd.max_age);
+            }
+            Some(0.0)
+        };
+        match (view(main), throttle.second.and_then(view)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
-        Some(0.0)
     }
 
     /// Create one particle (inner loop of `LLViewerPartSourceScript::update`).
@@ -2215,7 +2221,7 @@ mod tests {
             burst_rate: 1.0,
             ref_rate: 1.0,
             camera: Some((Vec3::ZERO, 100.0)),
-            second_eye: None,
+            second: None,
         };
         let made_with = |throttle: Throttle, pos: Vec3, scale: f32| {
             let mut src = steady(0.05, 4, scale, 11);
@@ -2241,10 +2247,23 @@ mod tests {
         assert_eq!(made(Vec3::X * 12.0, 0.1), 0);
         // the second camera 2 m from it: as near as the first source
         let second = Throttle {
-            second_eye: Some(Vec3::X * 14.0),
+            second: Some((Vec3::X * 14.0, 100.0)),
             ..throttle
         };
         assert_eq!(made_with(second, Vec3::X * 12.0, 0.1), near);
+        // or as far as the main one, with a narrower view (twice the pixels
+        // per metre: its particles cover a pixel up to 20 m)
+        let narrow = Throttle {
+            second: Some((Vec3::ZERO, 200.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(narrow, Vec3::X * 12.0, 0.1), near);
+        // a second view that keeps less does not take what the main one shows
+        let wide = Throttle {
+            second: Some((Vec3::X * 50.0, 10.0)),
+            ..throttle
+        };
+        assert_eq!(made_with(wide, Vec3::X * 5.0, 0.1), near);
         // a tenth of a pixel at 1 m: under one even at 25 cm
         assert_eq!(made(Vec3::X, 0.001), 0);
         // without a camera, nothing is thinned
