@@ -95,6 +95,11 @@ toolbar-command-wearable-favorites = Favourite wearables
 
 inventory-tab-favorites = Favourites
 
+# Auto-sort: Favorites is the inventory folder's own name, as the server gives it.
+inventory-cleanup-never = Never touched: the default folders other than Objects (unless you allowed them in Options), Lost and Found unless its switch is on, the Trash, Marketplace, the Library, outfits, Favorites, Received Items, #RLV, #Firestorm, #Aurora, Animation Overrides, excluded and locked folders, worn items and links.
+
+inventory-sorter-defaults-hint = Auto-sort never touches your default folders except Objects. You can allow one, at your own risk. The Trash, Marketplace, outfits, the Current Outfit, Received Items, Favorites, the Library, #RLV, #Firestorm, #Aurora and Animation Overrides (the AO's folders) can never be allowed.
+
 ao-invalid-note = This notecard contains no recognised animations. Put it in the same folder as the animations it names.
 
 notecard-markdown-help-code = Use a ```lsl block for the script editor’s colours. In Edit: Tab indents, Shift+Tab outdents, Enter keeps LSL indentation and closing braces align with their opener. Ctrl+K comments selected LSL lines; Ctrl+Shift+K toggles a block comment. Pasted text stays unchanged.
