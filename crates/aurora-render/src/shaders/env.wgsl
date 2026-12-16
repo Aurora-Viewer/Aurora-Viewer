@@ -2576,6 +2576,25 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     return vec4<f32>(color, 1.0);
 }
 
+// The planar water reflection's gate (water_gate.rs): [0] the count of the
+// reflection's lists, [1] of its GPU bin, [2] the bin's own count, kept for
+// [1]. Shut (zeros) before the main view's water is tested here. (Before
+// `fs_water`: the water's entries from there are compiled alone by a test.)
+@group(3) @binding(40) var<storage, read_write> water_gate: array<atomic<u32>, 4>;
+
+// The main view's water against the prepass's depth, with the water's own
+// vertex stage and depth test: the test comes first (`force`), so only a
+// fragment the water pass would draw runs, and the first opens the gate
+// (the others read it open: no write).
+@fragment
+@early_depth_test(force)
+fn fs_water_seen(in:WaterOut) {
+    if (atomicLoad(&water_gate[0]) == 0u) {
+        atomicStore(&water_gate[0], 0xffffffffu);
+        atomicStore(&water_gate[1], atomicLoad(&water_gate[2]));
+    }
+}
+
 @fragment
 fn fs_water(in: WaterOut) -> @location(0) vec4<f32> {
     return water_pixel(in);
