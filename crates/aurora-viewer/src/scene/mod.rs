@@ -7553,8 +7553,12 @@ impl Scene {
             if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
                 // a pause that starts or ends while it is not posed (an Inspect
                 // window closed after the camera left it) takes effect now, so
-                // that the time after the release is not counted as paused
-                // (the hidden update still runs LLMotionController's clock)
+                // that the time after the release is not counted as paused.
+                // Aurora's own choice: its avatars out of range run on with the
+                // clock, so a released one does too. Firestorm clears a pause
+                // only in a normal update (LLCharacter::updateMotions), so its
+                // avatar released while hidden goes on from the frozen pose
+                // once drawn again.
                 if let Some(motions) = self.motions.get_mut(&owner) {
                     // with the rate and playback mode of now, as the posed path below
                     motions.set_time_factor(
