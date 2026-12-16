@@ -3182,11 +3182,11 @@ pub(crate) struct Backend {
     /// (`snapshot_rr_refused`). The model itself changes at once
     /// (`remodel_dlss`), as any setting does.
     rr_latched: bool,
-    /// The largest part, in pixels, of the photo, film or 360° capture
-    /// under way, a film's from its first frame to its last, the window's
-    /// between them included (`FrameParams::film_job`): what decided its
-    /// Ray Reconstruction (`dlss::snapshot_begins`).
-    capture_open: Option<u64>,
+    /// The photo, film or 360° capture under way, a film's from its first
+    /// frame to its last, the window's between them included
+    /// (`FrameParams::film_job`): what decided its Ray Reconstruction
+    /// (`dlss::snapshot_begins`).
+    capture_open: crate::dlss::CaptureOpen,
     /// When the last capture ended: one that begins within `DLSS_ASIDE`
     /// follows it, and keeps the super resolution it drew with
     /// (`dlss::snapshot_begins`).
@@ -7510,7 +7510,7 @@ impl Backend {
             pipeline_build: None,
             capturing: false,
             rr_latched: false,
-            capture_open: None,
+            capture_open: crate::dlss::CaptureOpen::default(),
             capture_ended: None,
             settings_applied: false,
             shader_paths,
@@ -14216,15 +14216,15 @@ impl Backend {
             // would draw without the guides)
             let pixels = params.photo_job.unwrap_or(0).max(drawn);
             let follows =
-                !self.rr_compiled || self.capture_open.is_some() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
-            if self.capturing && self.capture_open.is_none_or(|open| pixels > open) {
-                // (larger than what is under way: a photo saved as its
-                // preview ends, with no window frame between them)
-                crate::dlss::snapshot_begins(memory_free, pixels, follows);
-                self.capture_open = Some(pixels);
-            } else if !self.capturing && !params.film_job && self.capture_open.take().is_some() {
-                crate::dlss::snapshot_ends();
-                self.capture_ended = Some(Instant::now());
+                !self.rr_compiled || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
+            let film = params.film_job && matches!(&wanted, Some(Capture::Film(_, Some(_), _)));
+            match self.capture_open.turn(self.capturing.then_some(pixels), film, params.film_job) {
+                Some(crate::dlss::CaptureTurn::Begins) => crate::dlss::snapshot_begins(memory_free, pixels, follows),
+                Some(crate::dlss::CaptureTurn::Ends) => {
+                    crate::dlss::snapshot_ends();
+                    self.capture_ended = Some(Instant::now());
+                }
+                None => {}
             }
         }
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();

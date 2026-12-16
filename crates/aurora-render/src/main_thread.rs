@@ -2253,9 +2253,8 @@ impl Renderer {
         }
         // (the last sample, no driver call)
         let memory_free = (capture.is_some() || params.photo_job.is_some())
-            .then(|| self.video_memory.read(&self.device))
-            .flatten()
-            .map(|m| m.budget as i64 - m.usage as i64);
+            .then(|| self.video_memory.free())
+            .flatten();
         let packet = FramePacket {
             output,
             index,

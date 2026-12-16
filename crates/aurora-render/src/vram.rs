@@ -630,6 +630,13 @@ impl VideoMemoryProbe {
         })
     }
 
+    /// The video memory free in that sample, in bytes, negative past the
+    /// budget, and when its driver query began. No driver call.
+    pub fn free(&self) -> Option<(i64, std::time::Instant)> {
+        let (budget, usage, _, began, _) = self.sampler.read_began()?;
+        Some((forced_budget().unwrap_or(budget) as i64 - usage as i64, began))
+    }
+
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
     /// began and wgpu's bytes allocated as it ran (None without them: but on
