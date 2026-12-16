@@ -1894,8 +1894,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // the breaking drove under the surface (the glow below).
         let left=clamp(swell.linger/max(cap_start,0.06),0.0,1.5);
         if(water_fx_on(8u) && (swell.breakers>veil_start-0.04 || left>0.12)) {
-            let toward=water_fx.sea.wind.xy;
-            let along=vec2<f32>(dot(p,toward),dot(p,vec2<f32>(-toward.y,toward.x)));
+            let along=water_wind_frame(water_fx.sea,p);
             let drift=vec2<f32>(water_wind_run(water_fx.sea,0.3,0.04),0.0);
             // warped, so the patches never line up in straight dashes along
             // the wind
@@ -1968,7 +1967,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             // (running at the short waves' phase speed, some 1.5 to 3 m/s:
             // as far as they have run, Sea::run, never that speed times the
             // clock)
-            let crest_way=vec2<f32>(dot(rest,toward)-water_fx.sea.run.z,dot(rest,vec2<f32>(-toward.y,toward.x)));
+            let crest_way=water_wind_frame(water_fx.sea,rest)-vec2<f32>(water_fx.sea.run.z,0.0);
             let dash=smoothstep(0.32,0.62,water_fx_noise(crest_way*vec2<f32>(0.35,0.7)+vec2<f32>(0.0,frame.camera_pos.w*0.06)));
             // (the shelter is in the fold already: the maps are read at the
             // chop it leaves)
@@ -2028,8 +2027,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 let thin=smoothstep(0.02,0.4,old_foam);
                 let cut=mix(0.86,0.5,thin);
                 let strands=smoothstep(cut,cut+0.12,streak.x);
-                let wdir=water_fx.sea.wind.xy;
-                let wl=vec2<f32>(dot(rest,wdir)-water_wind_run(water_fx.sea,0.02,0.004),dot(rest,vec2<f32>(-wdir.y,wdir.x)));
+                let wl=water_wind_frame(water_fx.sea,rest)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004),0.0);
                 let bend=water_fx_noise(wl*vec2<f32>(0.05,0.2))-0.5;
                 let band=water_fx_noise(vec2<f32>(wl.x*0.18,(wl.y+bend*2.5)*2.2));
                 // (the lines give way to a faint average before a pixel
@@ -3057,8 +3055,7 @@ fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
     let rough=sea.frame.w;
     let cap_start=water_cap_folds(sea).x;
     let toward=sea.wind.xy;
-    let along=vec2<f32>(dot(shown.xy,toward),dot(shown.xy,vec2<f32>(-toward.y,toward.x)));
-    let q=along-vec2<f32>(water_wind_run(sea,0.3,0.04),0.0);
+    let q=water_wind_frame(sea,shown.xy)-vec2<f32>(water_wind_run(sea,0.3,0.04),0.0);
     let warp=vec2<f32>(water_fx_noise(q*0.045),water_fx_noise(q*0.045+vec2<f32>(3.1,8.7)))-0.5;
     let w=q+warp*vec2<f32>(10.0,6.0);
     let windpatch=0.65*water_fx_noise(w*vec2<f32>(0.11,0.19))+0.35*water_fx_noise(w*vec2<f32>(0.27,0.4)+vec2<f32>(9.0,2.0));
@@ -4995,19 +4992,21 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (speed < 1.0 || n.z < 0.7) { return vec4<f32>(0.0); }
     let dist = distance(world, frame.camera_pos.xyz);
     if (dist > 40.0 || rain_sheltered(world + n * 0.05) > 0.5) { return vec4<f32>(0.0); }
-    // (along the wind's steady way: the swing of its gusts turned them
-    // about the region's corner, sweeping them from side to side)
-    let dir = vec2<f32>(cos(frame.weather_tint[3].w), sin(frame.weather_tint[3].w));
-    let along = dot(world.xy, dir);
-    let across = dot(world.xy, vec2<f32>(-dir.y, dir.x));
+    // (along the wind's steady way, not its gusts' swing, and turned with
+    // it about the camera, not the region's corner: either swept them from
+    // side to side; `frame.wind_frame`, types.rs WindFrame)
+    let fr = frame.wind_frame;
+    let dir = vec2<f32>(cos(fr.w), sin(fr.w));
+    let along = dot(world.xy, dir) + fr.x;
+    let across = dot(world.xy, vec2<f32>(-dir.y, dir.x)) + fr.y;
     // broad soft ribbons (half a metre across, a few metres long) drifting
     // downwind at about an eighth of the wind's speed, as the grains go
     // along the ground, their meanders fixed (no back and forth); faster or
     // thinner ones raced and shimmered. As far as the wind has blown
-    // (`weather_tint[3].z`), not its speed now times the clock (each gust
-    // swept them away and back)
+    // (`wind_frame.z`), not its speed now times the clock (each gust swept
+    // them away and back)
     let wave = across * 1.1 + 0.6 * sin(along * 0.25);
-    let flow = along * 0.18 - frame.weather_tint[3].z * 0.0225;
+    let flow = (along - fr.z) * 0.18;
     let a = snow_noise(vec2<f32>(flow, wave));
     let b = snow_noise(vec2<f32>(flow * 1.7 + 3.0, wave * 1.6 + 7.0));
     let wisp = smoothstep(0.55, 0.95, a * 0.75 + b * 0.25);

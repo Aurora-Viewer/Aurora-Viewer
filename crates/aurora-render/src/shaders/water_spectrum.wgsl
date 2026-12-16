@@ -15,7 +15,16 @@ struct WaterSea {
     home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home)
     drift: vec4<f32>,           // xy the wind's heading summed over time (s), zw the wind's (m): water_wind_drift (Sea::drift)
     run: vec4<f32>,             // x the wind's speed summed over time (m), y that time (s): water_wind_run; z how far the small waves' lips have run (m) (Sea::run)
+    turn: vec4<f32>,            // xy the wind's frame's offset (m): water_wind_frame (Sea::turn)
 };
+// `p` (m) in the wind's own frame (along it, across it), for what is drawn
+// stretched along the wind: turned with it about the camera (Sea::turn,
+// types.rs WindFrame), not about the region's corner, where a wind that
+// kept turning swept it sideways by metres a second.
+fn water_wind_frame(sea: WaterSea, p: vec2<f32>) -> vec2<f32> {
+    let t=sea.wind.xy;
+    return vec2<f32>(dot(p,t),dot(p,vec2<f32>(-t.y,t.x)))+sea.turn.xy;
+}
 // How far what drifts downwind on the water at `a + b·speed` m/s has gone
 // (m): the wind's speeds summed over time (Sea::drift), never the wind now
 // times the clock (each change of the wind swept it away and back).

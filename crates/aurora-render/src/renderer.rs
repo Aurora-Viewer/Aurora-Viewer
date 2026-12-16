@@ -365,6 +365,10 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// The sand snakes' wind frame (env.wgsl `sand_snakes`, types.rs
+    /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
+    /// (m), w the angle of the wind's steady way (rad).
+    wind_frame: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -2954,6 +2958,10 @@ pub(crate) struct Backend {
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
+    /// The sand snakes' wind frame, turned about the main camera once a
+    /// frame (`FrameU::wind_frame`), and its offset this frame.
+    sand_frame: crate::types::WindFrame,
+    sand_offset: [f32; 2],
     /// This frame's fog: the height fog's terms of every view (none: no
     /// fog, or the camera under the water), and whether the main view
     /// reads the volume.
@@ -7403,6 +7411,8 @@ impl Backend {
             debris: None,
             debris_last: None,
             debris_dt: 0.0,
+            sand_frame: Default::default(),
+            sand_offset: [0.0; 2],
             fog_terms: None,
             fog_volume_now: false,
             fog_shelter: false,
@@ -13017,8 +13027,13 @@ impl Backend {
             .rain_look
             .tint
             .uniform(f.rain_look.gust, f.rain_look.fall_speed, f.rain_look.flutter, f.rain_look.sand);
-        u.weather_tint[3][2] = if f.rain_look.run.is_finite() { f.rain_look.run } else { 0.0 };
-        u.weather_tint[3][3] = f.rain_look.heading_angle();
+        // (the ribbons run at an eighth of the wind)
+        let run = if f.rain_look.run.is_finite() {
+            f.rain_look.run * 0.125
+        } else {
+            0.0
+        };
+        u.wind_frame = [self.sand_offset[0], self.sand_offset[1], run, f.rain_look.heading_angle()];
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -15178,6 +15193,11 @@ impl Backend {
         } else {
             self.snow_trail.plan = TrailPlan::default();
         }
+        // the sand snakes turn with the wind about this camera
+        // (`FrameU::wind_frame`)
+        self.sand_offset = self
+            .sand_frame
+            .step(fu.camera_pos.truncate(), glam::Vec2::from_angle(fu.rain_look.heading_angle()));
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
         // the optional shader paths the passes below take (`paths_used`);

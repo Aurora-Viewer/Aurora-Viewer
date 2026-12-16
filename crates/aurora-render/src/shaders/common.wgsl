@@ -233,10 +233,7 @@ struct Frame {
     // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
     // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
     // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
-    // [3] x how fast what falls falls, y how far flakes swing (scales), z
-    // how far the wind has blown along its way (m, RainLook::run), w the
-    // angle of its steady way (rad, RainLook::heading_angle; both for the
-    // sand snakes)
+    // [3] x how fast what falls falls, y how far flakes swing (scales)
     weather_tint: array<vec4<f32>, 4>,
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
@@ -248,6 +245,10 @@ struct Frame {
     // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
     // offset to the map before, z the factor its depths are scaled by
     snow_trail_carry: vec4<f32>,
+    // The sand snakes' wind frame (types.rs WindFrame, env.wgsl
+    // `sand_snakes`): xy its offset (m), z how far they have run along it
+    // (m), w the angle of the wind's steady way (rad)
+    wind_frame: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -5201,7 +5202,9 @@ fn water_foam_streak_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     // of kilometres)
     let a=vec2<f32>(w.x/3.0,-w.y);let b=vec2<f32>(w.y/3.0,w.x);
     let turn=mat2x2<f32>(a,b)*(1.0/2.2);
-    let uv=turn*(p+warp*1.4)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004)/(3.0*2.2),0.0);
+    // (the place in the wind's frame, turned about the camera: water_wind_frame)
+    let f=water_wind_frame(water_fx.sea,p);
+    let uv=vec2<f32>(f.x/3.0,f.y)/2.2+turn*(warp*1.4)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004)/(3.0*2.2),0.0);
     let s=sample_tex_grad(slot,uv,turn*gx,turn*gy);
     let mean=sqrt(max(length(gx)*length(gy),1e-10));
     let footprint=sqrt(mean*max(length(gx),length(gy)));

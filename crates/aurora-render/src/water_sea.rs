@@ -45,7 +45,7 @@ pub fn developed(speed: f32) -> (f32, f32) {
     (height, TAU * G / (omega * omega))
 }
 
-/// What the shaders read (`WaterSea`): 15 × vec4.
+/// What the shaders read (`WaterSea`): 16 × vec4.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Sea {
@@ -105,6 +105,10 @@ pub struct Sea {
     /// `drift`, a turn of the wind would swing the whole run round the
     /// origin.)
     pub run: [f32; 4],
+    /// xy: the wind's frame's offset (m, `water_wind_frame`; types.rs
+    /// `WindFrame`), so that what is drawn in it turns with the wind about
+    /// the camera, not about the region's corner; z, w unused.
+    pub turn: [f32; 4],
 }
 
 /// The share of the sea's surface whitecaps cover in a wind of `speed` m/s
@@ -1032,6 +1036,8 @@ pub struct SeaDriver {
     /// speed's and the time's, the lips') as they add up (f64: hours of a
     /// gale keep a frame's step).
     drift: [DVec2; 4],
+    /// `Sea::turn` as it follows the camera and the wind.
+    turn: crate::types::WindFrame,
 }
 
 /// How fast the small waves' lips run downwind (m/s) in a wind of
@@ -1083,6 +1089,7 @@ impl Default for SeaDriver {
             foam_at: None,
             foam_aim: [1.0, 1.0],
             drift: [DVec2::ZERO; 4],
+            turn: Default::default(),
         }
     }
 }
@@ -1254,6 +1261,8 @@ impl SeaDriver {
         sea.look[3] += drift.y;
         // and what drifts with the wind on the water (`Sea::drift`)
         (sea.drift, sea.run) = add_drift(&mut self.drift, heading, speed, dt);
+        let [cx, cy] = self.turn.step(anchor, heading);
+        sea.turn = [cx, cy, 0.0, 0.0];
         if let Some((job, kind)) = self.ocean.take() {
             // Its FFTs take a millisecond or so: on a worker, during the
             // frame before, for this frame's time (the last step taken as

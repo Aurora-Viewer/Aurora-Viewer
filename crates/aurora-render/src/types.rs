@@ -2417,6 +2417,42 @@ impl Default for WeatherTint {
 /// The most feet set down in the snow in one frame.
 pub const SNOW_STAMPS: usize = 16;
 
+/// A pattern drawn in the wind's own frame (stretched along it: the sand
+/// snakes, the sea's whitecap patches and foam streaks) lies at `R·p + c`,
+/// `R` turning a place `p` (m) into the wind's frame (along it, across it:
+/// `dir`, then `dir.perp()`). A turn of the wind turns it about the camera,
+/// where it is seen, not about the region's corner, where a wind that kept
+/// turning swept it sideways by metres a second; the camera moving leaves it
+/// where it lies.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct WindFrame {
+    /// The camera it last turned about (m) and the frame's coordinates
+    /// there; none before the first step.
+    pivot: Option<(glam::DVec2, glam::DVec2)>,
+}
+
+impl WindFrame {
+    /// Moved on to the camera at `camera` (m) under a wind blowing toward
+    /// `dir`: the offset `c` (m) of `R·p + c`.
+    pub fn step(&mut self, camera: glam::Vec2, dir: glam::Vec2) -> [f32; 2] {
+        let dir = dir.try_normalize().unwrap_or(glam::Vec2::X).as_dvec2();
+        let to = |v: glam::DVec2| glam::DVec2::new(v.dot(dir), v.dot(dir.perp()));
+        let camera = if camera.is_finite() {
+            camera.as_dvec2()
+        } else {
+            self.pivot.map_or(glam::DVec2::ZERO, |p| p.0)
+        };
+        // the frame's coordinates at the camera: turned about the camera
+        // before (they stay), then carried with its step
+        let at = match self.pivot {
+            Some((was, at)) => at + to(camera - was),
+            None => to(camera),
+        };
+        self.pivot = Some((camera, at));
+        (at - to(camera)).as_vec2().to_array()
+    }
+}
+
 impl RainLook {
     /// The angle of the wind's steady way (rad, from +x; `heading`, else
     /// `wind`'s, else 0), as the frame's `weather_tint[3].w` gives it.
@@ -3443,6 +3479,35 @@ impl GpuElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
+        use super::WindFrame;
+        use glam::Vec2;
+        let place = |c: [f32; 2], dir: Vec2, p: Vec2| {
+            let dir = dir.normalize();
+            Vec2::new(p.dot(dir), p.dot(dir.perp())) + Vec2::from(c)
+        };
+        let mut frame = WindFrame::default();
+        let east = Vec2::new(1.0, 0.2);
+        let p = Vec2::new(200.0, 150.0);
+        let first = frame.step(Vec2::new(30.0, 40.0), east);
+        // the camera walks: the pattern stays where it lies
+        let walked = frame.step(Vec2::new(180.0, 120.0), east);
+        assert!((place(first, east, p) - place(walked, east, p)).length() < 1e-3);
+        // the wind turns a quarter round: the pattern under the camera
+        // stays, one 50 m off moves 50 m · the angle, not the region's
+        // corner's 220 m
+        let cam = Vec2::new(180.0, 120.0);
+        let north = east.perp();
+        let turned = frame.step(cam, north);
+        assert!((place(walked, east, cam) - place(turned, north, cam)).length() < 1e-3);
+        let near = cam + Vec2::new(30.0, 40.0);
+        let moved = (place(turned, north, near) - place(walked, east, near)).length();
+        assert!(moved < 50.0 * std::f32::consts::SQRT_2 + 1e-3, "{moved}");
+        // a camera that is not finite changes nothing
+        assert_eq!(frame.step(Vec2::NAN, north), turned);
+    }
+
     #[test]
     fn the_sand_snakes_follow_the_steady_wind_not_its_swing() {
         use super::RainLook;
