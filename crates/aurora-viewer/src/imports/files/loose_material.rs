@@ -204,6 +204,13 @@ pub(super) fn group(paths: &[PathBuf]) -> Vec<Group> {
 /// roughness, metallic and occlusion packed into one ORM map, a DirectX
 /// normal turned to OpenGL.
 pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<Entry, AssetError> {
+    build_slots(group, options, [true; 4])
+}
+
+/// `build` for the slots `wanted` alone: a saved material's slots given
+/// another file, an inventory texture or nothing are never read from the
+/// group (its file may be gone), and are left empty for the caller to fill.
+pub(super) fn build_slots(group: &Group, options: import_texture::Options, wanted: [bool; 4]) -> Result<Entry, AssetError> {
     let decode = |path: &PathBuf, map: bool| -> Result<DecodedImage, AssetError> {
         let bytes = super::read(path)?;
         if map {
@@ -223,8 +230,12 @@ pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<E
     let base = group
         .map(Role::Base)
         .ok_or_else(|| AssetError::invalid("material has no base colour map"))?;
-    images[0] = Some(named(decode(base, false)?, Some(base), 0, &label(base)));
-    if let Some((path, directx)) = group.normal() {
+    if wanted[0] {
+        images[0] = Some(named(decode(base, false)?, Some(base), 0, &label(base)));
+    }
+    if wanted[1]
+        && let Some((path, directx)) = group.normal()
+    {
         let pixels = decode(path, true)?;
         let pixels = if directx {
             aurora_assets::import_material::flip_green(&pixels)?
@@ -234,24 +245,28 @@ pub(super) fn build(group: &Group, options: import_texture::Options) -> Result<E
         images[1] = Some(named(pixels, Some(path), 1, &label(path)));
     }
     let read = |role| group.map(role).map(|path| decode(path, true)).transpose();
-    if let Some((path, role)) = group.packed() {
-        // a separate occlusion map takes the red channel, as a glTF import
-        // merges one; without it an ORM keeps its own red, and a
-        // metallic-roughness map's unused red becomes no occlusion (white)
-        let occlusion = read(Role::Occlusion)?;
-        let keep_red = role == Role::Orm || occlusion.is_some();
-        let pixels = aurora_assets::import_material::orm(Some(&decode(path, true)?), occlusion.as_ref(), keep_red)?
-            .ok_or_else(|| AssetError::invalid("metallic-roughness map"))?;
-        images[2] = Some(named(pixels, Some(path), 2, &label(path)));
-    } else {
-        let (occlusion, roughness, metallic) = (read(Role::Occlusion)?, read(Role::Roughness)?, read(Role::Metallic)?);
-        if let Some(packed) = aurora_assets::import_material::pack(occlusion.as_ref(), roughness.as_ref(), metallic.as_ref())? {
-            // packed from several files: named after the material, like an
-            // occlusion map alone in a glTF import
-            images[2] = Some(named(packed, None, 2, &group.name));
+    if wanted[2] {
+        if let Some((path, role)) = group.packed() {
+            // a separate occlusion map takes the red channel, as a glTF import
+            // merges one; without it an ORM keeps its own red, and a
+            // metallic-roughness map's unused red becomes no occlusion (white)
+            let occlusion = read(Role::Occlusion)?;
+            let keep_red = role == Role::Orm || occlusion.is_some();
+            let pixels = aurora_assets::import_material::orm(Some(&decode(path, true)?), occlusion.as_ref(), keep_red)?
+                .ok_or_else(|| AssetError::invalid("metallic-roughness map"))?;
+            images[2] = Some(named(pixels, Some(path), 2, &label(path)));
+        } else {
+            let (occlusion, roughness, metallic) = (read(Role::Occlusion)?, read(Role::Roughness)?, read(Role::Metallic)?);
+            if let Some(packed) = aurora_assets::import_material::pack(occlusion.as_ref(), roughness.as_ref(), metallic.as_ref())? {
+                // packed from several files: named after the material, like an
+                // occlusion map alone in a glTF import
+                images[2] = Some(named(packed, None, 2, &group.name));
+            }
         }
     }
-    if let Some(path) = group.map(Role::Emissive) {
+    if wanted[3]
+        && let Some(path) = group.map(Role::Emissive)
+    {
         let pixels = aurora_assets::import_material::rgb(&decode(path, false)?)?;
         images[3] = Some(named(pixels, Some(path), 3, &label(path)));
     }

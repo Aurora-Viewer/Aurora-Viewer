@@ -2440,6 +2440,48 @@ fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
     assert!(entry.watch.as_ref().is_some_and(|watch| !watch.pending));
 }
 
+/// A manual Reload keeps the stamp of the files as it read them: a save
+/// made while it ran is still a change for Refresh. A row reads again with
+/// its own type's loader, whatever category is shown.
+#[test]
+fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let dir = std::env::temp_dir().join(format!("aurora-reload-stamp-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let path = dir.join("wood.png");
+    let png = |size: u32| {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(size, size)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("png");
+        bytes
+    };
+    std::fs::write(&path, png(4)).expect("B");
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.local_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        choice: Choice::Sound,
+        ..Default::default()
+    };
+    assert_eq!(Choice::of(&imports.entries[0]), Some(Choice::Texture));
+    let read = local::stamp(std::slice::from_ref(&path));
+    // read inline (version B), then C is saved before the reply is handled
+    assert!(imports.reload(id, &jobs, &ctx));
+    std::fs::write(&path, png(8)).expect("C");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let entry = &imports.entries[0];
+    assert!(matches!(entry.status, Status::Ready), "read as a texture, not a sound");
+    assert_eq!(entry.watch.as_ref().map(|watch| &watch.stamp), Some(&read), "C is still a change");
+    assert_ne!(read, local::stamp(std::slice::from_ref(&path)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn created(local_id: u32, scale: glam::Vec3, position: glam::Vec3) -> local::Created {
     local::Created {
         id: Uuid::new_v4(),

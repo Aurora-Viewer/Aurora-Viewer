@@ -490,10 +490,16 @@ fn levels(
                         offset
                     });
                     let x = (pointer.x - offset - track.left()) / track.width().max(1.0);
-                    if error_mode {
-                        draft.lods[level].error = bar_error(x);
+                    let moved = if error_mode {
+                        let error = bar_error(x);
+                        let moved = draft.lods[level].error != error;
+                        draft.lods[level].error = error;
+                        moved
                     } else {
-                        draft.set_lod_target(level, bar_triangles(x, triangles));
+                        draft.set_lod_target(level, bar_triangles(x, triangles))
+                    };
+                    if moved {
+                        draft.lod_moved();
                     }
                     draft.preview_lod = level;
                 } else {
@@ -1904,5 +1910,20 @@ mod tests {
         assert!(!draft.physics_preset, "nothing found to load");
         draft.options.physics_source = 5;
         assert!(matches!(shape_chosen(id, &mut draft, false), Some(Action::MeshFile(_, 4))));
+    }
+
+    /// A level moved while its bar is held drops the price at once: a
+    /// window closed before the bar is let go leaves nothing payable.
+    #[test]
+    fn a_level_moved_mid_drag_drops_its_price_at_once() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        draft.quote = Some(aurora_net::inventory::mesh_upload::Quote {
+            token: Uuid::new_v4(),
+            cost: 10,
+            data: Default::default(),
+        });
+        draft.lod_moved();
+        assert!(draft.quote.is_none(), "no price for the old limits");
+        assert!(draft.previous_quote.is_some(), "its figures dimmed, as for any change");
     }
 }

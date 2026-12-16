@@ -1698,10 +1698,15 @@ fn blender_lods_transport_negotiates_ignores_stale_results_and_keeps_live_revisi
     };
     assert!(exchange(&[]).get("prepare_import").is_none());
     assert!(shared.import_request.lock().is_some(), "old clients receive no request");
-    let reply = exchange(br#"{"type":"features","features":["import-lods"]}"#);
+    let reply = exchange(br#"{"type":"features","features":["import-lods","import-revision"]}"#);
     assert_eq!(reply["prepare_import"]["id"], request.id.to_string());
     assert!(shared.import_request.lock().is_none());
+    assert!(shared.status.lock().import_revision, "the add-on names revisions");
     assert_eq!(exchange(&serde_json::to_vec(&triangle()).expect("snapshot"))["revision"], 1);
+    // snapshots name the connection they came over
+    let session = shared.session.load(std::sync::atomic::Ordering::Acquire);
+    assert!(session >= 1);
+    assert_eq!(shared.latest.lock().as_ref().expect("latest").session, session);
     for id in [Uuid::from_u128(124), request.id] {
         let mut bytes = b"LODS".to_vec();
         bytes.extend(serde_json::to_vec(&serde_json::json!({"id":id,"source":request.source,"error":"Missing LOD"})).expect("result"));

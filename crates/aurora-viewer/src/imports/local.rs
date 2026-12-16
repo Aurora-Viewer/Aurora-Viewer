@@ -281,6 +281,188 @@ pub struct Rez {
     pub point: Option<glam::Vec3>,
 }
 
+/// The root prims flagged created-selected for us now, where they stand in
+/// the world frame. FLAGS_CREATE_SELECTED is addressed to the creating
+/// client only (LLViewerObjectList::processObjectUpdate).
+pub fn created_prims(world: &crate::world::World) -> Vec<Created> {
+    world
+        .objects
+        .iter()
+        .map(|(_, object)| object)
+        .filter(|object| {
+            object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                && object.parent_id == 0
+                && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+        })
+        .map(|object| Created {
+            id: object.full_id,
+            local_id: object.key.local_id,
+            scale: object.scale,
+            position: world.region_offset(object.key.region).unwrap_or_default() + object.position,
+        })
+        .collect()
+}
+
+/// The prims flagged created-selected for us now: a new one is ours.
+pub fn created_known(world: &crate::world::World) -> HashSet<Uuid> {
+    world
+        .objects
+        .iter()
+        .filter(|(_, object)| object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0)
+        .map(|(_, object)| object.full_id)
+        .collect()
+}
+
+impl Imports {
+    /// The placement given up; an anchor already sent is remembered until
+    /// its prim answers, so that prim never completes a later placement.
+    pub fn drop_local_rez(&mut self) {
+        if let Some(rez) = self.local_rez.take()
+            && let (Some(Anchor::Sent(at)), Some(scale)) = (rez.anchor, rez.scale)
+        {
+            self.anchors_dropped.push(Unclaimed {
+                at,
+                scale,
+                point: rez.point.unwrap_or(glam::Vec3::NAN),
+                known: rez.known,
+            });
+        }
+    }
+
+    /// The armed preview anchor's click on `point` of the Create tool's
+    /// surface (`App::place_preview_anchor`): a plain cube of `size`, sent
+    /// as a Create tool click. Not while a prim asked before is on its way
+    /// (`BuildTool::creating`), nor where a request the region may still
+    /// answer could make a prim of its size (`BuildTool::late_near`): the
+    /// region names no request, so that prim could be taken for the
+    /// anchor's. The rez then waits for its prim, with the prims known at
+    /// the send. True when the ObjectAdd went out (to flush).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_anchor(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        size: Option<glam::Vec3>,
+        point: glam::Vec3,
+        target: Option<usize>,
+        cursor: (f32, f32),
+        now: Instant,
+    ) -> bool {
+        // the size the ObjectAdd carries (BuildTool::place)
+        let settings = crate::build::BuildTool::anchor_settings(s, size);
+        let scale = world.prim_limits().clamp3(glam::Vec3::from_array(settings.new_prim_size));
+        let waiting = aurora_i18n::tr!("import-try-anchor-wait");
+        if build.creating(now) || build.late_near(scale, point, now) {
+            self.message = waiting.into();
+            return false;
+        }
+        if self.message == waiting {
+            self.message.clear();
+        }
+        log::info!("import: preview anchor placed at {point:?}");
+        if !build.place_anchor(world, s, size, Some(point), target, cursor) {
+            return false;
+        }
+        let known = created_known(world);
+        if let Some(rez) = self.local_rez.as_mut() {
+            rez.sent(now, scale, point, known);
+        }
+        true
+    }
+
+    /// The rez on its way, each frame (`App::poll_local_rez`), after the
+    /// build tools' update: the prims of dropped anchors are claimed first
+    /// (`BuildTool::claim_dropped`), then the rez's own prim is looked for:
+    /// a preview anchor's by its size and place (`BuildTool::anchor_target`;
+    /// with the tools closed it is not selected), else the selected prim a
+    /// Create tool click made. Returns the rez and its prim once found; an
+    /// anchor's prim takes the new objects' look. An armed pointer is put
+    /// back by Escape (`escape`) or by opening the build tools; an anchor
+    /// with no prim after 15 s was refused by the region, as the build tools
+    /// stop waiting then.
+    pub fn poll_rez(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        escape: bool,
+        now: Instant,
+    ) -> Option<(Rez, Uuid)> {
+        // a copy or a rez asked while the anchor was on its way: given up,
+        // nothing tells its prim from theirs (`BuildTool::expect_copies`)
+        if build.take_anchor_abandoned() {
+            self.anchors_dropped.clear();
+            if self
+                .local_rez
+                .as_ref()
+                .is_some_and(|rez| matches!(rez.anchor, Some(Anchor::Sent(_))))
+            {
+                self.local_rez = None;
+                self.message = aurora_i18n::tr!("import-try-anchor-overlap").into();
+            }
+        }
+        if !self.anchors_dropped.is_empty() {
+            let created = created_prims(world);
+            build.claim_dropped(&mut self.anchors_dropped, &mut self.anchors_claimed, &created, now);
+        }
+        let pending = self.local_rez.as_ref()?;
+        if self.entries.iter().all(|e| e.id != pending.entry) {
+            self.drop_local_rez();
+            return None;
+        }
+        if pending.anchor == Some(Anchor::Armed) {
+            if build.open || escape {
+                self.local_rez = None;
+            }
+            return None;
+        }
+        let target = if pending.anchor.is_some() {
+            let created = created_prims(world);
+            build.anchor_target(pending, &mut self.anchors_claimed, &created, now)
+        } else {
+            build
+                .selection
+                .iter()
+                .filter_map(|key| world.objects.index_of(key))
+                .filter_map(|index| world.objects.get(index))
+                .find(|object| {
+                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                        && object.owner_id == world.agent_id
+                        && object.parent_id == 0
+                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+                        && !pending.known.contains(&object.full_id)
+                        && !self.anchors_claimed.contains(&object.full_id)
+                })
+                .map(|object| object.full_id)
+        };
+        let Some(target) = target else {
+            match pending.anchor {
+                Some(Anchor::Sent(at)) if now.saturating_duration_since(at).as_secs() >= 15 => {
+                    self.local_rez = None;
+                    self.message = aurora_i18n::tr!("import-try-anchor-failed").into();
+                }
+                Some(_) => {}
+                None if !build.open || build.tool != crate::build::Tool::Create => {
+                    self.local_rez = None;
+                    self.message.clear();
+                }
+                None => {}
+            }
+            return None;
+        };
+        let pending = self.local_rez.take()?;
+        if pending.anchor.is_some()
+            && let Some(index) = world.objects.index_of_uuid(&target)
+        {
+            let at = world.objects.get(index).map(|object| object.position);
+            log::info!("import: preview anchor {target} created at {at:?}");
+            build.apply_anchor_defaults(world, index, s);
+        }
+        Some((pending, target))
+    }
+}
+
 /// Where a preview anchor stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Anchor {
@@ -465,8 +647,9 @@ fn prepare(
                 if let Some(image) = image
                     && image.asset.is_none()
                 {
-                    ids[slot] = Some(image.key);
-                    textures.push((image.key, image.pixels.clone()));
+                    let texture = image.local_key(options);
+                    ids[slot] = Some(texture);
+                    textures.push((texture, image.pixels.clone()));
                 }
             }
             value.base_color_texture = ids[0];
@@ -545,10 +728,11 @@ fn prepare(
                     let image = material.images[slot]
                         .and_then(|i| draft.images.get(&i))
                         .filter(|image| image.asset.is_some() || pool.is_some())?;
+                    let texture = image.local_key(options);
                     if image.asset.is_none() {
-                        textures.push((image.key, image.pixels.clone()));
+                        textures.push((texture, image.pixels.clone()));
                     }
-                    Some(image.asset.unwrap_or(image.key))
+                    Some(image.asset.unwrap_or(texture))
                 };
                 let upload = PbrMaterial {
                     base_color_factor: material.value.base_color_factor,
@@ -986,6 +1170,39 @@ mod tests {
         assert_eq!(data.len(), *width as usize * *height as usize * 4);
         assert!(texture.texels.ready());
         assert!(prepared.images.contains_key(&id));
+    }
+
+    /// One file's map in two rows: prepared alike, they share one texture;
+    /// limited otherwise, each has its own, so a second row never draws
+    /// over the first one's preview.
+    #[test]
+    fn a_map_limited_otherwise_has_its_own_local_texture() {
+        let map = LocalImage {
+            path: None,
+            key: Uuid::new_v4(),
+            name: "diffuse".into(),
+            pixels: crate::imports::tests::image(64, 64),
+            asset: None,
+            empty_alpha: false,
+            from_group: false,
+        };
+        let material = |max: u32| {
+            let source = Source::Material {
+                value: PbrMaterial::default(),
+                images: Box::new([Some(map.clone()), None, None, None]),
+            };
+            let options = import_texture::Options {
+                max_width: max,
+                max_height: max,
+                ..Default::default()
+            };
+            let prepared = prepare(Uuid::new_v4(), 1, &source, options, None).expect("prepared");
+            let id = prepared.material.and_then(|m| m.base_color_texture).expect("the map");
+            assert_eq!(prepared.textures.iter().map(|t| t.id).collect::<Vec<_>>(), vec![id]);
+            id
+        };
+        assert_ne!(material(32), material(64), "32 px and 64 px are two textures");
+        assert_eq!(material(64), material(128), "both keep 64 px: one texture");
     }
 
     #[test]

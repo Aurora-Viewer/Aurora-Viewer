@@ -145,6 +145,12 @@ impl BuildTool {
         true
     }
 
+    /// Whether a preview anchor was given up for a copy or a rez asked while
+    /// it was on its way (`expect_copies`); once.
+    pub fn take_anchor_abandoned(&mut self) -> bool {
+        std::mem::take(&mut self.anchor_abandoned)
+    }
+
     /// Whether a prim of the anchor's `scale` placed at `point` could also
     /// answer a request asked before that the build tools stopped waiting
     /// for (`late`): the same size, places close enough that one prim can
@@ -194,8 +200,8 @@ impl BuildTool {
     }
 
     /// The prim just asked for is the import window's preview anchor: only
-    /// its own arrival takes it (`apply_anchor_defaults`), and an inventory
-    /// rez does not forget it.
+    /// its own arrival takes it (`apply_anchor_defaults`); a copy or a rez
+    /// asked before it came gives it up (`expect_copies`).
     pub(super) fn mark_anchor(&mut self) {
         if let Some(last) = self.new_asked.back_mut() {
             last.anchor = true;
@@ -205,7 +211,21 @@ impl BuildTool {
     /// `count` objects that come created-selected without the new objects'
     /// look (Ctrl+D's copies, an inventory rez dropped selected): awaited
     /// like a prim.
+    ///
+    /// A preview anchor still on its way is given up: the region names no
+    /// request, and a prim of the copy's could be taken for the anchor's
+    /// (the anchor refused, the copy of its size nearby). Its request stays
+    /// awaited as a plain one that takes no look, so neither prim gets the
+    /// preview nor the anchor's look, and the import window says it was not
+    /// placed (`take_anchor_abandoned`).
     pub fn expect_copies(&mut self, world: &World, count: usize) {
+        if self.new_asked.iter().any(|asked| asked.anchor) {
+            for asked in self.new_asked.iter_mut().filter(|asked| asked.anchor) {
+                asked.anchor = false;
+                asked.no_defaults = true;
+            }
+            self.anchor_abandoned = true;
+        }
         if self.copies_asked.is_empty() {
             self.copies_known.clear();
         }
@@ -330,7 +350,17 @@ impl BuildTool {
     /// answered such a request (its look given, or called off by a rez).
     pub(super) fn apply_new_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings, anchor: bool) -> bool {
         self.expire(std::time::Instant::now());
-        let Some(at) = self.new_asked.iter().position(|asked| asked.anchor == anchor) else {
+        // the request this prim can answer: one of its size, placed where it
+        // stands (a refused Create request's look and place never go to a
+        // copy made elsewhere), the oldest first
+        let Some(o) = world.objects.get(idx) else { return false };
+        let position = world.region_offset(o.key.region).unwrap_or_default() + o.position;
+        let Some(at) = self.new_asked.iter().position(|asked| {
+            asked.anchor == anchor
+                && asked
+                    .placed
+                    .is_none_or(|(scale, point)| created_fits(o.scale, position, scale, Some(point)))
+        }) else {
             return false;
         };
         let Some(o) = world.objects.get_mut(idx) else { return false };

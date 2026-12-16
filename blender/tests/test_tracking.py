@@ -210,6 +210,13 @@ class TrackingTests(unittest.TestCase):
             self.tick()
             self.assertEqual(replies[-1]["revision"], first + 1)
             self.assertEqual(self.sent[-1]["revision"], first + 1)
+            # the scene cannot be read: no levels go as current, an error does
+            requests.append({"id": "r", "source": source})
+            with patch.object(aurora_live.exporter, "snapshot", side_effect=ValueError("unreadable")), \
+                    patch.object(aurora_live.exporter, "material_snapshot", return_value=None):
+                self.shirt.data.vertices[0].co.x += 0.25
+                self.tick()
+            self.assertEqual(replies[-1], {"id": "r", "source": source, "error": "unreadable"})
             # a viewer without the feature gets the reply as before
             features.discard("import-revision")
             requests.append({"id": "r", "source": source})

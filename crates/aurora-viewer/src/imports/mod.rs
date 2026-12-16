@@ -66,6 +66,19 @@ pub enum Choice {
     Local,
 }
 impl Choice {
+    /// The loader an entry is read again with: its own type's (a row of
+    /// the queue keeps its type whatever category is shown), else the one
+    /// it was loaded with.
+    pub fn of(entry: &Entry) -> Option<Self> {
+        match entry.source.as_ref().map(Source::kind) {
+            Some(Kind::Texture) => Some(Self::Texture),
+            Some(Kind::Sound) => Some(Self::Sound),
+            Some(Kind::Animation) => Some(Self::Animation),
+            Some(Kind::Material) => Some(Self::Material),
+            Some(Kind::Mesh) => Some(Self::Mesh),
+            Some(_) | None => entry.load_choice,
+        }
+    }
     pub fn accepts(self, entry: &Entry) -> bool {
         if self == Self::Local {
             return entry.local;
@@ -280,6 +293,27 @@ pub struct LocalImage {
     pub from_group: bool,
 }
 impl LocalImage {
+    /// The local preview texture this image becomes once prepared with
+    /// `options` (`import_texture::prepare`): its size, its alpha kept or
+    /// stripped, its kind. Rows that prepare it alike share one texture; a
+    /// row limited otherwise has its own, never drawing over the other's.
+    pub fn local_key(&self, options: import_texture::Options) -> Uuid {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(self.key.as_bytes());
+        hash.update(b"local-texture");
+        let (w, h) = import_texture::dimensions(self.pixels.width, self.pixels.height, options);
+        hash.update(w.to_le_bytes());
+        hash.update(h.to_le_bytes());
+        hash.update([
+            u8::from(self.pixels.components == 3 || (options.strip_alpha && self.empty_alpha)),
+            options.content as u8,
+        ]);
+        let digest = hash.finalize();
+        let mut bytes = [0u8; 16];
+        bytes.copy_from_slice(&digest[..16]);
+        Uuid::from_bytes(bytes)
+    }
     fn upload_key(&self, options: import_texture::Options) -> Uuid {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new();
@@ -779,6 +813,10 @@ pub struct Imports {
     /// Preview anchors sent and then dropped, and the prims that answered
     /// them: never taken by a later placement.
     pub anchors_dropped: Vec<local::Unclaimed>,
+    /// The watched files' stamps taken as a reload started, before they are
+    /// read: what that reload loaded (a save during the reload is then
+    /// still seen as a change).
+    reload_stamps: HashMap<Uuid, local::Stamp>,
     pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
@@ -855,6 +893,7 @@ impl Default for Imports {
             retired_local_slots: Vec::new(),
             local_rez: None,
             anchors_dropped: Vec::new(),
+            reload_stamps: HashMap::new(),
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
@@ -1607,9 +1646,14 @@ impl Imports {
                         && (entry.live_follow || explicit)
                     {
                         live::follow(entry, *updated, digest, &mut self.discarded_quotes, jobs);
+                    } else {
+                        // left: what these levels were read from is no
+                        // longer awaited for the row
+                        self.live.awaiting.remove(&source);
                     }
                 }
                 Worker::Reloaded(id, result) => {
+                    let read = self.reload_stamps.remove(&id);
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.reloading = false;
                         // a reload the watch started (not the Reload button)
@@ -1647,12 +1691,14 @@ impl Imports {
                                     .watch
                                     .take()
                                     .or_else(|| old.map(|watch| if auto { watch } else { local::Watch::new(watch.paths) }));
-                                // A manual reload keeps the stamp taken when
-                                // the files were read: the one the watch held
-                                // is the previous load's, and would reload
-                                // the same file again at the next check.
+                                // A watched reload keeps the stamp it noticed,
+                                // a manual one the stamp taken before its
+                                // files were read: never one taken after,
+                                // which would hide a save made meanwhile.
                                 if auto && let (Some(watch), Some(seen)) = (&mut entry.watch, &seen) {
                                     watch.reloaded(seen);
+                                } else if !auto && let (Some(watch), Some(read)) = (&mut entry.watch, &read) {
+                                    watch.reloaded(read);
                                 }
                                 entry.sync_image_size(self.load_preferences.limit_texture_size);
                             }

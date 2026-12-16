@@ -369,7 +369,7 @@ class Client:
                             self._rest_axes = hello.get("rest_axes", {})
                             self._features = frozenset(hello.get("features", []))
                         self._set_status("Connected to Aurora", hello["joints"])
-                        features = [name for name in ("shape-transfer", "shape-apply", "import-lods") if name in hello.get("features", [])
+                        features = [name for name in ("shape-transfer", "shape-apply", "import-lods", "import-revision") if name in hello.get("features", [])
                                     and (self._capabilities is None or name in self._capabilities)]
                         if "shape-transfer" in hello.get("features", []) and features:
                             payload = json.dumps({"type": "features", "features": features}).encode("utf-8")

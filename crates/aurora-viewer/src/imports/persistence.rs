@@ -218,10 +218,17 @@ impl Asset {
             Some(Parameters::Mesh { .. }) => Choice::Mesh,
             None => Choice::Local,
         };
-        if !self.path.is_file() {
+        // a loose material's slots rebuilt from its group: its own maps
+        // only, a slot given another file reads that file below, never the
+        // one it replaced (perhaps gone)
+        let wanted = match &self.parameters {
+            Some(Parameters::Material { maps, .. }) if !self.loose_maps.is_empty() => maps.each_ref().map(|map| matches!(map, Map::Source)),
+            _ => [true; 4],
+        };
+        // a material of loose map files: its path is only the base colour
+        if wanted[0] && !self.path.is_file() {
             return Err(aurora_i18n::tr!("import-local-file-missing").into());
         }
-        // a material of loose map files: its path is only the base colour
         let mut entry = if self.loose_maps.is_empty() {
             let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
             if self.material_index >= loaded.len() {
@@ -229,7 +236,7 @@ impl Asset {
             }
             loaded.remove(self.material_index)
         } else {
-            files::loose_material_again(&self.loose_maps, options)?
+            files::loose_material_slots(&self.loose_maps, options, wanted)?
         };
         match (&self.parameters, &mut entry.source) {
             (Some(Parameters::Material { asset, maps }), Some(Source::Material { value, images })) => {

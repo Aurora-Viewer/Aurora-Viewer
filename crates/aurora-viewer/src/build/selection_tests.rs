@@ -835,6 +835,34 @@ fn a_created_prim_takes_the_new_objects_look_once_when_ours_with_full_rights() {
     assert!(!tool.creating(std::time::Instant::now()), "answered, untouched");
 }
 
+/// A Create request answers only a prim of its size where it was asked: a
+/// copy made elsewhere while it is on its way (refused, say) never takes
+/// its look nor its place, with the build tools open or closed.
+#[test]
+fn a_create_request_never_styles_a_copy_made_elsewhere() {
+    for open in [true, false] {
+        let (mut world, mut tool, mut settings) = fixture();
+        let point = anchor_point(&world);
+        let scale = Vec3::new(0.3, 0.4, 0.5);
+        tool.expect_new_defaults(None);
+        tool.note_placed(scale, point);
+        tool.expect_created(&world);
+        tool.expect_copies(&world, 1);
+        if !open {
+            tool.close(&mut world, &mut settings);
+        }
+        tool.out.clear();
+        arrive_at(&mut world, 99957, scale, point + Vec3::new(20.0, 0.0, 0.0));
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: the copy keeps its look");
+        assert!(tool.copies_asked.is_empty(), "open {open}: it answers the copy");
+        assert_eq!(tool.new_asked.len(), 1, "open {open}: the Create request still awaited");
+        arrive_at(&mut world, 99958, Vec3::splat(1.0), point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: nor one of another size");
+    }
+}
+
 /// With the build tools closed, a Create prim answers its own request, not
 /// the copy asked after it: the copy is still awaited, and the prim takes
 /// the new objects' look as with the tools open.
@@ -894,31 +922,76 @@ fn a_prim_on_its_way_holds_the_preview_anchor() {
     assert!(!tool.creating(std::time::Instant::now()));
 }
 
-/// An inventory rez forgets the Create tool's prims but not a preview
-/// anchor on its way: the rezzed object takes neither the anchor's look
-/// nor its place in line, and the anchor's own prim still does.
+/// A dropped anchor's prim, in a frame's order: the build tools' update
+/// leaves it to the anchor, then the import window's claim answers the
+/// anchor's request with it, so a later prim of the same size and place is
+/// never taken for the anchor.
 #[test]
-fn an_inventory_rez_keeps_a_preview_anchor_awaited() {
-    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
-    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
-    let (mut world, mut tool, settings) = fixture();
+fn a_dropped_anchors_prim_answers_its_request_in_the_frames_order() {
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let point = anchor_point(&world);
+    let scale = Vec3::new(0.3, 0.4, 0.5);
     tool.expect_new_defaults(None);
+    tool.note_placed(scale, point);
     tool.mark_anchor();
-    tool.forget_new_defaults();
-    tool.expect_copies(&world, 1);
-    // the rezzed object arrives first, through the build tools
     tool.expect_created(&world);
-    arrive_created(&mut world, 99990, full);
-    tool.pick_up_created(&mut world, &settings);
-    assert_eq!(sent_defaults(&tool), (0, 0), "the rez takes no anchor look");
-    assert!(tool.creating(std::time::Instant::now()), "the anchor is still awaited");
-    // then the anchor's prim
-    let anchor = arrive_created(&mut world, 99991, full);
-    tool.apply_anchor_defaults(&mut world, anchor, &settings);
-    assert_eq!(sent_defaults(&tool), (1, 1));
-    assert!(!tool.creating(std::time::Instant::now()));
+    let first = arrive_at(&mut world, 99993, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.awaited_anchor(&world, first), "left to the anchor");
+    let mut dropped = vec![crate::imports::local::Unclaimed {
+        at: std::time::Instant::now(),
+        scale,
+        point,
+        known: Default::default(),
+    }];
+    let mut claimed = std::collections::HashSet::new();
+    let created = crate::imports::local::created_prims(&world);
+    tool.claim_dropped(&mut dropped, &mut claimed, &created, std::time::Instant::now());
+    assert!(dropped.is_empty(), "claimed");
+    assert!(!tool.new_asked.iter().any(|asked| asked.anchor), "the anchor's request is answered");
+    let second = arrive_at(&mut world, 99994, scale, point);
+    assert!(!tool.awaited_anchor(&world, second), "a later prim is not the anchor's");
 }
 
+/// A copy or a rez asked while a preview anchor is on its way gives the
+/// anchor up: nothing tells their prims apart (the anchor may be refused,
+/// the rez of its size nearby). Each prim answers a request untouched (no
+/// anchor look, not taken for the anchor), with the build tools open or
+/// closed, and the hold lasts until both came.
+#[test]
+fn a_rez_while_an_anchor_is_on_its_way_gives_the_anchor_up() {
+    for open in [true, false] {
+        let (mut world, mut tool, mut settings) = fixture();
+        if !open {
+            tool.close(&mut world, &mut settings);
+        }
+        let point = anchor_point(&world);
+        let scale = Vec3::new(0.3, 0.4, 0.5);
+        tool.expect_new_defaults(None);
+        tool.note_placed(scale, point);
+        tool.mark_anchor();
+        tool.expect_created(&world);
+        tool.forget_new_defaults();
+        tool.expect_copies(&world, 1);
+        assert!(tool.take_anchor_abandoned(), "open {open}: given up");
+        assert!(!tool.take_anchor_abandoned(), "open {open}: said once");
+        tool.out.clear();
+        // a prim of the anchor's size and place: not the anchor's any more
+        let first = arrive_at(&mut world, 99990, scale, point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert!(!tool.awaited_anchor(&world, first), "open {open}");
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}: no look");
+        assert!(tool.creating(std::time::Instant::now()), "open {open}: one more on its way");
+        arrive_at(&mut world, 99991, scale, point);
+        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+        assert_eq!(sent_defaults(&tool), (0, 0), "open {open}");
+        assert!(
+            tool.copies_asked.is_empty() && tool.new_asked.is_empty(),
+            "open {open}: both answered"
+        );
+    }
+}
 /// Copies selected as they come (Ctrl+D) hold the anchor until they
 /// arrive: they come created-selected too.
 #[test]
@@ -962,45 +1035,6 @@ fn copies_arriving_while_the_build_tools_are_closed_free_the_anchor() {
     assert!(!tool.creating(std::time::Instant::now()), "both arrived");
 }
 
-/// Places the last prim asked where the arrived prim `idx` stands, of its
-/// size (`note_placed`).
-fn placed_as(tool: &mut BuildTool, world: &World, idx: usize) -> (Vec3, Vec3) {
-    let o = world.objects.get(idx).unwrap();
-    let at = (o.scale, world.region_offset(o.key.region).unwrap_or_default() + o.position);
-    tool.note_placed(at.0, at.1);
-    at
-}
-
-/// An inventory rez dropped selected after a preview anchor was sent: the
-/// anchor's prim, arriving first, is not taken for the rez's reply nor
-/// selected, with the build tools open or closed; the rez stays awaited.
-#[test]
-fn an_anchor_arriving_first_answers_no_rez() {
-    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
-    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
-    for open in [true, false] {
-        let (mut world, mut tool, mut settings) = fixture();
-        if !open {
-            tool.close(&mut world, &mut settings);
-        }
-        let anchor = arrive_created(&mut world, 99993, full);
-        let key = world.objects.get(anchor).unwrap().key;
-        // (arrived before it was asked here only to read its size and place)
-        world.objects.get_mut(anchor).unwrap().update_flags &= !FLAGS_CREATE_SELECTED;
-        tool.expect_new_defaults(None);
-        placed_as(&mut tool, &world, anchor);
-        tool.mark_anchor();
-        tool.expect_created(&world);
-        tool.expect_copies(&world, 1);
-        world.objects.get_mut(anchor).unwrap().update_flags |= FLAGS_CREATE_SELECTED;
-        tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
-        assert_eq!(tool.copies_asked.len(), 1, "open {open}: the rez is still awaited");
-        assert!(!tool.selection.contains(&key), "open {open}: the import window's prim");
-        tool.apply_anchor_defaults(&mut world, anchor, &settings);
-        assert!(tool.creating(std::time::Instant::now()), "open {open}: the rez is on its way");
-    }
-}
-
 /// The prims flagged created-selected, as the app lists them for the
 /// import window (`App::created_prims`).
 fn created_prims(world: &World) -> Vec<crate::imports::local::Created> {
@@ -1015,63 +1049,6 @@ fn created_prims(world: &World) -> Vec<crate::imports::local::Created> {
             position: world.region_offset(o.key.region).unwrap_or_default() + o.position,
         })
         .collect()
-}
-
-/// A given-up anchor's prim arriving while a rez dropped selected is on its
-/// way, in a frame's order: the build tools' update first, then the import
-/// window's claim. The rez is not settled by the anchor's prim, so the claim
-/// sees it still on its way and the hold stays.
-#[test]
-fn a_dropped_anchors_prim_keeps_the_hold_in_the_frames_order() {
-    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
-    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
-    let (mut world, mut tool, mut settings) = fixture();
-    tool.close(&mut world, &mut settings);
-    let anchor = arrive_created(&mut world, 99992, full);
-    world.objects.get_mut(anchor).unwrap().update_flags &= !FLAGS_CREATE_SELECTED;
-    tool.expect_new_defaults(None);
-    placed_as(&mut tool, &world, anchor);
-    tool.mark_anchor();
-    // the placement given up, then a rez dropped selected
-    tool.forget_new_defaults();
-    tool.expect_copies(&world, 1);
-    world.objects.get_mut(anchor).unwrap().update_flags |= FLAGS_CREATE_SELECTED;
-    // the frame: the build tools first
-    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
-    // then the import window claims the prim for the dropped anchor
-    let mut dropped = vec![crate::imports::local::Unclaimed {
-        at: std::time::Instant::now(),
-        scale: world.objects.get(anchor).unwrap().scale,
-        point: world
-            .region_offset(world.objects.get(anchor).unwrap().key.region)
-            .unwrap_or_default()
-            + world.objects.get(anchor).unwrap().position,
-        known: Default::default(),
-    }];
-    let mut claimed = std::collections::HashSet::new();
-    tool.claim_dropped(&mut dropped, &mut claimed, &created_prims(&world), std::time::Instant::now());
-    assert!(dropped.is_empty(), "claimed");
-    assert!(!tool.new_asked.iter().any(|asked| asked.anchor), "the anchor's request is answered");
-    assert_eq!(tool.copies_asked.len(), 1, "the rez is still awaited");
-    // the prims cannot be told apart: whichever comes second answers the
-    // other request, and the hold covers the time between
-    let (scale, position) = {
-        let o = world.objects.get(anchor).unwrap();
-        (o.scale, o.position)
-    };
-    let second = arrive_created(&mut world, 99993, full);
-    {
-        let o = world.objects.get_mut(second).unwrap();
-        o.scale = scale;
-        o.position = position;
-    }
-    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
-    assert!(tool.copies_asked.is_empty(), "then the rez");
-    assert!(tool.creating(std::time::Instant::now()), "the rez is on its way");
-    assert!(
-        tool.creating(std::time::Instant::now() + std::time::Duration::from_secs(14)),
-        "held while the anchor's wait lasts"
-    );
 }
 
 /// Ctrl+D with the build tools closed, then the anchor: it waits until the
@@ -1125,6 +1102,183 @@ fn a_copy_made_before_the_anchor_is_never_its_prim() {
     tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
     let own_id = world.objects.get(own).unwrap().full_id;
     assert_eq!(target(&mut tool, &world), Some(own_id));
+}
+
+/// The import window with a Preview armed for one row, as `App` holds it:
+/// the anchor flow below runs through `Imports::send_anchor` and
+/// `Imports::poll_rez`, the calls `App::place_preview_anchor` and
+/// `App::poll_local_rez` make each frame.
+fn armed_preview(world: &World) -> crate::imports::Imports {
+    let entry = crate::imports::Entry::new("anchor.png".into(), Err("not needed".into()), Default::default());
+    let mut imports = crate::imports::Imports::default();
+    imports.local_rez = Some(crate::imports::local::Rez {
+        entry: entry.id,
+        known: crate::imports::local::created_known(world),
+        anchor: Some(crate::imports::local::Anchor::Armed),
+        scale: None,
+        point: None,
+    });
+    imports.entries.push(entry);
+    imports
+}
+
+/// A point of the demo region, in the world frame, near the agent.
+fn anchor_point(world: &World) -> Vec3 {
+    let o = world.objects.get(object(world, 99610)).unwrap();
+    world.region_offset(o.key.region).unwrap_or_default() + o.position + Vec3::new(1.0, 0.0, 0.0)
+}
+
+/// A created prim of ours of `scale`, standing at `point` (world frame).
+fn arrive_at(world: &mut World, local_id: u32, scale: Vec3, point: Vec3) -> usize {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let idx = arrive_created(world, local_id, OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER);
+    let region = world.objects.get(idx).unwrap().key.region;
+    let offset = world.region_offset(region).unwrap_or_default();
+    let o = world.objects.get_mut(idx).unwrap();
+    o.scale = scale;
+    o.position = point - offset;
+    idx
+}
+
+/// The rez's size as sent (`Rez::sent`).
+fn sent_scale(imports: &crate::imports::Imports) -> Vec3 {
+    imports.local_rez.as_ref().and_then(|rez| rez.scale).expect("anchor sent")
+}
+
+/// The whole sequence through the app's calls: Ctrl+D, Build closed,
+/// Preview armed, a click while the copy is on its way (waits), the copy
+/// arriving at the very place and size the anchor will have, the click
+/// again (sent, the copy known), then the anchor's own prim: the preview
+/// goes on it, never on the copy.
+#[test]
+fn a_duplicate_before_the_preview_anchor_never_takes_the_preview() {
+    use crate::ui::context::flags::{OBJECT_COPY, OBJECT_MODIFY, OBJECT_MOVE, OBJECT_TRANSFER, OBJECT_YOU_OWNER};
+    let full = OBJECT_YOU_OWNER | OBJECT_MODIFY | OBJECT_COPY | OBJECT_TRANSFER;
+    let (mut world, mut tool, mut settings) = fixture();
+    let handle = world.main_region.unwrap();
+    let mut update = crate::demo::action_avatar(false);
+    update.local_id = 99980;
+    update.full_id = Uuid::new_v4();
+    update.parent_id = 0;
+    update.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+    update.update_flags = OBJECT_MOVE | full;
+    let original = world.objects.upsert(handle, update);
+    tool.click_select(&mut world, &settings, Some(original), false);
+    tool.duplicate(&mut world, &settings, Vec3::X, true);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let (point, size, now) = (anchor_point(&world), Some(Vec3::new(0.3, 0.4, 0.5)), std::time::Instant::now());
+    let click = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World| {
+        imports.send_anchor(tool, world, &settings, size, point, None, (0.0, 0.0), now)
+    };
+    assert!(!click(&mut imports, &mut tool, &mut world), "the copy is on its way");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-wait"));
+    // the copy arrives where the anchor will stand, of its size
+    let scale = Vec3::new(0.3, 0.4, 0.5);
+    let copy = arrive_at(&mut world, 99981, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(click(&mut imports, &mut tool, &mut world), "sent");
+    assert!(imports.message.is_empty());
+    assert!((sent_scale(&imports) - scale).abs().max_element() < 1e-4, "the size the copy has");
+    let poll = |imports: &mut crate::imports::Imports, tool: &mut BuildTool, world: &mut World| {
+        tool.update(world, &settings, None, (0.0, 0.0), true, Mods::default());
+        imports.poll_rez(tool, world, &settings, false, now).map(|(_, target)| target)
+    };
+    assert_eq!(poll(&mut imports, &mut tool, &mut world), None, "the copy is not the anchor");
+    let own = arrive_at(&mut world, 99982, scale, point);
+    let own_id = world.objects.get(own).unwrap().full_id;
+    assert_eq!(
+        poll(&mut imports, &mut tool, &mut world),
+        Some(own_id),
+        "the preview goes on its own prim"
+    );
+    assert!(imports.local_rez.is_none());
+    assert!(!tool.selection.iter().any(|key| world.objects.index_of(key) == Some(copy)));
+}
+
+/// A Create request given up (15 s) can still be answered: the Preview's
+/// click near where it was asked, with its size, sends nothing until it no
+/// longer counts; the anchor sent then takes its own prim.
+#[test]
+fn a_late_create_request_keeps_the_preview_from_its_place() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    let start = std::time::Instant::now();
+    // a Create click of that size there, its prim not back
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let later = start + std::time::Duration::from_secs(20);
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), later));
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-wait"));
+    let elsewhere = point + Vec3::new(9.0, 0.0, 0.0);
+    let much_later = start + std::time::Duration::from_secs(80);
+    assert!(
+        imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), much_later),
+        "sent once the late request no longer counts"
+    );
+    let scale = sent_scale(&imports);
+    let own = arrive_at(&mut world, 99983, scale, point);
+    let own_id = world.objects.get(own).unwrap().full_id;
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    let found = imports.poll_rez(&mut tool, &mut world, &settings, false, much_later);
+    assert_eq!(found.map(|(_, target)| target), Some(own_id));
+    // and elsewhere at once, while one is late here
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.expect_new_defaults(None);
+    tool.note_placed(Vec3::new(0.3, 0.4, 0.5), point);
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, elsewhere, None, (0.0, 0.0), later));
+}
+
+/// The frame's order through the app's calls: an anchor dropped while its
+/// prim is on its way, then a rez dropped selected, which gives the anchor
+/// up (`BuildTool::expect_copies`), then a prim of the anchor's size and
+/// place: the build tools' update answers the anchor's request with it,
+/// untouched, the rez stays awaited, the import window's poll forgets the
+/// dropped anchor, and the hold covers the rest; the next prim answers the
+/// rez. A sent anchor given up this way says it was not placed.
+#[test]
+fn a_given_up_anchor_and_a_rez_settle_in_the_frames_order() {
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let (point, now) = (anchor_point(&world), std::time::Instant::now());
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    let scale = sent_scale(&imports);
+    imports.drop_local_rez();
+    assert_eq!(imports.anchors_dropped.len(), 1);
+    tool.forget_new_defaults();
+    tool.expect_copies(&world, 1);
+    arrive_at(&mut world, 99984, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none());
+    assert!(imports.anchors_dropped.is_empty(), "forgotten");
+    assert!(imports.message.is_empty(), "a dropped anchor says nothing");
+    assert!(!tool.new_asked.iter().any(|asked| asked.anchor), "the anchor's request is answered");
+    assert_eq!(tool.copies_asked.len(), 1, "the rez is still awaited");
+    assert!(tool.creating(std::time::Instant::now()));
+    arrive_at(&mut world, 99985, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(tool.copies_asked.is_empty(), "then the rez");
+    // a sent anchor, then a rez: the window says it was not placed
+    let (mut world, mut tool, mut settings) = fixture();
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    tool.expect_copies(&world, 1);
+    arrive_at(&mut world, 99986, scale, point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(
+        imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none(),
+        "not the preview's"
+    );
+    assert!(imports.local_rez.is_none());
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-overlap"));
 }
 
 /// A prim of the anchor's size and place that an earlier request also fits,

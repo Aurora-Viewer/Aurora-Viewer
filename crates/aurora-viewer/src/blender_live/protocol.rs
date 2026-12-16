@@ -155,6 +155,9 @@ pub struct Corner {
 #[derive(Clone)]
 pub struct Prepared {
     pub revision: u64,
+    /// The connection it came over (`Shared::session`): Blender numbers
+    /// revisions within one connection.
+    pub session: u64,
     pub meshes: Vec<PreparedMesh>,
     pub triangles: usize,
     pub images: Vec<PreparedImage>,
@@ -577,6 +580,7 @@ pub(super) fn prepare_snapshot(
     meshes.sort_by_key(|mesh| sources.iter().position(|source| source.id == mesh.source));
     Ok(Prepared {
         revision: snapshot.revision,
+        session: 0,
         meshes,
         triangles,
         images,

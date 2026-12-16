@@ -136,11 +136,17 @@ fn read_document(path: &Path, external: bool) -> Result<Vec<u8>, AssetError> {
 /// saved local preview): the maps that still make one material, with their
 /// packing and conversions, as when they were first chosen.
 pub(super) fn loose_material_again(paths: &[PathBuf], options: import_texture::Options) -> Result<Entry, String> {
+    loose_material_slots(paths, options, [true; 4])
+}
+
+/// `loose_material_again` reading only the `wanted` slots from the group:
+/// a saved material's own maps (`persistence::Map::Source`).
+pub(super) fn loose_material_slots(paths: &[PathBuf], options: import_texture::Options, wanted: [bool; 4]) -> Result<Entry, String> {
     let group = loose_material::group(paths)
         .into_iter()
         .next()
         .ok_or_else(|| aurora_i18n::tr!("import-reload-material-count").to_string())?;
-    loose_material::build(&group, options).map_err(load_error)
+    loose_material::build_slots(&group, options, wanted).map_err(load_error)
 }
 
 pub(super) fn load_error(error: AssetError) -> String {
@@ -847,6 +853,9 @@ impl Imports {
         entry.material_map_requests = [None; 4];
         entry.reloading = true;
         entry.status = Status::Preparing;
+        if let Some(watch) = &entry.watch {
+            self.reload_stamps.insert(id, local::stamp(&watch.paths));
+        }
         let path = entry.path.clone();
         let remembered = entry.local.then(|| persistence::Asset::capture(entry));
         let options = entry.options;
@@ -859,10 +868,7 @@ impl Imports {
         } else if entry.local {
             Choice::Local
         } else {
-            match entry.source.as_ref().map(Source::kind) {
-                Some(Kind::Mesh) => Choice::Mesh,
-                _ => self.choice,
-            }
+            Choice::of(entry).unwrap_or(self.choice)
         };
         let tx = self.tx.clone();
         let wake = ctx.clone();

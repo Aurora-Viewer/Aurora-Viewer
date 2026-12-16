@@ -17534,6 +17534,7 @@ import-try-worn-needed = 試着するには、箱（どのプリムでも可）�
 import-try-object-needed = 表示用の立方体を置くか、オブジェクトを選択してその上に表示します。
 import-pay-unknown = 料金を計算できません：チェックした項目にアップロードできないものがあります。
 import-try-anchor-wait = 作成したプリムがまだ届いていません。少し待ってからもう一度プレビューを配置してください。
+import-try-anchor-overlap = ワールド内プレビューは配置されませんでした。作成中に別のオブジェクトがRezされました。もう一度配置してください。
 import-try-anchor-failed = ここではワールド内プレビューを作成できませんでした。この土地では建築が許可されていない可能性があります。
 import-try-faces-needed = オブジェクトまたは面を選択すると、その上に表示します。
 import-try-ready = 見えるのはあなただけで、料金はかかりません。

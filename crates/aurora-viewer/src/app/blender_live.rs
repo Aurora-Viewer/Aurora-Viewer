@@ -128,8 +128,9 @@ impl App {
             .map(crate::imports::Imports::streamed_of)
             .unwrap_or_default();
         self.imports.report_streamed(streamed, now);
+        self.imports.live.names_revisions = self.blender_live.names_revisions();
         if let Some(snapshot) = self.blender_live.snapshot.as_ref().filter(|_| connected || demo) {
-            self.imports.report_revision(snapshot.revision, now);
+            self.imports.report_revision(snapshot.session, snapshot.revision, now);
         }
         if demo && !self.imports.demo_live_added {
             let first = self.imports.live.streamed.iter().find(|s| !s.rigged).map(|s| s.id);
@@ -161,6 +162,7 @@ impl App {
                         high,
                         images: snapshot.images.clone(),
                         revision: Some(snapshot.revision),
+                        session: snapshot.session,
                     })
                 });
                 self.blender_live.import.ready = bundle;

@@ -417,6 +417,14 @@ impl Draft {
         }
         true
     }
+    /// A level's limit moved while its bar is held: the levels are made
+    /// again once it is let go, but the price of the old limits goes at
+    /// once, so a window closed mid-drag never leaves it payable.
+    pub fn lod_moved(&mut self) {
+        if self.quote.is_some() || self.pending.is_some() {
+            self.invalidate_quote();
+        }
+    }
     pub fn invalidate_quote(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));

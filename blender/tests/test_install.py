@@ -43,7 +43,7 @@ if extension:
     # Blender strips bl_info from extension modules; its manifest is authoritative.
     assert 'version = "0.17.0"' in Path(installed.__file__).with_name("blender_manifest.toml").read_text()
 else:
-    assert installed.bl_info["version"] == (0, 16, 2)
+    assert installed.bl_info["version"] == (0, 17, 0)
 assert bpy.ops.aurora.create_sl_rig(with_tshirt=True) == {"FINISHED"}
 shirt = bpy.context.object
 assert len(shirt.find_armature().data.bones) == 159

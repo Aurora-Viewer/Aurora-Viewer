@@ -37,6 +37,8 @@ pub struct Bundle {
     /// were read from (the add-on captures it in the same tick); `None`
     /// from older add-ons.
     pub revision: Option<u64>,
+    /// The connection the levels came over (`Shared::session`).
+    pub session: u64,
 }
 
 #[derive(Default)]
@@ -187,6 +189,7 @@ pub fn decode(bytes: &[u8], expected: Request, supported: &HashSet<String>) -> R
         images: high.images,
         lods: lods.try_into().map_err(|_| "Missing lower LODs")?,
         revision,
+        session: 0,
     })
 }
 

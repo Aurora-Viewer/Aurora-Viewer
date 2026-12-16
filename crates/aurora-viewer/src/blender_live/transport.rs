@@ -133,7 +133,9 @@ fn serve(
     writeln!(stream, "{hello}")?;
     {
         let mut status = shared.status.lock();
+        shared.session.fetch_add(1, Ordering::AcqRel);
         status.connected = true;
+        status.import_revision = false;
         status.shape_capable = false;
         status.shape_apply_capable = false;
         status.import_capable = false;
@@ -163,6 +165,8 @@ fn serve(
                 let mut pending = shared.import_expected.lock();
                 if *pending == Some(expected) {
                     pending.take();
+                    let session = shared.session.load(Ordering::Acquire);
+                    let result = result.map(|bundle| super::import::Bundle { session, ..bundle });
                     *shared.import_result.lock() = Some((expected.id, result));
                 }
             };
@@ -230,7 +234,8 @@ fn serve(
 fn receive(bytes: &[u8], shared: &Shared, supported: &HashSet<String>, previous: Option<u64>) -> Result<u64, String> {
     let busy = || protocol::STAGING_BUSY.to_owned();
     let turn = shared.staging.lock().begin().ok_or_else(busy)?;
-    let prepared = protocol::prepare_staged(bytes, supported, turn.pool.as_deref(), &turn.images)?;
+    let mut prepared = protocol::prepare_staged(bytes, supported, turn.pool.as_deref(), &turn.images)?;
+    prepared.session = shared.session.load(Ordering::Acquire);
     let revision = prepared.revision;
     if previous.is_some_and(|old| revision <= old) {
         return Err(aurora_i18n::tr!("blender-live-invalid-revision").into());
@@ -262,6 +267,7 @@ fn control(bytes: &[u8], shared: &Shared) -> bool {
             status.shape_capable = control.features.iter().any(|f| f == "shape-transfer");
             status.shape_apply_capable = status.shape_capable && control.features.iter().any(|f| f == "shape-apply");
             status.import_capable = control.features.iter().any(|f| f == "import-lods");
+            status.import_revision = control.features.iter().any(|f| f == "import-revision");
         }
         "shape-result" => {
             if let Some(id) = control.id {

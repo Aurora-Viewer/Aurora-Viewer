@@ -17787,6 +17787,7 @@ import-try-worn-needed = Portez une boîte (ou n'importe quel prim) et sélectio
 import-try-object-needed = Posez un cube pour l’afficher, ou sélectionnez un objet pour le mettre dessus.
 import-pay-unknown = Le coût ne peut pas être calculé : un élément coché n’est pas prêt à être importé.
 import-try-anchor-wait = Une prim que vous avez créée arrive encore : placez l’aperçu à nouveau dans un instant.
+import-try-anchor-overlap = L’aperçu dans le monde n’a pas été placé : un autre objet a été posé pendant sa création. Placez-le à nouveau.
 import-try-anchor-failed = L’aperçu dans le monde n’a pas pu être créé ici : la construction n’est peut-être pas autorisée sur ce terrain.
 import-try-faces-needed = Sélectionnez un objet ou des faces pour le mettre dessus.
 import-try-ready = Vous seul le voyez, et rien n'est payé.

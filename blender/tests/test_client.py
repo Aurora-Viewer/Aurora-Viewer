@@ -213,7 +213,7 @@ class ClientTests(unittest.TestCase):
             with listener.accept()[0] as connection:
                 connection.settimeout(5)
                 self.assertEqual(receive(connection, len(GREETING)), GREETING)
-                connection.sendall(b'{"protocol":1,"joints":["mPelvis"],"features":["pbr-materials","shape-transfer","import-lods"]}\n')
+                connection.sendall(b'{"protocol":1,"joints":["mPelvis"],"features":["pbr-materials","shape-transfer","import-lods","import-revision"]}\n')
                 received.append(snapshot(connection))
                 connection.sendall(json.dumps({"ok": True, "prepare_import": identity}).encode() + b"\n")
                 ready.set()
@@ -242,6 +242,8 @@ class ClientTests(unittest.TestCase):
         client.submit({"protocol": 1, "revision": 4, "meshes": [], "images": []})
         self.finish(client, thread, failures)
         self.assertIn("import-lods", received[0]["features"])
+        # it tells the viewer that its levels name their revision
+        self.assertIn("import-revision", received[0]["features"])
         self.assertEqual(received[1]["id"], identity["id"])
         self.assertEqual(received[2]["revision"], 4)
 

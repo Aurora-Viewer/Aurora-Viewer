@@ -397,7 +397,12 @@ def _update():
             _last_capture = time.monotonic()
             _exporting = False
     if name_revision:
-        _client.import_result(dict(prepared, revision=_revision) if captured else prepared)
+        if captured:
+            _client.import_result(dict(prepared, revision=_revision))
+        else:
+            # no captured scene to name: the levels are not sent as current
+            _client.import_result({"id": prepared["id"], "source": prepared["source"],
+                                   "error": (_error or pgettext_iface("The scene could not be read"))[:512]})
     if hasattr(_client, "issues"):
         revision, issues = _client.issues()
         if revision == _revision:
@@ -675,6 +680,7 @@ _translations = {"fr_FR": {(context, key): value for context in ("*", "Operator"
     "This object exceeds the LiveMesh transfer limit; reduce its geometry or textures":
         "Cet objet dépasse la limite de transfert LiveMesh ; réduisez sa géométrie ou ses textures",
     "LiveMesh update failed: {error}": "Échec de la mise à jour LiveMesh : {error}",
+    "The scene could not be read": "La scène n’a pas pu être lue",
     "LiveMesh material check failed: {error}": "Échec de la vérification des matériaux LiveMesh : {error}",
     "Connecting to Aurora…": "Connexion à Aurora…", "Connected to Aurora": "Connecté à Aurora",
     "Import / LOD": "Import / LOD", "LOD source": "Source du LOD", "LOD object": "Objet LOD",

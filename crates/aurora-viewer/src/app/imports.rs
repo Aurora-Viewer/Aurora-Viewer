@@ -713,7 +713,7 @@ impl App {
                 Action::TakeOff(row) => {
                     if let Some(id) = self.imports.shown_by(row) {
                         if self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id) {
-                            self.drop_local_rez();
+                            self.imports.drop_local_rez();
                         }
                         self.take_local_off(id);
                     }
@@ -722,7 +722,7 @@ impl App {
                     if let Some(id) = self.imports.shown_by(row)
                         && self.imports.local_rez.as_ref().is_some_and(|rez| rez.entry == id)
                     {
-                        self.drop_local_rez();
+                        self.imports.drop_local_rez();
                     }
                 }
                 Action::StageLocal(id) => {
@@ -997,94 +997,19 @@ impl App {
         }
     }
 
-    /// The placement given up; an anchor already sent is remembered until
-    /// its prim answers, so that prim never completes a later placement.
-    fn drop_local_rez(&mut self) {
-        if let Some(rez) = self.imports.local_rez.take()
-            && let (Some(crate::imports::local::Anchor::Sent(at)), Some(scale)) = (rez.anchor, rez.scale)
-        {
-            self.imports.anchors_dropped.push(crate::imports::local::Unclaimed {
-                at,
-                scale,
-                point: rez.point.unwrap_or(glam::Vec3::NAN),
-                known: rez.known,
-            });
-        }
-    }
-
+    /// The rez on its way: its prim found (`Imports::poll_rez`), the local
+    /// preview goes on it.
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
-        if !self.imports.anchors_dropped.is_empty() {
-            let created = self.created_prims();
-            self.build.claim_dropped(
-                &mut self.imports.anchors_dropped,
-                &mut self.imports.anchors_claimed,
-                &created,
-                std::time::Instant::now(),
-            );
-        }
-        let Some(pending) = self.imports.local_rez.as_ref() else { return };
-        if self.imports.entries.iter().all(|e| e.id != pending.entry) {
-            self.drop_local_rez();
-            return;
-        }
-        if pending.anchor == Some(crate::imports::local::Anchor::Armed) {
-            // waiting for the click; Escape in the world puts the pointer
-            // back, and so does opening the build tools (their own tool takes
-            // the clicks then)
-            if self.build.open || (ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none())) {
-                self.imports.local_rez = None;
-            }
-            return;
-        }
-        let target = if pending.anchor.is_some() {
-            // the anchor the window created: the tools are closed, so it is
-            // not selected; FLAGS_CREATE_SELECTED is addressed to the creating
-            // client only (LLViewerObjectList::processObjectUpdate)
-            let created = self.created_prims();
-            self.build
-                .anchor_target(pending, &mut self.imports.anchors_claimed, &created, std::time::Instant::now())
-        } else {
-            self.build
-                .selection
-                .iter()
-                .filter_map(|key| self.world.objects.index_of(key))
-                .filter_map(|index| self.world.objects.get(index))
-                .find(|object| {
-                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
-                        && object.owner_id == self.world.agent_id
-                        && object.parent_id == 0
-                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-                        && !pending.known.contains(&object.full_id)
-                        && !self.imports.anchors_claimed.contains(&object.full_id)
-                })
-                .map(|object| object.full_id)
-        };
-        let Some(target) = target else {
-            match pending.anchor {
-                // no prim after 15 s (the region refused it: no rights to
-                // build here, or the parcel is full), as the build tools
-                // stop waiting for a created prim
-                Some(crate::imports::local::Anchor::Sent(at)) if at.elapsed().as_secs() >= 15 => {
-                    self.imports.local_rez = None;
-                    self.imports.message = aurora_i18n::tr!("import-try-anchor-failed").into();
-                }
-                Some(_) => {}
-                None if !self.build.open || self.build.tool != crate::build::Tool::Create => {
-                    self.imports.local_rez = None;
-                    self.imports.message.clear();
-                }
-                None => {}
-            }
+        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none());
+        let Some((pending, target)) = self.imports.poll_rez(
+            &mut self.build,
+            &mut self.world,
+            &self.settings.build,
+            escape,
+            std::time::Instant::now(),
+        ) else {
             return;
         };
-        let pending = self.imports.local_rez.take().expect("pending rez");
-        if pending.anchor.is_some()
-            && let Some(index) = self.world.objects.index_of_uuid(&target)
-        {
-            let at = self.world.objects.get(index).map(|object| object.position);
-            log::info!("import: preview anchor {target} created at {at:?}");
-            self.build.apply_anchor_defaults(&mut self.world, index, &self.settings.build);
-        }
         self.imports.target_local(pending.entry, target, &[], true);
         if self
             .imports
@@ -1253,37 +1178,6 @@ impl App {
         self.publish_local_import(id, ctx);
     }
 
-    /// The root prims flagged created-selected for us, with their place in
-    /// the world frame.
-    fn created_prims(&self) -> Vec<crate::imports::local::Created> {
-        self.world
-            .objects
-            .iter()
-            .map(|(_, object)| object)
-            .filter(|object| {
-                object.pcode == aurora_prim::params::LL_PCODE_VOLUME
-                    && object.parent_id == 0
-                    && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
-            })
-            .map(|object| crate::imports::local::Created {
-                id: object.full_id,
-                local_id: object.key.local_id,
-                scale: object.scale,
-                position: self.world.region_offset(object.key.region).unwrap_or_default() + object.position,
-            })
-            .collect()
-    }
-
-    /// The prims flagged created-selected for us now: a new one is ours.
-    fn created_known(&self) -> std::collections::HashSet<uuid::Uuid> {
-        self.world
-            .objects
-            .iter()
-            .filter(|(_, object)| object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0)
-            .map(|(_, object)| object.full_id)
-            .collect()
-    }
-
     /// "Preview" (human design, 2026-12-04): the pointer is
     /// made ready to place a plain cube, as the Create tool's is, without the
     /// build tools and their shapes; the cube the next world click places
@@ -1303,10 +1197,10 @@ impl App {
         {
             self.publish_local_import(id, ctx);
         }
-        self.drop_local_rez();
+        self.imports.drop_local_rez();
         self.imports.local_rez = Some(crate::imports::local::Rez {
             entry: id,
-            known: self.created_known(),
+            known: crate::imports::local::created_known(&self.world),
             anchor: Some(crate::imports::local::Anchor::Armed),
             scale: None,
             point: None,
@@ -1374,34 +1268,20 @@ impl App {
         self.scene.creation_preview.candidates = candidates;
         let size = self.anchor_size();
         let settings = crate::build::BuildTool::anchor_settings(&self.settings.build, size);
-        // the size the ObjectAdd carries (BuildTool::place)
-        let scale = self.world.prim_limits().clamp3(glam::Vec3::from_array(settings.new_prim_size));
         self.build.creation_hit =
             surface.map(|(point, target)| crate::build::place::creation_hit(&self.world, &self.scene, &settings, ray, point, target));
         let Some((point, target)) = surface else { return };
-        // a prim created just before, not back yet, could be taken for the
-        // anchor (the region names no request): the click waits for it
-        // and so could one the region may still answer, of its size, near
-        // where it was asked (`late_near`)
-        let waiting = aurora_i18n::tr!("import-try-anchor-wait");
-        let now = std::time::Instant::now();
-        if self.build.creating(now) || self.build.late_near(scale, point, now) {
-            self.imports.message = waiting.into();
-            return;
-        }
-        if self.imports.message == waiting {
-            self.imports.message.clear();
-        }
-        log::info!("import: preview anchor placed at {point:?}");
-        if self
-            .build
-            .place_anchor(&mut self.world, &self.settings.build, size, Some(point), target, self.cursor_pos)
-        {
+        if self.imports.send_anchor(
+            &mut self.build,
+            &mut self.world,
+            &self.settings.build,
+            size,
+            point,
+            target,
+            self.cursor_pos,
+            std::time::Instant::now(),
+        ) {
             self.flush_build();
-            let known = self.created_known();
-            if let Some(rez) = self.imports.local_rez.as_mut() {
-                rez.sent(std::time::Instant::now(), scale, point, known);
-            }
         }
     }
     /// Takes a local preview off everything it is shown on.

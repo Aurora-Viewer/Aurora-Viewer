@@ -1329,6 +1329,10 @@ pub struct BuildTool {
     /// Prims asked that the build tools stopped waiting for, which may still
     /// come (`take_late`).
     late: std::collections::VecDeque<new_defaults::Late>,
+    /// A copy or a rez was asked while a preview anchor was on its way: the
+    /// anchor was given up (`expect_copies`), for the import window to say
+    /// so (`take_anchor_abandoned`).
+    anchor_abandoned: bool,
     /// Copies selected as they come (Ctrl+D) and inventory rezzes still
     /// awaited: they arrive created-selected too (`creating`).
     copies_asked: std::collections::VecDeque<std::time::Instant>,
@@ -1426,6 +1430,7 @@ impl Default for BuildTool {
             default_object_perms_posted: false,
             new_asked: Default::default(),
             late: Default::default(),
+            anchor_abandoned: false,
             copies_asked: Default::default(),
             copies_known: Default::default(),
             held_until: None,

@@ -249,3 +249,40 @@ fn maps_chosen_for_textures_alone_stay_textures() {
     assert_eq!(everything.len(), 1);
     assert!(matches!(everything[0].source, Some(Source::Material { .. })));
 }
+
+/// A saved loose material whose normal was given another file: restored
+/// with that file, its own maps rebuilt, even once the normal it replaced
+/// (or the base colour, once replaced too) is gone.
+#[test]
+fn a_restored_loose_material_never_reads_a_map_it_replaced() {
+    let folder = Folder::new();
+    let base = folder.rgb("Crate_BaseColor.png", [200, 120, 60]);
+    let normal = folder.rgb("Crate_Normal.png", [128, 128, 255]);
+    let roughness = folder.grey("Crate_Roughness.png", 90);
+    let chosen = folder.rgb("Chosen_Normal.png", [100, 150, 250]);
+    let options = Preferences::default().texture();
+    let (mut materials, _) = extract(&[base.clone(), normal.clone(), roughness], options);
+    let mut entry = materials.pop().expect("material").1;
+    let Some(Source::Material { images, .. }) = &mut entry.source else {
+        panic!("material")
+    };
+    let pixels = import_texture::decode_map(&std::fs::read(&chosen).expect("chosen")).expect("decoded");
+    let mut image = super::super::local_image(pixels, "Chosen_Normal".into());
+    image.path = Some(chosen.clone());
+    images[1] = Some(image);
+    let saved = crate::imports::persistence::Asset::capture(&entry);
+    std::fs::remove_file(&normal).expect("the replaced normal removed");
+    let restored = saved
+        .restore(&Preferences::default())
+        .expect("restored without the replaced normal");
+    let Some(Source::Material { images, .. }) = &restored.source else {
+        panic!("material")
+    };
+    assert_eq!(images[1].as_ref().and_then(|image| image.path.as_ref()), Some(&chosen));
+    assert_eq!(&images[1].as_ref().expect("normal").pixels.data[..3], &[100, 150, 250]);
+    assert!(
+        images[0].as_ref().is_some_and(|image| image.from_group),
+        "the base rebuilt from the group"
+    );
+    assert!(images[2].as_ref().is_some_and(|image| image.from_group), "the packed map too");
+}
