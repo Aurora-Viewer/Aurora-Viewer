@@ -6290,6 +6290,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_FOOT_TRACES=1` | A platform of spheres under the start position (`AURORA_DEMO_POS="x,y"`), for the foot placement traces |
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
+| `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -15889,6 +15890,17 @@ What the inventory must show with these scenarios:
     each other along the crease between them (the demo under
     `AURORA_DEMO_NEON_ROOM`).
 
+  The traced hits' name (the indirect light, its probes and the
+  reflections):
+  - `glowmap`: a hit sends its emissive colour times its emissive map, as
+    the view draws the face (rt_common.wgsl `emissive_color`); then its
+    colour alone, as before: a material with a white emissive colour and a
+    black map lights what stands around it as a white lamp wherever the
+    view does not show it (the demo of `AURORA_DEMO_DECK=map`). With HDR
+    off the view draws no emission on opaque PBR faces (common.wgsl
+    `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
+    compare the two with HDR on.
+
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
@@ -16910,6 +16922,27 @@ What the inventory must show with these scenarios:
   (3020), as in the still one (2990) and as the shadow maps draw them
   (`AURORA_RT_SHADOWS=0`); read at the nearest pixel alone, the edges
   waved by two or three pixels for as long as the view moved.
+- **`AURORA_DEMO_DECK=1`**, `below`, `map` or `map-below`
+  (`demo_deck.rs`): a pale deck of 40 × 40 m, 3 m over a white floor of
+  64 × 64 m, 60 m above the plaza, for the traced light between two wide
+  faces that face each other. The view at frame 61 is from beside, 42 m
+  away and under the deck's level: it shows the floor and not the deck's
+  underside; `below` and `map-below` put it under the deck's edge, where
+  it shows both. `map`: the deck has a PBR material whose emissive colour
+  is white and whose emissive map is black, as many materials that do not
+  glow are exported: the view draws no glow on it. With
+  `AURORA_RT_SHADOWS=1` (the indirect light traces nothing without the
+  sun's traced shadows, and those are traced only on frames that draw
+  shadows: with Shadows off in the run's profile, `AURORA_SHADOWS=3`
+  too), `AURORA_RT_GI=1`, `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40`
+  and a capture at frame 2400 (the ray tracer starts after some seconds:
+  the log's `ray tracer made in … ms on a worker` line must come before
+  the capture, so capture later or set `AURORA_FPS_LIMIT=60` where the
+  frames come faster), the
+  floor in the deck's shade is as dark as under the plain deck of `1`; with
+  `AURORA_RT_AB=glowmap,off` it is white from beside, the deck's
+  underside taken for a lamp by the rays, and not from `map-below`, where
+  the view shows the underside.
 - **`AURORA_DEMO_NEON_ROOM=1`**: a closed room on the open patch at
   (100, 100), 9 × 7 × 3.4 m, its floor a metre over the ground on a
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is

@@ -737,10 +737,37 @@ fn masked_out(record: u32, uv: vec2<f32>) -> bool {
     return base_color(record, uv, 0.0).a < record_vecf(record, RECORD_PARAMS).w;
 }
 
-// The light an emissive face gives off (rgb, linear; without its emissive
-// map).
-fn emissive_color(record: u32) -> vec3<f32> {
-    return record_vecf(record, RECORD_EMISSIVE).rgb;
+// The light an emissive face gives off at `uv` (rgb, linear): its emissive
+// colour times its emissive map at mip `lod`, as the view draws it
+// (object.wgsl `eval_material`, the map's own transform from `vs_main`'s
+// `uv_e`, after the face's texture animation). Many materials that do not glow are exported with a white
+// emissive colour and a black map: by the colour alone, such a face lit
+// what stands around it as a white lamp wherever the view did not show it
+// (the ground under a wide deck turned white from beside, and not from
+// under it, 2026-12-13). A face that sends nothing reads no map; one
+// without a map reads the white texture, known without reading it. The
+// terrain's record keeps its layers where a face keeps its maps: its colour
+// alone. `plain`: the colour alone, as it was (the diagnosis
+// `AURORA_RT_AB=glowmap`, rt_light.wgsl `HitLight.ground_color`).
+fn emissive_color(record: u32, uv: vec2<f32>, lod: f32, plain: bool) -> vec3<f32> {
+    let color = record_vecf(record, RECORD_EMISSIVE).rgb;
+    if (all(color <= vec3<f32>(0.0))) {
+        return vec3<f32>(0.0);
+    }
+    let map = record_vec(record, RECORD_TEX).w;
+    let flags = record_vec(record, RECORD_FLAGS).x;
+    if (plain || map == 0u || (flags & FLAG_TERRAIN) != 0u) {
+        return color;
+    }
+    var at = diffuse_uv(record, uv);
+    if ((flags & FLAG_PBR) != 0u) {
+        var st = uv;
+        if ((flags & FLAG_TEX_ANIM) != 0u) {
+            st = tex_anim_st(uv, anim_record(record), tex_clock.xy);
+        }
+        at = pbr_uv(st, record_vecf(record, RECORD_SPEC_COLOR), record_vecf(record, RECORD_LEGACY).z);
+    }
+    return color * srgb_to_linear(sample_tex_level(map, at, lod).rgb);
 }
 
 // Whether a candidate hit stops the ray: an opaque face always (the
