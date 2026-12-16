@@ -9412,8 +9412,8 @@ failure. Grid validation and any paid upload are performed by the human.
   top 16 points of its title above it and stays there once let go, and an
   edge whose stop is on keeps the window whole on the screen. Capture at
   `690,760` with `AURORA_FPS_LIMIT=60`. The drags past an edge take
-  `AURORA_DEMO_WINDOW_TEAR_OFF=0`: with tear-off on (the default) the
-  inventory leaves the viewer's window instead.
+  `AURORA_DEMO_WINDOW_TEAR_OFF=0` when the setting is on: with tear-off on
+  the inventory leaves the viewer's window instead.
 - **`AURORA_DEMO_WINDOW_EDGES=<l|r|b…>`**: the left (`l`), right (`r`) or
   bottom (`b`) edge lets the windows cross it for the run (Preferences ›
   Interface, "Windows stop at the screen edges", not saved): past the right
@@ -9423,11 +9423,11 @@ failure. Grid validation and any paid upload are performed by the human.
   `AURORA_DEMO_WINDOWS=reach-right` (`r`), `reach-left` (`l`), `reach-down`
   or `reach-chat` (`b`).
 - **`AURORA_DEMO_WINDOW_TEAR_OFF=1|0`**: as Preferences › Interface, "Drag
-  a window outside the viewer's window", for the run, not saved. `1` (the
-  default): a window whose title bar is dragged past the viewer's edge
-  becomes a window of its own outside the viewer's. `0`: the window slides
-  off the screen and stays inside, as in Firestorm. Unset, the setting
-  decides.
+  a window outside the viewer's window", for the run, not saved. `1`: a
+  window whose title bar is dragged past the viewer's edge becomes a window
+  of its own outside the viewer's. `0` (the setting's default): the window
+  slides off the screen and stays inside, as in Firestorm. Unset, the
+  setting decides.
 - **`AURORA_DEMO_MINIMIZED=1|expand`**: double-clicks the real title bar of
   Conversations at frames 600–605; the window becomes a bar 200 points wide
   at most, outlined in the accent while messages are unread (the demo group

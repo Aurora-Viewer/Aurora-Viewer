@@ -1055,10 +1055,10 @@ pub struct Settings {
     /// A window whose title bar is dragged past the viewer's edge becomes a
     /// window of its own, outside the viewer's (`outside.rs`); off, it
     /// slides off the screen as in Firestorm, where a floater never leaves
-    /// the viewer. Aurora's own, on: what a drag past the edge always did
-    /// before the switch (human request of 2026-12-03, Firestorm's way is
-    /// the user's choice). The title bar's button sends a window outside
-    /// either way.
+    /// the viewer. Aurora's own; off by default since 2026-12-15 (human
+    /// request: Firestorm's way unless the user turns it on; it was on from
+    /// the switch of 2026-12-03 until then). The title bar's button sends a
+    /// window outside either way.
     pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
@@ -3016,7 +3016,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
-            windows_tear_off: true,
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -6936,14 +6936,15 @@ mod tests {
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
-    /// The window drag keeps what Aurora did before its switches: a file
-    /// keeps its edge stops, and a drag past the edge still sends a window
-    /// outside, in a file written before the switch too.
+    /// The window drag options: a file keeps its edge stops, a drag past the
+    /// edge sends a window outside only once the user turns it on (off by
+    /// default, as Firestorm keeps a floater inside), and a saved choice
+    /// stays either way.
     #[test]
     fn window_drag_options_keep_the_former_behaviour() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
-        assert!(Settings::default().windows_tear_off);
+        assert!(!Settings::default().windows_tear_off);
         let all = serde_json::json!({
             "settings_version": 49,
             "windows_stop_left": true,
@@ -6952,11 +6953,13 @@ mod tests {
         });
         let kept = read(all);
         assert_eq!(stops(&kept), (true, true, true));
-        assert!(kept.windows_tear_off);
+        assert!(!kept.windows_tear_off);
         let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
         assert_eq!(stops(&read(one)), (false, true, false));
         let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
         assert!(!read(off).windows_tear_off);
+        let on = serde_json::json!({ "settings_version": 49, "windows_tear_off": true });
+        assert!(read(on).windows_tear_off);
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice
