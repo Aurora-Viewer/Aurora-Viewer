@@ -3324,7 +3324,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             let lnl_h = max(dot(n_h, ll_h), hf(0.0));
             if (lnl_h > hf(0.0)) {
                 let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
-                if (atten_h < select(hf(0.04), hf(select(0.04, 0.055, WBOIT_MACOS)), WBOIT_MACOS)) { continue; }
+                if (atten_h < select(hf(0.04), hf(0.055), WBOIT_MACOS)) { continue; }
                 let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
                     blend_lights_done += 1u;
