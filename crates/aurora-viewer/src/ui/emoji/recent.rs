@@ -158,6 +158,11 @@ pub struct Recent {
     /// `AURORA_DEMO_RECENT_EMOJIS`, whose row shows whatever the switch
     /// says: the arrow hid it, for the run.
     pub demo_hidden: bool,
+    /// What turns the row from the fields (Preferences › Chat), given every
+    /// frame by the app: the chat bar and both Conversations composers draw
+    /// the arrow (`arrow_shown`) or listen to their emoji button's right
+    /// click (`right_click_toggles`).
+    pub control: crate::settings::RecentEmojisToggle,
     /// The row's place in Conversations, given every frame by the app:
     /// above the chat field, nearer the lines read (the human's choice,
     /// 2026-11-09); under it with the Legacy chat style, as
@@ -258,6 +263,32 @@ impl Recent {
     pub fn arrow_under(&self) -> (&'static str, &'static str) {
         let (_, tip) = self.arrow();
         (if self.enabled { "chevron-up" } else { "chevron-down" }, tip)
+    }
+
+    /// Whether the fields draw the arrow before their emoji button.
+    pub fn arrow_shown(&self) -> bool {
+        self.control == crate::settings::RecentEmojisToggle::Arrow
+    }
+
+    /// Whether a right click on the emoji button turns the row (asked like
+    /// the arrow's click, `ask_toggle`).
+    pub fn right_click_toggles(&self) -> bool {
+        self.control == crate::settings::RecentEmojisToggle::RightClick
+    }
+
+    /// The emoji button's tooltip: with the right click turning the row, a
+    /// second line says what it does now, as the arrow's tooltip would.
+    pub fn emoji_tip(&self) -> String {
+        let emoji = aurora_i18n::tr!("ui-chat-emoji");
+        if !self.right_click_toggles() {
+            return emoji.to_string();
+        }
+        let right = if self.enabled {
+            aurora_i18n::tr!("ui-chat-recent-emojis-right-click-hide")
+        } else {
+            aurora_i18n::tr!("ui-chat-recent-emojis-right-click-show")
+        };
+        format!("{emoji}\n{right}")
     }
 
     /// The arrow was clicked.
@@ -593,6 +624,34 @@ mod tests {
         recent.toggle_favorite('❤');
         assert_eq!(recent.favorites(), ['❤']);
         assert_eq!(recent.in_row().collect::<Vec<_>>(), ['❤', '🔥', '😂']);
+    }
+
+    /// The row is turned by the right click on the emoji button by default,
+    /// by the arrow, or by neither (Preferences › Chat); the emoji button's
+    /// tooltip says what the right click does, and the choice leaves the
+    /// row as its switch says.
+    #[test]
+    fn the_row_is_turned_by_the_right_click_the_arrow_or_neither() {
+        use crate::settings::RecentEmojisToggle;
+        let mut recent = Recent::demo("😂");
+        assert!(
+            !recent.arrow_shown() && recent.right_click_toggles(),
+            "the right click by default, no arrow"
+        );
+        recent.control = RecentEmojisToggle::Arrow;
+        assert!(recent.arrow_shown() && !recent.right_click_toggles(), "the arrow");
+        assert_eq!(recent.emoji_tip(), aurora_i18n::tr!("ui-chat-emoji"), "the emoji's tooltip alone");
+        recent.control = RecentEmojisToggle::RightClick;
+        let hidden = recent.emoji_tip();
+        assert!(
+            hidden.starts_with(aurora_i18n::tr!("ui-chat-emoji")) && hidden.contains('\n'),
+            "{hidden}"
+        );
+        recent.enabled = true;
+        assert_ne!(recent.emoji_tip(), hidden, "the second line says what the right click does now");
+        recent.control = RecentEmojisToggle::Off;
+        assert!(!recent.arrow_shown() && !recent.right_click_toggles(), "neither");
+        assert!(recent.enabled, "the row keeps its switch");
     }
 
     /// The arrow points where a click takes the row, and its click is asked

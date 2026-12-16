@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   [Firestorm] newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
 //   newview/llpanelpresetscamerapulldown.cpp,
 //   newview/llpanelpresetscamerapulldown.h,
 //   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
@@ -8,6 +8,9 @@
 //   newview/llstatusbar.h
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/menu_hide_navbar.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -66,9 +69,11 @@ pub fn favorites_row_bottom(ctx: &egui::Context) -> Option<f32> {
     ctx.data(|d| d.get_temp::<f32>(Id::unique("bars_favorites_row_bottom")))
 }
 
-/// Save or clear the row edge shared by both top-bar styles.
+/// Save or clear the row edge shared by both top-bar styles, on the screen
+/// (the bars may be laid out at their own scale).
 pub(crate) fn set_favorites_row_bottom(ctx: &egui::Context, bottom: Option<f32>) {
     let id = Id::unique("bars_favorites_row_bottom");
+    let bottom = bottom.map(|bottom| crate::ui::bar_scale::to_screen_coord(ctx, bottom));
     ctx.data_mut(|d| {
         if let Some(bottom) = bottom {
             d.insert_temp(id, bottom);
@@ -324,7 +329,7 @@ pub fn top(
     );
     if thumbs_w > 0.0 {
         let thumbs = row(screen, right - thumbs_w, right);
-        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true);
+        crate::ui::chat::thumbnails::reserve_top(&ctx, thumbs, SLOT, true, None);
         right = thumbs.left() - MARGIN;
     }
     let left = screen.left() + MARGIN;
@@ -359,7 +364,10 @@ pub fn top(
 
     // each island is an area of its own: the pointer over it is over the
     // interface (`Context::is_pointer_over_egui`), between them over the world
-    notif.column = Some(Rect::from_min_max(sys_rect.min, bell_rect.max));
+    notif.column = Some(crate::ui::bar_scale::to_screen(
+        ui.ctx(),
+        Rect::from_min_max(sys_rect.min, bell_rect.max),
+    ));
     let bell_slot = Rect::from_center_size(bell_rect.center(), Vec2::splat(SLOT));
     area(&ctx, p, "bell", bell_rect, |ui| {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(bell_slot));
@@ -369,8 +377,15 @@ pub fn top(
             crate::ui::notifications::bell(&mut child, p, icons, bell.unread, notif.open, bell.dnd, true)
         };
         let rect = resp.rect;
-        notif.anchor = Some(Pos2::new(rect.left(), bell_rect.bottom()));
-        notif.bell = Some(Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())));
+        // (on the screen: the notification centre is at the windows' scale)
+        notif.anchor = Some(crate::ui::bar_scale::to_screen_pos(
+            child.ctx(),
+            Pos2::new(rect.left(), bell_rect.bottom()),
+        ));
+        notif.bell = Some(crate::ui::bar_scale::to_screen(
+            child.ctx(),
+            Rect::from_min_max(rect.min, Pos2::new(rect.right(), bell_rect.bottom())),
+        ));
         if resp.clicked() {
             notif.open = !notif.open;
         }
@@ -486,8 +501,9 @@ pub(crate) fn area_surface<R>(
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     // (the windows keep their title clear of it: `layout::clear_of_islands`)
-    crate::ui::layout::island_drawn(ctx, rect);
+    crate::ui::layout::island_drawn(ctx, crate::ui::bar_scale::to_screen(ctx, rect));
     egui::Area::new(Id::unique(("bars_island", name)))
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
         .constrain(false)
@@ -950,7 +966,10 @@ pub(super) fn system_parts(
     let ctx = ui.ctx().clone();
     let on_button = ctx
         .input(|i| i.pointer.secondary_clicked().then_some(i.pointer.interact_pos()).flatten())
-        .is_some_and(|pos| !back.secondary_clicked() && island.contains(pos) && ctx.layer_id_at(pos) == Some(ui.layer_id()));
+        .map(|pos| crate::ui::bar_scale::local_pos(&ctx, pos))
+        .is_some_and(|pos| {
+            !back.secondary_clicked() && island.contains(pos) && crate::ui::bar_scale::layer_at(&ctx, pos) == Some(ui.layer_id())
+        });
     menu::context_menu_also(&back, p, on_button, |ui| system_menu(ui, p, panels, st, island, action));
     // the demo cannot right-click: the same menu where the pointer would be
     if only.is_none_or(|item| item == Item::Clock)
@@ -1011,6 +1030,13 @@ fn traffic(ui: &mut egui::Ui, p: &Palette, icons: &Icons, st: &StatusInfo, rect:
 /// LLPanelPresetsCameraPulldown), what the island shows (its status bar's
 /// menu, menu_hide_navbar.xml, the last item shown staying), hiding the
 /// interface, the bars' buttons.
+///
+/// "Show the L$ balance" too (#5426): Firestorm's whole status bar opens
+/// menu_hide_navbar.xml on a right click (LLStatusBar::handleRightMouseDown,
+/// indra/newview/llstatusbar.cpp), its "Show Currency Balance"
+/// (FSShowCurrencyBalanceInStatusbar) included, so a hidden balance comes
+/// back from a right click on the clock or the latency beside where it was,
+/// not only from the online status picture's menus.
 fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
     // Split controls expose their own functional properties; the old aggregate's
     // cross-field visibility choices belong to interface customization instead.
@@ -1021,6 +1047,12 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
             "bar_fps" => graphics_menu(ui, p, panels, st, island, action),
             "bar_clock" => clock_menu(ui, p, st, action),
             _ => {}
+        }
+        if readout_target(&target) {
+            if matches!(target.as_str(), "bar_fps" | "bar_clock") {
+                menu::separator(ui, p);
+            }
+            super::balance_switch(ui, p, st, action);
         }
         return;
     }
@@ -1075,6 +1107,8 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
     ) {
         *action = BarAction::NetStats(!st.net_stats);
     }
+    // the status bar's menu has the balance's switch beside the readouts'
+    super::balance_switch(ui, p, st, action);
     menu::separator(ui, p);
     if super::interface_item(ui, p, st) {
         *action = BarAction::ToggleInterface;
@@ -1083,6 +1117,14 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
         *action = BarAction::ToggleImmersive;
     }
     crate::ui::toolbar::native_context::fallback(ui, p);
+}
+
+/// The split controls of the status bar's readouts (clock, latency, frame
+/// rate, traffic), whose right click carries "Show the L$ balance" as
+/// Firestorm's status bar does (`system_menu`); the media buttons keep
+/// their own menus.
+fn readout_target(command: &str) -> bool {
+    matches!(command, "bar_clock" | "bar_ping" | "bar_fps" | "bar_network")
 }
 
 fn graphics_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
@@ -1181,8 +1223,7 @@ pub(super) fn system_tip(
                 tip.bottom() - 1.0
             };
             let bridge = Rect::from_two_pos(Pos2::new(tip.left(), island.center().y), Pos2::new(tip.right(), edge));
-            ctx.pointer_latest_pos()
-                .is_some_and(|pos| tip.contains(pos) || bridge.contains(pos))
+            crate::ui::bar_scale::pointer_latest(ctx).is_some_and(|pos| tip.contains(pos) || bridge.contains(pos))
         });
     let blocked = egui::Popup::is_any_open(ctx) || super::graphics::is_open(ctx);
     let open = if super::demo::get().tip {
@@ -1211,7 +1252,8 @@ pub(super) fn system_tip(
     let wanted = ctx
         .memory(|memory| memory.area_rect(id))
         .map_or(TIP_ROW * 14.0 + TIP_CURVE, |rect| rect.height());
-    let (anchor_y, above, _) = crate::ui::widgets::popup_vertical(ctx.content_rect(), island, wanted, MARGIN);
+    let (anchor_y, above, _) = crate::ui::widgets::popup_vertical(crate::ui::bar_scale::screen(ctx), island, wanted, MARGIN);
+    crate::ui::bar_scale::mark_local(ctx, egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .pivot(if above {
@@ -1220,7 +1262,7 @@ pub(super) fn system_tip(
             egui::Align2::RIGHT_TOP
         })
         .fixed_pos(Pos2::new(island.right(), anchor_y))
-        .constrain(true)
+        .constrain_to(crate::ui::bar_scale::screen(ctx))
         .fade_in(false)
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -1444,6 +1486,7 @@ pub(crate) mod tests {
             slurl: String::new(),
             status: Default::default(),
             ban_lines: 0,
+            vehicle_hud: Default::default(),
             parcel_icons: Vec::new(),
             local_env: false,
             env_keys: Default::default(),
@@ -1860,6 +1903,20 @@ pub(crate) mod tests {
         assert_eq!(items(&st), vec![Item::Clock]);
     }
 
+    /// "Show the L$ balance" on the right click of the status bar's
+    /// readouts (#5426), as on Firestorm's whole status bar: the clock, the
+    /// latency, the frame rate and the traffic curve carry it, the media
+    /// buttons keep their own menus.
+    #[test]
+    fn the_readouts_right_click_carries_the_balance_switch() {
+        for command in ["bar_clock", "bar_ping", "bar_fps", "bar_network"] {
+            assert!(readout_target(command), "{command}");
+        }
+        for command in ["bar_media", "bar_music", "bar_volume", "bar_status", "bar_balance", "bar_system"] {
+            assert!(!readout_target(command), "{command}");
+        }
+    }
+
     /// The balance hidden (#1340): the account island keeps the picture
     /// alone, as narrow as without a balance, 8 px from the system island.
     #[test]
@@ -2248,10 +2305,12 @@ pub(crate) mod tests {
             max_texture_size: 0,
             adapters: Vec::new(),
             notice: None,
+            software: None,
             vulkan: None,
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

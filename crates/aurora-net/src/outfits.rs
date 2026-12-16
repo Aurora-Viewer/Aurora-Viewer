@@ -611,8 +611,7 @@ async fn send_retried(req: reqwest::RequestBuilder, body: &Llsd, policy: crate::
             description: logged(&reply["error_description"]),
         });
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::http_body::read(response, crate::http_body::INVENTORY_REPLY)
         .await
         .map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-interrupted-inventory-response").into()))?;
     aurora_llsd::from_xml(&bytes).map_err(|_| Refusal::new(aurora_i18n::tr!("outfits-unreadable-inventory-response").into()))

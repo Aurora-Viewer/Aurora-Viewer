@@ -1110,7 +1110,7 @@ mod tests {
         inv.generation += 1;
         process_deferred(&mut inv, &mut state, &prefs, &Facts::default(), &mut actions);
         assert!(state.pending_cleanup.is_none());
-        assert!(matches!(&state.dialog,Some(EditDialog::Delete(ids,false)) if ids.contains(&broken)));
+        assert!(matches!(&state.dialog,Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.contains(&broken)));
         assert!(actions.is_empty());
     }
 

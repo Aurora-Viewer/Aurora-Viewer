@@ -166,6 +166,22 @@ pub struct ContextMenu {
     pub pie_input_frame: Option<u64>,
 }
 
+impl ContextMenu {
+    /// The object or attachment the menu was opened on has left the world
+    /// (deleted, taken, returned, died, detached): the menu has nothing left
+    /// to act on. An Aurora difference: the Second Life viewer, Firestorm and
+    /// Alchemy keep the pie up, its entries greyed out by their enable
+    /// callbacks (indra/newview/llviewermenu.cpp); closing it is clearer. The ground and avatar menus
+    /// are never closed by this.
+    pub fn object_gone(&self, world: &World) -> bool {
+        match &self.target {
+            Target::Object { full_id, .. } => world.objects.index_of_uuid(full_id).is_none(),
+            Target::Attachment { key } => world.objects.index_of(key).is_none(),
+            Target::Ground | Target::Avatar { .. } => false,
+        }
+    }
+}
+
 /// What the object menu entries depend on (the on_enable functions of
 /// llviewermenu.cpp), worked out every frame while the menu is open.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -213,7 +229,7 @@ pub struct ObjectFacts {
     /// enable_save_into_task_inventory: Build › Save back to object
     /// contents applies to the menu's selection.
     pub save_to_contents: bool,
-    /// Blocked (LLMuteList), for "Ignore" / "Stop ignoring".
+    /// Blocked (LLMuteList), for "Block" / "Unblock".
     pub blocked: bool,
     /// Name from ObjectProperties (block list entry).
     pub name: String,
@@ -316,10 +332,12 @@ pub struct Facts {
     /// Rendering exception: 0 normal, 1 never fully, 2 always fully.
     pub render: u8,
     pub blocked: bool,
-    /// Voice chat is muted for this resident (`LLMute::flagVoiceChat` only).
-    pub voice_blocked: bool,
-    /// Lindens cannot have their voice muted (`LLInspectAvatar`).
-    pub can_block_voice: bool,
+    /// Only their voice is blocked for us (LLMute::flagVoiceChat): the
+    /// "Block voice" check of the Disturbance submenu.
+    pub voice_muted: bool,
+    /// The block list refuses them: a Linden (LLAvatarActions::canBlock,
+    /// LLMuteList::add), so "Block voice" is greyed.
+    pub voice_mute_refused: bool,
     /// The independent owner particle filter is enabled.
     pub particles_blocked: bool,
     /// Asset blacklist owner categories: 1 worn, 2 rezzed, 4 gesture.
@@ -555,10 +573,19 @@ pub enum CtxAction {
     /// "Invite to group" (LLAvatarActions::inviteToGroup): the groups where
     /// we may invite, then the chosen group's invitation window.
     InviteToGroup(Uuid),
-    /// "Give my calling card" (LLAvatarGiveCard: OfferCallingCard).
+    /// "Give calling card" (LLAvatarGiveCard: OfferCallingCard).
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
+    /// "Set Home to Here" (LLWorldSetHomeLocation): About Land's bottom bar.
+    SetHomeHere,
+    /// "Show on Map": the world map, centred on a global position (About
+    /// Land's bottom bar, like My Land's LLFloaterLandHoldings::buttonCore).
+    ShowPlaceOnMap {
+        x: f64,
+        y: f64,
+        z: f32,
+    },
     /// "Report Abuse" on a resident, an object or nothing (LLFloaterReporter).
     ReportAbuse(crate::report_abuse::ReportTarget),
     /// Block / unblock an object (LLMute::OBJECT).
@@ -716,6 +743,10 @@ pub enum CtxAction {
     LeaveGroup(Uuid),
     /// Block / unblock a group's chat (exoGroupMuteList).
     GroupChatBlocked(Uuid, bool),
+    /// List one of our groups in our profile or not, and receive its
+    /// notices or not (LLAgent::setUserGroupFlags, the other flag kept).
+    GroupInProfile(Uuid, bool),
+    GroupNotices(Uuid, bool),
     /// Contact sets and nicknames (LGGContactSets).
     ContactSet(crate::ui::contacts::SetEdit),
     /// "New contact set…" of an "Add to contact set" submenu: its name
@@ -1022,7 +1053,7 @@ fn name_menu_restricted(kind: AvatarList, own_menu: bool, shownames: bool) -> bo
     kind == AvatarList::Name && !own_menu && shownames
 }
 
-/// "Become friends" is offered to `named`, a resident `@shownames` does not
+/// "Add friend" is offered to `named`, a resident `@shownames` does not
 /// hide (RlvActions::canShowName): the people lists test it
 /// (PeopleContextMenu "can_add", indra/newview/llpanelpeoplemenus.cpp,
 /// LLPanelPeople::updateButtons); the menu of a name does not
@@ -1113,7 +1144,7 @@ fn avatar_menu_reporting(
         }
         return;
     }
-    let friend = world.social.friends.iter().find(|f| f.id == id).cloned();
+    let friend = world.social.friends.get(&id).cloned();
     let blocked = world.is_avatar_blocked(&id);
     let here = avatar_position(world, &id).is_some();
     let mappable = world.can_locate_avatar(id);
@@ -1219,7 +1250,7 @@ fn avatar_menu_reporting(
         }
     };
     let block = |ui: &mut egui::Ui| {
-        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-ignore"), blocked, true) {
+        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-block"), blocked, true) {
             act(CtxAction::ToggleBlock(id));
         }
     };
@@ -1565,6 +1596,9 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     if menu::item(ui, p, "pin-filled", pin) {
         act(CtxAction::PinGroup(id));
     }
+    // the row's bell already switches the notices, and "Block group chat"
+    // below is the chat switch: only the listing in our profile here
+    group_settings_rows(ui, p, world, id, false);
     let blocked = world.mutes.group_chat_muted(&id);
     if menu::check(ui, p, "message-off", aurora_i18n::tr!("ui-context-block-group-chat"), blocked, true) {
         act(CtxAction::GroupChatBlocked(id, !blocked));
@@ -1572,6 +1606,43 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     menu::separator(ui, p);
     if menu::item_if(ui, p, "logout", aurora_i18n::tr!("common-quit"), world.rlva_can_leave_group(id)) {
         act(CtxAction::LeaveGroup(id));
+    }
+}
+
+/// Our own settings in one of our groups, as check rows of the Legacy
+/// lists' group menus: "Show in my profile", then with `notices_and_chat`
+/// "Receive group notices" and "Receive group chat". Nothing for a group we
+/// are not in. Firestorm and Alchemy offer them in the group profile
+/// (LLPanelGroupGeneral, "My Group Settings" / "Me") and the listing also as
+/// the eye button of the groups list's rows (LLGroupListItem::
+/// onVisibilityBtnClick, indra/newview/llgrouplist.cpp); none of them in
+/// menu_people_groups.xml. Visible difference: these menu rows are Aurora's,
+/// so that the Legacy lists reach the settings without the eye button. The
+/// one helper keeps the Legacy People menu ([`group_menu`]) and the
+/// contacts list's in step.
+pub fn group_settings_rows(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid, notices_and_chat: bool) {
+    let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) else {
+        return;
+    };
+    if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
+        request(ui.ctx(), CtxAction::GroupInProfile(id, !profile));
+    }
+    if !notices_and_chat {
+        return;
+    }
+    if menu::check(
+        ui,
+        p,
+        "bell-filled",
+        aurora_i18n::tr!("people-groups-receive-notices"),
+        notices,
+        true,
+    ) {
+        request(ui.ctx(), CtxAction::GroupNotices(id, !notices));
+    }
+    let chat = !world.mutes.group_chat_muted(&id);
+    if menu::check(ui, p, "messages-filled", aurora_i18n::tr!("people-groups-receive-chat"), chat, true) {
+        request(ui.ctx(), CtxAction::GroupChatBlocked(id, chat));
     }
 }
 
@@ -1710,7 +1781,7 @@ pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bo
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = egui::Vec2::new(0.0, 26.0);
@@ -1748,7 +1819,7 @@ pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) 
         ui.set_width(340.0);
         ui.label(RichText::new(q.title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(q.text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(q.text).size(12.5).color(p.muted));
         ui.add_space(8.0);
         super::widgets::checkbox(
             ui,
@@ -1790,7 +1861,7 @@ pub fn choose(ctx: &egui::Context, p: &Palette, id: &str, title: &str, lines: &[
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         for line in lines {
             ui.add_space(6.0);
-            ui.label(RichText::new(*line).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, RichText::new(*line).size(12.5).color(p.muted));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
@@ -1835,7 +1906,7 @@ pub fn teleport_confirm(ctx: &egui::Context, p: &Palette, id: &str, text: &str, 
                 .color(p.ink),
         );
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(8.0);
         super::widgets::checkbox(
             ui,
@@ -1975,7 +2046,11 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
         super::chat::text_with_links(ui, p, world, NameScope::World.into(), reason, &[], 12.5, p.ink);
         if let Some(hint) = hint {
             ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(hint).size(12.0).color(p.muted)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(hint).size(12.0).color(p.muted))
+                    .wrap()
+                    .selectable(true),
+            );
         }
         ui.add_space(10.0);
         if super::widgets::default_button(super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-ok"))).clicked() {
@@ -2024,7 +2099,7 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
                 aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not")
             }
         };
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(RichText::new(url).size(12.0).monospace().color(p.ink))
@@ -2076,7 +2151,7 @@ pub enum GridLinkAnswer {
 
 /// A link opened from outside the viewer names another grid than the login
 /// screen's: switch to `address` (`name`: the grid manager's name for it)?
-/// `Switch` on "Switch grid", `Add` on "Add in the grid manager…" (an
+/// `Switch` on "Switch grid", `Add` on "Add in grid manager…" (an
 /// unknown grid only), `Cancel` on "Cancel" or a click outside.
 pub fn grid_link_confirm(ctx: &egui::Context, p: &Palette, address: &str, name: Option<&str>) -> Option<GridLinkAnswer> {
     use egui::RichText;
@@ -2097,7 +2172,10 @@ pub fn grid_link_confirm(ctx: &egui::Context, p: &Palette, address: &str, name: 
             );
         });
         ui.add_space(6.0);
-        ui.label(RichText::new(aurora_i18n::tr!("ui-login-grid-link-text")).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(aurora_i18n::tr!("ui-login-grid-link-text")).size(12.5).color(p.muted),
+        );
         ui.add_space(6.0);
         if let Some(name) = name {
             ui.label(RichText::new(name).size(12.5).strong().color(p.ink));
@@ -3068,5 +3146,87 @@ mod tests {
         let f = ObjectFacts::from_flags(0, flags::HANDLE_TOUCH | flags::TAKES_MONEY, MINE, &[MINE], true, false);
         assert!(f.touch && f.pay);
         assert!(f.stand && !f.sit && !f.take);
+    }
+
+    /// A world menu opened on an object or one of our attachments is over
+    /// once that object leaves the world; ground and avatar menus never are.
+    #[test]
+    fn a_menu_is_over_once_its_object_leaves_the_world() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).expect("demo object 118");
+        let (key, full_id) = world.objects.get(idx).map(|o| (o.key, o.full_id)).expect("demo object 118");
+        let menu = |target| ContextMenu {
+            pos: egui::Pos2::ZERO,
+            point: Vec3::ZERO,
+            target,
+            pie_path: Vec::new(),
+            pie_input_frame: None,
+        };
+        let object = menu(Target::Object {
+            key,
+            full_id,
+            offset: Vec3::ZERO,
+        });
+        let attachment = menu(Target::Attachment { key });
+        let ground = menu(Target::Ground);
+        let avatar = menu(Target::Avatar {
+            id: Uuid::from_u128(5),
+            own: false,
+            attachment: Some(full_id),
+        });
+        assert!(!object.object_gone(&world) && !attachment.object_gone(&world));
+        world.objects.remove(&key);
+        assert!(object.object_gone(&world), "the object's menu closes");
+        assert!(attachment.object_gone(&world), "the attachment's menu closes");
+        assert!(!ground.object_gone(&world) && !avatar.object_gone(&world));
+    }
+
+    /// `menu::hide_menus` run earlier in the frame (the build tools' Delete
+    /// key) closes the world menu, pie or list, in that frame only: a menu
+    /// opened in a later frame stays.
+    #[test]
+    fn hidden_menus_close_the_world_menu_in_that_frame_only() {
+        use crate::ui::widgets::elide_tests::Frames;
+        for use_pie in [true, false] {
+            let mut frames = Frames::new();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&frames.ctx, 1.0);
+            let p = theme.palette();
+            let opened = || {
+                Some(ContextMenu {
+                    target: Target::Ground,
+                    pos: egui::pos2(300.0, 300.0),
+                    point: Vec3::ZERO,
+                    pie_path: Vec::new(),
+                    pie_input_frame: None,
+                })
+            };
+            let facts = Facts::default();
+            let mut prefs = Preferences::default();
+            let mut editor = Customization::default();
+            let mut menu = opened();
+            let mut frame = |menu: &mut Option<ContextMenu>, hide: bool| {
+                frames.run(Vec::new(), |ui| {
+                    if hide {
+                        menu::hide_menus(ui.ctx());
+                    }
+                    show(ui.ctx(), &p, menu, &facts, use_pie, &mut prefs, &mut editor);
+                });
+            };
+            for _ in 0..3 {
+                frame(&mut menu, false);
+            }
+            assert!(menu.is_some(), "pie={use_pie}: the menu is up");
+            frame(&mut menu, true);
+            assert!(menu.is_none(), "pie={use_pie}: hidden in the frame it is drawn");
+            menu = opened();
+            for _ in 0..3 {
+                frame(&mut menu, false);
+            }
+            assert!(menu.is_some(), "pie={use_pie}: a menu opened later stays");
+        }
     }
 }

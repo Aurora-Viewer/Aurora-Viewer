@@ -226,6 +226,25 @@ fn u16_at(b: &[u8], i: usize) -> u16 {
     }
 }
 
+/// Decode full little-endian records without a bounds check per component.
+/// As before, a short normal/UV stream contributes zero for any missing word.
+fn decode_components<const N: usize>(bytes: &[u8], count: usize, scale: [f32; N], offset: [f32; N]) -> Vec<[f32; N]> {
+    let words = bytes.as_chunks::<2>().0;
+    let records = words.as_chunks::<N>().0;
+    let mut out = Vec::with_capacity(count);
+    let convert = |k: usize, value: u16| (value as f32 / 65535.0) * scale[k] + offset[k];
+    out.extend(
+        records
+            .iter()
+            .take(count)
+            .map(|p| std::array::from_fn(|k| convert(k, u16::from_le_bytes(p[k])))),
+    );
+    for j in out.len()..count {
+        out.push(std::array::from_fn(|k| convert(k, u16_at(bytes, j * N + k))));
+    }
+    out
+}
+
 fn vec3_llsd(v: &Llsd) -> [f32; 3] {
     v.as_vec3()
 }
@@ -321,18 +340,21 @@ fn decode_face(face_index: usize, sm: &Llsd) -> Result<MeshFace, AssetError> {
         return Err(AssetError::TooLarge("mesh face vertex count"));
     }
 
-    // Indices; drop triangles referencing missing vertices (LL would read out of bounds).
-    face.indices.reserve(num_indices);
-    let mut dropped = 0usize;
-    for t in 0..num_indices / 3 {
-        let tri = [u16_at(idx, t * 3), u16_at(idx, t * 3 + 1), u16_at(idx, t * 3 + 2)];
-        if tri.iter().all(|&v| (v as usize) < num_verts) {
-            face.indices.extend_from_slice(&tri);
-        } else {
-            dropped += 1;
+    // Most faces have no out-of-range indices. A single maximum over the
+    // complete triangles lets the common case copy the stream in one pass.
+    let words = &idx.as_chunks::<2>().0[..num_indices];
+    let indices = words.iter().copied().map(u16::from_le_bytes);
+    if indices.clone().max().is_some_and(|max| usize::from(max) < num_verts) {
+        face.indices = indices.collect();
+    } else {
+        face.indices.reserve(num_indices);
+        for row in words.as_chunks::<3>().0 {
+            let tri = row.map(u16::from_le_bytes);
+            if tri.iter().all(|&v| usize::from(v) < num_verts) {
+                face.indices.extend_from_slice(&tri);
+            }
         }
-    }
-    if dropped > 0 {
+        let dropped = (num_indices - face.indices.len()) / 3;
         log::warn!("mesh face {face_index}: dropped {dropped} triangles with out-of-range indices");
     }
     if face.indices.is_empty() {
@@ -346,28 +368,17 @@ fn decode_face(face_index: usize, sm: &Llsd) -> Result<MeshFace, AssetError> {
     let min_pos = vec3_llsd(&sm["PositionDomain"]["Min"]);
     let max_pos = vec3_llsd(&sm["PositionDomain"]["Max"]);
     let pos_range = [max_pos[0] - min_pos[0], max_pos[1] - min_pos[1], max_pos[2] - min_pos[2]];
-    face.positions = (0..num_verts)
-        .map(|j| std::array::from_fn(|k| (u16_at(pos, j * 3 + k) as f32 / 65535.0) * pos_range[k] + min_pos[k]))
-        .collect();
+    face.positions = decode_components(pos, num_verts, pos_range, min_pos);
 
     if !norm.is_empty() {
-        face.normals = (0..num_verts)
-            .map(|j| std::array::from_fn(|k| (u16_at(norm, j * 3 + k) as f32 / 65535.0) * 2.0 - 1.0))
-            .collect();
+        face.normals = decode_components(norm, num_verts, [2.0; 3], [-1.0; 3]);
     }
 
     if !tc.is_empty() {
         let min_tc = vec2_llsd(&sm["TexCoord0Domain"]["Min"]);
         let max_tc = vec2_llsd(&sm["TexCoord0Domain"]["Max"]);
         let tc_range = [max_tc[0] - min_tc[0], max_tc[1] - min_tc[1]];
-        face.uvs = (0..num_verts)
-            .map(|j| {
-                [
-                    (u16_at(tc, j * 2) as f32 / 65535.0) * tc_range[0] + min_tc[0],
-                    (u16_at(tc, j * 2 + 1) as f32 / 65535.0) * tc_range[1] + min_tc[1],
-                ]
-            })
-            .collect();
+        face.uvs = decode_components(tc, num_verts, tc_range, min_tc);
     }
 
     if sm.has("Weights") {
@@ -398,50 +409,45 @@ pub fn legacy_triangle_order(indices: &mut [u16], vertex_count: usize) {
 
 /// Packed weight format: per vertex up to 4 `(joint u8, weight u16 LE)` pairs,
 /// terminated by a 0xFF joint byte unless all 4 influences are present.
-fn unpack_weights(face_index: usize, w: &[u8], num_verts: usize) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
-    const END_INFLUENCES: u8 = 0xFF;
-    let mut joints = vec![[0u8; 4]; num_verts];
-    let mut weights = vec![[1.0f32, 0.0, 0.0, 0.0]; num_verts];
-    let mut idx = 0usize;
-    let mut cur_vertex = 0usize;
-    while idx < w.len() && cur_vertex < num_verts {
-        let mut joint = w[idx];
-        idx += 1;
-        let mut cur_influence = 0usize;
-        let mut wght = [0f32; 4];
-        let mut jnt = [0u8; 4];
-        while joint != END_INFLUENCES && idx < w.len() {
-            let Some(b) = w.get(idx..idx + 2) else {
-                idx = w.len();
-                break;
-            };
-            let influence = u16::from_le_bytes([b[0], b[1]]);
-            idx += 2;
-            wght[cur_influence] = (influence as f32 / 65535.0).clamp(0.001, 0.999);
-            jnt[cur_influence] = joint;
-            cur_influence += 1;
-            if cur_influence >= 4 {
-                joint = END_INFLUENCES;
-            } else {
-                let Some(&j) = w.get(idx) else { break };
-                joint = j;
-                idx += 1;
+fn unpack_weights(face_index: usize, mut w: &[u8], num_verts: usize) -> (Vec<[u8; 4]>, Vec<[f32; 4]>) {
+    const FULL: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
+    let mut joints = Vec::with_capacity(num_verts);
+    let mut weights = Vec::with_capacity(num_verts);
+    while !w.is_empty() && joints.len() < num_verts {
+        let mut j = [0; 4];
+        let mut a = [0.0; 4];
+        for k in 0..4 {
+            match w {
+                [0xff, rest @ ..] => {
+                    w = rest;
+                    break;
+                }
+                [joint, lo, hi, rest @ ..] => {
+                    j[k] = *joint;
+                    a[k] = (u16::from_le_bytes([*lo, *hi]) as f32 / 65535.0).clamp(0.001, 0.999);
+                    w = rest;
+                }
+                _ => {
+                    w = &[];
+                    break;
+                }
             }
         }
-        let mut wsum: f32 = wght.iter().sum();
-        if wsum <= 0.0 {
-            wght = [0.999, 0.0, 0.0, 0.0];
-            wsum = 0.999;
+        // Every complete influence is positive. A single one normalizes to
+        // exactly 1, just like the default for an empty vertex.
+        if a[1] == 0.0 {
+            a = FULL;
+        } else {
+            let sum: f32 = a.iter().sum();
+            a = a.map(|v| v / sum);
         }
-        for v in &mut wght {
-            *v /= wsum;
-        }
-        joints[cur_vertex] = jnt;
-        weights[cur_vertex] = wght;
-        cur_vertex += 1;
+        joints.push(j);
+        weights.push(a);
     }
-    if cur_vertex != num_verts || idx != w.len() {
+    if joints.len() != num_verts || !w.is_empty() {
         log::warn!("mesh face {face_index}: vertex weight count does not match vertex count");
+        joints.resize(num_verts, [0; 4]);
+        weights.resize(num_verts, FULL);
     }
     (joints, weights)
 }
@@ -513,7 +519,13 @@ pub fn decode_skin(section: &[u8]) -> Result<SkinInfo, AssetError> {
     }
 
     if skin.has("bind_shape_matrix") {
-        info.bind_shape = mat4_from_llsd(&skin["bind_shape_matrix"]);
+        // This matrix is baked into the vertex positions before the
+        // renderer sees the joint bindings. Keep the missing-field
+        // identity if a value cannot safely take part in f32 products.
+        let shape = mat4_from_llsd(&skin["bind_shape_matrix"]);
+        if shape.to_cols_array().iter().all(|v| v.abs() <= (1u64 << 60) as f32) {
+            info.bind_shape = shape;
+        }
     }
 
     if skin.has("alt_inverse_bind_matrix") {
@@ -604,6 +616,44 @@ mod tests {
         assert!(matches!(parse_mesh_header(&to_binary(&v)), Err(AssetError::Unsupported(_))));
         let v = llsd_map! { "version" => 1 };
         assert!(parse_mesh_header(&to_binary(&v)).is_err());
+    }
+
+    #[test]
+    fn short_attributes_pad_only_missing_words_and_bad_triangles_do_not_shift_the_rest() {
+        let face = llsd_map! {
+            "Position" => u16s(&[0; 9]),
+            "TriangleList" => u16s(&[0, 1, 2, 0, 3, 1, 2, 1, 0, 2]),
+            "Normal" => Llsd::Binary(vec![0, 0, 255, 255, 0, 0, 255, 255, 66]),
+            "TexCoord0" => Llsd::Binary(vec![255, 255, 23]),
+            "TexCoord0Domain" => domain(&[0.0, -0.5], &[2.0, 0.5])
+        };
+        let face = decode_face(0, &face).unwrap();
+        assert_eq!(face.indices, [0, 1, 2, 2, 1, 0]);
+        assert_eq!(face.normals, [[-1.0, 1.0, -1.0], [1.0, -1.0, -1.0], [-1.0; 3]]);
+        assert_eq!(face.uvs, [[2.0, -0.5], [0.0, -0.5], [0.0, -0.5]]);
+    }
+
+    #[test]
+    fn weights_keep_influence_order_clamping_and_truncated_tail_defaults() {
+        let data = [
+            255, // no influences
+            2, 0, 0, 255, // a single zero weight
+            4, 0, 0, 3, 255, 255, 5, 0, 1, 255, // three weights including both clamps
+            7, 0, 1, 8, 0, 1, 9, 0, 1, 6, 0, 1, // no terminator at four
+            11, 0, 2, 12, 1, // truncated in the second weight
+        ];
+        let (joints, weights) = unpack_weights(0, &data, 6);
+        assert_eq!(joints, [[0; 4], [2, 0, 0, 0], [4, 3, 5, 0], [7, 8, 9, 6], [11, 0, 0, 0], [0; 4]]);
+        for i in [0, 1, 4, 5] {
+            assert_eq!(weights[i], [1.0, 0.0, 0.0, 0.0]);
+        }
+        let third = 256.0f32 / 65535.0;
+        let sum = 0.001 + 0.999 + third;
+        assert_eq!(
+            weights[2].map(f32::to_bits),
+            [0.001 / sum, 0.999 / sum, third / sum, 0.0].map(f32::to_bits)
+        );
+        assert_eq!(weights[3], [0.25; 4]);
     }
 
     #[test]
@@ -765,6 +815,16 @@ mod tests {
             let mut m = Map::new();
             m.insert(key.into(), Llsd::Array(vec![Llsd::Undef; MAX_SKIN_JOINTS + 1]));
             assert!(matches!(decode_skin(&zip(&Llsd::Map(m))), Err(AssetError::TooLarge(_))), "{key}");
+        }
+    }
+
+    #[test]
+    fn invalid_bind_shape_does_not_poison_vertex_positions() {
+        for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, f64::MAX, f64::from(f32::MAX)] {
+            let mut shape = [0.0; 16];
+            shape[12] = invalid;
+            let skin = decode_skin(&zip(&llsd_map! { "bind_shape_matrix" => arr(&shape) })).unwrap();
+            assert_eq!(skin.bind_shape, Mat4::IDENTITY);
         }
     }
 

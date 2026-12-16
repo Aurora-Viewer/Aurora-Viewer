@@ -156,7 +156,7 @@ fn person(
     let (p, world) = (c.p, c.world);
     let own = id == world.agent_id;
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     if profile.is_some_and(|pr| !pr.sl_image.is_nil()) {
         wanted_pics.insert(id);
     }

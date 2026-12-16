@@ -338,7 +338,9 @@ pub fn rows(ui: &mut egui::Ui, p: &Palette, list: &[Suggestion], chosen: usize, 
 /// The rows in a list of their own under `field` (the Legacy bars' location
 /// field); the row clicked, if any.
 pub fn list_area(ui: &egui::Ui, p: &Palette, id: egui::Id, field: Rect, list: &[Suggestion], chosen: usize, moved: bool) -> Option<usize> {
+    crate::ui::bar_scale::mark_local(ui.ctx(), egui::LayerId::new(egui::Order::Foreground, id));
     egui::Area::new(id)
+        .constrain_to(crate::ui::bar_scale::screen(ui.ctx()))
         .fade_in(false)
         .order(egui::Order::Foreground)
         .pivot(egui::Align2::LEFT_TOP)

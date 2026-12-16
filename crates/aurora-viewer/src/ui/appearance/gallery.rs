@@ -201,7 +201,7 @@ pub(super) fn can_copy_list(inv: &Inventory, id: Uuid) -> bool {
     outfit_list(inv, id).is_some()
 }
 
-/// "Copy outfit list to clipboard" of the outfit `id`: the names and
+/// "Copy outfit list" of the outfit `id`: the names and
 /// creators of its items, once their names are known (`finish_copy`).
 pub(super) fn copy_list(ctx: &egui::Context, world: &World, st: &mut AppearanceUi, id: Uuid) {
     let inv = &world.inventory;

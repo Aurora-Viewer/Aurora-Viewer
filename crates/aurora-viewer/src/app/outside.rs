@@ -93,17 +93,25 @@ impl App {
                 let saved = saved.filter(|_| ask.tearoff.is_none());
                 let saved_position = was_at.map(|at| (at.x, at.y)).or_else(|| saved.and_then(|p| p.position));
                 let asked = opens_at(was_at, origin, ask.rect.min, zoom);
-                let position = asked.map(|asked| {
+                let position = asked.and_then(|asked| {
                     let screens = displays.get_or_init(|| {
                         event_loop
                             .available_monitors()
-                            .map(|monitor| window_display::Display::from(&monitor))
+                            .filter_map(|monitor| window_display::Display::from_monitor(&monitor))
                             .collect::<Vec<_>>()
                     });
+                    // (no screen the system still describes: nothing tells
+                    // where a position is on the desktop, the system places
+                    // the window, as restore_placement's None says)
+                    if screens.is_empty() {
+                        return None;
+                    }
                     if !display_recovery {
-                        return saved_position
-                            .and_then(|at| window_display::reachable_placement(screens, at))
-                            .map_or(asked, |placement| placement.position);
+                        return Some(
+                            saved_position
+                                .and_then(|at| window_display::reachable_placement(screens, at))
+                                .map_or(asked, |placement| placement.position),
+                        );
                     }
                     let home_index = *home.get_or_init(|| {
                         let home = own.current_monitor().or_else(|| event_loop.primary_monitor());
@@ -118,7 +126,7 @@ impl App {
                         screens,
                         home_index,
                     )
-                    .map_or(asked, |placement| placement.position)
+                    .map(|placement| placement.position)
                 });
                 match position {
                     Some(at) => attributes.with_position(at),

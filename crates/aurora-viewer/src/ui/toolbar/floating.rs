@@ -86,7 +86,7 @@ pub fn show(
         let display = structure::Display::for_drawer(ctx, bar, &contents, editing);
         // a bar block's buttons, as tall as the dock's (human request,
         // 2026-11-25), like an unfolded drawer's
-        let square = bars::dock::button_size(ctx.content_rect());
+        let square = bars::dock::button_size(crate::ui::bar_scale::screen(ctx));
         let buttons = display.buttons();
         let spacing = ctx.global_style().spacing.item_spacing;
         let widths: Vec<_> = buttons
@@ -267,7 +267,7 @@ pub fn show(
                         && let Some(drag) = ToolbarUi::released_on(&target)
                     {
                         ctx.data_mut(|data| data.insert_temp(Id::unique("toolbar_drop_handled"), true));
-                        let rank = ctx.pointer_interact_pos().map_or(drawer.buttons.len(), |pos| {
+                        let rank = crate::ui::bar_scale::pointer(ctx).map_or(drawer.buttons.len(), |pos| {
                             super::insertion(&display.full_rects(&rects), pos, vertical)
                         });
                         if let Some(edit) = drawers::insertion_edit(id, rank, &drag) {
