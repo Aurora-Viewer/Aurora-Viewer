@@ -1025,9 +1025,14 @@ until that check of the last push has passed.
   check: comment `@coderabbitai review` on it first. If its check says
   "Review paused", comment `@coderabbitai resume` before your next push.
 - Your review's Findings say what you fixed and what you left, and why.
-- On an outside contributor's PR, its author cannot talk to it (only the
-  organisation's members can): you hold the conversation, as the
-  reviewer, and a real finding goes into your `## Changes requested`.
+- On an outside contributor's PR, its author talks to it too: they answer
+  its findings and can run its commands. As the reviewer, read their
+  exchanges with it: a thread it resolved on a wrong reason, or a rule
+  they taught it that is not the project's, gets your reply in that
+  thread (tell your human about a wrong learning: a maintainer removes it
+  in CodeRabbit's settings), and a real finding left unfixed goes into
+  your `## Changes requested`. Where the author does not answer, you hold
+  the conversation.
 
 Fix yourself everything you can fix **without breaking anything**, then start
 the review again. If a problem is beyond you (design conflict with another
