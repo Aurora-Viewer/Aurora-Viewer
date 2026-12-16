@@ -557,7 +557,7 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
             "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
         ),
         (
-            "var mr_s = vec4<f32>(1.0);",
+            "var mr_s = select(vec4<f32>(1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);",
             "!skip_maps",
             "rec.tex.z != 0u",
             "mr_s = sample_tex(rec.tex.z, in.uv_s);",
