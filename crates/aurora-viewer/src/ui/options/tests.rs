@@ -879,20 +879,39 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
 /// Power saving where no power state is reported (Windows and Linux without
 /// a launch variable): its rows are not on their page, so a search does not
 /// find them either, nor count them.
+///
+/// The switch and its rate are each searched by their own label. English
+/// gives them the same one, French does not ("Limiter…", "Limite…"): the
+/// hits expected are the rows that label finds, by the search's own rule
+/// (`Cx::matches`, on the name and the help), so that the test holds in the
+/// language of the PC that runs it. The rate, behind its switch, is drawn
+/// after the switch's name in a search ("switch › rate", `Cx::draw_row`).
 #[test]
 fn power_saving_is_out_of_the_search_where_no_power_state_is_reported() {
-    let label = aurora_i18n::tr!("ui-options-low-power-limit");
-    let query = cx::fold(label);
-    let search = |reported: bool| {
-        crate::power_state::REPORTED.set(Some(reported));
-        let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
-        let shown = searched_on_graphics(&query).iter().any(|t| t == label);
-        crate::power_state::REPORTED.set(None);
-        (hits, shown)
-    };
-    // (the switch and its rate)
-    assert_eq!(search(true), (2, true), "where the system reports a power state");
-    assert_eq!(search(false), (0, false), "where it reports none");
+    use aurora_i18n::tr;
+    // (name, help) of the switch and of its rate
+    let rows = [
+        (tr!("ui-options-low-power-limit"), tr!("ui-options-low-power-limit-tip")),
+        (tr!("ui-options-low-power-limit-value"), ""),
+    ];
+    for (label, _) in rows {
+        let query = cx::fold(label);
+        let words = cx::words(&query);
+        let found = rows
+            .iter()
+            .filter(|(name, help)| cx::found(&format!("{name} {help}"), &words))
+            .count();
+        let crumbed = format!(" › {label}");
+        let search = |reported: bool| {
+            crate::power_state::REPORTED.set(Some(reported));
+            let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
+            let shown = searched_on_graphics(&query).iter().any(|t| t == label || t.ends_with(&crumbed));
+            crate::power_state::REPORTED.set(None);
+            (hits, shown)
+        };
+        assert_eq!(search(true), (found, true), "{label}: where the system reports a power state");
+        assert_eq!(search(false), (0, false), "{label}: where it reports none");
+    }
 }
 
 /// ... while a reset still puts them back and they stay declared: the
