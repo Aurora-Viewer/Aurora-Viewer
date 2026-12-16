@@ -187,6 +187,7 @@ impl Message {
 
 /// The line under a bar: its share, then the step (`widgets::progress`
 /// writes the same; the iPad's start cover, `ios/cover.rs`, has no egui).
+#[cfg(any(test, target_os = "ios"))]
 pub fn line_with_share(fraction: f32, status: &str) -> String {
     let percent = aurora_i18n::number_text(&format!("{:.0} %", fraction.clamp(0.0, 1.0) * 100.0));
     format!("{percent} · {status}")
