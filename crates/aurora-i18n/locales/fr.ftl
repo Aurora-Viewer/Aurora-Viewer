@@ -2902,6 +2902,36 @@ app-graphics-start-failed =
     Détails : { $e }
 
     Le journal de ce démarrage : { $log }
+app-graphics-start-lacks =
+    Aurora Viewer a trouvé { $gpu }, mais ne peut pas l'utiliser : { $why }
+
+    À essayer :
+    • installer le pilote le plus récent de cette carte depuis le site de son fabricant (intel.com, amd.com ou nvidia.com) : le pilote du fabricant de l'ordinateur ou de Windows Update peut être plus ancien, ou ne pas offrir ce dont Aurora Viewer a besoin ;
+    • redémarrer le PC.
+
+    Si le pilote le plus récent ne l'offre toujours pas, cette carte est trop ancienne pour Aurora Viewer.
+
+    Le journal de ce démarrage : { $log }
+app-graphics-start-lacks-other =
+    Aurora Viewer a trouvé { $gpu }, mais ne peut pas l'utiliser : { $why }
+
+    À essayer :
+    • mettre à jour le pilote graphique : sous Linux, un Mesa récent pour les cartes Intel et AMD, ou le pilote de NVIDIA pour une carte NVIDIA ;
+    • redémarrer l'ordinateur.
+
+    Si le pilote le plus récent ne l'offre toujours pas, cette carte est trop ancienne pour Aurora Viewer.
+
+    Le journal de ce démarrage : { $log }
+app-graphics-start-lacks-dozen =
+    Aurora Viewer ne peut pas utiliser { $gpu } : { $why }
+
+    Ce PC n'accède à la carte que par la couche de compatibilité Vulkan de Windows (Dozen, du « Pack de compatibilité OpenCL, OpenGL et Vulkan » de Microsoft), et non par un pilote Vulkan du fabricant de la carte, et cette couche n'offre pas ce dont Aurora Viewer a besoin.
+
+    À essayer :
+    • installer le pilote graphique depuis le site du fabricant de la carte (intel.com, amd.com ou nvidia.com) : le pilote du fabricant de l'ordinateur ou de Windows Update peut être livré sans Vulkan ;
+    • redémarrer le PC.
+
+    Le journal de ce démarrage : { $log }
 app-gpu-stall-title = Aurora Viewer : la carte graphique ne répond plus
 app-gpu-stall =
     La carte graphique n'a pas terminé d'image depuis { $seconds } secondes. Aurora fonctionne toujours (le monde, le son, le chat continuent) mais rien ne peut être affiché tant que la carte ne répond pas.

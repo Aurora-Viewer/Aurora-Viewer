@@ -2830,6 +2830,36 @@ app-graphics-start-failed =
     詳細：{ $e }
 
     今回の起動のログ：{ $log }
+app-graphics-start-lacks =
+    Auroraビューアは{ $gpu }を見つけましたが、使用できません：{ $why }
+
+    試すべきこと：
+    ・このカードの最新ドライバをメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からインストールする。ＰＣメーカーやWindows Updateのドライバは古いか、Auroraビューアに必要な機能がないことがあります。
+    ・ＰＣを再起動する。
+
+    最新のドライバでも対応していない場合、このカードはAuroraビューアには古すぎます。
+
+    今回の起動のログ：{ $log }
+app-graphics-start-lacks-other =
+    Auroraビューアは{ $gpu }を見つけましたが、使用できません：{ $why }
+
+    試すべきこと：
+    ・グラフィックドライバを更新する。Linuxでは、IntelとAMDのカードには最新のMesa、NVIDIAのカードにはNVIDIA純正のドライバを使用する。
+    ・コンピューターを再起動する。
+
+    最新のドライバでも対応していない場合、このカードはAuroraビューアには古すぎます。
+
+    今回の起動のログ：{ $log }
+app-graphics-start-lacks-dozen =
+    Auroraビューアは{ $gpu }を使用できません：{ $why }
+
+    このＰＣは、カードメーカーのVulkanドライバではなく、WindowsのVulkan互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通してのみカードにアクセスしており、このレイヤーにはAuroraビューアに必要な機能がありません。
+
+    試すべきこと：
+    ・カードメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からグラフィックドライバをインストールする。ＰＣメーカーやWindows Updateのドライバには、Vulkanが含まれていないことがあります。
+    ・ＰＣを再起動する。
+
+    今回の起動のログ：{ $log }
 app-gpu-stall-title = Auroraビューア：グラフィックカードが応答していません
 app-gpu-stall =
     グラフィックカードが{ $seconds }秒間画像を完成させていません。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）が、カードが再び応答するまで何も描画できません。

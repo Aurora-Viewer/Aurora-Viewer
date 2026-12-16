@@ -199,16 +199,40 @@ impl Notice {
 }
 
 /// The notice for these adapters, if any: no discrete GPU shown, or one
-/// that cannot present.
-pub fn hint(candidates: &[Candidate]) -> Option<Notice> {
+/// that cannot present. "No discrete GPU" only where NVIDIA's Optimus layer
+/// is installed (`optimus`, asked only then): it is what can hide the
+/// card, and the notice's advice (the NVIDIA Control Panel) is for it. On
+/// every PC with only an integrated GPU, and off Windows, it named a card
+/// and a setting the PC does not have, in Preferences and in each crash
+/// report's GPU notice row.
+pub fn hint(candidates: &[Candidate], optimus: impl FnOnce() -> bool) -> Option<Notice> {
     let discrete = candidates.iter().filter(|c| c.kind == Kind::Discrete);
     if discrete.clone().count() == 0 {
-        candidates.iter().any(|c| c.kind == Kind::Integrated).then_some(Notice::NoDiscrete)
+        (candidates.iter().any(|c| c.kind == Kind::Integrated) && optimus()).then_some(Notice::NoDiscrete)
     } else if discrete.clone().all(|c| !c.surface) {
         Some(Notice::DiscreteCannotPresent)
     } else {
         None
     }
+}
+
+/// NVIDIA's Optimus layer, which can hide the NVIDIA card of a hybrid PC
+/// from Vulkan (`hint`).
+pub const OPTIMUS_LAYER: &str = "VK_LAYER_NV_optimus";
+
+/// Whether Optimus can hide a card here: Windows, with its layer installed.
+pub fn optimus_installed(windows: bool, layers: &[String]) -> bool {
+    windows && layers.iter().any(|l| l == OPTIMUS_LAYER)
+}
+
+/// Dozen's name for a card (Mesa's Vulkan on Direct3D 12,
+/// `vulkan_drivers.rs`): `Microsoft Direct3D12 (<the card>)`.
+const DOZEN_NAME: (&str, &str) = ("Microsoft Direct3D12 (", ")");
+
+/// The card behind Dozen's name, when `name` is one.
+pub fn dozen_card(name: &str) -> Option<&str> {
+    let (open, close) = DOZEN_NAME;
+    name.strip_prefix(open)?.strip_suffix(close).filter(|card| !card.is_empty())
 }
 
 /// The start of the startup warning when a software renderer draws: the
@@ -378,7 +402,7 @@ mod tests {
         let p = plan(&list, &Wanted::parse("rtx"));
         assert_eq!(p.order, vec![0]);
         assert_eq!(p.reason, Reason::WantedCannotPresent);
-        assert_eq!(hint(&list), Some(Notice::DiscreteCannotPresent));
+        assert_eq!(hint(&list, || false), Some(Notice::DiscreteCannotPresent));
     }
 
     #[test]
@@ -483,10 +507,31 @@ mod tests {
     #[test]
     fn hint_when_only_an_integrated_gpu_is_seen() {
         let list = [c("Intel(R) Graphics", Kind::Integrated, Some(512), true)];
-        assert_eq!(hint(&list), Some(Notice::NoDiscrete));
-        assert!(Notice::NoDiscrete.log_line().contains("NV_optimus"));
+        // only where Optimus can hide a card: not on every laptop with
+        // integrated graphics alone, nor off Windows
+        assert_eq!(hint(&list, || true), Some(Notice::NoDiscrete));
+        assert_eq!(hint(&list, || false), None);
+        assert!(Notice::NoDiscrete.log_line().contains(OPTIMUS_LAYER));
         let list = [c("NVIDIA GeForce RTX 4090", Kind::Discrete, Some(24138), true)];
-        assert_eq!(hint(&list), None);
+        assert_eq!(hint(&list, || panic!("not asked with a discrete GPU")), None);
+    }
+
+    #[test]
+    fn optimus_counts_on_windows_with_its_layer_only() {
+        let layers = vec!["VK_LAYER_AMD_switchable_graphics".to_owned(), OPTIMUS_LAYER.to_owned()];
+        assert!(optimus_installed(true, &layers));
+        assert!(!optimus_installed(false, &layers));
+        assert!(!optimus_installed(true, &layers[..1]));
+    }
+
+    #[test]
+    fn dozens_name_holds_the_card() {
+        assert_eq!(
+            dozen_card("Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)"),
+            Some("Intel(R) Iris(R) Xe Graphics")
+        );
+        assert_eq!(dozen_card("Intel(R) Iris(R) Xe Graphics"), None);
+        assert_eq!(dozen_card("Microsoft Direct3D12 ()"), None);
     }
 
     const LLVMPIPE: &str = "llvmpipe (LLVM 19.1.7, 256 bits)";

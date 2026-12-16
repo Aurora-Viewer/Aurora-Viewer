@@ -2896,6 +2896,36 @@ app-graphics-start-failed =
     Details: { $e }
 
     The log of this start: { $log }
+app-graphics-start-lacks =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
+
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update can be older, or lack what Aurora Viewer needs;
+    • restart the PC.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+
+    The log of this start: { $log }
+app-graphics-start-lacks-other =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
+
+    What to try:
+    • update the graphics driver: on Linux, a recent Mesa for Intel and AMD cards, or NVIDIA's own driver for an NVIDIA card;
+    • restart the computer.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+
+    The log of this start: { $log }
+app-graphics-start-lacks-dozen =
+    Aurora Viewer can't use { $gpu }: { $why }
+
+    This PC reaches the card only through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”), not through a Vulkan driver from the card's maker, and that layer lacks what Aurora Viewer needs.
+
+    What to try:
+    • install the graphics driver from the card maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update may come without Vulkan;
+    • restart the PC.
+
+    The log of this start: { $log }
 app-gpu-stall-title = Aurora Viewer: the graphics card is not responding
 app-gpu-stall =
     The graphics card has not finished an image for { $seconds } seconds. Aurora still works (the world, the sound, the chat go on) but nothing can be drawn until the card answers again.

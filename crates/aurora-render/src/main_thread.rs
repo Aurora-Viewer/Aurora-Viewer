@@ -670,6 +670,10 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        // Vulkan showed a card only once Dozen was let back in: no driver of
+        // the card's maker (the start's message says so, #6148)
+        #[allow(unused_mut)] // set only by the Windows retries below
+        let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -737,6 +741,7 @@ impl Renderer {
                     );
                 } else {
                     log::info!("Vulkan adapter enumeration recovered after allowing Dozen");
+                    dozen_only = true;
                 }
             }
         }
@@ -795,7 +800,9 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
-            crate::adapter_choice::hint(&candidates)
+            crate::adapter_choice::hint(&candidates, || {
+                crate::adapter_choice::optimus_installed(cfg!(windows), &crate::vulkan_layers::loaded_names())
+            })
         };
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
@@ -808,6 +815,9 @@ impl Renderer {
         let mut opened = None;
         let mut failed: Vec<(usize, String)> = Vec::new();
         let mut failure = RenderError::NoAdapter("no native GPU adapter can present to the window".into());
+        // the first card in the order tried that lacks a feature Aurora
+        // needs: the start's message names it (#6148)
+        let mut lacked: Option<(usize, crate::adapter_choice::Lack)> = None;
         for (n, &i) in plan.order.iter().enumerate() {
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             let opened_device = open_device(&adapters[i], xr_graphics.as_ref());
@@ -826,12 +836,26 @@ impl Renderer {
                 }
                 Err(e) => {
                     log::warn!("GPU adapter {i} ({}) could not be opened: {e}", candidates[i].name);
+                    if lacked.is_none()
+                        && let RenderError::Device(why) = &e
+                    {
+                        lacked = crate::adapter_choice::Lack::find(why).map(|lack| (i, lack));
+                    }
                     failed.push((i, e.to_string()));
                     failure = e;
                 }
             }
         }
-        let (index, o) = opened.ok_or(failure)?;
+        let Some((index, o)) = opened else {
+            return Err(match lacked {
+                Some((i, lack)) => RenderError::Lacks {
+                    gpu: candidates[i].name.clone(),
+                    lack,
+                    dozen: dozen_only || crate::adapter_choice::dozen_card(&candidates[i].name).is_some(),
+                },
+                None => failure,
+            });
+        };
         let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
         if let Some(s) = &software {
             // a warning, so the crash report's GPU row skips it and its

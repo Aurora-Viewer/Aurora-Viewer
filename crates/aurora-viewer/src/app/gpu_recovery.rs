@@ -57,10 +57,15 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lost` is read by
-        // the renderer, which gets as far as a real device loss does
-        if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode != "lost") {
-            return Err(aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into()));
+        // message the user gets then (graphics_start.rs); `lacks` and
+        // `dozen`: as if the card lacked a feature Aurora needs, with its
+        // own driver or only through Dozen; `lost` is read by the renderer,
+        // which gets as far as a real device loss does
+        if let Ok(mode) = std::env::var("AURORA_GPU_START_FAIL")
+            && mode != "lost"
+        {
+            return Err(super::graphics_start::demo_lacks(mode.trim())
+                .unwrap_or_else(|| aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into())));
         }
         // the VR runtime only when VR is wanted from the start: `--vr` (the
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
