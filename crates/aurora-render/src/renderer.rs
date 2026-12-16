@@ -15301,19 +15301,6 @@ impl Backend {
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
         #[cfg(target_os = "macos")]
-        {
-            for list in [
-                &mut draw_lists.opaque,
-                &mut draw_lists.opaque_two_sided,
-                &mut draw_lists.mask,
-                &mut draw_lists.mask_two_sided,
-            ] {
-                if list.len() > 1 {
-                    list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record));
-                }
-            }
-        }
-        #[cfg(target_os = "macos")]
         for list in [
             &mut draw_lists.opaque,
             &mut draw_lists.opaque_two_sided,

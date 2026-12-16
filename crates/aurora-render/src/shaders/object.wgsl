@@ -2318,7 +2318,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     let wboit_fast = WBOIT_MACOS && in_blend_shade && rec.legacy.w <= 0.0 && (rec.flags.x & FLAG_PBR) == 0u;
     let skip_maps = wboit_fast || transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
-    var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
+    var mr_s = select(vec4<f32>(1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
     var em_s = vec4<f32>(1.0);
     if (!skip_maps && (!lean || rec.tex.y != 1u)) {
         nrm_s = sample_tex(rec.tex.y, in.uv_n);
