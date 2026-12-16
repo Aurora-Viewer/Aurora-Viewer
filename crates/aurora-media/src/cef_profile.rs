@@ -811,33 +811,22 @@ mod tests {
     /// A program started by another thread holds a copy of this viewer's open
     /// files until it runs (between fork and exec): a lock let go by closing
     /// its file stayed held until then, and the sweep left its folder now and
-    /// then.
+    /// then. A second handle on the lock file stands for that copy.
     #[cfg(unix)]
     #[test]
-    fn a_lock_let_go_is_free_while_a_program_starts() {
-        use std::sync::{Arc, atomic::AtomicBool};
-        let root = root("starting");
-        let stop = Arc::new(AtomicBool::new(false));
-        let starter = {
-            let stop = stop.clone();
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    let _ = std::process::Command::new("true").status();
-                }
-            })
-        };
-        let mut left = 0;
-        for _ in 0..2000 {
-            let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
-            let dir = p.dir.clone();
-            drop(p.lock.take());
-            sweep(&root);
-            left += usize::from(dir.exists());
-        }
-        stop.store(true, Ordering::Relaxed);
-        starter.join().expect("starter");
+    fn a_lock_let_go_is_free_while_a_copy_of_it_is_open() {
+        let root = root("copy");
+        let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        let (dir, lock_path) = (p.dir.clone(), p.lock_path.clone());
+        let lock = p.lock.take().expect("lock");
+        let copy = lock.0.try_clone().expect("copy");
+        sweep(&root);
+        assert!(dir.exists(), "held: the sweep leaves its folder");
+        drop(lock);
+        sweep(&root);
+        assert!(!dir.exists() && !lock_path.exists(), "let go: swept at once, though a copy is open");
+        drop(copy);
         let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(left, 0, "a folder whose lock was let go is swept at once");
     }
 
     #[test]
