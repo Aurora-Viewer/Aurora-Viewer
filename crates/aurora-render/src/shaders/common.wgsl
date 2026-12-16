@@ -1738,7 +1738,7 @@ fn water_fog_segment(delta:vec3<f32>,kd:f32,start_depth:f32,end_depth:f32)->Wate
     let path=length(delta);
     if(kd<=0.0 || path<0.0001){return WaterFog(vec3<f32>(0.0),vec3<f32>(1.0));}
     let tint=frame.water_fog.rgb/max(max(frame.water_fog.r,frame.water_fog.g),max(frame.water_fog.b,0.001));
-    let sigma=(vec3<f32>(0.14,select(0.04, 0.055, WBOIT_MACOS),0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
+    let sigma=(vec3<f32>(0.14, 0.055, 0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
     let transmission=exp(-sigma*path);
     let luma=vec3<f32>(0.2126,0.7152,0.0722);
     let illumination=clamp(0.08+dot(frame.sky_zenith.rgb,luma)*0.7
