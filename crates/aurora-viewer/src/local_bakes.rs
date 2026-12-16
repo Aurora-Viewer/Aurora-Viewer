@@ -34,6 +34,13 @@
 //! cache key with the appearance, across logins, so a login in the same
 //! outfit, or a change of one layer, only composes and uploads what the
 //! region lacks.
+//!
+//! A change of region — a Hypergrid arrival, a crossing — starts a round:
+//! the bakes we sent stand for the grid we left, not for this one. A crossing
+//! on the same grid asks the region what it keeps and reuses it, which it
+//! really holds; a region arrived at on another grid is not trusted with that
+//! claim — its record of our bakes may be stale, the assets gone or white —
+//! so every bake is composed and uploaded fresh, as a rebake does.
 
 use crate::scene::Scene;
 use crate::scene::avatar::{IMG_DEFAULT_AVATAR, IMG_INVISIBLE};
@@ -41,6 +48,7 @@ use crate::wearable_editor::bake;
 use crate::world::World;
 use aurora_assets::wearable::Wearable;
 use aurora_net::NetCommand;
+use aurora_net::RegionHandle;
 use aurora_net::local_bakes::{AVATAR_FACES, Appearance, BAKES, UNIVERSAL, cache_id};
 use aurora_render::Renderer;
 use std::collections::{HashMap, HashSet};
@@ -122,6 +130,14 @@ pub struct LocalBakes {
     query: Option<(i32, Instant)>,
     serial: i32,
     cached: HashMap<usize, Uuid>,
+    /// The main region the bakes and the appearance sent stand for, with the
+    /// grid it is on: a change of either starts a new round (`note_region`).
+    region: Option<(RegionHandle, Option<String>)>,
+    /// The round now running is for a grid just arrived at: the region's claim
+    /// to keep bakes is not trusted — its record of ours may be stale, its
+    /// assets gone or white — and every bake is composed and uploaded fresh,
+    /// as a rebake does. A crossing on the same grid leaves it false.
+    fresh_grid: bool,
 }
 
 impl LocalBakes {
@@ -141,6 +157,39 @@ impl LocalBakes {
         self.queried = true;
         self.dirty = Some(now - SETTLE);
         true
+    }
+
+    /// The region we stand in and the grid it is on, once a frame
+    /// (`update`): a change of either — a Hypergrid arrival leaves the bakes
+    /// we sent on the grid we left, a crossing moves us to another region —
+    /// starts a new round, asking the region arrived in what it keeps and
+    /// baking what it lacks, as a login does. The wearables already read are
+    /// kept: the same items are worn, and their assets are the same on every
+    /// grid. The handle is the region's global place, so two grids can put a
+    /// region at the same place; the grid tells them apart.
+    fn note_region(&mut self, handle: RegionHandle, grid: Option<&str>) {
+        let stood = self.region.as_ref().is_some_and(|(h, g)| *h == handle && g.as_deref() == grid);
+        if stood {
+            return;
+        }
+        // A region arrived at on another grid keeps bakes we cannot trust: its
+        // record of ours may be stale — the assets gone, or white from an old
+        // bake — so the round composes and uploads every bake fresh, as a
+        // rebake does. A crossing on the same grid keeps reusing what the
+        // region keeps, which it really does hold.
+        let fresh = self.region.as_ref().is_some_and(|(_, g)| g.as_deref() != grid);
+        if self.region.is_some() {
+            self.fresh_grid = fresh;
+            self.cancel();
+            self.restart();
+            self.dirty = Some(Instant::now());
+            if fresh {
+                log::info!("local bake: a new grid, baking every bake fresh");
+            } else {
+                log::info!("local bake: a new region, asking what it keeps");
+            }
+        }
+        self.region = Some((handle, grid.map(str::to_owned)));
     }
 
     /// The server is asked to bake (RequestServerAppearance): nothing to do
@@ -259,6 +308,10 @@ impl LocalBakes {
             self.wanted.clear();
             return commands;
         }
+        if let Some(region) = world.main() {
+            let grid = crate::grids::here(world.home_grid.as_deref(), world.opensim_extras());
+            self.note_region(region.handle, grid.as_deref());
+        }
         let Some(cof) = crate::world::appearance::cof(&world.inventory) else {
             return commands;
         };
@@ -324,7 +377,7 @@ impl LocalBakes {
             .map(|b| usize::from(b.te))
             .filter(|te| (*te != 19 || skirt) && (*te < 40 || universal))
             .collect();
-        if !self.queried {
+        if !self.queried && !self.fresh_grid {
             self.queried = true;
             let keys: Vec<(Uuid, u8)> = BAKES
                 .iter()
@@ -607,6 +660,73 @@ mod tests {
         assert_ne!(bakes.inputs, worn);
         assert!(bakes.sent_inputs.is_none(), "a server bake asked at the next login is not skipped");
         assert!(!bakes.queried && bakes.query.is_none(), "the next region is asked what it keeps");
+    }
+
+    #[test]
+    fn a_new_region_is_asked_what_it_keeps() {
+        // the bakes and the appearance sent stand for the region we left:
+        // a Hypergrid arrival starts a round for the region arrived in, as
+        // a login does, keeping the wearables already read
+        let worn = vec![(Uuid::from_u128(1), Uuid::from_u128(2))];
+        let mut bakes = LocalBakes {
+            inputs: worn.clone(),
+            worn_kinds: vec![(1, Uuid::from_u128(2))],
+            baked: [(8, Uuid::from_u128(8))].into_iter().collect(),
+            sent: Some(HashMap::new()),
+            sent_inputs: Some(worn.clone()),
+            queried: true,
+            cached: HashMap::from([(8, Uuid::from_u128(80))]),
+            region: Some((7, Some("home.example".to_owned()))),
+            ..Default::default()
+        };
+        bakes.note_region(7, Some("home.example"));
+        assert!(bakes.dirty.is_none(), "the region we stand in changes nothing");
+        assert_eq!(bakes.baked.len(), 1, "its bakes are kept");
+        bakes.note_region(8, Some("home.example"));
+        assert!(bakes.dirty.is_some(), "a new region starts a round");
+        assert!(
+            bakes.baked.is_empty() && bakes.cached.is_empty(),
+            "the bakes of the region left are not kept for it"
+        );
+        assert!(!bakes.queried && bakes.query.is_none(), "the new region is asked what it keeps");
+        assert_eq!(bakes.inputs, worn, "the same items are worn on it");
+        assert_eq!(bakes.sent_inputs, Some(worn), "until it is sent again nothing claims otherwise");
+    }
+
+    #[test]
+    fn the_same_place_on_another_grid_starts_a_round() {
+        // the handle is the region's place, and another grid can put its
+        // region at the same place: the grid tells them apart
+        let mut bakes = LocalBakes::default();
+        bakes.note_region(7, Some("home.example"));
+        assert!(bakes.dirty.is_none(), "a login's round starts with the outfit, not the region");
+        bakes.note_region(7, Some("elsewhere.example"));
+        assert!(bakes.dirty.is_some(), "the same place on another grid is a new region");
+    }
+
+    #[test]
+    fn a_new_grid_bakes_every_bake_fresh_and_a_crossing_reuses() {
+        // the region arrived at on another grid may claim to keep our bakes,
+        // but the claim is not trusted — its record may be stale, the assets
+        // gone or white — so the round composes every bake fresh; a crossing
+        // on the same grid keeps reusing what the region really holds
+        let mut bakes = LocalBakes {
+            region: Some((7, Some("home.example".to_owned()))),
+            ..Default::default()
+        };
+        bakes.note_region(8, Some("home.example"));
+        assert!(!bakes.fresh_grid, "a crossing on the same grid keeps the reuse");
+        assert!(bakes.dirty.is_some(), "the crossing still starts a round");
+        bakes.note_region(8, Some("elsewhere.example"));
+        assert!(bakes.fresh_grid, "a region arrived at on another grid bakes fresh");
+    }
+
+    #[test]
+    fn the_first_region_of_a_session_starts_no_round_of_its_own() {
+        let mut bakes = LocalBakes::default();
+        bakes.note_region(7, Some("home.example"));
+        assert!(bakes.dirty.is_none());
+        assert_eq!(bakes.region, Some((7, Some("home.example".to_owned()))));
     }
 
     #[test]
