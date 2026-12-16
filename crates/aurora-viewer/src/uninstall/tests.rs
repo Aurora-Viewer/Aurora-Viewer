@@ -515,6 +515,15 @@ fn a_dlss_folder_other_than_the_default_is_never_listed() {
     assert_eq!(dlss_listed(Some(default.clone()), Some(default.clone())), Some(default.clone()));
     let same = root.join("data/./aurora-dlss/");
     assert_eq!(dlss_listed(Some(same), Some(default.clone())), Some(default.clone()));
+    // spelled another way, through `..`: the same folder once it exists
+    let around = default.join("../aurora-dlss");
+    assert_eq!(dlss_listed(Some(around.clone()), Some(default.clone())), None);
+    std::fs::create_dir_all(&default).unwrap();
+    assert_eq!(dlss_listed(Some(around), Some(default.clone())), Some(default.clone()));
+    // an existing folder beside it is still another one
+    let beside = root.join("data/other");
+    std::fs::create_dir_all(&beside).unwrap();
+    assert_eq!(dlss_listed(Some(beside), Some(default.clone())), None);
     // a build without DLSS
     assert_eq!(dlss_listed(None, None), None);
     // and the custom folder cannot swallow the other entries

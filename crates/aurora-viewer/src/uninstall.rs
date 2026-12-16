@@ -390,10 +390,18 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
 /// one naming that same folder). Another folder `AURORA_DLSS_DIR` names is
 /// the user's and may hold anything else (their home, an SDK): it is never
 /// offered for deletion, and a parent folder listed would swallow the other
-/// entries (`remaining`).
+/// entries (`remaining`). The same folder is told by its spelling, or once
+/// both exist by their resolved paths (an `AURORA_DLSS_DIR` written with
+/// `..` or through a link).
 pub fn dlss_listed(in_use: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
     let default = default?;
-    (in_use? == default).then_some(default)
+    let in_use = in_use?;
+    let same = in_use == default
+        || matches!(
+            (std::fs::canonicalize(&in_use), std::fs::canonicalize(&default)),
+            (Ok(used), Ok(made)) if used == made
+        );
+    same.then_some(default)
 }
 
 /// The interface's name of a part.
