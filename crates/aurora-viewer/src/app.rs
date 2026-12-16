@@ -20772,23 +20772,6 @@ impl App {
                     .or_else(|| aurora_updater::test_environment().map(|_| aurora_i18n::tr!("update-login-test")));
                 self.command_line_login();
                 self.poll_login_wait(&ctx);
-                self.poll_login_cancel();
-                // Escape cancels a login under way, as the Cancel beside its
-                // progress does (#5035), when nothing else on the screen takes
-                // it: no field with the keyboard, no menu, and no window over
-                // the login screen (Preferences, the grids, the sign-up page).
-                // The countdown's Escape is above.
-                if self.login_form.busy
-                    && !self.relogin_waiting()
-                    && !self.panels.settings
-                    && !self.signup_ui.is_open()
-                    && !ui::grids::is_open(&ctx)
-                    && !egui::Popup::is_any_open(&ctx)
-                    && ctx.memory(|m| m.focused().is_none())
-                    && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-                {
-                    self.cancel_login();
-                }
                 self.login_form.signup_open = self.signup_ui.is_open();
                 let progress = self.login_progress.as_ref().map(|(m, f)| (m.as_str(), *f));
                 a.login = ui::login::show(

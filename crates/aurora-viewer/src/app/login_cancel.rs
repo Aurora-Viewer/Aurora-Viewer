@@ -12,8 +12,8 @@
 // See NOTICE.md.
 
 //! Cancel of a login by hand (#5035): the Cancel beside the login progress,
-//! or Escape, before the login server answers, and the loading screen's
-//! Cancel after it.
+//! before the login server answers, and the loading screen's Cancel after
+//! it.
 //!
 //! The Second Life viewer, Firestorm and Alchemy label that button "Quit"
 //! and close the viewer (`LLProgressView::onCancelButtonClicked`,
@@ -21,19 +21,15 @@
 //! returns to the login screen instead, as the issue asks, so that the user
 //! can log in again at once. A deliberate difference, noted in TASKS.md.
 //!
-//! The form stays busy until the network side says the session is over: a
-//! login sent at once would otherwise queue behind the old session, and that
-//! session's late end would reset the form under the new one.
+//! The form stays busy until the network side says the session is over, so
+//! that two logins never overlap: a login sent at once would otherwise queue
+//! behind the old session, whose late end, or late answer, would be taken
+//! for the new one's. The network side always says it: a cancelled login
+//! ends with `LoginCanceled` as soon as it waits (or starts, when it was
+//! queued behind a previous session's end), or with the answer that crossed
+//! the cancel; a logout ends with `LoggedOut` within its 6 seconds.
 use super::App;
 use aurora_net::{NetCommand, NetEvent};
-use std::time::{Duration, Instant};
-
-/// Past this, a cancel the network side has not confirmed ends anyway (it
-/// answers within milliseconds before the login reply, and within the
-/// logout's 6 seconds after it; a login still queued behind a previous
-/// session's end answers once it starts). The cancel stays the login's own
-/// (`NetClient::cancel_login`): a login sent after it is not cancelled.
-const CONFIRM_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LoginCancel {
@@ -41,9 +37,9 @@ pub(super) enum LoginCancel {
     None,
     /// Cancelled before the login server's answer: waiting for the session
     /// to end (`LoginCanceled`), or for the answer that crossed the cancel.
-    Asked(Instant),
+    Asked,
     /// Cancelled after the answer: the logout is sent, waiting for its end.
-    LoggingOut(Instant),
+    LoggingOut,
 }
 
 /// What an event of the network side does to a cancel under way.
@@ -61,27 +57,20 @@ enum Step {
 fn step(state: LoginCancel, event: &NetEvent) -> Step {
     match (state, event) {
         (LoginCancel::None, _) => Step::Pass,
-        (LoginCancel::Asked(_), NetEvent::LoggedIn(_)) => Step::LogOut,
+        (LoginCancel::Asked, NetEvent::LoggedIn(_)) => Step::LogOut,
         (
-            LoginCancel::Asked(_),
+            LoginCancel::Asked,
             NetEvent::LoginCanceled | NetEvent::LoginFailed { .. } | NetEvent::LoggedOut | NetEvent::Disconnected { .. },
         ) => Step::Finish,
         // (a session that fails after its answer, a UDP socket refused,
         // ends with LoginFailed and no LoggedOut)
-        (LoginCancel::LoggingOut(_), NetEvent::LoggedOut | NetEvent::Disconnected { .. } | NetEvent::LoginFailed { .. }) => Step::Finish,
+        (LoginCancel::LoggingOut, NetEvent::LoggedOut | NetEvent::Disconnected { .. } | NetEvent::LoginFailed { .. }) => Step::Finish,
         _ => Step::Pass,
     }
 }
 
-fn overdue(state: LoginCancel, now: Instant) -> bool {
-    match state {
-        LoginCancel::None => false,
-        LoginCancel::Asked(since) | LoginCancel::LoggingOut(since) => now.duration_since(since) >= CONFIRM_LIMIT,
-    }
-}
-
 impl App {
-    /// The login screen's Cancel or Escape while a login is under way.
+    /// The login screen's Cancel while a login is under way.
     pub(super) fn cancel_login(&mut self) {
         if self.relogin_waiting() {
             self.cancel_login_wait();
@@ -97,7 +86,7 @@ impl App {
             self.end_login_cancel();
             return;
         }
-        self.login_cancel = LoginCancel::Asked(Instant::now());
+        self.login_cancel = LoginCancel::Asked;
         self.login_form.cancelling = true;
         self.net.cancel_login();
     }
@@ -113,7 +102,7 @@ impl App {
             // the demo's session ends with the logout
             return;
         }
-        self.login_cancel = LoginCancel::LoggingOut(Instant::now());
+        self.login_cancel = LoginCancel::LoggingOut;
         self.login_form.busy = true;
         self.login_form.cancelling = true;
         self.login_progress = Some((aurora_i18n::tr!("app-logging-out").into(), 0.5));
@@ -122,12 +111,11 @@ impl App {
     /// Before an event is handled: true when the cancel took it.
     pub(super) fn login_cancel_event(&mut self, ev: &NetEvent) -> bool {
         match step(self.login_cancel, ev) {
-            // the end of a login cancelled earlier, whose cancel already
-            // ended by its time limit: nothing left to do
+            // (no cancel under way: a LoginCanceled cannot come, nothing to do)
             Step::Pass => matches!(ev, NetEvent::LoginCanceled),
             Step::Finish => {
                 log::info!("login cancel confirmed");
-                if matches!(self.login_cancel, LoginCancel::LoggingOut(_)) || matches!(ev, NetEvent::LoggedOut) {
+                if matches!(self.login_cancel, LoginCancel::LoggingOut) || matches!(ev, NetEvent::LoggedOut) {
                     self.session_ended();
                 }
                 self.end_login_cancel();
@@ -142,20 +130,8 @@ impl App {
         }
     }
 
-    /// Each frame of the login screen: a cancel the network side never
-    /// confirmed ends anyway.
-    pub(super) fn poll_login_cancel(&mut self) {
-        if overdue(self.login_cancel, Instant::now()) {
-            log::warn!("login cancel not confirmed by the network side: back to the login screen");
-            if matches!(self.login_cancel, LoginCancel::LoggingOut(_)) {
-                self.session_ended();
-            }
-            self.end_login_cancel();
-        }
-    }
-
     fn end_login_cancel(&mut self) {
-        let was_logging_out = matches!(self.login_cancel, LoginCancel::LoggingOut(_));
+        let was_logging_out = matches!(self.login_cancel, LoginCancel::LoggingOut);
         self.login_cancel = LoginCancel::None;
         let canceled = aurora_i18n::tr!("app-login-canceled").into();
         if was_logging_out {
@@ -211,7 +187,7 @@ mod tests {
 
     #[test]
     fn a_cancel_before_the_answer_ends_with_the_session() {
-        let asked = LoginCancel::Asked(Instant::now());
+        let asked = LoginCancel::Asked;
         assert_eq!(step(asked, &NetEvent::LoginCanceled), Step::Finish);
         // a refusal that crossed the cancel is not shown, nor retried
         // (a "presence" refusal would start the countdown)
@@ -228,7 +204,7 @@ mod tests {
 
     #[test]
     fn a_cancel_after_the_answer_waits_for_the_logout() {
-        let out = LoginCancel::LoggingOut(Instant::now());
+        let out = LoginCancel::LoggingOut;
         assert_eq!(step(out, &NetEvent::LoggedOut), Step::Finish);
         let lost = NetEvent::Disconnected {
             reason: String::new(),
@@ -239,14 +215,5 @@ mod tests {
         assert_eq!(step(out, &failed()), Step::Finish);
         // the region's news until then is the old session's, handled as usual
         assert_eq!(step(out, &logged_in()), Step::Pass);
-    }
-
-    #[test]
-    fn an_unconfirmed_cancel_ends_after_its_limit() {
-        let now = Instant::now();
-        assert!(!overdue(LoginCancel::None, now));
-        assert!(!overdue(LoginCancel::Asked(now), now));
-        assert!(overdue(LoginCancel::Asked(now), now + CONFIRM_LIMIT));
-        assert!(overdue(LoginCancel::LoggingOut(now), now + CONFIRM_LIMIT + Duration::from_secs(1)));
     }
 }
