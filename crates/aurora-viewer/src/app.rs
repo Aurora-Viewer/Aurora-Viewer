@@ -8448,6 +8448,12 @@ impl App {
         if let Some(path) = self.name_cache_path() {
             self.world.social.avatar_names.save(&path);
         }
+        // the store's last answers before the settings and the accounts are
+        // written: a password save it refused after the last frame turns
+        // Remember password off; a save still unanswered keeps it on, and
+        // the next start's read finds nothing kept and asks for the password
+        crate::credentials::finish_for_exit(Duration::from_secs(2));
+        self.poll_credentials();
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -28355,7 +28361,8 @@ impl ApplicationHandler for App {
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.hide_windows_for_exit();
         // a password the user asked to forget leaves the store before the
-        // process ends (a store waiting on its unlock dialog is not waited for)
+        // process ends (a store waiting on its unlock dialog is not waited
+        // for); `shutdown` waited already, except for an exit that skips it
         crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
