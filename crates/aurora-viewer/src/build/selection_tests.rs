@@ -1349,6 +1349,32 @@ fn an_evicted_late_request_still_asks_before_the_preview() {
     assert!(!tool.late_unsure_near(Vec3::new(0.3, 0.4, 0.5), point, second), "acknowledged");
 }
 
+/// Evicted sizes within a millimetre of each other are each kept: an
+/// anchor whose size only the second one matches still asks first.
+#[test]
+fn evicted_sizes_close_together_are_each_kept() {
+    let (mut world, mut tool, mut settings) = fixture();
+    let point = anchor_point(&world);
+    let sizes = [Vec3::new(0.3, 0.4, 0.5), Vec3::new(0.3008, 0.4, 0.5)];
+    for n in 0..18u64 {
+        tool.expect_new_defaults(None);
+        let size = sizes.get(n as usize).copied().unwrap_or(Vec3::splat(0.9));
+        tool.note_placed(size, point + Vec3::new(0.0, 40.0 * (n + 1) as f32, 0.0));
+        asked_ago(&mut tool, 200 - n);
+    }
+    tool.close(&mut world, &mut settings);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    let size = Some(Vec3::new(0.3016, 0.4, 0.5));
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
+    // the second, evicted request's prim arriving: not the preview
+    let stray = arrive_at(&mut world, 99972, sizes[1], point);
+    tool.update(&mut world, &settings, None, (0.0, 0.0), true, Mods::default());
+    assert!(imports.poll_rez(&mut tool, &mut world, &settings, false, now).is_none());
+    assert!(!tool.awaited_anchor(&world, stray));
+}
+
 /// The frame's order through the app's calls: an anchor dropped while its
 /// prim is on its way, then a rez dropped selected, which gives the anchor
 /// up (`BuildTool::expect_copies`), then a prim of the anchor's size and

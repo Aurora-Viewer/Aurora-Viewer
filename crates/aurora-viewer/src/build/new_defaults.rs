@@ -330,13 +330,13 @@ impl BuildTool {
         self.new_asked.retain(|asked| young(&asked.at));
         self.copies_asked.retain(young);
         // past the limit the oldest goes, its size kept: an anchor of that
-        // size asks first anywhere, since its place is no longer known
+        // size asks first anywhere, since its place is no longer known.
+        // Every distinct size is kept (sizes within 1 mm of each other are
+        // not one size: a size between two stored ones could match only
+        // the dropped one)
         while self.late.len() > LATE_KEPT {
             if let Some(evicted) = self.late.pop_front()
-                && !self
-                    .late_evicted
-                    .iter()
-                    .any(|scale| (*scale - evicted.scale).abs().max_element() < 0.001)
+                && !self.late_evicted.contains(&evicted.scale)
             {
                 self.late_evicted.push(evicted.scale);
             }
