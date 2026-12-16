@@ -591,6 +591,18 @@ struct Crumb {
     id: Option<Uuid>,
     name: String,
     new: bool,
+    /// One of the folders the upload path plans under the destination (an
+    /// existing one when it is already there): not a destination to choose
+    /// from, since the planned path follows it.
+    planned: bool,
+}
+
+impl Crumb {
+    /// The folder a click on it chooses among its neighbours: an existing
+    /// one that is not planned.
+    fn choosable(&self) -> Option<Uuid> {
+        self.id.filter(|_| !self.planned)
+    }
 }
 
 /// The folders the entry lands in, from the top of the inventory down: the
@@ -607,6 +619,7 @@ fn crumbs(imports: &Imports, entry: &Entry, inventory: &crate::world::inventory:
             id: Some(id),
             name: crate::ui::inventory::folder_name(inventory, id),
             new: false,
+            planned: false,
         })
         .collect();
     crumbs.reverse();
@@ -616,6 +629,7 @@ fn crumbs(imports: &Imports, entry: &Entry, inventory: &crate::world::inventory:
             id,
             name: planned[depth].clone(),
             new: id.is_none(),
+            planned: true,
         });
     }
     crumbs
@@ -683,8 +697,10 @@ fn folder_bar(
     ui.add_space(2.0);
     let shown = crumbs.len().min(CRUMBS_SHOWN);
     let tail = &crumbs[crumbs.len() - shown..];
-    // the deepest folder that exists: + opens the folders inside it
-    let deepest = crumbs.iter().rev().find_map(|crumb| crumb.id);
+    // the deepest folder that can be chosen: + opens the folders inside it
+    // (a planned folder is not one: the planned path would be added under
+    // the folder chosen in it)
+    let deepest = crumbs.iter().rev().find_map(Crumb::choosable);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(2.0, 4.0);
         if crumbs.len() > shown {
@@ -704,12 +720,12 @@ fn folder_bar(
                     Some(&crumb.name),
                     crumb.new,
                     last,
-                    !busy && (crumb.id.is_some() || planned_loose),
+                    !busy && (crumb.choosable().is_some() || planned_loose),
                 );
                 if crumb.new {
                     response.clone().on_hover_text(aurora_i18n::tr!("import-dest-new", count = 1));
                 }
-                if let Some(id) = crumb.id {
+                if let Some(id) = crumb.choosable() {
                     // the folders beside it; the top of the inventory lists its own
                     let parent = inventory
                         .folders
@@ -726,7 +742,9 @@ fn folder_bar(
                         crate::ui::menu::heading(ui, p, &aurora_i18n::tr!("import-dest-in", folder = title));
                         for child in child_folders(ui.ctx(), inventory, parent) {
                             let name = crate::ui::inventory::folder_name(inventory, child);
-                            if crate::ui::menu::check(ui, p, "folder-filled", &name, child == id, true) {
+                            // the checked one changes nothing: the
+                            // destination stays, planned folders included
+                            if crate::ui::menu::check(ui, p, "folder-filled", &name, child == id, true) && child != id {
                                 chosen = Some(child);
                             }
                         }
@@ -2930,5 +2948,21 @@ mod tests {
         assert_eq!(queue_snap(150.0, QUEUE_MOST), QUEUE_LEAST);
         assert_eq!(queue_snap(300.0, QUEUE_MOST), 300.0);
         assert_eq!(queue_snap(900.0, QUEUE_MOST), QUEUE_MOST);
+    }
+
+    /// A folder of the planned path, even one already there, is no
+    /// destination to choose: its path would be planned again under it.
+    #[test]
+    fn a_planned_folder_is_not_a_destination_to_choose() {
+        let id = Uuid::new_v4();
+        let crumb = |id: Option<Uuid>, planned: bool| Crumb {
+            id,
+            name: "Pack".into(),
+            new: id.is_none(),
+            planned,
+        };
+        assert_eq!(crumb(Some(id), false).choosable(), Some(id));
+        assert_eq!(crumb(Some(id), true).choosable(), None, "already there, planned");
+        assert_eq!(crumb(None, true).choosable(), None);
     }
 }

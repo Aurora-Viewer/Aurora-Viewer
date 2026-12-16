@@ -99,6 +99,7 @@ impl BuildTool {
             pose: exact,
             anchor: false,
             placed: None,
+            no_defaults: false,
         });
     }
 
@@ -144,6 +145,54 @@ impl BuildTool {
         true
     }
 
+    /// Whether a prim of the anchor's `scale` placed at `point` could also
+    /// answer a request asked before that the build tools stopped waiting
+    /// for (`late`): the same size, places close enough that one prim can
+    /// stand within reach of both. The anchor is then not sent there yet: a
+    /// refused request leaves no prim, and nothing would tell the anchor's
+    /// own prim from that request's.
+    ///
+    /// A request is counted late for `LATE_SECONDS` (60 s): an ObjectAdd is
+    /// sent reliably, at most four times, at most 10 s apart (`MAX_RESENDS`
+    /// and `reliable_timeout` of aurora-net's circuit, after
+    /// `LL_DEFAULT_RELIABLE_RETRIES`), so it reaches the region within 40 s
+    /// or never, and the region answers it as it is processed.
+    pub fn late_near(&mut self, scale: Vec3, point: Vec3, now: std::time::Instant) -> bool {
+        self.expire(now);
+        self.late
+            .iter()
+            .any(|late| (late.scale - scale).abs().max_element() < 0.001 && late.point.distance(point) <= 2.0 * (scale.length() + 1.0))
+    }
+
+    /// The anchor's prim, as the import window takes it each frame
+    /// (`App::poll_local_rez`): `imports::local::anchor_target`, a prim of an
+    /// earlier late request (`take_late`) left aside.
+    pub fn anchor_target(
+        &mut self,
+        rez: &crate::imports::local::Rez,
+        claimed: &mut std::collections::HashSet<Uuid>,
+        created: &[crate::imports::local::Created],
+        now: std::time::Instant,
+    ) -> Option<Uuid> {
+        crate::imports::local::anchor_target(rez, claimed, created, |prim| self.take_late(prim.scale, prim.position, now))
+    }
+
+    /// The prims of anchors given up while their requests were on their way
+    /// (`imports::local::claim`), as the import window claims them each
+    /// frame (`App::poll_local_rez`): each one claimed answers its request,
+    /// which is no longer on its way (`created_elsewhere`).
+    pub fn claim_dropped(
+        &mut self,
+        dropped: &mut Vec<crate::imports::local::Unclaimed>,
+        claimed: &mut std::collections::HashSet<Uuid>,
+        created: &[crate::imports::local::Created],
+        now: std::time::Instant,
+    ) {
+        for _ in 0..crate::imports::local::claim(dropped, claimed, created, now) {
+            self.created_elsewhere();
+        }
+    }
+
     /// The prim just asked for is the import window's preview anchor: only
     /// its own arrival takes it (`apply_anchor_defaults`), and an inventory
     /// rez does not forget it.
@@ -174,21 +223,25 @@ impl BuildTool {
     }
 
     /// The build tools are closed, so `pick_up_created` does not run: the
-    /// copies and rezzes awaited are answered here as they arrive.
-    pub(super) fn settle_copies(&mut self, world: &World) {
+    /// prims, copies and rezzes awaited are answered here as they arrive,
+    /// in the same order as there, while a copy or a rez is awaited: an
+    /// anchor's prim, then a Create prim, which takes the new objects' look
+    /// (Firestorm gives it whatever the tool,
+    /// LLViewerObjectList::processObjectUpdate), then a copy or a rez;
+    /// nothing is selected.
+    pub(super) fn settle_copies(&mut self, world: &mut World, s: &BuildSettings) {
         if self.copies_asked.is_empty() {
             return;
         }
-        let new: Vec<(Uuid, bool)> = world
+        let new: Vec<(usize, Uuid)> = world
             .objects
             .iter()
             .filter(|(_, o)| o.parent_id == 0 && o.update_flags & FLAGS_CREATE_SELECTED != 0 && !self.copies_known.contains(&o.full_id))
-            .map(|(i, o)| (o.full_id, self.awaited_anchor(world, i)))
+            .map(|(i, o)| (i, o.full_id))
             .collect();
-        for (id, anchor) in new {
+        for (i, id) in new {
             self.copies_known.insert(id);
-            // an anchor's prim answers no copy (`awaited_anchor`)
-            if !anchor {
+            if !self.awaited_anchor(world, i) && !self.apply_new_defaults(world, i, s, false) {
                 self.copies_asked.pop_front();
             }
         }
@@ -259,18 +312,22 @@ impl BuildTool {
         }
     }
 
-    /// An object rezzed from inventory: nothing the Create tool asked for is
-    /// still to come (LLToolDragAndDrop::dropObject, "prevent default build
-    /// parms from being applied due to lost packet"). The import window's
-    /// anchors are still awaited: their prims must not be taken for another
-    /// placement.
+    /// An object rezzed from inventory: what the Create tool asked for takes
+    /// no new objects' look any more (LLToolDragAndDrop::dropObject, "prevent
+    /// default build parms from being applied due to lost packet"). Aurora
+    /// still awaits those prims (stricter than Firestorm, which forgets
+    /// them): one may still come, and must not be taken for an anchor's or
+    /// a copy's. The import window's anchors are kept as they are.
     pub fn forget_new_defaults(&mut self) {
-        self.new_asked.retain(|asked| asked.anchor);
+        for asked in self.new_asked.iter_mut().filter(|asked| !asked.anchor) {
+            asked.no_defaults = true;
+        }
     }
 
     /// Gives a newly arrived object `idx` the new objects' look and flags,
     /// when the Create tool (`anchor`: the import window's anchor) asked for
-    /// one and the object is ours with full permissions. Whether it did.
+    /// one and the object is ours with full permissions. Whether the object
+    /// answered such a request (its look given, or called off by a rez).
     pub(super) fn apply_new_defaults(&mut self, world: &mut World, idx: usize, s: &BuildSettings, anchor: bool) -> bool {
         self.expire(std::time::Instant::now());
         let Some(at) = self.new_asked.iter().position(|asked| asked.anchor == anchor) else {
@@ -283,6 +340,10 @@ impl BuildTool {
         let Some(asked) = self.new_asked.remove(at) else { return false };
         if anchor {
             self.hold_if_unsure(asked.at);
+        }
+        // its look was called off by an inventory rez: answered, untouched
+        if asked.no_defaults {
+            return true;
         }
         let (handle, local_id) = (o.key.region, o.key.local_id);
         // the place Center or Rotate chose, in the region it was asked of
@@ -345,6 +406,9 @@ pub(super) struct Asked {
     /// Its size and where it was placed, in the world frame
     /// (`note_placed`).
     pub(super) placed: Option<(Vec3, Vec3)>,
+    /// An inventory rez called its look off (`forget_new_defaults`): its
+    /// prim is still awaited, and takes nothing.
+    pub(super) no_defaults: bool,
 }
 
 /// A prim asked with its size and place that the build tools stopped

@@ -1154,14 +1154,26 @@ fn physics(
     // the saved file at once, as Firestorm's user preset does
     // (LLModelPreview::loadPhysicsPreset, indra/newview/llmodelpreview.cpp)
     if draft.options.physics_source != old_source {
-        match draft.options.physics_source {
-            5 if draft.physics_path.is_none() => actions.push(Action::MeshFile(id, 4)),
-            8 if preset => actions.push(Action::PhysicsPreset(id, false)),
-            _ => {}
-        }
+        actions.extend(shape_chosen(id, draft, preset));
     }
     super::super::studio::hold_place(ui, egui::Id::unique(("import_collision_place", id)), row_rect.top(), pressed);
     changed
+}
+
+/// What choosing collision shape `draft.options.physics_source` asks for:
+/// File opens the picker with no file loaded, My preset loads its saved file.
+/// My preset with no file saved or found has nothing to load: the file kept
+/// (one loaded before) is no longer My preset's, so it is not priced as it.
+fn shape_chosen(id: Uuid, draft: &mut mesh::Draft, preset: bool) -> Option<Action> {
+    match draft.options.physics_source {
+        5 if draft.physics_path.is_none() => Some(Action::MeshFile(id, 4)),
+        8 if preset => Some(Action::PhysicsPreset(id, false)),
+        8 => {
+            draft.physics_preset = false;
+            None
+        }
+        _ => None,
+    }
 }
 
 /// The chip at the end of the Collision card's last line: a green "Ready",
@@ -1872,4 +1884,25 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
             actions.push(Action::ResetMesh(id));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// My preset chosen again once its file is gone: the preset loaded
+    /// before is no longer counted as it.
+    #[test]
+    fn my_preset_with_no_file_leaves_the_one_loaded_before_unpriced() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let id = Uuid::new_v4();
+        draft.options.physics_source = 8;
+        draft.physics_preset = true;
+        assert!(matches!(shape_chosen(id, &mut draft, true), Some(Action::PhysicsPreset(_, false))));
+        assert!(draft.physics_preset, "loaded again: still My preset's until then");
+        assert!(shape_chosen(id, &mut draft, false).is_none());
+        assert!(!draft.physics_preset, "nothing found to load");
+        draft.options.physics_source = 5;
+        assert!(matches!(shape_chosen(id, &mut draft, false), Some(Action::MeshFile(_, 4))));
+    }
 }

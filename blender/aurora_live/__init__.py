@@ -270,16 +270,24 @@ def _update():
     status, supported = _client.state()
     scene = bpy.context.scene
     request = _client.take_import(ready=_import_ready())
+    prepared = None
     if request is not None:
         _exporting = True
         try:
-            _client.import_result(_prepare_import(bpy.context, request, supported))
+            prepared = _prepare_import(bpy.context, request, supported)
         except (ValueError, RuntimeError, KeyError, TypeError, OverflowError) as error:
             _client.import_result(dict(request, error=pgettext_iface(str(error))[:512]))
         finally:
             _exporting = False
-    _incoming_shape = _client.take_shape(ready=not bpy.context.object or bpy.context.object.mode == "OBJECT",
-                                         pose=bpy.context.mode == "POSE")
+    # "import-revision": the reply names the snapshot of the scene its levels
+    # were read from, captured below in this same tick, before anything else
+    # can change it (the revision already sent when nothing changed)
+    name_revision = prepared is not None and hasattr(_client, "features") and "import-revision" in _client.features()
+    if prepared is not None and not name_revision:
+        _client.import_result(prepared)
+    # (a shape waits a tick: applying it would change the scene first)
+    _incoming_shape = None if name_revision else _client.take_shape(
+        ready=not bpy.context.object or bpy.context.object.mode == "OBJECT", pose=bpy.context.mode == "POSE")
     if _incoming_shape is not None:
         identity = _incoming_shape.get("id", "") if isinstance(_incoming_shape, dict) else ""
         try:
@@ -322,7 +330,8 @@ def _update():
     now = time.monotonic()
     due = (prefs.auto_update and _dirty and now - _last_capture >= prefs.interval
            and (not _editing() or now - _last_change >= EDIT_QUIET_SECONDS))
-    if supported and (_force_capture or due):
+    captured = False
+    if supported and (_force_capture or due or name_revision):
         forced, _force_capture = _force_capture, False
         _exporting = True
         _dirty = False
@@ -379,6 +388,7 @@ def _update():
                 _revision += 1
                 _client.submit(value)
                 _last_snapshot = content
+            captured = True
             _error = "\n".join(messages)
         except (ValueError, RuntimeError, ReferenceError, OverflowError) as error:
             _error = pgettext_iface(str(error))
@@ -386,6 +396,8 @@ def _update():
         finally:
             _last_capture = time.monotonic()
             _exporting = False
+    if name_revision:
+        _client.import_result(dict(prepared, revision=_revision) if captured else prepared)
     if hasattr(_client, "issues"):
         revision, issues = _client.issues()
         if revision == _revision:

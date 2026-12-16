@@ -389,6 +389,24 @@ fn a_staged_local_preview_comes_back_when_its_row_leaves() {
         .and_then(|entry| entry.watch.as_ref())
         .expect("watch back");
     assert!(!back.pending, "not waiting for the row's answer");
+    assert!(!back.stamp.is_empty(), "the row reloaded nothing: the stamp holds");
+    imports.entries.retain(|entry| entry.id != row);
+    // its row removed while reloading a save: the preview reads the file
+    // again at its next check
+    let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());
+    assert_eq!(staged, 1);
+    let row = imports.active.expect("the new row");
+    if let Some(copy) = imports.entries.iter_mut().find(|entry| entry.id == row) {
+        copy.reloading = true;
+    }
+    assert!(imports.unstage(row));
+    let back = imports
+        .entries
+        .iter()
+        .find(|entry| entry.id == id)
+        .and_then(|entry| entry.watch.as_ref())
+        .expect("watch back");
+    assert!(back.stamp.is_empty(), "checked again");
     imports.entries.retain(|entry| entry.id != row);
     // its row gone another way (uploaded and retired): back too, not removed
     let staged = imports.stage_local_entry(id, &world, &Default::default(), &Preferences::default());

@@ -1141,10 +1141,13 @@ impl Imports {
     }
 
     fn estimate(&self, prices: &Prices) -> Option<Estimate> {
+        // a checked draft that failed, or that is being read again (a save
+        // its watch noticed): no price until it settles, so Pay never
+        // leaves it out
         if self
             .entries
             .iter()
-            .any(|e| self.choice.accepts(e) && e.selected && matches!(e.status, Status::Error(_)))
+            .any(|e| self.choice.accepts(e) && e.selected && (matches!(e.status, Status::Error(_)) || e.reloading))
         {
             return None;
         }

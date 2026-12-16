@@ -1015,16 +1015,12 @@ impl App {
     fn poll_local_rez(&mut self, ctx: &egui::Context) {
         if !self.imports.anchors_dropped.is_empty() {
             let created = self.created_prims();
-            let answered = crate::imports::local::claim(
+            self.build.claim_dropped(
                 &mut self.imports.anchors_dropped,
                 &mut self.imports.anchors_claimed,
                 &created,
                 std::time::Instant::now(),
             );
-            // their requests are answered: no longer on their way
-            for _ in 0..answered {
-                self.build.created_elsewhere();
-            }
         }
         let Some(pending) = self.imports.local_rez.as_ref() else { return };
         if self.imports.entries.iter().all(|e| e.id != pending.entry) {
@@ -1045,11 +1041,8 @@ impl App {
             // not selected; FLAGS_CREATE_SELECTED is addressed to the creating
             // client only (LLViewerObjectList::processObjectUpdate)
             let created = self.created_prims();
-            let now = std::time::Instant::now();
-            let build = &mut self.build;
-            crate::imports::local::anchor_target(pending, &mut self.imports.anchors_claimed, &created, |prim| {
-                build.take_late(prim.scale, prim.position, now)
-            })
+            self.build
+                .anchor_target(pending, &mut self.imports.anchors_claimed, &created, std::time::Instant::now())
         } else {
             self.build
                 .selection
@@ -1388,8 +1381,11 @@ impl App {
         let Some((point, target)) = surface else { return };
         // a prim created just before, not back yet, could be taken for the
         // anchor (the region names no request): the click waits for it
+        // and so could one the region may still answer, of its size, near
+        // where it was asked (`late_near`)
         let waiting = aurora_i18n::tr!("import-try-anchor-wait");
-        if self.build.creating(std::time::Instant::now()) {
+        let now = std::time::Instant::now();
+        if self.build.creating(now) || self.build.late_near(scale, point, now) {
             self.imports.message = waiting.into();
             return;
         }

@@ -131,6 +131,9 @@ def lods_frame(prepared, hello):
     text can pass 64 MiB for a mesh whose single-LOD COLLADA export is small;
     a viewer that offers "compressed-lods" receives "ZLIB" and the deflated
     JSON instead, bounded like compressed snapshots."""
+    if "revision" in prepared and "import-revision" not in hello.get("features", []):
+        # v1 viewers reject unknown reply fields
+        prepared = {key: value for key, value in prepared.items() if key != "revision"}
     raw = json.dumps(prepared, separators=(",", ":"), allow_nan=False).encode("utf-8")
     limit = min(MAX_BYTES, hello.get("max_bytes", MAX_BYTES)) - 4
     compressed = "compressed-lods" in hello.get("features", [])

@@ -185,6 +185,37 @@ class TrackingTests(unittest.TestCase):
             aurora_live._prepare_import(context, {}, self.names)
             self.assertEqual(calls, ["prepare"])
 
+    def test_prepared_levels_name_the_snapshot_of_the_scene_they_were_read_from(self):
+        self.shirt.modifiers.clear()
+        tracking.add(bpy.context.scene, [self.shirt])
+        source = tracking.source_ids(bpy.context.scene)[self.shirt.as_pointer()]
+        bpy.context.scene.aurora_live.auto_update = False
+        requests, replies = [], []
+        features = {"import-lods", "import-revision"}
+        self.fake.take_import = lambda ready=True: requests.pop() if requests and ready else None
+        self.fake.import_result = replies.append
+        self.fake.features = lambda: features
+        with patch.object(aurora_live, "_client", self.fake), patch.object(aurora_live, "_prepare_import", return_value={"id": "r", "source": source, "levels": []}):
+            aurora_live._force_capture = True
+            self.tick()
+            first = aurora_live._revision
+            # nothing changed: the revision already sent
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertEqual(replies[-1]["revision"], first)
+            self.assertEqual(aurora_live._revision, first, "no new snapshot")
+            # changed and never streamed (no automatic updates): sent with the reply
+            self.shirt.data.vertices[0].co.x += 0.25
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertEqual(replies[-1]["revision"], first + 1)
+            self.assertEqual(self.sent[-1]["revision"], first + 1)
+            # a viewer without the feature gets the reply as before
+            features.discard("import-revision")
+            requests.append({"id": "r", "source": source})
+            self.tick()
+            self.assertNotIn("revision", replies[-1])
+
     def test_animation_playback_does_not_wait_indefinitely_for_editing_to_stop(self):
         context = SimpleNamespace(mode="EDIT_MESH", window_manager=SimpleNamespace(windows=[
             SimpleNamespace(screen=SimpleNamespace(is_animation_playing=True), modal_operators=[])]))

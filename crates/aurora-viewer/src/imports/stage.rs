@@ -63,7 +63,17 @@ impl Imports {
         };
         let watch = self.entries.iter_mut().find(|entry| entry.id == row).map(|copy| {
             let live = std::mem::take(&mut copy.local_live);
-            (live, copy.watch.take().map(local::Watch::moved))
+            let reloading = copy.reloading;
+            let watch = copy.watch.take().map(local::Watch::moved).map(|mut watch| {
+                // the row's reload of a saved change is not finished: the
+                // preview never gets its source, so the file is read again
+                // (an empty stamp is a reload to try again)
+                if reloading {
+                    watch.stamp.clear();
+                }
+                watch
+            });
+            (live, watch)
         });
         let local = &mut self.entries[twin];
         local.twin_of = None;

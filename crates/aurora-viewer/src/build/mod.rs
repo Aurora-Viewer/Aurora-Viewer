@@ -2957,7 +2957,7 @@ impl BuildTool {
             self.place.stop();
         }
         if !self.open || self.replacement_active() {
-            self.settle_copies(world);
+            self.settle_copies(world, s);
             self.sync_hud_zoom(world);
             return;
         }

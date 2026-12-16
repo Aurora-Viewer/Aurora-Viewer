@@ -1117,6 +1117,13 @@ prepared from (each level's settings, the mesh it takes and that mesh's
 edits). It is not part of the geometry: the viewer leaves the preview and its
 thumbnail alone and only asks for the levels again when it changes. Peers
 without the feature never receive it.
+The optional `import-revision` feature adds `revision` to the reply that
+carries an object's prepared levels: the snapshot revision of the scene
+those levels were read from, which the add-on captures in the same tick. The
+viewer records that revision's digest for the row, once the snapshot comes
+if it has not yet; a revision never streamed (a later one replaced it) leaves
+the row unknown, and it asks for the levels again. Peers without the feature
+never receive it, and their replies keep the digest streamed last.
 
 A face contains
 linear RGBA `color`, `vertices` and triangle `indices`; a vertex has `position`,

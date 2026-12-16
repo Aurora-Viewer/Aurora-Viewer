@@ -56,6 +56,27 @@ pub struct Follow {
     /// Objects whose levels came back and are being made into their row on
     /// a worker: not asked again on their own until that is done.
     pub applying: HashSet<Uuid>,
+    /// The last snapshot revision reported, and the digests of the last
+    /// few (`report_revision`): levels named by revision get the digest of
+    /// the scene they were read from.
+    pub revision: Option<u64>,
+    pub history: std::collections::VecDeque<(u64, Vec<(Uuid, u64)>)>,
+    /// Levels read from a revision not reported yet, for each object: the
+    /// row takes that revision's digest once it comes, nothing if it is
+    /// skipped (`report_revision`).
+    pub awaiting: HashMap<Uuid, Awaiting>,
+}
+
+/// How many snapshot revisions `Follow::history` keeps.
+const HISTORY: usize = 8;
+
+/// Levels waiting for the digest of the revision they were read from.
+#[derive(Clone, Copy, Debug)]
+pub struct Awaiting {
+    pub revision: u64,
+    /// Known once the revision is reported.
+    pub digest: Option<u64>,
+    pub at: Instant,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -159,6 +180,10 @@ pub(super) fn follow(row: &mut Entry, mut updated: Entry, digest: u64, discarded
     new.physics_file = old.physics_file.clone();
     new.physics_path.clone_from(&old.physics_path);
     new.physics_preset = old.physics_preset;
+    // the files asked keep their order: a reply to an older request than
+    // one already answered is still left (`Draft::takes_file`)
+    new.file_asked = old.file_asked;
+    new.file_done = old.file_done;
     for level in 0..3 {
         if !blender_level(&old.lods[level]) {
             let mut kept = old.lods[level].clone();
@@ -230,6 +255,72 @@ impl Imports {
                 triangles,
             })
             .collect();
+    }
+
+    /// Each frame, after `report_streamed`: the revision of the snapshot
+    /// those objects came in. Levels Blender read from a revision not seen
+    /// yet take its digest once it comes; a revision skipped (another sent
+    /// over it) leaves them unknown, so the row asks again.
+    pub fn report_revision(&mut self, revision: u64, now: Instant) {
+        if self.live.revision != Some(revision) {
+            self.live.revision = Some(revision);
+            let digests = self.live.streamed.iter().map(|s| (s.id, s.digest)).collect();
+            self.live.history.push_back((revision, digests));
+            while self.live.history.len() > HISTORY {
+                self.live.history.pop_front();
+            }
+        }
+        let history = &self.live.history;
+        self.live.awaiting.retain(|source, awaiting| {
+            if awaiting.digest.is_none() {
+                match history.iter().find(|(r, _)| *r == awaiting.revision) {
+                    Some((_, digests)) => match digests.iter().find(|(id, _)| id == source) {
+                        Some((_, digest)) => awaiting.digest = Some(*digest),
+                        None => return false,
+                    },
+                    None if revision > awaiting.revision => return false,
+                    None => {}
+                }
+            }
+            now.saturating_duration_since(awaiting.at) < Duration::from_secs(30)
+        });
+        let ready: Vec<(Uuid, u64)> = self
+            .live
+            .awaiting
+            .iter()
+            .filter(|(source, _)| !self.live.applying.contains(source))
+            .filter_map(|(source, awaiting)| Some((*source, awaiting.digest?)))
+            .collect();
+        for (source, digest) in ready {
+            if let Some(row) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.live_source == Some(source) && e.twin_of.is_none() && !matches!(e.status, Status::Done(_)))
+            {
+                row.live_digest = digest;
+                self.live.awaiting.remove(&source);
+            }
+        }
+    }
+
+    /// The digest of the scene levels were read from, as Blender names it
+    /// (`import-revision`): known for a revision reported lately; awaited
+    /// for one not reported yet; unknown (0) otherwise.
+    fn digest_at(&mut self, source: Uuid, revision: u64) -> u64 {
+        if let Some((_, digests)) = self.live.history.iter().find(|(r, _)| *r == revision) {
+            return digests.iter().find(|(id, _)| *id == source).map_or(0, |(_, digest)| *digest);
+        }
+        if self.live.revision.is_none_or(|current| current < revision) {
+            self.live.awaiting.insert(
+                source,
+                Awaiting {
+                    revision,
+                    digest: None,
+                    at: Instant::now(),
+                },
+            );
+        }
+        0
     }
 
     /// The row that holds this LiveMesh object, if one is in the queue and
@@ -327,14 +418,19 @@ impl Imports {
     ) -> Option<crate::blender_live::import::Bundle> {
         let source = bundle.high.id;
         let ask = self.live.asking.filter(|ask| ask.source == source);
-        let streamed = self.live.streamed.iter().find(|s| s.id == source);
-        let digest = match ask {
-            // the object changed after it was asked for (even back to the
-            // version asked): what Blender prepared is not known, so the
-            // row is not marked current and asks again once still
-            Some(ask) if streamed.is_some_and(|s| s.since > ask.at) => 0,
-            Some(ask) => ask.digest,
-            None => streamed.map(|s| s.digest).unwrap_or_default(),
+        // newer levels: an older wait is over
+        self.live.awaiting.remove(&source);
+        let streamed = self.live.streamed.iter().find(|s| s.id == source).map(|s| (s.digest, s.since));
+        let digest = match (bundle.revision, ask) {
+            // Blender names the snapshot of the scene it read
+            (Some(revision), _) => self.digest_at(source, revision),
+            // an older add-on, which does not: the object changed after it
+            // was asked for (even back to the version asked), so what
+            // Blender prepared is not known; the row is not marked current
+            // and asks again once still
+            (None, Some(ask)) if streamed.is_some_and(|(_, since)| since > ask.at) => 0,
+            (None, Some(ask)) => ask.digest,
+            (None, None) => streamed.map(|(digest, _)| digest).unwrap_or_default(),
         };
         let explicit = ask.is_none_or(|ask| ask.explicit);
         if let Some(row) = self.live_row(source) {
@@ -470,6 +566,26 @@ fn entry_lods(
 
 #[cfg(test)]
 mod tests {
+    /// A refresh keeps the order of the files asked: a lower level's file A,
+    /// then B answered first, then A's late reply, which is left.
+    #[test]
+    fn a_refresh_keeps_the_order_of_the_files_asked() {
+        let (mut row, _) = fixture_row();
+        let (updated, _) = fixture_row();
+        let Some(Source::Mesh(draft)) = &mut row.source else {
+            panic!("mesh row")
+        };
+        draft.file_asked[1] = 2;
+        assert!(draft.takes_file(1, 2), "B");
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        follow(&mut row, updated, 7, &mut Vec::new(), &jobs);
+        let Some(Source::Mesh(draft)) = &mut row.source else {
+            panic!("mesh row")
+        };
+        assert!(!draft.takes_file(1, 1), "A, asked before B, is left");
+        assert!(draft.takes_file(1, 3), "a file asked since is taken");
+    }
+
     use super::*;
 
     fn static_bundle() -> (crate::blender_live::protocol::PreparedSource, crate::blender_live::import::Bundle) {
@@ -480,6 +596,7 @@ mod tests {
             lods: std::array::from_fn(|_| high.scene.clone()),
             high: high.clone(),
             images: prepared.images,
+            revision: None,
         };
         (high, bundle)
     }
@@ -556,6 +673,50 @@ mod tests {
         imports.live.asking = None;
         imports.report_streamed([], again + QUIET);
         assert_eq!(imports.live_status(id), Some(LiveStatus::Gone));
+    }
+
+    /// Levels Blender names by the snapshot revision of the scene it read
+    /// (`import-revision`): a revision seen gives its digest at once; one
+    /// not seen yet gives its digest once it comes; one never streamed
+    /// (another sent over it) leaves the row unknown, so it asks again.
+    #[test]
+    fn levels_named_by_revision_take_the_digest_of_the_scene_read() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let (source, bundle) = static_bundle();
+        let mut imports = Imports::default();
+        imports.entries.push(row_from(&bundle));
+        let start = Instant::now();
+        let (a, b) = (source.digest + 10, source.digest + 20);
+        let stream = |imports: &mut Imports, digest: u64, revision: u64, at: Instant| {
+            imports.report_streamed([(source.id, source.name.clone(), digest, false, 12)], at);
+            imports.report_revision(revision, at);
+        };
+        let levels = |imports: &mut Imports, revision: u64| {
+            let mut bundle = static_bundle().1;
+            bundle.revision = Some(revision);
+            assert!(imports.receive_live(bundle, &jobs, &ctx).is_none());
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+        };
+        stream(&mut imports, a, 5, start);
+        // read from A, revision 5, already seen
+        levels(&mut imports, 5);
+        assert_eq!(imports.entries[0].live_digest, a);
+        // read from B, captured as revision 6 but never streamed: the object
+        // went back to A, sent as revision 7
+        levels(&mut imports, 6);
+        stream(&mut imports, a, 7, start + QUIET);
+        assert_ne!(imports.entries[0].live_digest, a, "B's levels are not A's");
+        assert_eq!(imports.next_live_ask(start + QUIET * 3), Some(source.id), "asked again");
+        imports.live.asking = None;
+        // read from B, revision 8, which comes after the levels
+        levels(&mut imports, 8);
+        assert_eq!(imports.entries[0].live_digest, 0, "not known yet");
+        stream(&mut imports, b, 8, start + QUIET * 4);
+        assert_eq!(imports.entries[0].live_digest, b);
+        assert_eq!(imports.live_status(imports.entries[0].id), Some(LiveStatus::UpToDate));
     }
 
     /// Levels a person asked for reach a row that does not follow on its

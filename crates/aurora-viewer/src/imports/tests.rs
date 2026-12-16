@@ -201,6 +201,29 @@ fn a_failed_row_selected_by_hand_still_blocks_the_price() {
     assert_eq!(imports.total(&prices()), None);
 }
 
+/// A checked draft read again (Refresh noticed a save) holds the price
+/// until it is back: Pay never starts without it.
+#[test]
+fn a_checked_draft_reloading_holds_the_price() {
+    let mut imports = Imports::default();
+    for name in ["a.png", "b.png"] {
+        imports
+            .entries
+            .push(Entry::new(name.into(), Ok(Source::Texture(image(16, 16))), Default::default()));
+    }
+    let priced = imports.total(&prices());
+    assert!(priced.is_some());
+    imports.entries[1].reloading = true;
+    imports.entries[1].status = Status::Preparing;
+    assert_eq!(imports.total(&prices()), None);
+    imports.entries[1].selected = false;
+    assert!(imports.total(&prices()).is_some(), "unchecked: the others are priced");
+    imports.entries[1].selected = true;
+    imports.entries[1].reloading = false;
+    imports.entries[1].status = Status::Ready;
+    assert_eq!(imports.total(&prices()), priced, "back");
+}
+
 /// A default material whose cached options still say 2K follows the shared 1K
 /// limit: failure must find it with the same effective map key as the upload.
 fn failed_map_batch(map_cost: i32) -> (Imports, Uuid, Uuid, Uuid) {
@@ -2769,6 +2792,18 @@ fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert_eq!(draft(&imports), (false, false, true));
+    // B's own load succeeds after C failed: still not My preset's
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            0,
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"))),
+        ))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(draft(&imports), (false, false, true), "B's late success is left");
     imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
     let Some(Source::Mesh(mesh)) = &imports.entries[0].source else {
         panic!("mesh")

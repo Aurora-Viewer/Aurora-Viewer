@@ -144,6 +144,14 @@ class ClientTests(unittest.TestCase):
         self.assertFalse(json.loads(payload)["meshes"])
         self.assertIn("transfer limit", errors["Over decoded budget"])
 
+    def test_lods_frame_names_the_revision_only_to_a_viewer_that_asks(self):
+        prepared = {"id": "a", "source": "b", "levels": [], "images": [], "revision": 7}
+        def body(features):
+            return json.loads(module.lods_frame(prepared, {"features": features, "max_bytes": 1 << 20})[4:])
+        self.assertNotIn("revision", body(["import-lods"]))
+        self.assertEqual(body(["import-lods", "import-revision"])["revision"], 7)
+        self.assertIn("revision", prepared, "the reply is not changed")
+
     def test_lods_frame_compresses_only_when_the_viewer_offers_it(self):
         prepared = {"id": "i", "source": "s", "levels": [{"mesh": {"padding": "x" * 9000}}], "images": []}
         hello_value = {"features": ["import-lods", "compressed-lods"], "max_bytes": 4096, "max_decoded_bytes": 65536}
