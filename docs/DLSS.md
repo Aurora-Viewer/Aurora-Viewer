@@ -1,5 +1,13 @@
 # NVIDIA DLSS (optional build feature)
 
+> **The simplest way (Windows only for now):
+> [download the DLSS Compiler/Updater](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)**
+> (right-click › *Save link as…*), put it in a folder of its own and
+> double-click it. It builds and installs the viewer with DLSS, then keeps
+> it up to date. It asks which version: **Stable**, the latest release, or
+> **Dev**, `main` with the newest changes, which **can be unstable**.
+> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater-windows).
+
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
 DLSS super resolution. The viewer speaks only the public interface of
@@ -26,7 +34,9 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 `dlss` feature, for your own use. You need an NVIDIA RTX card (frame
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
-[Installing on Linux](LINUX.md#building-from-source).
+[Installing on Linux](LINUX.md#building-from-source). On Windows,
+[the DLSS Compiler/Updater](#the-dlss-compilerupdater-windows) does all of
+this for you.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
@@ -44,6 +54,34 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
   permission needed to distribute a viewer with DLSS is not in place.
 - **Do not use the viewer's Update on your own build:** it installs the
   official package, without DLSS. Take the new version's tag and build again.
+
+### The DLSS Compiler/Updater (Windows)
+
+[`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+does the steps above by itself, and nothing else is needed: no copy of the
+repository, no command to type. Save it in a folder of its own (for example
+`Aurora DLSS` on the Desktop, not the Desktop itself) and double-click it.
+
+- **Which version:** it asks at each launch. **Stable** is the latest
+  release. **Dev** is the development version (`main` on GitHub), with the
+  newest changes: it is not tested as much and **can be unstable**. Enter
+  keeps the version installed; `-Stable` or `-Dev` on its command line skip
+  the question.
+- **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
+  tools, Rust, CMake) through winget, once you say yes.
+- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
+  an update;
+  15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
+  or run it with `-Clean`).
+- **The install:** the viewer goes in a `viewer` folder next to the .bat,
+  with a shortcut; the version before stays in `viewer-previous`. Run the
+  .bat again to update, and decline the viewer's own update.
+- **NVIDIA's files** come from the viewer, as for any build (*Install*,
+  below): the .bat never touches them.
+- **Share the .bat, never the viewer it builds** (above).
+
+`-Check` only says whether an update is there; `-Demo` plays every screen
+without downloading or building anything.
 
 ## Install
 
@@ -293,6 +331,22 @@ second camera holds the window: the presenter starts once it closes. A
 presenter that stalled (a frame's images not given back within a second)
 is tried once more 5 seconds later; a second stall keeps the fallback.
 
+**Turned off after failures in a row.** Ten frames in a row that frame
+generation fails on turn it off, as if its setting were: NGX's feature is
+let go, the presenter stops, its images are let go and the vsync setting's
+mode comes back. When Reflex is chosen, the presenter keeps running for
+Reflex alone, with its images and under Fifo. It is tried once more, at
+least 5 seconds later and with the window in front (a capture or
+`AURORA_PROFILE` lets it run behind, the try included). Another ten
+failures in a row turn it off again, and it then stays off until the window
+takes another size, or its setting is turned off and on. 600 generations in
+a row without a failure, while it runs, give it one more such try should it
+fail again later.
+Preferences says so under the switch, and whether the viewer will try again
+by itself; the log says why. Under `AURORA_DLSS_FG=1` the switch changes only
+the saved setting, so another window size or another launch starts it again.
+A frame held for want of video memory is not a failure.
+
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is
 not running. The top bar counts the frames shown, marked FG, with both
@@ -326,10 +380,11 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `80ffa64`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md) and motion vectors handed to
-NGX in pixels, and the viewer builds
-it again at start after an update), the SDK's
+builds `37f716e`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
+NGX in pixels, frame generation made again after a GPU recovery and kept
+through a frame NGX refuses, and the viewer builds it again at start after
+an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
@@ -404,8 +459,9 @@ its own queue, with Reflex keeping input latency down. Not yet run on
 Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
-  starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
-  through its proxy, which costs a copy even with frame generation off. So
+  starts, with the viewer's GPU, or not at all; loaded, the main window's
+  swapchain goes through its proxy, which costs a copy even with frame
+  generation off. So
   the setting is read as the viewer starts, and Preferences says when a
   change waits for a restart. Off at that start, nothing of it is loaded,
   and the switch can be turned on whether or not the card has it: the
@@ -440,6 +496,14 @@ Windows.
   behind, or DLSS goes. The frame rate limit stays in effect and counts
   the frames shown: the viewer draws half of it, a third or a quarter with
   `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+- **Vsync off presents under `Immediate`** whenever Streamline is loaded
+  (the window, the windows outside, the VR mirror), not under `Mailbox` as
+  without it: its frame generation plugin makes every swapchain itself once
+  it is loaded and paced a `Mailbox` one at the screen's rate, frame
+  generation on or off (60 FPS at most on a 60 Hz screen under SMAA, the
+  frame rate limit off), and its interposer alone held each `Mailbox`
+  acquire (about 120 FPS). `Immediate` may tear, as vsync off does in
+  Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
@@ -454,9 +518,24 @@ Windows.
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
   run `dlss-setup.ps1` again); any other answer by name.
-- Other windows of the viewer that present (a window sent outside it) go
-  through Streamline's proxy too; only the main window is given frame
-  generation.
+- **Windows outside the viewer's** (a window sent outside it) make their
+  swapchains past Streamline: their surface is made on the render thread
+  and loads its swapchain functions for the same `VkInstance` through the
+  system's loader, `vulkan-1.dll` (`dlss::swapchains_past_streamline`,
+  wgpu-hal's `Surface::set_swapchain_instance`), so Streamline never sees
+  them and the main window keeps frame generation and Reflex. Their
+  `presentation` log line says `its swapchain made past Streamline`; if the
+  system's loader cannot be loaded, the window goes back inside. With one
+  open, the main window draws half its screen's refresh rate under
+  `Mailbox` (#5493); `Immediate` is not capped.
+- **The exit with a window outside.** Destroying the device after
+  Streamline's shutdown faults in the driver once frame generation was
+  loaded and a window outside had a swapchain on it. In that case, or when
+  a render thread was left behind in the GPU, the device is left to the
+  process at the exit instead of destroyed (`outside::device_kept_at_exit`;
+  the log says `the device is left to the process at exit:` and why), as on
+  Linux with sl-ngx's presenter. A GPU recovery or a switch to or from VR
+  still destroys it.
 
 ## Reflex (experimental)
 
@@ -487,6 +566,12 @@ frame rate limit applies.
   and between On and On + Boost, or back to Off, it changes at once.
   Without frame generation the frame's token, sleep and markers are
   Reflex's alone: nothing is tagged or presented through frame generation.
+  The simulation's markers frame the main thread's work, as NVIDIA's PCL
+  guide places them: its start right after the sleep, its end as the frame
+  goes to the render thread, which marks the submit's start. A frame the
+  main thread did not mark (the first once Reflex runs) has the three sent
+  together at the render thread's start. On Linux they are still all sent
+  there.
   With another anti-aliasing chosen, or FSR standing in, and frame
   generation not wanted, Reflex is asked off once, as no frame of DLSS's
   paces it (On + Boost kept the card's clocks up), and the main thread
@@ -583,10 +668,17 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows
   it also decides whether Streamline loads Reflex at its start.
+- `AURORA_DLSS_EXPOSURE=dlss` has DLSS super resolution guess the
+  exposure itself, as before. By default it is given the viewer's own,
+  Preferences' exposure times the automatic one, the exposure the tone
+  mapping applies, as NVIDIA's DLSS guide advises an engine that has one
+  (Ray Reconstruction takes none). The log's `DLSS: exposure …` line says
+  which.
 - The log's `DLSS:` lines say what was found and why DLSS did not start.

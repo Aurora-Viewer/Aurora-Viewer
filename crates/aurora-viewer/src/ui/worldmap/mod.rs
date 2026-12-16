@@ -350,7 +350,7 @@ impl WorldMapUi {
     /// A globe on the place the map shows, around the grid's land.
     fn new_globe(&self, world: &World, cam: &MapCamera, pinned: bool) -> globe::Globe {
         let focus = self.view_center_grid(world, cam);
-        globe::Globe::new(focus, globe::middle_for(self.second_life, focus), pinned)
+        globe::Globe::new(focus, self.second_life, pinned)
     }
 
     /// Where a globe that takes over starts (regions): the flat map's
@@ -646,8 +646,9 @@ impl WorldMapUi {
             // it
             if scale != old_scale {
                 let at = rect.center() + self.zoom_pivot.unwrap_or(Vec2::ZERO);
-                if let Some(under) = g.view(rect, old_zoom).to_grid(at) {
-                    g.zoom_about(under, (scale / old_scale) as f64);
+                let v = g.view(rect, old_zoom);
+                if let Some(under) = v.to_grid(at) {
+                    g.zoom_about(&v, under, (scale / old_scale) as f64);
                 }
             }
             if resp.dragged() {
@@ -1325,7 +1326,8 @@ impl WorldMapUi {
             // asked by id before the field is drawn, so that it has the
             // keyboard in the very frame it takes it; not in the window's
             // sizing pass (its first frame), whose widgets cannot keep it
-            if self.focus_search && !ui.is_sizing_pass() {
+            let focus_now = self.focus_search && !ui.is_sizing_pass();
+            if focus_now {
                 self.focus_search = false;
                 ui.memory_mut(|m| m.request_focus(side_search_id()));
             }
@@ -1335,6 +1337,13 @@ impl WorldMapUi {
                     .hint_text(aurora_i18n::tr!("ui-worldmap-regions-by-name"))
                     .desired_width(width)
             });
+            // Firestorm's panel is tall enough to show its location field
+            // under the landmarks; ours scrolls above the Position footer,
+            // and in a short window the field that takes the keyboard sat
+            // below the fold, unseen (#5823): bring it into view with it.
+            if focus_now {
+                r.scroll_to_me(Some(egui::Align::Center));
+            }
             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                 go = true;
             }
@@ -1991,6 +2000,7 @@ mod coordinate_tests {
             dir: glam::Vec3::X,
             hfov: 1.0,
             far: 64.0,
+            detached: false,
         }
     }
 
@@ -2202,6 +2212,7 @@ mod size_tests {
                 dir: glam::Vec3::X,
                 hfov: 1.2,
                 far: 128.0,
+                detached: false,
             };
             let images = HashMap::new();
             let pictures = MapPictures {
@@ -2417,11 +2428,60 @@ mod size_tests {
                     assert!(room.contains_rect(t.rect), "{case}: {label:?} at {:?} out of {room:?}", t.rect);
                 }
             }
-            // the column's list keeps a few rows above the footer
-            let me = aurora_i18n::tr!("common-me");
+            // the column's list keeps a few rows above the footer: its first
+            // row, or those around the region search it scrolls to when the
+            // map opens (#5823)
+            let footer = aurora_i18n::tr!("ui-worldmap-position");
+            let footer_top = texts
+                .iter()
+                .find(|t| t.source == footer)
+                .map(|t| t.rect.top())
+                .expect("the footer's Position heading is drawn");
+            let rows = [
+                aurora_i18n::tr!("common-me"),
+                aurora_i18n::tr!("ui-worldmap-find-on-map"),
+                aurora_i18n::tr!("ui-worldmap-my-landmarks"),
+            ];
             assert!(
-                texts.iter().any(|t| t.source == me && room.contains_rect(t.rect)),
-                "{case}: the side list's first row {me:?} is shown"
+                texts
+                    .iter()
+                    .any(|t| rows.iter().any(|r| t.source == *r) && room.contains_rect(t.rect) && t.rect.top() < footer_top),
+                "{case}: a row of the side list ({rows:?}) is shown above the footer"
+            );
+        }
+    }
+
+    /// #5823: the map opened in a short window scrolls its side list to the
+    /// region search, which takes the keyboard: the field's Search button
+    /// is inside the window and above the Position footer, not under the
+    /// fold. egui animates the scroll, so the frames run long enough for it.
+    #[test]
+    fn the_side_panel_shows_its_search_when_the_map_opens_in_a_short_window() {
+        let library = Arc::new(AvatarLibrary::load());
+        let search = aurora_i18n::tr!("ui-worldmap-search");
+        let footer = aurora_i18n::tr!("ui-worldmap-position");
+        for (zoom, text, height) in [(1.0f32, 1.0f32, 420.0f32), (1.0, 1.0, 480.0), (1.25, 1.0, 480.0), (1.0, 1.4, 520.0)] {
+            let mut side = SidePanel::new(&library, zoom, text, vec2(700.0, height));
+            let (mut window, mut texts) = side.frame(vec![]);
+            for _ in 0..120 {
+                (window, texts) = side.frame(vec![]);
+            }
+            let case = format!("zoom {zoom}, text {text}, window {window:?}");
+            let across = crate::ui::widgets::floater_chrome(&side.frames.ctx).x / 2.0;
+            let room = window.shrink(across).expand(0.5);
+            let footer_top = texts
+                .iter()
+                .find(|t| t.source == footer)
+                .map(|t| t.rect.top())
+                .unwrap_or_else(|| panic!("{case}: the footer's Position heading is drawn"));
+            let button = texts
+                .iter()
+                .find(|t| t.source == search)
+                .unwrap_or_else(|| panic!("{case}: {search:?} is drawn (under the fold, the list leaves it out)"));
+            assert!(
+                room.contains_rect(button.rect) && button.rect.bottom() <= footer_top,
+                "{case}: {search:?} at {:?} is in view above the footer at {footer_top}",
+                button.rect
             );
         }
     }
@@ -2481,6 +2541,7 @@ mod focus_tests {
                     dir: glam::Vec3::X,
                     hfov: 1.0,
                     far: 128.0,
+                    detached: false,
                 },
                 settings: MapSettings::default(),
                 images: HashMap::new(),
@@ -2777,6 +2838,7 @@ mod privacy_tests {
             dir: glam::Vec3::X,
             hfov: 1.2,
             far: 128.0,
+            detached: false,
         };
         let images = HashMap::new();
         let pictures = MapPictures {
