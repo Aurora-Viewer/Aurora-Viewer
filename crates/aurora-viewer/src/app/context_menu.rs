@@ -1247,6 +1247,8 @@ impl App {
                 self.show_conversations();
             }
             CtxAction::GroupChatBlocked(id, on) => self.world.set_group_chat_blocked(id, on),
+            CtxAction::GroupInProfile(id, on) => self.world.groups.set_list_in_profile(id, on),
+            CtxAction::GroupNotices(id, on) => self.world.groups.set_accept_notices(id, on),
             CtxAction::ContactSet(edit) => crate::ui::contacts::apply_set_edit(&mut self.world, edit),
             CtxAction::NewContactSet(ids) => self.contacts_ui.ask_new_set_for(ids),
             CtxAction::MarkAvatars(ids, rgb) => self.world.avatar_marks.set(&ids, rgb),

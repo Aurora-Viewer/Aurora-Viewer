@@ -1,24 +1,24 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fscommon.cpp, newview/fscommon.h
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloateraddtocontactset.cpp,
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fsfloatercontactsetconfiguration.h,
 //   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
-//   newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
+//   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
 //   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
 //   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
 //   newview/llfloatergroupinvite.h, llrender/llfontgl.cpp,
@@ -1767,30 +1767,12 @@ fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contac
             world.groups.toggle_favorite(id);
         }
     }
-    // Our settings in the group, which Firestorm only offers in the group
-    // profile (LLPanelGroupGeneral's "My Group Settings"): the same switches
-    // as Aurora's People sheet, so that the Legacy list (Legacy People, the
-    // Bubbles and Lines conversations) reaches them too. Visible difference:
-    // these three rows are not in Firestorm's menu_people_groups.xml.
-    if let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) {
+    // Our settings in the group (context::group_settings_rows, shared with
+    // the Legacy People menu), so that the Bubbles and Lines conversations
+    // reach them too
+    if world.groups.group(&id).is_some() {
         menu::separator(ui, p);
-        if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
-            world.groups.set_flags(id, notices, !profile);
-        }
-        if menu::check(
-            ui,
-            p,
-            "bell-filled",
-            aurora_i18n::tr!("people-groups-receive-notices"),
-            notices,
-            true,
-        ) {
-            world.groups.set_flags(id, !notices, profile);
-        }
-        let chat = !world.mutes.group_chat_muted(&id);
-        if menu::check(ui, p, "messages-filled", aurora_i18n::tr!("people-groups-receive-chat"), chat, true) {
-            context::request(ui.ctx(), CtxAction::GroupChatBlocked(id, chat));
-        }
+        context::group_settings_rows(ui, p, world, id, true);
     }
     menu::separator(ui, p);
     if menu::item_if(
@@ -2801,7 +2783,16 @@ mod tests {
             let want = label(key);
             let at = texts.iter().find(|(t, _)| *t == want).map(|(_, at)| *at);
             let at = at.unwrap_or_else(|| panic!("{key} in {texts:?}"));
+            context::take_requests(&ctx);
             frame(&mut world, group, click(at));
+            // the row asks; the app applies it as context_menu.rs does
+            for asked in context::take_requests(&ctx) {
+                match asked {
+                    CtxAction::GroupInProfile(g, on) if g == group => world.groups.set_list_in_profile(g, on),
+                    CtxAction::GroupNotices(g, on) if g == group => world.groups.set_accept_notices(g, on),
+                    other => panic!("{key}: {other:?}"),
+                }
+            }
             let g = world.groups.group(&group).expect("still a member");
             assert_eq!((g.accept_notices, g.list_in_profile), (notices, profile), "{key}");
             let sent = world.groups.take_commands();

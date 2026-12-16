@@ -1,14 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+//   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
-//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   [Firestorm] newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/panel_group_general.xml
+//   [Firestorm] newview/skins/default/xui/en/panel_group_general.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -276,7 +276,12 @@ fn profile_title_choices(titles: &[aurora_net::groups::GroupTitle]) -> impl Iter
 /// and LLGroupActions::activate, exoGroupMuteList for the chat). `classic`
 /// is the classic window's General pane: Firestorm's block as it stands in
 /// panel_group_general.xml (in its order, without the active group, which
-/// the Legacy contact list sets). Visible difference: Firestorm keeps the
+/// the Legacy contact list sets). Firestorm followed over Alchemy, whose
+/// "Me" block (its panel_group_general.xml) has the same four settings in
+/// another order (title, group IMs, notices, profile) with an Activate
+/// button, like the Second Life viewer: Firestorm's heading and order put
+/// the listing and the notices first, and the Legacy lists already set the
+/// active group. Visible difference: Firestorm keeps the
 /// boxes until "Apply"; here, as in the Aurora window, each one applies at
 /// once. Its notices row takes Firestorm's "Receive group notices" there.
 pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>, classic: bool) {
