@@ -1262,6 +1262,9 @@ pub struct InventoryUi {
     /// pane's explorer shows: each pane is an explorer at any width, and
     /// the menus offer Copy / Move to it.
     other_pane: Option<Uuid>,
+    /// A pane of the split view, whatever the other one lists: its search
+    /// stays in the folder it shows (`search_root`).
+    split: bool,
     /// The breadcrumb while a path is typed in it (`aurora::breadcrumb`).
     path_edit: Option<aurora::PathEdit>,
     counts: aurora::Counts,
@@ -3649,6 +3652,21 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
     }
 }
 
+/// Where a typed search looks: under `root`, or, in a pane of the split
+/// view's explorer, under the folder the pane shows. A word found only
+/// elsewhere then lists nothing, and the pane stays where it is, as each
+/// pane of a dual-panel file manager. What is not a typed word (Recent,
+/// Worn, an item's links) keeps the whole inventory.
+fn search_root(inv: &Inventory, st: &InventoryUi, root: Uuid) -> Uuid {
+    let explorer = st.aurora.is_some_and(|frame| frame.layout != aurora::Layout::Compact);
+    let typed = !st.search.trim().is_empty() && st.links_filter.is_none();
+    if !st.split || !explorer || !typed || st.tab != 0 || !inv.folders.contains_key(&st.browse) {
+        return root;
+    }
+
+    st.browse
+}
+
 /// The root of the tab shown and whether its list is the result tree (a
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
@@ -3665,6 +3683,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
         inv.root
     };
     let filtered = st.result_view();
+    let root = search_root(inv, st, root);
     if root.is_nil() {
         st.fetch_all = false;
         st.view.results.clear();
@@ -4363,7 +4382,9 @@ pub fn show(
         .as_deref()
         .filter(|dual| !classic && shows_folder(dual))
         .map(|dual| dual.browse);
+    st.split = dual.is_some() && !classic;
     if let Some(dual) = dual.as_deref_mut() {
+        dual.split = !classic;
         dual.other_pane = (!classic && shows_folder(st)).then_some(st.browse);
         if !classic {
             clipboard::split_tab(ctx, st, dual);
