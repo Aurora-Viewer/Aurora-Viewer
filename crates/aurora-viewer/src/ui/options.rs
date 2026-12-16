@@ -1789,11 +1789,12 @@ fn kept_setting_labels(key: LabelsKey) -> Option<std::sync::Arc<SettingLabels>> 
 
 /// The link table of `key`, built on this thread unless it is kept; true
 /// when it is kept. Its two Collect passes of every page take 30 to 60 ms:
-/// a frame never runs them (`frame_setting_labels`), a background thread
+/// a frame never runs them (`with_setting_labels`), a background thread
 /// does ([`prepare_setting_links`]), so that the first opening of
 /// Preferences only reads the table (it was built on that frame: 48 ms at
-/// KB on 2026-12-14). One build at a time: a second one for the same table
-/// waits for the first and reads it. Kept only when built for the catalogue
+/// KB on 2026-12-14). One build at a time (the tests build on their own
+/// thread too): a second one for the same table waits for the first and
+/// reads it. Kept only when built for the catalogue
 /// and money in use and neither changed during the build
 /// (`aurora_i18n::changes`), else its labels could mix two of them.
 fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool) {
@@ -1943,12 +1944,18 @@ fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {
         {
             return labels.clone();
         }
-        // built here only before any table is kept, and in the tests,
-        // which read the table of their own language
+        // built here only in the tests, which read the table of their own
+        // language. A frame never builds it: before the first table is kept
+        // (the first 60 to 80 ms after the start, before any window or chat
+        // can ask) it reads none, so a link shows "Preferences" alone and
+        // one to open waits for the table (`count`).
         let (labels, kept) = if cfg!(test) {
             build_setting_labels(key)
         } else {
-            frame_setting_labels(key).unwrap_or_else(|| build_setting_labels(key))
+            frame_setting_labels(key).unwrap_or_else(|| {
+                prepare_setting_links();
+                (std::sync::Arc::default(), false)
+            })
         };
         if kept {
             *cached = Some((key, labels.clone()));
