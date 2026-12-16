@@ -15163,7 +15163,6 @@ debug-settings-warning-ignore = Diese Warnung nicht erneut anzeigen
 debug-settings-type-color = Farbe
 ui-options-trees = Bäume
 ui-options-trees-hint = Detailgrad der Linden-Bäume in der Entfernung (standardmäßig 0,5). Bei 0 werden Bäume und Gras nicht gezeichnet.
-ui-options-about-build = Wie beginnt ein mit dem Erstellen-Werkzeug erstelltes Prim?
 ui-options-build-new-objects = Neue Objekte
 ui-options-build-new-objects-note = Ein mit dem Erstellen-Werkzeug erstelltes Prim übernimmt diese Einstellungen, wenn es erscheint.
 ui-options-build-size-hint = Breite, Tiefe und Höhe in Metern (0,01 bis 10)

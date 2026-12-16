@@ -14989,7 +14989,6 @@ debug-settings-warning-ignore = 不再顯示此警告
 debug-settings-type-color = 顏色
 ui-options-trees = 樹木
 ui-options-trees-hint = 距離較遠時林登樹木的細節度（預設為 0.5）。設定為 0 時，將不繪製樹木和草地。
-ui-options-about-build = 使用“建立”工具製作的元素的初始設定。
 ui-options-build-new-objects = 新物件
 ui-options-build-new-objects-note = 使用“建立”工具製作的元素生成時會套用這些設定。
 ui-options-build-size-hint = 寬度、深度與高度（單位：米，範圍 0.01 至 10）

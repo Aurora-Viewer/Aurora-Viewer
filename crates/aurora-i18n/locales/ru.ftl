@@ -15500,7 +15500,6 @@ debug-settings-warning-ignore = Больше не показывать это п
 debug-settings-type-color = Цвет
 ui-options-trees = Деревья
 ui-options-trees-hint = Детализация деревьев Linden на расстоянии. По умолчанию — 0,5. При 0 деревья и трава не отрисовываются.
-ui-options-about-build = Начальные параметры прима, создаваемого инструментом «Создать».
 ui-options-build-new-objects = Новые объекты
 ui-options-build-new-objects-note = Эти настройки применяются при создании прима инструментом «Создать».
 ui-options-build-size-hint = Ширина, глубина и высота в метрах (от 0,01 до 10)

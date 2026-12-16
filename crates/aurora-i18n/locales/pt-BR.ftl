@@ -15162,7 +15162,6 @@ debug-settings-warning-ignore = Não mostrar este aviso novamente
 debug-settings-type-color = Cor
 ui-options-trees = Árvores
 ui-options-trees-hint = Nível de detalhe das árvores Linden à distância. O padrão é 0,5. Com 0, árvores e grama deixam de ser renderizadas.
-ui-options-about-build = Configurações iniciais dos prims feitos com a ferramenta Criar.
 ui-options-build-new-objects = Novos objetos
 ui-options-build-new-objects-note = Os prims feitos com a ferramenta Criar recebem estas configurações ao aparecer.
 ui-options-build-size-hint = Largura, profundidade e altura em metros (0,01 a 10)

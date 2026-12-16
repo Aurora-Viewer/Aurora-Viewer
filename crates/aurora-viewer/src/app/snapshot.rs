@@ -210,6 +210,9 @@ type Thumb = (PathBuf, Option<(u32, u32, Vec<u8>)>);
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
+    /// The photos started so far: the number of the one under way
+    /// (`FrameParams::photo_job`).
+    jobs: u64,
     /// The photo frame of the frame being drawn (its interface hidden).
     pub capturing: Option<SnapshotSpec>,
     preview: Option<egui::TextureHandle>,
@@ -463,6 +466,9 @@ struct DemoTight {
 
 struct DemoPhoto {
     frame: u64,
+    /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
+    /// so many frames.
+    every: Option<u64>,
     /// None: only the window.
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
@@ -567,6 +573,7 @@ impl Default for Snapshots {
             ui: Default::default(),
             job: None,
             capturing: None,
+            jobs: 0,
             preview: None,
             preview_for: None,
             preview_wanted: false,
@@ -1351,6 +1358,7 @@ impl App {
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
+        self.snapshots.jobs += 1;
         self.snapshots.job = Some(Job {
             purpose,
             size,
@@ -1630,8 +1638,15 @@ impl App {
 
     /// A photo is being drawn in parts, waits between them included
     /// (`FrameParams::photo_job`).
-    pub(super) fn photo_job_open(&self) -> bool {
-        self.snapshots.job.is_some()
+    pub(super) fn photo_job_open(&self) -> Option<aurora_render::PhotoJob> {
+        let job = self.snapshots.job.as_ref()?;
+        let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
+        Some(aurora_render::PhotoJob {
+            id: self.snapshots.jobs,
+            // (its context too, from a first frame that only waits: the
+            // photo keeps the pixels it began with)
+            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0).max(job.context.pixels()),
+        })
     }
 
     /// Any photo work that still owns the renderer's snapshot slot: a
@@ -3524,6 +3539,10 @@ LUT_3D_SIZE {n}
             };
             self.snapshots.demo = Some(DemoPhoto {
                 frame,
+                every: std::env::var("AURORA_DEMO_SNAPSHOT_EVERY")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|every| *every > 0),
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
@@ -3679,7 +3698,10 @@ LUT_3D_SIZE {n}
             }
             return;
         }
-        if self.frame_count == demo.frame
+        let again = demo
+            .every
+            .is_some_and(|every| self.frame_count > demo.frame && (self.frame_count - demo.frame).is_multiple_of(every));
+        if (self.frame_count == demo.frame || again)
             && let Some((size, format, folder)) = demo.save.clone()
         {
             let s = &mut self.settings.snapshot;

@@ -15084,7 +15084,6 @@ debug-settings-warning-ignore = No volver a mostrar esta advertencia
 debug-settings-type-color = Color
 ui-options-trees = Árboles
 ui-options-trees-hint = Detalle a distancia de los árboles de Linden (0,5 de forma predeterminada). Con 0 no se dibujan árboles ni hierba.
-ui-options-about-build = Cómo empieza un prim creado con la herramienta Crear.
 ui-options-build-new-objects = Objetos nuevos
 ui-options-build-new-objects-note = Un prim creado con la herramienta Crear toma esta configuración al aparecer.
 ui-options-build-size-hint = Ancho, profundidad y altura en metros (de 0,01 a 10)

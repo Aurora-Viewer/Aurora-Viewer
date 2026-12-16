@@ -381,13 +381,16 @@ fn shader_source() -> String {
         "blend_pack",
         "blend_unpack",
         "fs_blend_once",
+        "blend_sort_six",
+        "blend_through_six",
         "blend_cut_deep",
         "fs_blend_cut",
         "blend_slab",
         "blend_word",
         "blend_kept",
+        "blend_own",
         "blend_walk",
-        "blend_short",
+        "blend_local",
         "blend_compose",
         "fs_blend_over",
         "fs_blend_glow",
@@ -939,10 +942,13 @@ fn short_blends_stay_finite_for_every_alpha_byte_on_gpu() {
     let source = between(object, "struct BlendPixel {", "};")
         + &function(object, "blend_glow_unpack")
         + &function(object, "blend_unpack")
-        + &shader_function(object, "blend_short", &["BLEND_CULL"])
+        + &function(object, "blend_own")
+        + &function(object, "blend_sort_six")
+        + &function(object, "blend_slab")
+        + &shader_function(object, "blend_local", &["BLEND_CULL"])
         + r#"
-struct Size { width: u32, height: u32 }
-const blend_order = Size(1u, 1u);
+struct Size { width: u32, height: u32, shift: u32 }
+const blend_order = Size(1u, 1u, 0u);
 var<private> blend_front_r: array<vec4<u32>, 4>;
 
 fn rule(v: vec4<f32>) -> f32 {
@@ -953,7 +959,7 @@ fn rule(v: vec4<f32>) -> f32 {
     blend_front_r[2] = vec4<u32>(key + 4u * delta, key + 5u * delta, 0xffffffffu, 0xffffffffu);
     blend_front_r[3] = vec4<u32>(0xffffffffu);
     let head = vec4<u32>(0xffff0000u | count, 0u, 0xffffffffu, 0u);
-    let out = blend_short(0u, head, count, v.w > 0.0);
+    let out = blend_local(0u, head, count, v.w > 0.0, vec4<f32>(0.0), vec4<f32>(0.0));
     let bits = bitcast<vec4<u32>>(vec4<f32>(out.light, out.glow));
     let bad = any((bits & vec4<u32>(0x7f800000u)) == vec4<u32>(0x7f800000u)) ||
         (bitcast<u32>(out.through) & 0x7f800000u) == 0x7f800000u;
@@ -1067,6 +1073,13 @@ fn simple_transparent_pixels_match_the_full_walk_on_gpu() {
     for n in 2..=stack.len() {
         compare(&stack[..n]);
     }
+    // Both paths must stay finite before clamping when the local slots
+    // sit inside the haze. Neither faint layer takes a slot.
+    let mut mixed = vec![layer(BLUE, 0.02, 0.05), layer(GREEN, 0.02, 0.95)];
+    for &fragment in &stack {
+        mixed.push(fragment);
+        compare(&mixed);
+    }
     stack[4].alpha = 1.0;
     compare(&stack);
     let haze: Vec<_> = (0..12)
@@ -1131,6 +1144,42 @@ fn layers_drawn_in_any_order_compose_as_their_sort_on_gpu() {
         for way in EVERY_WAY {
             let got = bench.colour(order, 0.0, way, "a full front");
             assert!(near(&got, &want, EXACT), "{got:?}, sorted {want:?}");
+        }
+    }
+}
+
+#[test]
+fn six_slots_and_the_first_page_agree_on_ties_glow_and_stale_slots() {
+    let _gpu = crate::test_gpu::lock();
+    let Some(bench) = Bench::new() else {
+        return;
+    };
+    // Prime the unused slots with a nearer light. A shorter front must
+    // ignore them, even when its only fragment is haze.
+    let mut layers = vec![layer(BLUE, 0.02, 0.55)];
+    for (i, z) in [0.2, 0.6, 0.3, 0.6, 0.8, 0.6].into_iter().enumerate() {
+        layers.push(Layer {
+            glow: (i + 1) as f32 * 0.035,
+            rank: u32::from(i == 3),
+            ..layer([RED, GREEN, BLUE][i % 3], 0.1 + i as f32 * 0.05, z)
+        });
+    }
+    let mut paged = layers.clone();
+    // A fully opaque layer hides just the extra back slot. File the
+    // back slot first so the same visible front takes a page this time.
+    paged.insert(1, layer(WHITE, 0.9, 0.1));
+    paged[2].alpha = 1.0;
+    let from_page = bench.pixel(&paged[1..], 0.0, Drawn::Apart, "first page");
+    let mut local = layers.clone();
+    local[1].alpha = 1.0;
+    assert_eq!(bench.pixel(&local[1..], 0.0, Drawn::Apart, "six own slots"), from_page);
+    for n in (0..=SLOTS as usize).rev() {
+        for visible in [&layers[..=n], &layers[1..n + 1]] {
+            let want = filed_in_order(visible);
+            for way in EVERY_WAY {
+                let got = bench.pixel(visible, 0.0, way, "haze and local slots");
+                assert!(near(&got, &want, EXACT), "{n} slots, {way:?}: {got:?}, expected {want:?}");
+            }
         }
     }
 }
@@ -1583,6 +1632,16 @@ fn what_a_stack_hides_stays_hidden_on_gpu() {
     let mut pixel = Pixel::default();
     pixel.file(&layer(WHITE, 1.0, 0.6));
     assert_eq!(pixel.cut, place(&stack[2]) << 8);
+    // The slot count cached under the cut must not bias the depth.
+    // Two hidden draws repeat the cut, then an exact tie shares its
+    // light with the opaque layer and a nearer layer raises it again.
+    let tied = [layer(RED, 1.0, 0.5), hidden[0], hidden[1], layer(BLUE, 0.8, 0.5)];
+    let got = bench.colour(&tied, 0.0, Drawn::Cut, "same place after repeated cuts");
+    assert!(near(&got, &sorted(&tied), EXACT), "{got:?}");
+    let mut raised = tied.to_vec();
+    raised.push(layer(GREEN, 1.0, 0.75));
+    let got = bench.colour(&raised, 0.0, Drawn::Cut, "new opaque layer after repeated cuts");
+    assert!(near(&got, &GREEN, EXACT), "{got:?}");
     // a layer nearer than the stack, come after the cut was written into
     // the depth, still shows
     let mut late = all.clone();
