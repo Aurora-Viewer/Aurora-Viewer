@@ -8821,14 +8821,18 @@ impl SnapshotRr {
     /// for three quarters of what there was: another program may have taken
     /// the memory for a moment, between a reading and the refusal, and what
     /// comes back is then never more than before, less what the viewer took
-    /// since (a photo leaves it 1 to 2 GB larger). None: nothing to wait
+    /// since (a photo leaves it 1 to 2 GB larger). Of what there was, for
+    /// larger parts too: a session's first photo is drawn in more parts
+    /// than the next ones, whose size may ask for more than the card has.
+    /// None: nothing to wait
     /// for, only Try again or another model ends the refusal.
     fn need(&self, pixels: u64, read: std::time::Instant) -> Option<i64> {
         let refused = self.refused.filter(|r| r.times < Self::TRIES)?;
-        let room = scaled(refused.room?, pixels, refused.pixels);
+        let then = refused.room?;
+        let room = scaled(then, pixels, refused.pixels);
         let settled = refused.times == 1 && read.saturating_duration_since(refused.at) > crate::vram::BUDGET_WINDOW;
         Some(if settled {
-            (room / 4 * 3).max(Self::MARGIN)
+            (room.min(then) / 4 * 3).max(Self::MARGIN)
         } else {
             room.saturating_add(Self::MARGIN)
         })
@@ -9328,6 +9332,23 @@ mod snapshot_rr_tests {
         let mut rr = refused_photo(Some(100), now);
         rr.begins(Some(200 * MB), PHOTO, false, later);
         assert!(rr.held);
+    }
+
+    /// The first photo in four parts, the next whole: scaled to it, 8 GB
+    /// free would ask for 32.
+    #[test]
+    fn a_minute_later_larger_parts_ask_for_no_more() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(61);
+        let mut rr = refused_photo(Some(8000), now);
+        assert_eq!(rr.need(4 * PHOTO, now), Some(32_256 * MB));
+        assert_eq!(rr.need(4 * PHOTO, later), Some(6000 * MB));
+        rr.begins(Some(6000 * MB), 4 * PHOTO, false, later);
+        assert!(!rr.held);
+        // refused again, it goes by that size
+        assert!(rr.refuse(later));
+        assert_eq!(rr.need(4 * PHOTO, later), Some(6256 * MB));
+        assert_eq!(rr.need(PHOTO, later), Some(1756 * MB));
     }
 
     /// A driver that answers no more: the last reading, taken within the
