@@ -201,7 +201,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_MAX_AVATARS`, `AURORA_MAX_COMPLEXITY`, `AURORA_AA`, `AURORA_PROJECTOR_SHADOWS` | Override these settings |
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
-| `AURORA_LOCAL_LIGHTS=0..64` | Overrides "Maximum nearby lights" (Graphics › Light) |
+| `AURORA_LOCAL_LIGHTS=0..256` | Overrides "Maximum nearby lights" (Graphics › Light) |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
@@ -7477,7 +7477,7 @@ both open states and the selection count. Capture at frame 620.
   view first, nearest first, then the nearest of the others. With
   `AURORA_DEMO_POS="129,134"` they are in front of the camera, 9 m away and
   more; with `"140,134"`, the camera is in the middle of them. Used to measure
-  `AURORA_LIGHT_TILES`. With 150 and `"147,144"` (at night,
+  `AURORA_LIGHT_TILES`. With 150, `AURORA_LOCAL_LIGHTS=256` and `"147,144"` (at night,
   `AURORA_DEMO_TOD=4`), the camera stands in the grid and about 100 of them
   reach the view: the list holds all of them (it held 64 of those, #1032: the 64 nearest all
   around the camera held only 50, and the pools of light halfway across
@@ -20232,7 +20232,7 @@ parts, against the scene without weather. `--scenes` picks some,
     triangles, in thousands), `blend_glow`, `blend_early` (share of the
     frames where their invisible fragments are discarded before lighting);
     what each lit fragment may have to walk: `lights` (local lights of the
-    frame, 64 at most), `light_tiles` (share of the frames where it only
+    frame, 256 at most), `light_tiles` (share of the frames where it only
     walks those of its screen tile and of its depth) and `probes`
     (reflection probes);
   - the detail of `g_shadows_depth`: `g_cull` (GPU culling of all the

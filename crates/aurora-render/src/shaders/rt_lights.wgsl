@@ -85,7 +85,7 @@
 // the beam unshadowed, as the Legacy Viewer's blended faces (alphaF.glsl).
 // The Legacy Viewer shadows two projectors, by
 // maps (spotLightF.glsl, pipeline.cpp RenderShadowDetail); traced, every
-// projector of the list casts, at any distance.
+// projector of the traced head of the list casts, at any distance.
 //
 // Glass: a ray that nothing stops goes on through the blended faces on its
 // way (`lamp_trace`), and what they leave of the light's red, green and
