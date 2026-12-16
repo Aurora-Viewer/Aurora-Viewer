@@ -549,7 +549,7 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
                     form.mfa_token.clear();
                 } else {
                     settings.remember_password = false;
-                    form.stored = None;
+                    form.password_forgotten(&account.key());
                     form.password.clear();
                 }
             }

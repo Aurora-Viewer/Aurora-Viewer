@@ -447,6 +447,16 @@ impl LoginForm {
         self.store_read.take_if(|read| read.id == id).filter(|read| read.key == *key)
     }
 
+    /// The remembered password of `key` was just forgotten: a read still
+    /// waiting must not bring it back (the removal is queued after it), and
+    /// a later one is asked anew, after the removal.
+    pub fn password_forgotten(&mut self, key: &(String, String)) {
+        self.stored = None;
+        if let Some(read) = self.store_read.as_mut().filter(|read| read.key == *key) {
+            read.password = false;
+        }
+    }
+
     /// The shown account's second-factor authorization was just forgotten:
     /// a read still waiting must not bring it back, and none is read again
     /// for this account.
@@ -2127,5 +2137,18 @@ mod tests {
         assert!(read.password && !read.mfa);
         // and it is not read again for this account
         assert_eq!(form.store_read_needed(&alpha, false), None);
+    }
+
+    #[test]
+    fn a_forgotten_password_is_read_anew_after_its_removal() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        requested(&mut form, &alpha, true, 1);
+        // Remember password off while the read waits, then on again
+        form.password_forgotten(&alpha);
+        assert!(!form.store_waiting());
+        assert_eq!(requested(&mut form, &alpha, true, 2), Some((true, true)));
+        assert_eq!(form.take_store_read(1, &alpha), None);
+        assert!(form.take_store_read(2, &alpha).is_some_and(|read| read.password));
     }
 }

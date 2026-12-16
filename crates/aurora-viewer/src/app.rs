@@ -5127,6 +5127,7 @@ impl App {
                 if bad_credentials && self.login_form.password.is_empty() && self.login_form.stored.take().is_some() {
                     crate::credentials::forget(&self.settings.login_uri(), &self.settings.username);
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    self.login_form.password_forgotten(&key);
                     if let Some(mut account) = self.login_form.accounts.iter().find(|account| account.key() == key).cloned() {
                         account.remember_password = false;
                         crate::login_accounts::save(&mut self.login_form.accounts, account);
@@ -5361,7 +5362,10 @@ impl App {
                         // the store answers on its own thread (`poll_credentials`)
                         let hash = aurora_net::login::login_hash(&uri, &self.login_form.password);
                         let id = crate::credentials::store(&uri, &user, &hash);
-                        self.login_form.store_saves.push((id, (uri.clone(), user.trim().to_lowercase())));
+                        let key = (uri.clone(), user.trim().to_lowercase());
+                        // a newer save of the account supersedes the answer of an older one
+                        self.login_form.store_saves.retain(|(_, saved)| *saved != key);
+                        self.login_form.store_saves.push((id, key));
                     }
                 } else {
                     crate::credentials::forget(&uri, &user);
@@ -20150,6 +20154,7 @@ impl App {
             self.login_form.store_refused = false;
             // switched off: forgotten even while its read still waits
             if self.login_form.stored.take().is_some() || (was_checked && !changed) {
+                self.login_form.password_forgotten(&key);
                 crate::credentials::forget(&key.0, &key.1);
                 if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
                     account.remember_password = false;
