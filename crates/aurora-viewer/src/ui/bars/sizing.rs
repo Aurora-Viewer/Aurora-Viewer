@@ -499,10 +499,13 @@ pub(super) fn spare_beside_chat(
         .filter(|index| shown(*index))
         .map(|index| spans[index].1)
         .fold(chat_right, f32::max);
+    // (a row that overflows its bar can put a room past its end: each room
+    // keeps within the bar, so an unseen one is empty and never chosen)
+    let within = |(from, to): (f32, f32)| (from.max(start), to.min(end));
     [
-        (chat_right + pad + gap, next.map_or(end, |next| next - pad - gap)),
-        (start, first - pad - gap),
-        (last + pad + gap, end),
+        within((chat_right + pad + gap, next.map_or(end, |next| next - pad - gap))),
+        within((start, first - pad - gap)),
+        within((last + pad + gap, end)),
     ]
 }
 
@@ -567,6 +570,25 @@ mod tests {
                 span
             })
             .collect()
+    }
+
+    /// #3552: a row that overflows its bar (buttons clamped to their least
+    /// width) leaves no room past the bar's end: the rooms keep within it,
+    /// so the thumbnails go where they are seen, or to the top right.
+    #[test]
+    fn thumbnails_never_take_room_past_the_bar_end() {
+        let (gap, pad, room) = (4.0, 4.0, 600.0);
+        // a chat of 380 between two wide separators, a button after them:
+        // the row runs to 380 + 512 + 75 + 34 + gaps, past the bar's 600
+        let drawn = spans(&[380.0, 512.0, 34.0, 75.0, 34.0], 0.0, gap);
+        let gaps = [false, true, false, true, false];
+        let spare = spare_beside_chat(&drawn, &gaps, 0.0, room, 0, Some(1), gap, pad);
+        for (from, to) in spare {
+            assert!(from >= 0.0 && to <= room, "{spare:?}");
+        }
+        let width = |room: f32| if room >= 26.0 { 26.0 } else { 0.0 };
+        let chosen = room_beside_chat(spare, width, |_| false);
+        assert!(chosen.is_none_or(|(from, strip)| from + strip <= room), "{chosen:?}");
     }
 
     /// #3552: the thumbnails keep to the first room beside the chat where
