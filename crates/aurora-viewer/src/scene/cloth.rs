@@ -1651,7 +1651,25 @@ impl Motion {
         // Keep the skirt fitted while the legs still point down in world space.
         let legs = body.thigh_direction();
         let standing = (-legs.z).max(-(self.rotation * legs).z);
-        let hold = ramp(0.80, 0.92, standing) * (1.0 - open);
+        // A single raised knee is not a seated lap. On a short closed
+        // skirt a planted leg still carries the side pleats. Use its
+        // vertical support while the opposite knee comes up, then fade
+        // back to the shared direction for longer panels and sitting.
+        let shared = ramp(0.80, 0.92, standing);
+        let short = if split {
+            0.0
+        } else {
+            1.0 - ramp(0.46, 0.82, pattern.length / knee)
+        };
+        let mut hold = shared * (1.0 - open);
+        if short > 0.0 && shared < 1.0 {
+            let planted = |leg: Capsule| {
+                let axis = (leg.b - leg.a).normalize_or_zero();
+                -(self.rotation * axis).z
+            };
+            let support = ramp(0.80, 0.92, planted(body.0[0]).max(planted(body.0[1])));
+            hold += short * (support - shared).max(0.0);
+        }
         let waist = (pattern.length * 0.48).min(0.13);
         let (start, end) = if hold > 0.0 { (knee * 0.46, knee * 0.94) } else { (0.0, waist) };
         // cloth_pose uses the same transition for the fitted vertex and
@@ -1970,6 +1988,57 @@ mod tests {
             }
             assert!((0.006..0.036).contains(&peak), "{hz} Hz, peak {peak} m");
         }
+    }
+
+    #[test]
+    fn one_raised_knee_keeps_the_short_hem_on_its_supporting_leg() {
+        let start = Instant::now();
+        for length in [0.13, 0.202] {
+            let pat = pattern(length);
+            for sign in [-1.0, 1.0] {
+                for hz in [30, 60, 120] {
+                    let mut motion = Motion::default();
+                    let mut peak = 0.0_f32;
+                    for frame in 0..=2 * hz {
+                        let t = frame as f32 / hz as f32;
+                        let lift = 0.71 * (ramp(0.10, 0.36, t) - ramp(0.62, 0.88, t));
+                        // One hip flexes through twice the mean pitch. Its
+                        // opposite thigh stays vertical through the turn.
+                        let legs = body(sign * lift, 0.0, lift);
+                        let turn = Quat::from_rotation_z(0.45 * lift);
+                        motion.step(&pat, turn, Vec3::ZERO, legs, start + Duration::from_secs_f32(t), true);
+                        let frame_data = motion.pack(&pat, legs);
+                        assert_eq!(frame_data[0].inverse_bind[1][3], 1.0);
+                        for col in [COLS / 4, 3 * COLS / 4] {
+                            let i = N - COLS + col;
+                            let swing = Vec3::from_slice(&frame_data[1 + i / 4].inverse_bind[i % 4]);
+                            assert!(swing.length() <= length * 0.141);
+                            peak = peak.max(swing.length());
+                            if frame == 2 * hz {
+                                assert_eq!(swing, Vec3::ZERO);
+                            }
+                        }
+                    }
+                    assert!(peak > 0.002, "the side hem should still swing at {hz} Hz");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_leg_support_fades_with_length_and_releases_on_a_seated_lap() {
+        let raised = body(0.71, 0.0, 0.71);
+        let seated = body(0.0, 0.0, 1.35);
+        let support = |pat: &Pattern, legs| {
+            let mut motion = Motion::default();
+            motion.step(pat, Quat::IDENTITY, Vec3::ZERO, legs, Instant::now(), true);
+            motion.pack(pat, legs)[0].inverse_bind[1][3]
+        };
+        let mid = support(&pattern(0.32), raised);
+        assert!(mid > 0.0 && mid < 1.0);
+        assert_eq!(support(&pattern(0.20), seated), 0.0);
+        assert_eq!(support(&pattern(0.84), raised), 0.0);
+        assert_eq!(support(&panels(), raised), 0.0);
     }
 
     #[test]
