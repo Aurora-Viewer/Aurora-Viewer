@@ -88,16 +88,17 @@ struct RenderSample {
 }
 
 /// Main-side packet measurements: building the packet, waiting for
-/// the render thread, pacing, input delay, and its video-memory work.
-/// In threaded mode they are measured while building packet N but
-/// surface on packet N-1's result, so the recorder holds them one
-/// sample and attaches them to the packet they measure.
+/// the render thread, pacing, and its video-memory work. In threaded
+/// mode they are measured while building packet N but surface on
+/// packet N-1's result, so the recorder holds them one sample and
+/// attaches them to the packet they measure. (The input delay is not
+/// among them: the renderer sets it on the presented packet's own
+/// stats, so it arrives with that packet and is read directly.)
 #[derive(Clone, Copy, Default)]
 struct PacketScalars {
     packet_ms: f32,
     wait_render_ms: f32,
     pace_ms: f32,
-    input_ms: f32,
     staged_bytes: u64,
     moved_bytes: u64,
     pages_new_bytes: u64,
@@ -147,8 +148,11 @@ pub struct Recorder {
     last_page_faults: Option<u32>,
     /// GPU name for the trace header marker, once the app names it.
     header_gpu: Option<String>,
-    /// Frame generation as last reported with the header.
-    header_fg: bool,
+    /// Frame generation as reported with the header, and whether it
+    /// changed during the recording (then the header says "mixed"
+    /// instead of rewriting the earlier frames' state).
+    header_fg: Option<bool>,
+    header_fg_mixed: bool,
     worker_rx: Option<std::sync::mpsc::Receiver<WorkerReading>>,
     worker_stop: Option<Arc<AtomicBool>>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
@@ -374,7 +378,6 @@ impl Recorder {
             packet_ms: stats.packet_ms,
             wait_render_ms: stats.wait_render_ms,
             pace_ms: stats.pace_ms,
-            input_ms: stats.input_ms.unwrap_or(0.0),
             staged_bytes: stats.memory_work.staged_bytes,
             moved_bytes: stats.memory_work.moved_bytes,
             pages_new_bytes: stats.memory_work.pages_new_bytes,
@@ -401,7 +404,8 @@ impl Recorder {
             thread_ms: stats.thread_ms,
             thread_idle_ms: stats.thread_idle_ms,
             pace_ms: scalars.pace_ms,
-            input_ms: scalars.input_ms,
+            // the presented packet's own input delay, not held
+            input_ms: stats.input_ms.unwrap_or(0.0),
             staged_bytes: scalars.staged_bytes,
             moved_bytes: scalars.moved_bytes,
             pages_new_bytes: scalars.pages_new_bytes,
@@ -440,7 +444,11 @@ impl Recorder {
         if self.header_gpu.as_deref() != Some(gpu) {
             self.header_gpu = Some(gpu.to_string());
         }
-        self.header_fg = frame_generation;
+        match self.header_fg {
+            None => self.header_fg = Some(frame_generation),
+            Some(known) if known != frame_generation => self.header_fg_mixed = true,
+            Some(_) => {}
+        }
     }
 
     /// Set the ring length in seconds (clamped to 1..=3600).
@@ -572,11 +580,18 @@ impl Recorder {
             );
             instant(&mut out, &mut first, "frame_ms summary", first_frame.start_us, &args);
             let gpu = json_escape(self.header_gpu.as_deref().unwrap_or("unknown"));
+            let frame_generation = if self.header_fg_mixed {
+                "\"mixed\""
+            } else if self.header_fg.unwrap_or(false) {
+                "true"
+            } else {
+                "false"
+            };
             let args = format!(
                 "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{}}}",
                 aurora_version::version(),
                 self.window_us.unwrap_or(WINDOW_US) / 1_000_000,
-                self.header_fg
+                frame_generation
             );
             instant(&mut out, &mut first, "trace header", first_frame.start_us, &args);
         }
@@ -1359,6 +1374,44 @@ mod tests {
         assert!(json.contains("\"gpu\":\"Test GPU\""), "{json}");
         assert!(json.contains("\"frame_generation\":true"), "{json}");
         assert!(json.contains("\"window_seconds\":20"), "{json}");
+    }
+
+    #[test]
+    fn a_frame_generation_change_mid_recording_marks_the_header_mixed() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.set_header("Test GPU", true);
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.set_header("Test GPU", false);
+        let json = rec.to_json();
+        assert!(json.contains("\"frame_generation\":\"mixed\""), "{json}");
+    }
+
+    #[test]
+    fn input_delay_rides_the_packet_it_was_measured_on() {
+        // threaded mode: the renderer sets the input delay on the
+        // presented packet's own stats, so unlike the held main-side
+        // scalars it is not shifted to the next packet
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for (index, input_ms) in [(4u64, 1.0f32), (5u64, 9.0f32)] {
+            let stats = RenderStats {
+                frame_index: index,
+                render_started: Some(t0 + Duration::from_millis(index)),
+                cpu_phases: phases,
+                render_thread: true,
+                input_ms: Some(input_ms),
+                ..Default::default()
+            };
+            rec.record_render(&stats);
+        }
+        let json = rec.to_json();
+        assert!(json.contains("\"input_ms\":1.000"), "{json}");
+        assert!(json.contains("\"input_ms\":9.000"), "{json}");
     }
 
     #[test]
