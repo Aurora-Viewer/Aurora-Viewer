@@ -655,6 +655,38 @@ fn closing_a_conversation_with_ctrl_w_closes_its_picker() {
     }
 }
 
+/// Ctrl+W on the last conversation of the window, with the nearby chat torn
+/// off into its own window and put away: that window stays put away, and
+/// its unread lines stay unread (the window never shows the nearby chat for
+/// a pass, #6327), in both styles of the list.
+#[test]
+fn closing_the_last_conversation_keeps_a_hidden_nearby_chat_unread() {
+    for style in [ChatStyle::Legacy, ChatStyle::Aurora] {
+        let mut h = Harness::new(style);
+        h.st.close_im(&mut h.world, BOB);
+        h.st.popped.pop_out(None, false, false, false);
+        assert!(h.st.popped.set_hidden(None, true), "{style:?}: the nearby chat put away");
+        h.world.chat_unread = 2;
+        h.world.chat_badge = 2;
+        h.st.select_tab(Some(JANE));
+        h.st.conv_focus_request = true;
+        h.settle();
+        assert_eq!(h.st.selected, Some(JANE), "{style:?}");
+        assert_eq!(h.world.chat_unread, 2, "{style:?}: unread before the close");
+        h.frame(key(egui::Key::W, egui::Modifiers::COMMAND));
+        assert!(
+            h.actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == JANE)),
+            "{style:?}: Ctrl+W closes Jane's conversation"
+        );
+        // as the app does with the action
+        h.st.close_im(&mut h.world, JANE);
+        h.settle();
+        assert_eq!(h.world.chat_unread, 2, "{style:?}: the nearby lines stay unread");
+        assert_eq!(h.world.chat_badge, 2, "{style:?}: the nearby badge stays");
+        assert!(!h.st.popped.shown(None), "{style:?}: the nearby chat stays put away");
+    }
+}
+
 /// The kinds of the column's sections.
 #[test]
 fn sessions_fall_in_their_sections() {
@@ -2669,6 +2701,72 @@ fn the_menu_boundary_ignores_our_replies_and_survives_focus_changes() {
         Some(102),
         "closing/refocusing preserves the first unread arrival"
     );
+}
+
+/// The first sight of a conversation with unread lines paints the "New"
+/// line above the first of them.
+#[test]
+fn the_first_sight_of_unread_lines_paints_the_new_line() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "and one unread"));
+    let session = h
+        .world
+        .social
+        .ims
+        .iter_mut()
+        .find(|s| s.other == JANE)
+        .expect("Jane's conversation");
+    session.unread = 1;
+    let texts = h.settle();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.source == aurora_i18n::tr!("ui-chat-new-messages").to_uppercase()),
+        "the New line is painted"
+    );
+}
+
+/// The "New" line is drawn over the space already there: it appears when
+/// the window takes the focus back and goes on the next absence with
+/// nothing new, without either moving the messages around it (the report
+/// of 2026-11-29, #5335).
+#[test]
+fn the_new_line_moves_no_message_when_it_appears_or_goes() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    for k in 0..40 {
+        h.world
+            .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+    }
+    let settle = |h: &mut Harness| {
+        let mut texts = Vec::new();
+        for _ in 0..20 {
+            texts = h.frame(Vec::new());
+        }
+        texts
+    };
+    let _ = settle(&mut h);
+    // another application holds the focus; Jane answers there
+    h.frames.focused = false;
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "while away"));
+    let away = settle(&mut h);
+    let new_line = aurora_i18n::tr!("ui-chat-new-messages").to_uppercase();
+    let placed = last(&away, "old 38").top();
+    // looking back shows the line, and moves no message
+    h.frames.focused = true;
+    let back = settle(&mut h);
+    assert!(back.iter().any(|t| t.source == new_line), "the New line appears");
+    assert_eq!(last(&back, "old 38").top(), placed, "coming back moves no message");
+    assert_eq!(last(&back, "while away").top(), last(&away, "while away").top());
+    // away again with nothing new: the line goes, and no message moves
+    h.frames.focused = false;
+    let away2 = settle(&mut h);
+    assert!(away2.iter().any(|t| t.source == new_line), "the line is still there away");
+    h.frames.focused = true;
+    let back2 = settle(&mut h);
+    assert!(!back2.iter().any(|t| t.source == new_line), "the line goes");
+    assert_eq!(last(&back2, "old 38").top(), placed, "going moves no message");
 }
 
 /// The window's right edge dragged quickly in past the rail's threshold and

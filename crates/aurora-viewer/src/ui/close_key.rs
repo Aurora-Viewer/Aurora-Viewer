@@ -527,6 +527,7 @@ mod tests {
             dir: glam::Vec3::Y,
             hfov: 1.0,
             far: 128.0,
+            detached: false,
         };
         for keep in [None, Some(HideKeep::Mouselook), Some(HideKeep::Chat), Some(HideKeep::None)] {
             let visible = matches!(keep, None | Some(HideKeep::Mouselook));

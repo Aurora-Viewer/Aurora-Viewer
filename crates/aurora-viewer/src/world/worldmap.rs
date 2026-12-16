@@ -15,6 +15,9 @@
 //   newview/llworldmapview.cpp, newview/llworldmapview.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/fsradar.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -31,7 +34,7 @@
 //! llcallingcard.cpp (originally LGPL 2.1, Linden Research, Inc.).
 
 use aurora_net::{MapBlock, MapItem, NetCommand, RegionHandle, map_item};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -56,6 +59,9 @@ const ITEMS_UPDATE: Duration = Duration::from_secs(600);
 /// A followed friend is asked again this often (FIND_FREQUENCY: each
 /// FindAgent is a database query of the grid).
 pub const FIND_AGENT_EVERY: Duration = Duration::from_millis(29_700);
+/// FSTeleportToOffsetVertical: "Teleport To" lands this far above the
+/// avatar (FSTeleportToOffsetLateral, 0 by default, moves nothing).
+const TELEPORT_TO_ABOVE: f32 = 2.0;
 
 pub const SIM_ACCESS_PG: u8 = 13;
 pub const SIM_ACCESS_MATURE: u8 = 21;
@@ -163,21 +169,45 @@ pub struct AvatarTrack {
     teleport: Option<Instant>,
 }
 
+/// Where an avatar around us is, in render space.
+#[derive(Clone, Copy)]
+struct AvatarPlace {
+    position: glam::Vec3,
+    /// A coarse location at 0 or 1020 m has no height (`radar::coarse_in`).
+    height_known: bool,
+    /// In our own region.
+    ours: bool,
+}
+
 impl super::World {
     /// Loaded or coarse avatar position in render space. Remote friends
     /// require FindAgent instead; map rights alone cannot enable a camera zoom.
     pub fn avatar_map_position(&self, id: Uuid) -> Option<glam::Vec3> {
+        self.avatar_place(id).map(|place| place.position)
+    }
+
+    /// `avatar_map_position`, with what a teleport to the avatar needs.
+    fn avatar_place(&self, id: Uuid) -> Option<AvatarPlace> {
         // a seated avatar's position is relative to its seat: resolve the
         // chain, as LLVOAvatar::getPositionGlobal does, or a radar Teleport
         // To lands near the region's corner, or in the tile next to it
         if let Some(o) = self.objects.index_of_uuid(&id).and_then(|i| self.objects.get(i))
             && let Some(position) = super::radar::native_position(self, o)
         {
-            return Some(position);
+            return Some(AvatarPlace {
+                position,
+                height_known: true,
+                ours: Some(o.key.region) == self.main_region,
+            });
         }
-        self.coarse
-            .iter()
-            .find_map(|(h, list)| Some(self.region_offset(*h)? + *list.iter().find(|(i, _)| *i == id).map(|(_, p)| p)?))
+        self.coarse.iter().find_map(|(h, list)| {
+            let p = *list.iter().find(|(i, _)| *i == id).map(|(_, p)| p)?;
+            Some(AvatarPlace {
+                position: self.region_offset(*h)? + p,
+                height_known: p.z != 0.0 && p.z != 1020.0,
+                ours: Some(*h) == self.main_region,
+            })
+        })
     }
 
     pub fn can_locate_avatar(&self, id: Uuid) -> bool {
@@ -188,20 +218,45 @@ impl super::World {
     /// remote friends. Extend the nearby radar's Teleport To through that
     /// same lookup when the friend explicitly grants us location rights.
     pub fn locate_avatar(&mut self, id: Uuid, teleport: bool) -> bool {
+        self.locate_avatar_from(id, teleport, None)
+    }
+
+    /// `locate_avatar`, with where the radar has the avatar when it knows
+    /// its height (`radar`: the bridge's, for a coarse location that has
+    /// none). A teleport to an avatar around us follows
+    /// FSRadar::teleportToAvatar (indra/newview/fsradar.cpp, originally
+    /// LGPL 2.1): it lands FSTeleportToOffsetVertical above the avatar,
+    /// and one whose height nobody knows is refused (false, for
+    /// TeleportToAvatarNotPossible), where it used to land on the ground
+    /// under it, or at 1020 m, and say nothing. Our own extension stays:
+    /// a friend who shows us where they are, in another region than ours,
+    /// is joined there at the height the server gives.
+    pub fn locate_avatar_from(&mut self, id: Uuid, teleport: bool, radar: Option<glam::Vec3>) -> bool {
         let can_map = self.social.can_map_friend(id);
+        let place = self.avatar_place(id);
+        let landing = place.and_then(|place| match place {
+            _ if !teleport => Some(place.position),
+            AvatarPlace { height_known: true, .. } => Some(place.position + glam::Vec3::Z * TELEPORT_TO_ABOVE),
+            _ if radar.is_some() => radar.map(|at| at + glam::Vec3::Z * TELEPORT_TO_ABOVE),
+            AvatarPlace { ours: false, .. } if can_map => Some(place.position),
+            _ => None,
+        });
         if can_map && !teleport {
             // LLAvatarActions::showOnMap (indra/newview/llavataractions.cpp)
             // tracks under the name of the cache, with no RLVa test
             let name = self.social.name_in(super::names::NameScope::Roster, &id);
             self.map.track_avatar(id, &name);
             self.map.focus_track = true;
-        } else if let Some(p) = self.avatar_map_position(id) {
+        } else if let Some(p) = landing {
             let (ox, oy) = self.main_origin().unwrap_or((0, 0));
             self.map
                 .track_location(ox as f64 + p.x as f64, oy as f64 + p.y as f64, p.z, teleport);
             if teleport && can_map {
                 self.map.friend_teleport = Some(id);
             }
+        } else if place.is_some() {
+            // around us, at a height nobody knows
+            return false;
         } else if can_map {
             // LLAvatarActions::showOnMap (indra/newview/llavataractions.cpp)
             // tracks under the name of the cache, with no RLVa test
@@ -288,6 +343,101 @@ impl Collision {
         let i = (x + y * per_edge) as usize;
         self.bitmap.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0)
     }
+
+    pub fn refusal(&self) -> Refusal {
+        Refusal::of(self.kind, self.use_pass)
+    }
+
+    /// Where a mark for the whole parcel goes, in metres from the region's
+    /// south-west corner: the middle of all its cells when that is on the
+    /// parcel, the middle of its nearest cell otherwise (an L, a ring), so
+    /// that the mark stands on the parcel whatever its shape. `None` for a
+    /// parcel with no cell.
+    pub fn anchor(&self, per_edge: u32) -> Option<(f32, f32)> {
+        let cells = || {
+            (0..per_edge)
+                .flat_map(move |y| (0..per_edge).map(move |x| (x, y)))
+                .filter(move |&(x, y)| self.cell(x, y, per_edge))
+        };
+        let (count, sum_x, sum_y) = cells().fold((0u64, 0u64, 0u64), |(n, sx, sy), (x, y)| {
+            (n + 1, sx + u64::from(x), sy + u64::from(y))
+        });
+        if count == 0 {
+            return None;
+        }
+        // (in cells, from the middle of the first one)
+        let (mx, my) = (sum_x as f32 / count as f32, sum_y as f32 / count as f32);
+        let on_parcel = self.cell((mx + 0.5) as u32, (my + 0.5) as u32, per_edge);
+        let (x, y) = if on_parcel {
+            (mx, my)
+        } else {
+            let away = |&(x, y): &(u32, u32)| (x as f32 - mx).powi(2) + (y as f32 - my).powi(2);
+            let (x, y) = cells().min_by(|a, b| away(a).total_cmp(&away(b)))?;
+            (x as f32, y as f32)
+        };
+        Some(((x + 0.5) * PARCEL_CELL_M, (y + 0.5) * PARCEL_CELL_M))
+    }
+}
+
+/// The side of a cell of the parcel bitmaps (PARCEL_GRID_STEP_METERS).
+const PARCEL_CELL_M: f32 = 4.0;
+
+/// Why the collision parcel refuses the agent
+/// (LLViewerParcelMgr::mCollisionBanned, BA_*). Firestorm tells two cases
+/// apart on the wall (renderCollisionSegments: the pass image when the
+/// parcel sells passes and the agent is only missing from its access list,
+/// the blocked image for the rest) and none on its mini-map
+/// (LLNetMap::renderPropertyLinesForRegion, one color). Aurora tells the
+/// four apart, each with its color and its icon, the same on the wall in
+/// the world (`scene/banlines.rs`) and on the mini-map (`ui/minimap.rs`): a
+/// deliberate difference (the human, 2026-12-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    Banned,
+    Group,
+    List,
+    Pass,
+}
+
+impl Refusal {
+    /// The dark ink drawn over a refusal's color (sRGB): the words of the
+    /// wall's ribbon, the icon of the mini-map's mark.
+    pub const INK: [u8; 3] = [18, 14, 32];
+
+    /// `kind`: 1 banned, 2 not in the group, 3 not on the access list;
+    /// `use_pass`: PF_USE_PASS_LIST.
+    pub fn of(kind: u8, use_pass: bool) -> Self {
+        match kind {
+            1 => Self::Banned,
+            2 => Self::Group,
+            _ if use_pass => Self::Pass,
+            _ => Self::List,
+        }
+    }
+
+    /// Its color (sRGB). Aurora's own, as Firestorm's yellow and green are
+    /// its images': told apart over any scenery and any map tile, whatever
+    /// the interface's theme.
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Banned => [255, 86, 110],
+            Self::List => [255, 180, 70],
+            Self::Group => [110, 160, 255],
+            Self::Pass => [60, 220, 150],
+        }
+    }
+
+    /// Its icon, by its name in the interface's set (`ui/icons.rs`): the
+    /// ones the interface already has for a block, a group, a lock and a
+    /// pass (Tabler; the filled ones where they exist).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Banned => "ban",
+            Self::Group => "users-group",
+            Self::List => "lock-filled",
+            Self::Pass => "ticket-filled",
+        }
+    }
 }
 
 /// ShowBanLines (0 hidden, 1 on collision, 2 on proximity): how long the
@@ -296,10 +446,103 @@ impl Collision {
 pub const BAN_LINES_ON_COLLISION_SECS: f32 = 10.0;
 pub const BAN_LINES_ON_PROXIMITY_SECS: f32 = 1.0;
 
+/// The map's regions, by the grid position of their south-west corner
+/// (region units). It reads as the table it holds (`get`, `iter`, `len`…)
+/// and changes only through `insert`, `or_insert_with`, `remove` and
+/// `clear`, which keep `large` in step: no caller can leave it behind.
+#[derive(Default)]
+pub struct Sims {
+    by_corner: HashMap<(u32, u32), SimInfo>,
+    /// The regions that span several 256 m cells (OpenSim's variable
+    /// regions), with their size in cells: the only ones that hold a cell
+    /// other than their corner's. A cell with no region of its own looks at
+    /// these alone, so at nothing on Second Life; a walk over every region
+    /// the map knows costs a list of thousands of places milliseconds a
+    /// frame.
+    large: BTreeMap<(u32, u32), (u32, u32)>,
+    /// The widest of `large`, in cells from west to east: how far west of a
+    /// cell the corner of its region can be. Kept as it is when that region
+    /// leaves (a wider look than needed, never a wrong one), back to 0 with
+    /// the last of them.
+    widest: u32,
+}
+
+impl std::ops::Deref for Sims {
+    type Target = HashMap<(u32, u32), SimInfo>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_corner
+    }
+}
+
+impl<'a> IntoIterator for &'a Sims {
+    type Item = (&'a (u32, u32), &'a SimInfo);
+    type IntoIter = std::collections::hash_map::Iter<'a, (u32, u32), SimInfo>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.by_corner.iter()
+    }
+}
+
+impl Sims {
+    /// Add a region, or replace the one known at this corner.
+    pub fn insert(&mut self, corner: (u32, u32), sim: SimInfo) {
+        let cells = (sim.size_x / 256, sim.size_y / 256);
+        // under 256 m on a side, a region holds no cell but its corner's
+        if cells.0.max(cells.1) > 1 && cells.0.min(cells.1) > 0 {
+            self.large.insert(corner, cells);
+            self.widest = self.widest.max(cells.0);
+        } else {
+            self.forget_large(&corner);
+        }
+        self.by_corner.insert(corner, sim);
+    }
+
+    /// Add a region the map does not know yet; one it knows stays as it is.
+    pub fn or_insert_with(&mut self, corner: (u32, u32), sim: impl FnOnce() -> SimInfo) {
+        if !self.by_corner.contains_key(&corner) {
+            self.insert(corner, sim());
+        }
+    }
+
+    pub fn remove(&mut self, corner: &(u32, u32)) -> Option<SimInfo> {
+        self.forget_large(corner);
+        self.by_corner.remove(corner)
+    }
+
+    pub fn clear(&mut self) {
+        self.by_corner.clear();
+        self.large.clear();
+        self.widest = 0;
+    }
+
+    fn forget_large(&mut self, corner: &(u32, u32)) {
+        if self.large.remove(corner).is_some() && self.large.is_empty() {
+            self.widest = 0;
+        }
+    }
+
+    /// Region holding a grid cell: the one whose corner it is, else the
+    /// large one that spans it.
+    pub fn at(&self, gx: u32, gy: u32) -> Option<((u32, u32), &SimInfo)> {
+        if let Some(sim) = self.by_corner.get(&(gx, gy)) {
+            return Some(((gx, gy), sim));
+        }
+        // the large regions whose corner is no further west than the widest
+        // of them reaches, the nearest column first
+        let west = gx.saturating_sub(self.widest.saturating_sub(1));
+        self.large
+            .range((west, 0)..=(gx, gy))
+            .rev()
+            .find(|&(&(x, y), &(width, height))| gx - x < width && gy >= y && gy - y < height)
+            .and_then(|(corner, _)| Some((*corner, self.by_corner.get(corner)?)))
+    }
+}
+
 #[derive(Default)]
 pub struct WorldMap {
     /// By grid position of the region's south-west corner (region units).
-    pub sims: HashMap<(u32, u32), SimInfo>,
+    pub sims: Sims,
     /// Slots known to hold no region.
     pub null_sims: HashSet<(u32, u32)>,
     /// Raised at each map answer (the far terrain follows it).
@@ -515,18 +758,13 @@ impl WorldMap {
 
     /// Region holding a grid slot (variable regions span several).
     pub fn sim_at(&self, gx: u32, gy: u32) -> Option<((u32, u32), &SimInfo)> {
-        if let Some(s) = self.sims.get(&(gx, gy)) {
-            return Some(((gx, gy), s));
-        }
-        self.sims
-            .iter()
-            .find(|((x, y), s)| gx >= *x && gy >= *y && gx < x + s.size_x / 256 && gy < y + s.size_y / 256)
-            .map(|(k, s)| (*k, s))
+        self.sims.at(gx, gy)
     }
 
-    /// Region under a global position.
+    /// Region under a global position; none under a negative one, nor under
+    /// one that is not a number.
     pub fn sim_at_global(&self, x: f64, y: f64) -> Option<((u32, u32), &SimInfo)> {
-        if x < 0.0 || y < 0.0 {
+        if x.is_nan() || y.is_nan() || x < 0.0 || y < 0.0 {
             return None;
         }
         self.sim_at((x / 256.0) as u32, (y / 256.0) as u32)
@@ -581,11 +819,7 @@ impl WorldMap {
         let mut teleport = None;
         if let Some(t) = self.track.as_mut().filter(|t| t.pending) {
             let (gx, gy) = ((t.x / 256.0) as u32, (t.y / 256.0) as u32);
-            let found = self
-                .sims
-                .iter()
-                .find(|((x, y), s)| gx >= *x && gy >= *y && gx < x + s.size_x / 256 && gy < y + s.size_y / 256)
-                .map(|(k, s)| (*k, s.clone()));
+            let found = self.sims.at(gx, gy).map(|(k, s)| (k, s.clone()));
             if let Some(((sx, sy), s)) = found {
                 t.pending = false;
                 t.invalid = s.is_down();
@@ -1185,6 +1419,67 @@ mod tests {
         assert!(matches!(map.take_commands().as_slice(), [NetCommand::MapNameRequest { name }] if name == "ahern"));
     }
 
+    const REFUSALS: [Refusal; 4] = [Refusal::Banned, Refusal::Group, Refusal::List, Refusal::Pass];
+
+    #[test]
+    fn the_refusal_follows_the_collision_and_the_pass_list() {
+        assert_eq!(Refusal::of(1, false), Refusal::Banned);
+        // a ban stays a ban on a parcel that sells passes
+        assert_eq!(Refusal::of(1, true), Refusal::Banned);
+        assert_eq!(Refusal::of(2, false), Refusal::Group);
+        assert_eq!(Refusal::of(2, true), Refusal::Group);
+        assert_eq!(Refusal::of(3, false), Refusal::List);
+        // the pass look only when the agent is just missing from the list
+        assert_eq!(Refusal::of(3, true), Refusal::Pass);
+    }
+
+    #[test]
+    fn every_refusal_has_its_own_color_and_its_own_icon() {
+        for (i, a) in REFUSALS.iter().enumerate() {
+            for b in &REFUSALS[i + 1..] {
+                assert_ne!(a.color(), b.color());
+                assert_ne!(a.icon(), b.icon());
+            }
+            // bright enough for the dark ink drawn over it
+            let light = |c: [u8; 3]| c.iter().map(|c| u32::from(*c)).sum::<u32>();
+            assert!(light(a.color()) > 5 * light(Refusal::INK), "{a:?}");
+            // an icon the interface's set has, and the wall's label can draw
+            assert!(crate::ui::icons::svg(a.icon()).is_some(), "{a:?}: {}", a.icon());
+        }
+    }
+
+    /// A collision parcel of a 64-cell region with these cells.
+    fn collision(cells: &[(u32, u32)]) -> Collision {
+        let mut bitmap = vec![0u8; 64 * 64 / 8];
+        for (x, y) in cells {
+            let i = (x + y * 64) as usize;
+            bitmap[i / 8] |= 1 << (i % 8);
+        }
+        Collision {
+            handle: 1,
+            kind: 3,
+            use_pass: true,
+            bitmap,
+            received: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn the_mark_of_a_collision_parcel_stands_on_it() {
+        assert_eq!(collision(&[]).anchor(64), None);
+        assert_eq!(collision(&[(5, 9)]).anchor(64), Some((22.0, 38.0)));
+        assert_eq!(collision(&[(5, 9)]).refusal(), Refusal::Pass);
+        // a rectangle: its middle, between cells when it has an even count
+        let block: Vec<(u32, u32)> = (0..16).flat_map(|y| (48..64).map(move |x| (x, y))).collect();
+        assert_eq!(collision(&block).anchor(64), Some((224.0, 32.0)));
+        // an L: the middle of its cells is off the parcel, so its nearest cell
+        let corner: Vec<(u32, u32)> = (0..10).map(|x| (x, 0)).chain((1..10).map(|y| (0, y))).collect();
+        let parcel = collision(&corner);
+        let (x, y) = parcel.anchor(64).expect("a mark");
+        assert!(parcel.cell((x / 4.0) as u32, (y / 4.0) as u32, 64), "{x}, {y}");
+        assert_eq!((x.rem_euclid(4.0), y.rem_euclid(4.0)), (2.0, 2.0));
+    }
+
     fn remote_friend() -> (super::super::World, Uuid) {
         let mut w = super::super::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         w.agent_id = Uuid::from_u128(1);
@@ -1237,12 +1532,14 @@ mod tests {
                     assert_eq!(w.friend_teleport_avatar(command), Some(id));
                     assert!(w.prepare_friend_join(command).is_none());
                     w.normalize_map_teleport(command);
+                    // FSTeleportToOffsetVertical: 2 m above the avatar
+                    let landing = position + glam::Vec3::Z * TELEPORT_TO_ABOVE;
                     assert!(matches!(command, NetCommand::TeleportTo { handle, position: at, look_at }
-                        if *handle == main && *at == position && *look_at == position + glam::Vec3::X));
+                        if *handle == main && *at == landing && *look_at == landing + glam::Vec3::X));
                     w.normalize_map_teleport(command);
                     assert!(
                         matches!(command, NetCommand::TeleportTo { handle, position: at, look_at }
-                        if *handle == main && *at == position && *look_at == position + glam::Vec3::X),
+                        if *handle == main && *at == landing && *look_at == landing + glam::Vec3::X),
                         "idempotent"
                     );
                 }
@@ -1279,6 +1576,7 @@ mod tests {
         let found = w.avatar_map_position(id).expect("seated friend");
         assert!(found.distance(expected) < 1e-3, "{found:?} != {expected:?}");
         assert!(w.locate_avatar(id, true));
+        let expected = expected + glam::Vec3::Z * TELEPORT_TO_ABOVE;
         let mut commands = w.take_map_commands();
         let command = commands
             .iter_mut()
@@ -1612,9 +1910,77 @@ mod tests {
         for teleport in [false, true] {
             assert!(w.locate_avatar(id, teleport));
             let t = w.map.track.as_ref().unwrap();
-            assert_eq!((t.x, t.y, t.z), (ox as f64 + p.x as f64, oy as f64 + p.y as f64, p.z));
+            // a teleport lands 2 m above the avatar, as Firestorm's does
+            let z = if teleport { p.z + TELEPORT_TO_ABOVE } else { p.z };
+            assert_eq!((t.x, t.y, t.z), (ox as f64 + p.x as f64, oy as f64 + p.y as f64, z));
             assert!(w.map.avatar.is_none());
             assert!(w.take_map_commands().iter().all(|c| !matches!(c, NetCommand::FindAgent(_))));
+        }
+    }
+
+    /// #4231. A coarse location at 0 or 1020 m has no height: the teleport
+    /// used to go to the ground under the avatar, or to 1020 m, and say
+    /// nothing. It is refused, as FSRadar::teleportToAvatar refuses it,
+    /// unless the radar has the height from the bridge.
+    #[test]
+    fn a_teleport_to_an_avatar_whose_height_nobody_knows_is_refused() {
+        let teleports = |w: &mut super::super::World| {
+            w.take_map_commands()
+                .into_iter()
+                .filter_map(|c| match c {
+                    NetCommand::TeleportTo { position, .. } => Some(position),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let ours = aurora_net::origin_to_handle(256_000, 256_256);
+        for unknown in [0.0, 1020.0] {
+            for friend in [false, true] {
+                let (mut w, id) = remote_friend();
+                w.main_region = Some(ours);
+                w.map.apply_blocks(vec![yiff()]);
+                w.coarse.insert(ours, vec![(id, glam::Vec3::new(20.0, 40.0, unknown))]);
+                if !friend {
+                    w.social.friends.clear();
+                }
+                assert!(!w.locate_avatar(id, true), "height {unknown}, friend {friend}");
+                assert!(teleports(&mut w).is_empty());
+                assert!(w.map.track.is_none() && w.map.avatar.is_none(), "nothing is tracked instead");
+                // the radar has it from the bridge: 2 m above that
+                let seen = glam::Vec3::new(20.5, 40.5, 2500.0);
+                assert!(w.locate_avatar_from(id, true, Some(seen)));
+                assert_eq!(teleports(&mut w), [seen + glam::Vec3::Z * TELEPORT_TO_ABOVE]);
+                // and its place on the map needs no height
+                w.social.friends.clear();
+                assert!(w.locate_avatar(id, false));
+                assert!(w.map.track.as_ref().is_some_and(|t| t.z == unknown));
+            }
+        }
+    }
+
+    /// Our own extension stays as it was: a friend who shows us where they
+    /// are is joined in the region next to ours at the height the server
+    /// gives, and anyone else there is refused like in our own region.
+    #[test]
+    fn a_friend_in_the_next_region_is_joined_at_the_height_the_server_gives() {
+        let ours = aurora_net::origin_to_handle(256_000, 256_000);
+        let next = aurora_net::origin_to_handle(256_000, 256_256);
+        for friend in [false, true] {
+            let (mut w, id) = remote_friend();
+            w.main_region = Some(ours);
+            w.map.apply_blocks(vec![yiff()]);
+            w.coarse.insert(next, vec![(id, glam::Vec3::new(20.0, 40.0, 1020.0))]);
+            if !friend {
+                w.social.friends.clear();
+            }
+            assert_eq!(w.locate_avatar(id, true), friend);
+            let out = w.take_map_commands();
+            let teleport = out.iter().find(|c| matches!(c, NetCommand::TeleportTo { .. }));
+            assert_eq!(teleport.is_some(), friend);
+            if let Some(command) = teleport {
+                assert!(matches!(command, NetCommand::TeleportTo { position, .. } if position.z == 1020.0));
+                assert_eq!(w.friend_teleport_avatar(command), Some(id));
+            }
         }
     }
 
@@ -2068,6 +2434,221 @@ mod overlay_tests {
         m.apply_blocks(vec![block]);
         m.track_location(1000.0 * 256.0 + 10.0, 1001.0 * 256.0 + 20.0, 30.0, false);
         assert_eq!(m.track.as_ref().map(|t| t.label.as_str()), Some("Track Test (10, 20, 30)"));
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+
+    fn sim(name: &str, size_x: u32, size_y: u32) -> SimInfo {
+        SimInfo {
+            name: name.into(),
+            access: SIM_ACCESS_PG,
+            flags: 0,
+            image: Uuid::nil(),
+            size_x,
+            size_y,
+        }
+    }
+
+    fn block(x: u16, y: u16, name: &str, access: u8, size_x: u16, size_y: u16) -> MapBlock {
+        MapBlock {
+            x,
+            y,
+            name: name.into(),
+            access,
+            region_flags: 0,
+            water_height: 20,
+            agents: 0,
+            map_image_id: Uuid::nil(),
+            size_x,
+            size_y,
+        }
+    }
+
+    /// The lookup before the large regions were kept apart: the cell's own
+    /// region, else a walk over every region for one that spans the cell.
+    fn walk(sims: &Sims, gx: u32, gy: u32) -> Option<(u32, u32)> {
+        if sims.contains_key(&(gx, gy)) {
+            return Some((gx, gy));
+        }
+        sims.iter()
+            .find(|((x, y), s)| gx >= *x && gy >= *y && gx < x + s.size_x / 256 && gy < y + s.size_y / 256)
+            .map(|(corner, _)| *corner)
+    }
+
+    /// `large` holds exactly the regions that span several cells, `widest`
+    /// reaches them all, and every cell around reads as the walk reads it.
+    fn check(sims: &Sims) {
+        let expected: BTreeMap<(u32, u32), (u32, u32)> = sims
+            .iter()
+            .map(|(corner, s)| (*corner, (s.size_x / 256, s.size_y / 256)))
+            .filter(|(_, cells)| cells.0.max(cells.1) > 1 && cells.0.min(cells.1) > 0)
+            .collect();
+        assert_eq!(sims.large, expected);
+        assert!(expected.values().all(|cells| cells.0 <= sims.widest));
+        assert!(!expected.is_empty() || sims.widest == 0, "nothing large: nothing to look at");
+        for gy in 990..1050 {
+            for gx in 990..1050 {
+                assert_eq!(sims.at(gx, gy).map(|(corner, _)| corner), walk(sims, gx, gy), "cell ({gx}, {gy})");
+            }
+        }
+    }
+
+    /// No two of these span the same cell without one of them owning it,
+    /// so the walk has one answer whatever the order of its table.
+    fn grid() -> Sims {
+        let mut sims = Sims::default();
+        sims.insert((1000, 1001), sim("Small", 256, 256));
+        sims.insert((1010, 1010), sim("Square", 1024, 1024));
+        sims.insert((1020, 1000), sim("Wide", 768, 512));
+        sims.insert((1030, 1005), sim("Tall", 256, 1024));
+        // a region of its own inside the square one's span
+        sims.insert((1012, 1011), sim("Inside", 256, 256));
+        // wide and under 256 m north to south: no cell but its corner's
+        sims.insert((1040, 1040), sim("Flat", 512, 128));
+        // 272 m is still one cell
+        sims.insert((1044, 1044), sim("Odd", 272, 272));
+        sims
+    }
+
+    #[test]
+    fn a_cell_reads_as_the_walk_over_every_region_read_it() {
+        let sims = grid();
+        check(&sims);
+        let at = |gx, gy| sims.at(gx, gy).map(|(corner, s)| (corner, s.name.as_str()));
+        // the cell's own region
+        assert_eq!(at(1000, 1001), Some(((1000, 1001), "Small")));
+        // a square large region: its corner, its far corner, and past it
+        assert_eq!(at(1010, 1010), Some(((1010, 1010), "Square")));
+        assert_eq!(at(1013, 1013), Some(((1010, 1010), "Square")));
+        assert_eq!(at(1014, 1013), None);
+        assert_eq!(at(1013, 1014), None);
+        assert_eq!(at(1009, 1010), None);
+        // rectangular ones: three cells by two, one by four
+        assert_eq!(at(1022, 1001), Some(((1020, 1000), "Wide")));
+        assert_eq!(at(1023, 1001), None);
+        assert_eq!(at(1022, 1002), None);
+        assert_eq!(at(1030, 1008), Some(((1030, 1005), "Tall")));
+        assert_eq!(at(1031, 1006), None);
+        // the exact cell wins over the large region that spans it
+        assert_eq!(at(1012, 1011), Some(((1012, 1011), "Inside")));
+        assert_eq!(at(1013, 1011), Some(((1010, 1010), "Square")));
+        // no region at all
+        assert_eq!(at(1041, 1040), None);
+        assert_eq!(at(1045, 1044), None);
+        assert_eq!(at(0, 0), None);
+        assert_eq!(at(u32::MAX, u32::MAX), None);
+    }
+
+    #[test]
+    fn a_position_reads_its_region_and_none_when_negative_or_not_a_number() {
+        let map = WorldMap {
+            sims: grid(),
+            ..Default::default()
+        };
+        let at = |x, y| map.sim_at_global(x, y).map(|(corner, _)| corner);
+        assert_eq!(at(256_010.0, 256_266.0), Some((1000, 1001)));
+        // 1,000 m east and 900 m north of the square region's corner
+        assert_eq!(at(259_560.0, 259_460.0), Some((1010, 1010)));
+        assert_eq!(map.local_xy(259_560.0, 259_460.0), (1000.0, 900.0));
+        assert_eq!(at(259_585.0, 259_460.0), None, "one metre past its east edge");
+        for (x, y) in [
+            (-1.0, 259_460.0),
+            (259_560.0, -0.5),
+            (f64::NAN, 259_460.0),
+            (259_560.0, f64::NAN),
+            (f64::NEG_INFINITY, 259_460.0),
+            (f64::INFINITY, f64::INFINITY),
+        ] {
+            assert_eq!(at(x, y), None, "({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn nothing_is_kept_apart_where_no_region_is_larger_than_256_m() {
+        let mut map = WorldMap::default();
+        map.apply_blocks(
+            (0..40)
+                .map(|i| block(1000 + i, 1000, &format!("Region {i}"), SIM_ACCESS_PG, 256, 256))
+                .collect(),
+        );
+        assert_eq!(map.sims.len(), 40);
+        assert!(map.sims.large.is_empty());
+        assert_eq!(map.sims.widest, 0);
+        assert!(map.sim_at(1005, 1001).is_none());
+        check(&map.sims);
+    }
+
+    #[test]
+    fn the_large_regions_follow_every_change_of_the_map() {
+        let mut map = WorldMap {
+            sims: grid(),
+            ..Default::default()
+        };
+        // a map reply: a new large region, and one that replaces a small one
+        map.apply_blocks(vec![
+            block(995, 995, "New", SIM_ACCESS_PG, 512, 512),
+            block(1000, 1001, "Grown", SIM_ACCESS_PG, 512, 256),
+        ]);
+        check(&map.sims);
+        assert_eq!(map.sim_at(996, 996).map(|(corner, _)| corner), Some((995, 995)));
+        assert_eq!(map.sim_at(1001, 1001).map(|(_, s)| s.name.as_str()), Some("Grown"));
+        // a reply that makes a large region a 256 m one: its other cells are free
+        map.apply_blocks(vec![block(1010, 1010, "Shrunk", SIM_ACCESS_PG, 256, 256)]);
+        check(&map.sims);
+        assert_eq!(map.sim_at(1010, 1010).map(|(_, s)| s.name.as_str()), Some("Shrunk"));
+        assert!(map.sim_at(1011, 1010).is_none());
+        assert!(map.sim_at(1012, 1011).is_some(), "the region inside its former span stays");
+        // a slot the grid says is empty: its large region leaves the map
+        map.apply_blocks(vec![block(1020, 1000, "", SIM_ACCESS_NONE, 256, 256)]);
+        check(&map.sims);
+        assert!(map.sim_at(1020, 1000).is_none() && map.sim_at(1021, 1001).is_none());
+        // a named block of that access removes nothing
+        map.apply_blocks(vec![block(1030, 1005, "tall", SIM_ACCESS_NONE, 256, 256)]);
+        check(&map.sims);
+        assert_eq!(map.sim_at(1030, 1008).map(|(corner, _)| corner), Some((1030, 1005)));
+        // a connected region the map has not answered for is added once,
+        // and never replaces what the map said
+        map.sims.or_insert_with((1046, 990), || sim("Connected", 1024, 512));
+        map.sims.or_insert_with((1046, 990), || sim("Again", 256, 256));
+        map.sims.or_insert_with((995, 995), || sim("Not this one", 256, 256));
+        check(&map.sims);
+        assert_eq!(map.sim_at(1049, 991).map(|(_, s)| s.name.as_str()), Some("Connected"));
+        assert_eq!(map.sim_at(996, 996).map(|(_, s)| s.name.as_str()), Some("New"));
+        // direct changes of the table
+        map.sims.insert((1046, 990), sim("Replaced", 256, 256));
+        check(&map.sims);
+        assert!(map.sim_at(1049, 991).is_none());
+        assert_eq!(map.sims.remove(&(995, 995)).map(|s| s.name), Some("New".to_owned()));
+        assert!(map.sims.remove(&(995, 995)).is_none());
+        check(&map.sims);
+        assert!(map.sim_at(996, 996).is_none());
+        // the last large ones gone, nothing is looked at any more
+        map.sims.remove(&(1000, 1001));
+        map.sims.remove(&(1030, 1005));
+        check(&map.sims);
+        assert!(map.sims.large.is_empty() && !map.sims.is_empty());
+        map.sims.insert((1010, 1010), sim("Back", 512, 2048));
+        check(&map.sims);
+        assert_eq!(map.sim_at(1011, 1017).map(|(_, s)| s.name.as_str()), Some("Back"));
+        map.sims.clear();
+        check(&map.sims);
+        assert!(map.sims.is_empty() && map.sim_at(1011, 1017).is_none());
+    }
+
+    /// A spot tracked before its region is known is found in a large region
+    /// by the cell it is in, not only at the region's corner.
+    #[test]
+    fn a_pending_track_finds_the_large_region_that_answers() {
+        let mut map = WorldMap::default();
+        map.track_location(259_560.0, 259_460.0, 30.0, false);
+        assert!(map.track.as_ref().is_some_and(|t| t.pending));
+        map.apply_blocks(vec![block(1010, 1010, "Square", SIM_ACCESS_PG, 1024, 1024)]);
+        let t = map.track.as_ref().expect("tracked");
+        assert!(!t.pending && !t.invalid);
+        assert_eq!(t.label, "Square (1000, 900, 30)");
     }
 }
 

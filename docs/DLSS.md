@@ -328,8 +328,39 @@ Reflex. It runs until neither frame generation nor Reflex wants the
 presenter (both off, the window behind another, or DLSS not drawing:
 *Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
-presenter that stalled (a frame's images not given back within a second)
-is tried once more 5 seconds later; a second stall keeps the fallback.
+presenter that stalled (no frame's images given back for 10 seconds) is
+tried once more 5 seconds later; a second stall keeps the fallback.
+
+**A presenter that is behind.** The compositor may give the presenter no
+window image for a while, as it can when the window is not on screen: the
+presenter then keeps a frame for up to a second. The viewer does not wait
+with it: it skips its frames, about 60 a second, until the presenter has
+given back the last one it took, and the windows outside the viewer's are
+still drawn. sl-ngx says when its window takes no frames
+(`slngxPresenterGetWindow`: a wait of 0.25 s, past the hitches of a window
+that is shown) and when it takes them again (eight in a row without a wait
+of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
+the next ones less; the presenter's pace before the input waits for
+nothing then, nor does Reflex's sleep while the presenter is behind.
+With an sl-ngx that does not say, the viewer counts 0.3 s without a
+frame given back. The log says when it starts (`sl-ngx's presenter is
+behind`) and when it ends (`keeps up again`, with the frames skipped).
+
+**Turned off after failures in a row.** Ten frames in a row that frame
+generation fails on turn it off, as if its setting were: NGX's feature is
+let go, the presenter stops, its images are let go and the vsync setting's
+mode comes back. When Reflex is chosen, the presenter keeps running for
+Reflex alone, with its images and under Fifo. It is tried once more, at
+least 5 seconds later and with the window in front (a capture or
+`AURORA_PROFILE` lets it run behind, the try included). Another ten
+failures in a row turn it off again, and it then stays off until the window
+takes another size, or its setting is turned off and on. 600 generations in
+a row without a failure, while it runs, give it one more such try should it
+fail again later.
+Preferences says so under the switch, and whether the viewer will try again
+by itself; the log says why. Under `AURORA_DLSS_FG=1` the switch changes only
+the saved setting, so another window size or another launch starts it again.
+A frame held for want of video memory is not a failure.
 
 **Under the switch**, while it runs, a line in Preferences says what shows
 the frames (the presenter, or the fallback and why), and Reflex when it is
@@ -364,10 +395,11 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `80ffa64`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md) and motion vectors handed to
-NGX in pixels, and the viewer builds
-it again at start after an update), the SDK's
+builds `de3d72f`, the presenter with its review fixes, its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
+window takes frames, motion vectors handed to NGX in pixels, frame
+generation made again after a GPU recovery and kept through a frame NGX
+refuses, and the viewer builds it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
@@ -442,8 +474,9 @@ its own queue, with Reflex keeping input latency down. Not yet run on
 Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
-  starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
-  through its proxy, which costs a copy even with frame generation off. So
+  starts, with the viewer's GPU, or not at all; loaded, the main window's
+  swapchain goes through its proxy, which costs a copy even with frame
+  generation off. So
   the setting is read as the viewer starts, and Preferences says when a
   change waits for a restart. Off at that start, nothing of it is loaded,
   and the switch can be turned on whether or not the card has it: the
@@ -478,6 +511,14 @@ Windows.
   behind, or DLSS goes. The frame rate limit stays in effect and counts
   the frames shown: the viewer draws half of it, a third or a quarter with
   `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+- **Vsync off presents under `Immediate`** whenever Streamline is loaded
+  (the window, the windows outside, the VR mirror), not under `Mailbox` as
+  without it: its frame generation plugin makes every swapchain itself once
+  it is loaded and paced a `Mailbox` one at the screen's rate, frame
+  generation on or off (60 FPS at most on a 60 Hz screen under SMAA, the
+  frame rate limit off), and its interposer alone held each `Mailbox`
+  acquire (about 120 FPS). `Immediate` may tear, as vsync off does in
+  Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
@@ -492,9 +533,24 @@ Windows.
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
   run `dlss-setup.ps1` again); any other answer by name.
-- Other windows of the viewer that present (a window sent outside it) go
-  through Streamline's proxy too; only the main window is given frame
-  generation.
+- **Windows outside the viewer's** (a window sent outside it) make their
+  swapchains past Streamline: their surface is made on the render thread
+  and loads its swapchain functions for the same `VkInstance` through the
+  system's loader, `vulkan-1.dll` (`dlss::swapchains_past_streamline`,
+  wgpu-hal's `Surface::set_swapchain_instance`), so Streamline never sees
+  them and the main window keeps frame generation and Reflex. Their
+  `presentation` log line says `its swapchain made past Streamline`; if the
+  system's loader cannot be loaded, the window goes back inside. With one
+  open, the main window draws half its screen's refresh rate under
+  `Mailbox` (#5493); `Immediate` is not capped.
+- **The exit with a window outside.** Destroying the device after
+  Streamline's shutdown faults in the driver once frame generation was
+  loaded and a window outside had a swapchain on it. In that case, or when
+  a render thread was left behind in the GPU, the device is left to the
+  process at the exit instead of destroyed (`outside::device_kept_at_exit`;
+  the log says `the device is left to the process at exit:` and why), as on
+  Linux with sl-ngx's presenter. A GPU recovery or a switch to or from VR
+  still destroys it.
 
 ## Reflex (experimental)
 
@@ -525,6 +581,12 @@ frame rate limit applies.
   and between On and On + Boost, or back to Off, it changes at once.
   Without frame generation the frame's token, sleep and markers are
   Reflex's alone: nothing is tagged or presented through frame generation.
+  The simulation's markers frame the main thread's work, as NVIDIA's PCL
+  guide places them: its start right after the sleep, its end as the frame
+  goes to the render thread, which marks the submit's start. A frame the
+  main thread did not mark (the first once Reflex runs) has the three sent
+  together at the render thread's start. On Linux they are still all sent
+  there.
   With another anti-aliasing chosen, or FSR standing in, and frame
   generation not wanted, Reflex is asked off once, as no frame of DLSS's
   paces it (On + Boost kept the card's clocks up), and the main thread
@@ -554,13 +616,13 @@ frame rate limit applies.
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a
-    frame not released within 1 s, a pause refused, or the video memory
+    or the presenter stopped: no
+    frame released for 10 s, a pause refused, or the video memory
     refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
-    for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex sleep or marker call that fails
+    for frame generation, a presenter that stopped then has 10 s again
+    before it refuses). A Reflex sleep or marker call that fails
     turns Reflex off on the running presenter with frame generation on
     (a mode refused is asked again at the next frame, the sleep and
     markers going on); on a presenter
@@ -621,10 +683,17 @@ more than K does.
   keeps sl-ngx's presenter from starting: the viewer presents both frames
   itself, in that mode, and Preferences says why.
   `AURORA_DLSS_FG_DUMP=<folder>` writes three frames' images as PPM
-  (docs/TESTING.md). On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
+  (docs/TESTING.md). On Linux `AURORA_DLSS_FG_FAIL=<from>[-<to>]` fails
+  those generations, to see it turned off after failures in a row. On Windows `AURORA_DLSS_FG_FRAMES=<n>` asks for `n`
   generated frames per frame drawn (1 by default).
 - `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) runs
   Reflex Off, On or On + Boost for one launch, whatever the setting
   (*Reflex*, above); frame generation still raises Off to On. On Windows
   it also decides whether Streamline loads Reflex at its start.
+- `AURORA_DLSS_EXPOSURE=dlss` has DLSS super resolution guess the
+  exposure itself, as before. By default it is given the viewer's own,
+  Preferences' exposure times the automatic one, the exposure the tone
+  mapping applies, as NVIDIA's DLSS guide advises an engine that has one
+  (Ray Reconstruction takes none). The log's `DLSS: exposure …` line says
+  which.
 - The log's `DLSS:` lines say what was found and why DLSS did not start.

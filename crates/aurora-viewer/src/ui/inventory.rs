@@ -343,6 +343,7 @@ pub enum InvAction {
     /// clipboard too (the asset id rule allows it), else the copy stays in
     /// the viewer (LLFloaterChangeItemThumbnail::onCopyToClipboard).
     ThumbnailCopied {
+        item: Uuid,
         asset: Uuid,
         clipboard: bool,
     },
@@ -904,6 +905,13 @@ pub struct InventoryUi {
     pub(super) column_fit: aurora::ColumnFit,
     fetch_poll: Option<std::time::Instant>,
     fetch_generation: Option<(Uuid, u64, bool, bool, bool)>,
+    /// The search walk's inventory generation and request queue length
+    /// (`request_search`): while a load runs, the walk is redone only when
+    /// one of them moved, or once a second.
+    fetch_walked: Option<(u64, usize)>,
+    /// The last `load_tree` walk: its root, inventory generation, request
+    /// queue length and time.
+    tree_walked: Option<(Uuid, u64, usize, std::time::Instant)>,
     /// The clipboard's folders were all loaded at this inventory generation.
     clipboard_loaded: Option<(u64, Vec<Uuid>)>,
     pub ui_id: Uuid,
@@ -992,6 +1000,11 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
+    /// copied or linked by a drop is not selected once it exists, where a
+    /// paste's is (`expect_created`). Selecting it took the explorer into
+    /// the drop's folder (#6208). Taken like `new_folders`.
+    dropped_folders: HashSet<Uuid>,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1373,6 +1386,15 @@ impl InventoryUi {
         self.reveal_path.clear();
     }
 
+    /// AURORA_DEMO_INVENTORY's `menu`: the item menu of `first`, open on a
+    /// selection of `ids`, as a right click on a selected row leaves it.
+    pub fn demo_menu_on(&mut self, first: Uuid, ids: Vec<Uuid>) {
+        self.selection = ids.into_iter().collect();
+        self.selected = Some(first);
+        self.row_menu = Some((first, egui::pos2(300.0, 300.0)));
+        self.background_menu = false;
+    }
+
     /// Demo: `id` selected and scrolled to in the folder that holds it.
     pub fn demo_reveal(&mut self, id: Uuid) {
         self.selection.clear();
@@ -1396,6 +1418,18 @@ impl InventoryUi {
         };
         self.filters_initialized = true;
         self.filters_open = true;
+    }
+
+    /// Demo (`AURORA_DEMO_INVENTORY=recent-date-cleared`): the creation
+    /// date filter of the tab shown, and a search typed.
+    pub fn demo_age_filter(&mut self, age: view::Age, hours: u32, search: &str) {
+        self.filters = view::Filters {
+            age,
+            hours,
+            ..view::Filters::default()
+        };
+        self.filters_initialized = true;
+        self.search = search.to_owned();
     }
 
     /// show_item_original: clear filters, expand ancestors, select and scroll to the original.
@@ -1446,12 +1480,15 @@ impl InventoryUi {
     }
 
     /// A change about to be sent from this pane: its first new folder is
-    /// selected once the server answers (`finish_created`), shown on the
+    /// selected once the server answers (`finish_created`), unless a drop
+    /// made it (`dropped_folders`), shown on the
     /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
     /// the change is sent or not), renamed when it is a New Folder's
     /// (`rename`, from `take_new_folder`).
     pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
-        self.created_selection = created_folder(change);
+        // a drop's folder is left alone: Firestorm's folder drops select
+        // nothing (LLFolderBridge::dragCategoryIntoFolder)
+        self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
     }
@@ -1582,7 +1619,7 @@ impl InventoryUi {
         // first: leaving advanced mode puts the quick-search text back
         self.leave_advanced();
         self.search.clear();
-        self.filters = view::Filters::default();
+        self.filters = view::Filters::for_tab(tab);
         self.saved_filters = None;
         self.filters_initialized = true;
         self.links_filter = None;
@@ -1696,6 +1733,32 @@ impl InventoryUi {
             }
         }
     }
+    /// The search field's clear button. Typed text goes alone: the filters
+    /// stay, the creation date included (#5494), as Firestorm keeps them
+    /// (LLPanelMainInventory::onClearSearch, FIRE-5160 "Don't reset inventory
+    /// filter when clearing search term", indra/newview/llpanelmaininventory.cpp).
+    /// Firestorm is followed over Alchemy and the Second Life viewer, whose
+    /// onClearSearch also resets the types and the links: a filter set on
+    /// purpose should outlive a search. Find links mode gives back the
+    /// filters it set aside. With nothing typed, the button (shown while a
+    /// filter is on) resets the filters, as the finder's Reset does.
+    pub(crate) fn clear_search_field(&mut self) {
+        if self.links_filter.take().is_some() {
+            self.restore_saved_filters();
+        } else if !self.search.is_empty() {
+            self.search.clear();
+        } else {
+            // The tab's own defaults: the Worn tab leaves the links out.
+            self.filters = view::Filters::for_tab(self.tab);
+            self.saved_filters = None;
+            if self.advanced {
+                // Clearing empties the rules; the window stays in advanced mode.
+                self.filters.smart = Some(Default::default());
+                self.active_smart = None;
+                self.similar = false;
+            }
+        }
+    }
     /// Show a saved smart search (`id`) or an unsaved query (None) in this
     /// window, over the whole inventory.
     pub(crate) fn open_smart(&mut self, id: Option<u64>, query: smart::SmartQuery) {
@@ -1753,13 +1816,15 @@ impl InventoryUi {
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
+        self.fetch_walked = None;
+        self.tree_walked = None;
     }
     /// The list is the flattened result tree, drawn row by row in sight only
     /// (`search_scroll`): a search or a filter, and every tab but the plain
     /// inventory — Received Items included, whose purchases pile up into
     /// thousands of rows.
     fn result_view(&self) -> bool {
-        !self.search.trim().is_empty() || self.filters.active() || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
+        !self.search.trim().is_empty() || self.filters.active_in(self.tab) || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
     }
 
     /// The list shows one folder flat, the Legacy Viewer's single folder
@@ -2143,17 +2208,25 @@ fn item_row(
         let worn = facts.worn_label(inv, *id);
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
-        let mut label = super::widgets::name_with_suffix(shown, "", font_id.clone(), p.ink);
-        if worn.is_some()
-            && let Some(section) = label.sections.first_mut()
-        {
-            super::widgets::embolden(ui, &mut section.format);
+        let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
+        // A link's target type: a link to a gesture is never italic.
+        let target_type = rules::original(inv, *id)
+            .and_then(|target| inv.items.get(&target))
+            .map(|target| target.asset_type);
+        let style = rows::label_style(worn.is_some(), it.asset_type, target_type);
+        if let Some(section) = label.sections.first_mut() {
+            if style.bold {
+                super::widgets::embolden(ui, &mut section.format);
+            }
+            section.format.italics = style.italics;
         }
-        let name = worn
-            .filter(|_| super::widgets::faux_bold_offset(ui).is_some())
-            .map(|_| ui.painter().layout_no_wrap(shown.to_owned(), font_id, p.ink));
-        // The same worn tag as Aurora's rows and Appearance, before the rights.
-        let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        // Firestorm's " (link)" and " (worn)" suffixes, in its order, as the
+        // tags of Aurora's rows, before the rights.
+        let link = style.link.then(|| rows::link_tag(inv, *id));
+        let tags: Vec<_> = rows::row_tags(worn, link)
+            .into_iter()
+            .map(|(text, active)| (p, text, super::widgets::reserve_row_tag(ui, &mut label, text, p), active))
+            .collect();
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2162,7 +2235,14 @@ fn item_row(
         }
         let r = ui
             .push_id(("inv_item", it.id), |ui| {
-                super::widgets::inventory_item_label_tagged(ui, label, st.selection.contains(id), egui::Sense::click_and_drag(), name, tag)
+                super::widgets::inventory_item_label_tagged(
+                    ui,
+                    label,
+                    st.selection.contains(id),
+                    egui::Sense::click_and_drag(),
+                    style.bold,
+                    &tags,
+                )
             })
             .inner;
         ui.set_opacity(opacity);
@@ -2281,7 +2361,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, None, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag.as_slice());
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2386,11 +2466,11 @@ fn folder_window_contents(
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
     let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active();
+    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     }
     if filtered {
         st.view.search(
@@ -2621,6 +2701,18 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     {
         return;
     }
+    // A load still running: walk again only when a reply moved the tree or
+    // emptied a request slot. The walk visits every folder of the scope
+    // (17,000 on a large account), and a folder that never loads (too big,
+    // the Marketplace's) kept it going four times a second. Once a second
+    // whatever happens, for a read that failed and is asked again.
+    if st.fetch_all
+        && st.fetch_generation == Some(key)
+        && st.fetch_walked == Some((inv.generation, inv.queue.len()))
+        && st.fetch_poll.is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
+    {
+        return;
+    }
     // Same bounded FetchInventoryDescendents2 batches as request_tree, with
     // explicit search scopes. Hidden trash/outfit subtrees aren't fetched.
     let mut todo = if received {
@@ -2659,6 +2751,7 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     }
     st.fetch_all = !complete;
     st.fetch_generation = Some(key);
+    st.fetch_walked = Some((inv.generation, inv.queue.len()));
     st.fetch_poll = Some(std::time::Instant::now());
 }
 
@@ -2799,8 +2892,15 @@ fn row_width(
         }
     }
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
-    if !folder && let Some(worn) = facts.worn_label(inv, id) {
-        super::widgets::reserve_row_tag(ui, &mut label, worn, p);
+    if !folder {
+        let link = inv
+            .items
+            .get(&id)
+            .is_some_and(|it| matches!(it.asset_type, 24 | 25))
+            .then(|| rows::link_tag(inv, id));
+        for (text, _) in rows::row_tags(facts.worn_label(inv, id), link) {
+            super::widgets::reserve_row_tag(ui, &mut label, text, p);
+        }
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);
@@ -3026,6 +3126,7 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
 fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts) -> (Uuid, bool) {
+    let _timed = crate::frame_profile::Scope::new("inv_scope");
     // LLSidepanelInventory::observeInboxModifications/onInboxChanged
     // (indra/newview/llsidepanelinventory.cpp): scope and fetch the full FT_INBOX.
     // Aurora presents it as a tab, as requested, instead of a second bottom pane.
@@ -3043,7 +3144,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
     } else if !filtered && st.fetch_all && !st.scope.is_nil() {
         // a folder window loads its whole tree when an operation asks (the
         // main window does it for the root in `show`)
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     } else if filtered {
         request_search(inv, root, st, prefs);
         st.view.search(
@@ -3079,6 +3180,7 @@ fn list(
     filtered: bool,
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let _timed = crate::frame_profile::Scope::new("inv_list");
     let key = ListKey {
         tab: st.tab,
         filtered,
@@ -3316,19 +3418,37 @@ fn inventory_contents(
 /// search scopes.
 fn fetch_whole_inventory(inv: &mut Inventory, st: &mut InventoryUi) {
     if st.fetch_all && st.search.trim().is_empty() && !st.filters.active() && st.links_filter.is_none() && st.tab == 0 {
-        st.fetch_all = !rules::request_tree(inv, inv.root);
+        let root = inv.root;
+        load_tree(inv, root, st);
     }
+}
+
+/// `rules::request_tree` while a window loads its whole tree, walked again
+/// only when it can find something new: a reply that changed the inventory,
+/// a request slot freed, another root, or a second gone by (a failed read
+/// asked again). It walked every folder each frame before, 17,000 on a large
+/// account, for as long as one folder stayed unloaded.
+fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
+    if st.tree_walked.is_some_and(|(at, generation, queued, when)| {
+        at == root && generation == inv.generation && queued == inv.queue.len() && when.elapsed() < std::time::Duration::from_secs(1)
+    }) {
+        return;
+    }
+    st.fetch_all = !rules::request_tree(inv, root);
+    st.tree_walked = Some((root, inv.generation, inv.queue.len(), std::time::Instant::now()));
 }
 
 /// The additional window first opens on the left of the main one, so that
 /// both lists sit side by side; then where the resident left it.
 fn additional_window_pos(ctx: &egui::Context, screen: egui::Rect) -> egui::Pos2 {
-    let main = egui::AreaState::load(ctx, egui::Id::unique("inventory"))
+    let id = egui::Id::unique("inventory");
+    let main = egui::AreaState::load(ctx, id)
         .filter(|state| state.size.is_some())
-        .map_or_else(
-            || egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE),
-            |state| state.rect(),
-        );
+        .map(|state| state.rect())
+        // the main window not shown since the start, or since the session
+        // forgot its size (ui/layout/layers.rs): where it was last placed
+        .or_else(|| crate::ui::layout::placed_rect(ctx, id))
+        .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE));
     let left = main.left() - DEFAULT_SIZE.x - 12.0;
     if left >= screen.left() + 8.0 {
         egui::pos2(left, main.top())
@@ -3347,9 +3467,9 @@ fn title_width_action<'a>(
     narrow: &'a mut bool,
 ) -> widgets::Floater<'a> {
     if layout == aurora::Layout::Compact {
-        floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
+        floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
     } else {
-        floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
+        floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
     }
 }
 
@@ -3382,6 +3502,8 @@ pub fn show(
     script_settings: &super::scripts::settings::ScriptSettings,
     classic: bool,
 ) -> Vec<InvAction> {
+    // the parts of the window's frame, named while profiling (`inv_*`)
+    let timed = std::time::Instant::now();
     let mut actions = Vec::new();
     let mut dual_actions = Vec::new();
     st.dual_layout = dual.is_some();
@@ -3576,6 +3698,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_facts", timed);
     let inv = &mut world.inventory;
     // the split view: each pane knows the other's folder (`other_pane`)
     // (None while it lists Recent, Worn, Favorites or results: no folder
@@ -3655,6 +3778,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_prepare", timed);
     let screen = ctx.content_rect();
     let default_size = if dual.is_some() { DUAL_SIZE } else { DEFAULT_SIZE };
     let default_position = if dual.is_some() {
@@ -3753,6 +3877,7 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
+    crate::frame_profile::step("inv_window", timed);
     if dual.is_some() && (widen || narrow) {
         let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
         let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
@@ -4337,7 +4462,8 @@ mod tests {
             let main = st.filters.clone();
             for tab in [2, 3, 4, RECEIVED_TAB] {
                 set_tab(&mut st, &prefs, tab);
-                assert_eq!(&st.filters, prefs.filters_for(tab));
+                // (Worn starts from its own default, links left out)
+                assert_eq!(st.filters, prefs.start_filters(tab));
                 assert_eq!(st.search, if separate_searches { "" } else { "hat" });
                 st.filters.permissions = rules::MODIFY;
                 st.filters.hours = 10 + tab as u32;
@@ -4400,6 +4526,47 @@ mod tests {
         let mut prefs = restored;
         remember_recent_filters(&mut next, &mut prefs);
         assert_eq!(prefs.filters_for(RECENT_TAB), &view::Filters::default());
+    }
+
+    #[test]
+    fn clearing_the_search_keeps_the_creation_date_filter() {
+        // #5494: "newer than 250 days" on Recent, a search, its text cleared.
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.filters.age = view::Age::Newer;
+        st.filters.hours = 250 * 24;
+        st.filters.types = 1 << 6;
+        let set = st.filters.clone();
+        remember_recent_filters(&mut st, &mut prefs);
+        st.search = "hat".into();
+        st.clear_search_field();
+        assert!(st.search.is_empty());
+        assert_eq!(st.filters, set, "only the typed text goes");
+        remember_recent_filters(&mut st, &mut prefs);
+        assert_eq!(prefs.filters_for(RECENT_TAB), &set, "and the next session keeps it");
+
+        // Back from another tab, the window still shows it.
+        set_tab(&mut st, &prefs, 0);
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set);
+
+        // Find links: clearing gives back the filters it set aside.
+        set_tab(&mut st, &prefs, 0);
+        st.filters.age = view::Age::Older;
+        st.filters.hours = 48;
+        let main = st.filters.clone();
+        st.find_links(Uuid::from_u128(8100));
+        assert_eq!(st.filters.links, view::Links::Only);
+        st.clear_search_field();
+        assert_eq!(st.filters, main);
+        assert!(st.links_filter.is_none());
+
+        // Nothing typed: the button clears the filters, as the finder's Reset.
+        st.clear_search_field();
+        assert_eq!(st.filters, view::Filters::default());
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set, "on its own tab only");
     }
 
     #[test]
@@ -5016,6 +5183,49 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_copied_by_a_drop_leaves_the_folder_shown() {
+        // #6208: a Ctrl-drop on another tab or on the folder column selected
+        // the copy, which took the tab in use into the drop's folder
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let look = Uuid::from_u128(41);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.generation += 1;
+
+        let mut st = InventoryUi {
+            browse: root,
+            selected: Some(look),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        drag::drop_cargo(
+            &inv,
+            &[look],
+            ids.objects,
+            drag::DropMode::Copy,
+            &mut st,
+            &InventoryPreferences::default(),
+            &Facts::default(),
+            &mut actions,
+        );
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+
+        let copy = created_by(&mut inv, &mut st, change);
+        assert_ne!(copy, look, "a copy");
+        assert_eq!(st.selected, Some(look), "the selection stays");
+        assert_eq!(st.reveal, None, "nothing takes the explorer elsewhere");
+
+        // a paste still selects its copy
+        let none = HashSet::new();
+        let change = rules::paste(&inv, &[look], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, change);
+        assert_eq!(st.selected, Some(pasted));
+    }
+
+    #[test]
     fn a_new_folder_opens_its_name_for_editing() {
         use crate::world::inventory::undo::tests_support::fixture;
         let (mut inv, ids) = fixture();
@@ -5025,7 +5235,7 @@ mod tests {
             let mut actions = Vec::new();
             if group {
                 // Create folder from selection, named in place
-                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none, &none));
+                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none));
             } else {
                 context::new_folder(&mut st, &mut actions, ids.objects, false);
             }
@@ -6845,7 +7055,8 @@ mod tests {
                         frame(&mut st, vec![]);
                     }
                     assert!(st.search.is_empty());
-                    assert_eq!(st.filters.active(), keep_filter && keyboard);
+                    // the clear button takes the text alone, like the keys (#5494)
+                    assert_eq!(st.filters.active(), keep_filter);
                     assert_eq!(st.selection, HashSet::from([id(target)]));
                     assert!(
                         st.visible.contains(&id(target)),
@@ -7069,6 +7280,11 @@ mod tests {
             st.filters.types = 1 << 6;
             frame(&mut st, &mut prefs, vec![]);
             let clear_pos = field.right_center() - egui::vec2(14.0, 0.0);
+            frame(&mut st, &mut prefs, pointer(clear_pos, true));
+            frame(&mut st, &mut prefs, pointer(clear_pos, false));
+            // the text goes, the filter stays (#5494); a second press, the
+            // field empty, clears the filter
+            assert!(st.search.is_empty() && st.filters.active());
             frame(&mut st, &mut prefs, pointer(clear_pos, true));
             let output = frame(&mut st, &mut prefs, pointer(clear_pos, false));
             assert!(st.search.is_empty() && !st.filters.active());

@@ -734,7 +734,7 @@ impl SnapshotUi {
         // the photo quality lowered for the video memory (the switch is
         // further down, often out of sight): with how the photo is drawn
         if view.quality_reduced && s.quality {
-            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-reduced")).size(11.5).color(p.warn)).wrap());
+            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-capped")).size(11.5).color(p.warn)).wrap());
         }
 
         section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));

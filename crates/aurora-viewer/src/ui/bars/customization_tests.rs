@@ -87,6 +87,83 @@ fn moved_menu_commands_use_their_native_handlers_and_current_enabled_guards() {
     assert!(panels.debug_settings, "the new menu command retains its native window handler");
 }
 
+/// #5359: the Admin menu (`admin_menu`) is drawn only in god mode, a state
+/// the scan of the first test does not meet; its rows had no key and the
+/// main menu, drawn from the catalogue, left them all out. In god mode each
+/// row has its own entry and runs its own action; the Object rows stay
+/// greyed without a selection, as before.
+#[test]
+fn the_admin_menu_shows_in_god_mode_with_each_row_its_own_command() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    const ADMIN: &str = "menu:common-advanced/admin-menu";
+    const DELETE: &str = "menu:common-advanced/admin-menu/admin-object/admin-delete";
+    const PARCEL_OWNER: &str = "menu:common-advanced/admin-menu/admin-parcel/admin-force-owner";
+    const SAVE_STATE: &str = "menu:common-advanced/admin-menu/admin-region/admin-save-region-state";
+    let mut collect = |st: &StatusInfo| {
+        ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, st))
+            .textures_delta
+            .clear();
+        commands::catalogue(&ctx)
+    };
+    // not a god: no Admin menu
+    assert!(collect(&st).find(ADMIN).is_none());
+    st.god_level = 200;
+    st.admin_requests = true;
+    let catalogue = collect(&st);
+    assert!(
+        catalogue.unnamed.is_empty(),
+        "menu rows without a command key: {:?}",
+        catalogue.unnamed
+    );
+    for id in [
+        ADMIN,
+        "menu:common-advanced/admin-menu/admin-object",
+        "menu:common-advanced/admin-menu/admin-object/admin-take-copy",
+        "menu:common-advanced/admin-menu/admin-object/admin-force-owner",
+        "menu:common-advanced/admin-menu/admin-object/admin-force-permissive",
+        DELETE,
+        "menu:common-advanced/admin-menu/admin-object/admin-lock",
+        "menu:common-advanced/admin-menu/admin-object/admin-asset-ids",
+        PARCEL_OWNER,
+        "menu:common-advanced/admin-menu/admin-parcel/admin-claim-public-land",
+        SAVE_STATE,
+    ] {
+        assert!(catalogue.find(id).is_some(), "{id}");
+    }
+    assert!(catalogue.find(ADMIN).is_some_and(|entry| entry.group));
+    // nothing selected: the Object rows are greyed, the others are not
+    assert!(catalogue.find(DELETE).is_some_and(|entry| !entry.enabled));
+    assert!(catalogue.find(PARCEL_OWNER).is_some_and(|entry| entry.enabled));
+    // OpenSim answers neither request: those rows are left out there
+    st.admin_requests = false;
+    let catalogue = collect(&st);
+    assert!(catalogue.find(SAVE_STATE).is_none());
+    assert!(catalogue.find(DELETE).is_some());
+    st.admin_requests = true;
+    let mut invoke = |command: &str, st: &StatusInfo| {
+        let mut action = BarAction::None;
+        ctx.run_ui(Default::default(), |ui| {
+            collect_menu(ui, &p, &mut panels, st);
+            commands::request(ui.ctx(), command);
+            action = dispatch_menu(ui, &p, &mut panels, st);
+        })
+        .textures_delta
+        .clear();
+        action
+    };
+    assert!(matches!(invoke(DELETE, &st), BarAction::None));
+    st.admin_objects = true;
+    assert!(matches!(invoke(DELETE, &st), BarAction::Admin(AdminAction::Delete)));
+    assert!(matches!(
+        invoke(PARCEL_OWNER, &st),
+        BarAction::Admin(AdminAction::ParcelForceOwnerToMe)
+    ));
+    assert!(matches!(invoke(SAVE_STATE, &st), BarAction::Admin(AdminAction::SaveRegionState)));
+}
+
 #[test]
 fn menu_layout_reparents_groups_preserves_new_entries_and_rejects_cycles() {
     let ctx = egui::Context::default();

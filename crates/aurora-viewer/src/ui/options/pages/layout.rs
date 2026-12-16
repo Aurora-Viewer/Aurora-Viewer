@@ -13,7 +13,7 @@
 //! and Aurora's islands), the hover tips of the world ("Hover Tips":
 //! ShowHoverTips and what it enables) and what opens at startup.
 
-use super::super::cx::{Custom, Cx, Nothing, field, fields};
+use super::super::cx::{Custom, Cx, LinkPart, Nothing, field, fields};
 use crate::settings::Settings;
 use crate::ui::widgets::title_buttons::{self as tb, Edit};
 
@@ -156,7 +156,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
                 // not a setting: the windows' layout (ui_layout.ron), which
                 // "Reset everything…" also forgets with every setting
-                cx.row_with(
+                cx.link_as("layout.reset_windows").row_with(
                     tr!("ui-options-reset-windows"),
                     tr!("ui-options-reset-windows-help"),
                     &Nothing,
@@ -321,7 +321,9 @@ fn title_bars(cx: &mut Cx) {
     cx.group(tr!("ui-options-title-bars"), |cx| {
         let p = cx.p;
         cx.note(tr!("ui-options-title-bars-note"));
-        cx.row(
+        // every row here shares the one setting path: each takes a link of
+        // its own
+        cx.link_as("title_buttons.sample").row(
             tr!("ui-options-title-bars-sample"),
             tr!("ui-options-title-bars-sample-hint"),
             &Nothing,
@@ -342,7 +344,7 @@ fn title_bars(cx: &mut Cx) {
                 })
             },
         };
-        cx.row(
+        cx.link_as("title_buttons.sync").row(
             tr!("ui-title-buttons-sync"),
             tr!("ui-options-title-bars-sync-hint"),
             &sync,
@@ -371,17 +373,22 @@ fn title_bars(cx: &mut Cx) {
                     })
                 },
             };
-            cx.row(label, tr!("ui-options-title-bars-button-hint"), &track, |ui, s| {
-                let mut on = s.title_buttons.shown_all(&k3);
-                let changed = super::super::toggle(ui, &p, &mut on);
-                if changed {
-                    s.title_buttons.apply(Edit::All {
-                        key: k3.clone(),
-                        shown: on,
-                    });
-                }
-                changed
-            });
+            cx.link_as(format_args!("title_buttons.all.{}", LinkPart(key))).row(
+                label,
+                tr!("ui-options-title-bars-button-hint"),
+                &track,
+                |ui, s| {
+                    let mut on = s.title_buttons.shown_all(&k3);
+                    let changed = super::super::toggle(ui, &p, &mut on);
+                    if changed {
+                        s.title_buttons.apply(Edit::All {
+                            key: k3.clone(),
+                            shown: on,
+                        });
+                    }
+                    changed
+                },
+            );
         }
         // the kinds of window with a choice of their own (of a button that
         // can be hidden: an earlier test build's keys are kept, not listed)
@@ -446,14 +453,19 @@ fn title_bars(cx: &mut Cx) {
                 reset: move |s: &mut Settings, _: &Settings| s.title_buttons.apply(Edit::ForgetWindow { kind: k2.clone() }),
             };
             // (its reset forgets them; synced: kept, waiting, dimmed)
-            cx.row(&name, tr!("ui-options-title-bars-window-hint"), &track, |ui, _| {
-                ui.add_enabled_ui(!synced, |ui| {
-                    ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
-                });
-                false
-            });
+            cx.link_as(format_args!("title_buttons.window.{}", LinkPart(&kind))).row(
+                &name,
+                tr!("ui-options-title-bars-window-hint"),
+                &track,
+                |ui, _| {
+                    ui.add_enabled_ui(!synced, |ui| {
+                        ui.label(egui::RichText::new(&summary).size(12.0).color(p.muted));
+                    });
+                    false
+                },
+            );
         }
-        cx.row(
+        cx.link_as("title_buttons.reset").row(
             tr!("ui-options-title-bars-reset"),
             tr!("ui-options-title-bars-reset-hint"),
             // (the rows above count the choices as modified, and reset them)
