@@ -245,9 +245,9 @@ struct Frame {
     // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
     // offset to the map before, z the factor its depths are scaled by
     snow_trail_carry: vec4<f32>,
-    // The sand snakes' wind frame (types.rs WindFrame, env.wgsl
-    // `sand_snakes`): xy its offset (m), z how far they have run along it
-    // (m), w the angle of the wind's steady way (rad)
+    // The sand snakes' wind frame (types.rs WindFrame, RainLook::wind_frame;
+    // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
+    // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
 };
 

@@ -2283,6 +2283,10 @@ pub struct RainLook {
     /// swing of its gusts, which turned the sand snakes about the region's
     /// corner and swept them from side to side.
     pub heading: [f32; 2],
+    /// The sand snakes' wind frame's offset (m, `WindFrame::step` along
+    /// `heading_angle`): one for every view (the VR eyes, a second window),
+    /// turned about the one camera, so that they all draw the same sand.
+    pub wind_frame: [f32; 2],
     /// How much of the weather is drawn: 0 low, 1 medium, 2 high (the
     /// drops and splashes, the distant rain's layers, the puddles' ring
     /// layers and their reflections).
@@ -2474,6 +2478,7 @@ impl Default for RainLook {
             drift: [0.0; 2],
             run: 0.0,
             heading: [0.0; 2],
+            wind_frame: [0.0; 2],
             quality: 2,
             snow: 0.0,
             snow_detail: 0,

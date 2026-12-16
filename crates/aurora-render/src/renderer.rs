@@ -2958,10 +2958,6 @@ pub(crate) struct Backend {
     /// When the debris last moved, and its step this frame (s).
     debris_last: Option<Instant>,
     debris_dt: f32,
-    /// The sand snakes' wind frame, turned about the main camera once a
-    /// frame (`FrameU::wind_frame`), and its offset this frame.
-    sand_frame: crate::types::WindFrame,
-    sand_offset: [f32; 2],
     /// This frame's fog: the height fog's terms of every view (none: no
     /// fog, or the camera under the water), and whether the main view
     /// reads the volume.
@@ -7411,8 +7407,6 @@ impl Backend {
             debris: None,
             debris_last: None,
             debris_dt: 0.0,
-            sand_frame: Default::default(),
-            sand_offset: [0.0; 2],
             fog_terms: None,
             fog_volume_now: false,
             fog_shelter: false,
@@ -13033,7 +13027,8 @@ impl Backend {
         } else {
             0.0
         };
-        u.wind_frame = [self.sand_offset[0], self.sand_offset[1], run, f.rain_look.heading_angle()];
+        let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
+        u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -15193,11 +15188,6 @@ impl Backend {
         } else {
             self.snow_trail.plan = TrailPlan::default();
         }
-        // the sand snakes turn with the wind about this camera
-        // (`FrameU::wind_frame`)
-        self.sand_offset = self
-            .sand_frame
-            .step(fu.camera_pos.truncate(), glam::Vec2::from_angle(fu.rain_look.heading_angle()));
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
         // the optional shader paths the passes below take (`paths_used`);
