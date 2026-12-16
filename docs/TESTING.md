@@ -16029,9 +16029,10 @@ What the inventory must show with these scenarios:
   (Linux under Wayland, with DLSS frame generation or Reflex): the window's
   surface is made again when sl-ngx's presenter takes it, and configured for
   the first time when the window comes back to the viewer (frame generation
-  off, or the window behind others without `AURORA_PROFILE` or a capture).
-  This has wgpu refuse those configurations from `<from>` to `<to>`, counted
-  from the first, each new try included; `<from>` alone, every one from it on.
+  and Reflex both off, as Reflex alone keeps the presenter, or the window
+  behind others without `AURORA_PROFILE` or a capture). This has wgpu refuse
+  those configurations from `<from>` to `<to>`, counted from the first, each
+  new try included; `<from>` alone, every one from it on.
   A refused window keeps its last picture and its frames are skipped; it is
   tried again at once, then every half second. `1-4` comes back after about
   a second, the log saying `configured after … refusals`; `1` alone (every
