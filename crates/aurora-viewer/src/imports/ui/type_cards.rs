@@ -442,6 +442,25 @@ pub(super) fn size_tiles(
     tiles
 }
 
+/// The texture size menu's choices, each with whether it is checked: the
+/// Global setting first (the row follows the window's image-size limit,
+/// as the Second Life viewer's inherited choice), then the sizes, checked
+/// only when the row picked one itself. Picking a checked choice changes
+/// nothing, so a click on the size the row already has never pins it.
+pub(super) fn size_choices(
+    limit: ImageSizeLimit,
+    tiles: &[(ImageSizeLimit, (u32, u32))],
+    current: (u32, u32),
+) -> Vec<(ImageSizeLimit, bool)> {
+    std::iter::once((ImageSizeLimit::Default, limit == ImageSizeLimit::Default))
+        .chain(
+            tiles
+                .iter()
+                .map(|(tile, size)| (*tile, limit != ImageSizeLimit::Default && *size == current)),
+        )
+        .collect()
+}
+
 /// A texture's cards: the size it goes up at, then, only when there is a
 /// choice, its transparency and lossless compression. Its preview is in the
 /// preview column.
@@ -465,16 +484,25 @@ pub(super) fn texture(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: 
             let current = import_texture::dimensions(file_width, file_height, entry.options);
             let button = menu_button(ui, p, None, &label(current));
             let mut picked = None;
+            let choices = size_choices(entry.image_size_limit, &tiles, current);
             crate::ui::menu::dropdown(&button, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
                 ui.set_min_width(180.0);
-                for (index, (_, size)) in tiles.iter().enumerate() {
-                    if crate::ui::menu::check(ui, p, "", &label(*size), *size == current, true) {
-                        picked = Some(index);
+                for (index, (limit, checked)) in choices.iter().enumerate() {
+                    let text = if index == 0 {
+                        aurora_i18n::tr!(
+                            "import-image-size-inherit",
+                            size = ImageSizeLimit::Default.maximum(prefs.limit_texture_size)
+                        )
+                    } else {
+                        label(tiles[index - 1].1)
+                    };
+                    if crate::ui::menu::check(ui, p, "", &text, *checked, true) && !checked {
+                        picked = Some(*limit);
                     }
                 }
             });
-            if let Some(index) = picked {
-                entry.image_size_limit = tiles[index].0;
+            if let Some(limit) = picked {
+                entry.image_size_limit = limit;
                 entry.sync_image_size(prefs.limit_texture_size);
             }
         },

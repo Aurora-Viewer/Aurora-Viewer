@@ -2911,3 +2911,40 @@ fn draft_requests(imports: &Imports) -> (u64, u64) {
         _ => panic!("mesh"),
     }
 }
+
+/// Retain thins only a level of detail taken as the collision shape, the
+/// sources its control is shown for: a collision file goes up as made.
+#[test]
+fn retain_thins_a_level_taken_as_the_shape_and_never_a_collision_file() {
+    let mut draft = reducible_mesh_fixture();
+    let whole = draft.scene.models[0].triangles();
+    draft.options.retain = 0.1;
+    draft.options.physics_source = 3;
+    let thinned = mesh::prepare(&draft).expect("prepared").physics[0]
+        .as_ref()
+        .map(|model| model.triangles());
+    assert!(thinned.is_some_and(|count| count < whole), "the High level, thinned");
+    draft.options.physics_source = 5;
+    draft.physics_file = Some(draft.scene.clone());
+    let file = mesh::prepare(&draft).expect("prepared").physics[0]
+        .as_ref()
+        .map(|model| model.triangles());
+    assert_eq!(file, Some(whole), "the file, as made");
+}
+
+/// A refresh turned on for a row of the queue watches the files its
+/// source reads, as a local preview does: a material's maps too.
+#[test]
+fn a_refresh_of_a_queued_row_watches_the_files_its_source_reads() {
+    let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.dependencies = vec!["look.gltf".into(), "look_color.png".into()];
+    let paths = files::watch_paths(&entry);
+    assert!(paths.contains(&std::path::PathBuf::from("look_color.png")), "its map");
+    assert!(paths.contains(&std::path::PathBuf::from("look.gltf")), "its own file");
+    let lone = Entry::new("lone.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    assert_eq!(
+        files::watch_paths(&lone),
+        vec![std::path::PathBuf::from("lone.png")],
+        "a texture: its file"
+    );
+}

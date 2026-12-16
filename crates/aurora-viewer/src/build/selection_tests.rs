@@ -3542,3 +3542,68 @@ fn a_refused_confirmed_placement_keeps_the_late_requests() {
     assert!(!click(&mut imports, &mut tool, &mut world, &settings, third), "asks again");
     assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-unsure"));
 }
+
+/// The armed preview's click belongs to the import window: closed (by
+/// Ctrl+U before its close runs), the next click is the world's.
+#[test]
+fn a_preview_is_placed_only_while_the_import_window_is_open() {
+    let (world, _, _) = fixture();
+    let mut imports = armed_preview(&world);
+    imports.open = true;
+    assert!(imports.anchor_armed());
+    imports.open = false;
+    assert!(!imports.anchor_armed(), "closed: the click is the world's");
+}
+
+/// The anchor's cube takes the mesh's own size: before its preparation has
+/// given it, nothing is sent, and the window says to click again.
+#[test]
+fn a_preview_waits_for_the_size_of_its_mesh() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(!imports.send_anchor(&mut tool, &mut world, &settings, None, point, None, (0.0, 0.0), now));
+    assert!(tool.new_asked.is_empty(), "no cube of another size sent");
+    assert_eq!(imports.message, aurora_i18n::tr!("import-try-anchor-preparing"));
+    let size = Some(Vec3::new(0.3, 0.4, 0.5));
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, size, point, None, (0.0, 0.0), now));
+    assert!(imports.message.is_empty(), "then placed");
+}
+
+/// A Create click while the anchor is on its way: the anchor refused by
+/// the region would leave that prim to be taken for it, so the anchor is
+/// given up and neither prim takes the preview nor the anchor's look.
+#[test]
+fn a_create_click_while_a_preview_is_on_its_way_gives_the_preview_up() {
+    let (mut world, mut tool, settings) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    let mut imports = armed_preview(&world);
+    let now = std::time::Instant::now();
+    assert!(imports.send_anchor(&mut tool, &mut world, &settings, Some(size), point, None, (0.0, 0.0), now));
+    tool.expect_new_defaults(None);
+    tool.note_placed(size, point);
+    assert!(tool.take_anchor_abandoned(), "the anchor is given up");
+    let idx = arrive_at(&mut world, 99957, size, point);
+    assert!(!tool.awaited_anchor(&world, idx), "no prim of that place is the anchor's");
+}
+
+/// A copy or a rez the build tools stopped waiting for can still come,
+/// anywhere: it holds the preview back for a minute, then asks the person
+/// first, as a late Create does.
+#[test]
+fn a_late_copy_holds_the_preview_back_like_a_late_create() {
+    let (world, mut tool, _) = fixture();
+    let point = anchor_point(&world);
+    let size = Vec3::new(0.3, 0.4, 0.5);
+    tool.expect_copies(&world, 1);
+    let start = std::time::Instant::now();
+    let after = start + std::time::Duration::from_secs(20);
+    assert!(tool.late_near(size, point, after), "its prim could still come");
+    let past = start + std::time::Duration::from_secs(90);
+    assert!(!tool.late_near(size, point, past), "not expected any more");
+    assert!(tool.late_unsure_near(size, point, past), "but the person is asked first");
+    tool.forget_late_near(size, point);
+    assert!(!tool.late_unsure_near(size, point, past), "then forgotten");
+}

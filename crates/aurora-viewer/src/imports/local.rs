@@ -329,6 +329,14 @@ impl Imports {
         }
     }
 
+    /// Whether the next world click places a preview anchor: only while the
+    /// import window is open. Closed by a shortcut before its close is run
+    /// (Ctrl+U), the click is the world's again; an anchor already sent is
+    /// still followed (`poll_rez`).
+    pub fn anchor_armed(&self) -> bool {
+        self.open && self.local_rez.as_ref().is_some_and(|rez| rez.anchor == Some(Anchor::Armed))
+    }
+
     /// The armed preview anchor's click on `point` of the Create tool's
     /// surface (`App::place_preview_anchor`): a plain cube of `size`, sent
     /// as a Create tool click. Not while a prim asked before is on its way
@@ -349,6 +357,13 @@ impl Imports {
         cursor: (f32, f32),
         now: Instant,
     ) -> bool {
+        // the mesh's own size, once its preparation has given it: a cube of
+        // another size would be sent, and the mesh fitted down into it
+        let Some(size) = size else {
+            self.message = aurora_i18n::tr!("import-try-anchor-preparing").into();
+            return false;
+        };
+        let size = Some(size);
         // the size the ObjectAdd carries (BuildTool::place)
         let settings = crate::build::BuildTool::anchor_settings(s, size);
         let scale = world.prim_limits().clamp3(glam::Vec3::from_array(settings.new_prim_size));
@@ -371,7 +386,7 @@ impl Imports {
             }
         }
         let confirmed = self.anchor_confirm.take().is_some();
-        if self.message == waiting || self.message == unsure {
+        if self.message == waiting || self.message == unsure || self.message == aurora_i18n::tr!("import-try-anchor-preparing") {
             self.message.clear();
         }
         log::info!("import: preview anchor placed at {point:?}");

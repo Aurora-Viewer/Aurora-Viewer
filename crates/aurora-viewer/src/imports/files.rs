@@ -575,8 +575,10 @@ pub(super) fn load(
                 // Keep every material checked, as do_bulk_upload does for
                 // each model material (indra/newview/llviewermenufile.cpp).
                 entry.local = choice == Choice::Local;
+                // kept for a queued row too: its refresh watches its maps
+                entry.dependencies = dependencies(&doc, &root, path);
                 if entry.local {
-                    entry.watch = Some(local::Watch::new(dependencies(&doc, &root, path)));
+                    entry.watch = Some(local::Watch::new(entry.dependencies.clone()));
                 }
                 entries.push(entry);
             }
@@ -646,33 +648,48 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
         // on decoded image data (notably glTF material map URIs). Keep those
         // watches when the entry is made local.
         let mut paths = entry.watch.take().map_or_else(|| vec![entry.path.clone()], |watch| watch.paths);
-        if let Some(Source::Mesh(draft)) = &entry.source {
+        if matches!(entry.source, Some(Source::Mesh(_))) {
             entry.local_live = prefs.local_mesh_auto_reload;
-            paths.extend(mesh_dependencies(&entry.path, &draft.scene));
-            for lod in &draft.lods {
-                if let Some(path) = &lod.path {
-                    paths.extend(
-                        lod.file
-                            .as_ref()
-                            .map_or_else(|| vec![path.clone()], |scene| mesh_dependencies(path, scene)),
-                    );
-                }
-            }
-            if let Some(path) = &draft.physics_path {
-                paths.extend(
-                    draft
-                        .physics_file
-                        .as_ref()
-                        .map_or_else(|| vec![path.clone()], |scene| mesh_dependencies(path, scene)),
-                );
-            }
-        } else if let Some(Source::Material { images, .. }) = &entry.source {
-            paths.extend(images.iter().flatten().filter_map(|image| image.path.clone()));
         }
+        paths.extend(watch_paths(entry));
         paths.sort();
         paths.dedup();
         entry.watch = Some(super::local::Watch::new(paths));
     }
+}
+
+/// Every file a row's preview is made from: its own, the files its source
+/// reads (`Entry::dependencies`), its meshes' textures, its level and
+/// collision files, its material's map files. What a refresh watches, for
+/// a local preview and for a row of the queue alike.
+pub fn watch_paths(entry: &Entry) -> Vec<PathBuf> {
+    let mut paths = vec![entry.path.clone()];
+    paths.extend(entry.dependencies.iter().cloned());
+    if let Some(Source::Mesh(draft)) = &entry.source {
+        paths.extend(mesh_dependencies(&entry.path, &draft.scene));
+        for lod in &draft.lods {
+            if let Some(path) = &lod.path {
+                paths.extend(
+                    lod.file
+                        .as_ref()
+                        .map_or_else(|| vec![path.clone()], |scene| mesh_dependencies(path, scene)),
+                );
+            }
+        }
+        if let Some(path) = &draft.physics_path {
+            paths.extend(
+                draft
+                    .physics_file
+                    .as_ref()
+                    .map_or_else(|| vec![path.clone()], |scene| mesh_dependencies(path, scene)),
+            );
+        }
+    } else if let Some(Source::Material { images, .. }) = &entry.source {
+        paths.extend(images.iter().flatten().filter_map(|image| image.path.clone()));
+    }
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn mesh_dependencies(path: &Path, scene: &aurora_assets::import_mesh::Scene) -> Vec<PathBuf> {

@@ -1653,3 +1653,55 @@ fn every_hidden_draft_is_named_in_the_confirmation() {
         assert!(all.contains(name.as_str()), "{name} named: {all}");
     }
 }
+
+/// The texture size menu offers the Global setting first, checked while the
+/// row follows it; a size is checked only once the row picked it.
+#[test]
+fn the_texture_size_menu_can_follow_the_global_setting_again() {
+    let options = aurora_assets::import_texture::Options::default();
+    let tiles = type_cards::size_tiles(2048, 2048, options, false);
+    let current = (2048, 2048);
+    let choices = type_cards::size_choices(ImageSizeLimit::Default, &tiles, current);
+    assert_eq!(choices[0], (ImageSizeLimit::Default, true), "Global setting, checked");
+    assert!(choices[1..].iter().all(|(_, checked)| !checked), "no size pinned");
+    let choices = type_cards::size_choices(ImageSizeLimit::Size2048, &tiles, current);
+    assert_eq!(choices[0], (ImageSizeLimit::Default, false));
+    assert!(choices.contains(&(ImageSizeLimit::Size2048, true)), "the size picked");
+}
+
+/// A fix's price goes out even when another row is shown: the row not
+/// shown gets no preview, so its preview's delay never ends.
+#[test]
+fn a_fix_asks_for_its_price_when_another_row_is_shown() {
+    let mut f = Fixture::new();
+    f.world.inventory.root = Uuid::from_u128(1);
+    f.world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: f.world.inventory.root,
+        name: "Inventory".into(),
+        type_default: 8,
+        ..Default::default()
+    }]);
+    f.imports.demo_started = true;
+    f.prefs.use_default_folders = false;
+    f.prefs.folder_layout = Some(folders::Layout::Mirror);
+    f.settle();
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.quote = Some(quote_with(2.31));
+        draft.one_press_fix();
+        draft.invalidate_quote();
+    }
+    f.imports.entries[0].preview_not_before = Some(std::time::Instant::now());
+    f.imports.active = Some(f.imports.entries[1].id);
+    let mut actions = Vec::new();
+    for _ in 0..3 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert!(
+        actions.iter().any(|a| matches!(a, Action::Quote(e) if *e == id)),
+        "the mesh's price is asked for"
+    );
+}

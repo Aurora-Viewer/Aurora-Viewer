@@ -173,7 +173,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         if tool_lit(&mut right, p, false, "refresh", aurora_i18n::tr!("import-try-refresh"), on) {
             entry.local_live = !on;
             if entry.local_live && entry.watch.is_none() {
-                entry.watch = Some(crate::imports::local::Watch::new(vec![entry.path.clone()]));
+                // its maps and level files too, as a local preview watches them
+                entry.watch = Some(crate::imports::local::Watch::new(crate::imports::files::watch_paths(entry)));
             }
         }
     }

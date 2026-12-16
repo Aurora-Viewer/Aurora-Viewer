@@ -1248,10 +1248,7 @@ impl App {
 
     /// Whether the next world click places a preview anchor.
     pub(super) fn anchor_armed(&self) -> bool {
-        self.imports
-            .local_rez
-            .as_ref()
-            .is_some_and(|rez| rez.anchor == Some(crate::imports::local::Anchor::Armed))
+        self.imports.anchor_armed()
     }
 
     /// The armed preview anchor's click: the Create tool's surface under the

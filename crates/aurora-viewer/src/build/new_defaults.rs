@@ -143,6 +143,7 @@ impl BuildTool {
             FrameMove::Gone => {
                 self.new_asked.clear();
                 self.late.clear();
+                self.late_copies.clear();
                 self.late_evicted.clear();
                 self.copies_asked.clear();
                 self.copies_known.clear();
@@ -157,6 +158,10 @@ impl BuildTool {
     /// rotation it is put at once it arrives (`exact`: the Aurora window's
     /// Center and Rotate).
     pub(super) fn expect_new_defaults(&mut self, exact: Option<(RegionHandle, Vec3, Quat)>) {
+        // a Create click while a preview anchor is on its way: their replies
+        // cannot be told apart (the anchor refused, this prim would take
+        // its place), so the anchor is given up (`give_up_anchors`)
+        self.give_up_anchors();
         self.new_asked.push_back(Asked {
             at: std::time::Instant::now(),
             pose: exact,
@@ -228,9 +233,11 @@ impl BuildTool {
     /// or never, and the region answers it as it is processed.
     pub fn late_near(&mut self, scale: Vec3, point: Vec3, now: std::time::Instant) -> bool {
         self.expire(now);
+        let young = |at: &std::time::Instant| now.saturating_duration_since(*at).as_secs() < LATE_SECONDS;
         self.late
             .iter()
-            .any(|late| Self::late_overlaps(late, scale, point) && now.saturating_duration_since(late.at).as_secs() < LATE_SECONDS)
+            .any(|late| Self::late_overlaps(late, scale, point) && young(&late.at))
+            || self.late_copies.iter().any(young)
     }
 
     /// `late_near` for the requests remembered past `LATE_SECONDS`: their
@@ -240,6 +247,7 @@ impl BuildTool {
     pub fn late_unsure_near(&mut self, scale: Vec3, point: Vec3, now: std::time::Instant) -> bool {
         self.expire(now);
         self.late.iter().any(|late| Self::late_overlaps(late, scale, point))
+            || !self.late_copies.is_empty()
             || self
                 .late_evicted
                 .iter()
@@ -251,6 +259,7 @@ impl BuildTool {
     /// anchor's own prim is not taken for one of theirs.
     pub fn forget_late_near(&mut self, scale: Vec3, point: Vec3) {
         self.late.retain(|late| !Self::late_overlaps(late, scale, point));
+        self.late_copies.clear();
         self.late_evicted.retain(|evicted| (*evicted - scale).abs().max_element() >= 0.001);
     }
 
@@ -309,6 +318,21 @@ impl BuildTool {
     /// preview nor the anchor's look, and the import window says it was not
     /// placed (`take_anchor_abandoned`).
     pub fn expect_copies(&mut self, world: &World, count: usize) {
+        self.give_up_anchors();
+        if self.copies_asked.is_empty() {
+            self.copies_known.clear();
+        }
+        self.copies_known.extend(Self::created_selected(world));
+        let now = std::time::Instant::now();
+        self.copies_asked.extend(std::iter::repeat_n(now, count));
+    }
+
+    /// Something else that comes created-selected was asked while a
+    /// preview anchor is on its way: the anchor is given up. Its request
+    /// stays awaited as a plain one that takes no look, so neither prim
+    /// gets the preview nor the anchor's look, and the import window says
+    /// it was not placed (`take_anchor_abandoned`).
+    fn give_up_anchors(&mut self) {
         if self.new_asked.iter().any(|asked| asked.anchor) {
             for asked in self.new_asked.iter_mut().filter(|asked| asked.anchor) {
                 asked.anchor = false;
@@ -316,12 +340,6 @@ impl BuildTool {
             }
             self.anchor_abandoned = true;
         }
-        if self.copies_asked.is_empty() {
-            self.copies_known.clear();
-        }
-        self.copies_known.extend(Self::created_selected(world));
-        let now = std::time::Instant::now();
-        self.copies_asked.extend(std::iter::repeat_n(now, count));
     }
 
     fn created_selected(world: &World) -> impl Iterator<Item = Uuid> + '_ {
@@ -384,6 +402,14 @@ impl BuildTool {
         });
         self.late.extend(late.collect::<Vec<_>>());
         self.new_asked.retain(|asked| young(&asked.at));
+        // a copy or a rez the build tools stopped waiting for can still
+        // come: its size and place are not known, so it holds back a
+        // preview anchor anywhere (`late_near`, `late_unsure_near`)
+        let late_copies: Vec<_> = self.copies_asked.iter().filter(|at| !young(at)).copied().collect();
+        self.late_copies.extend(late_copies);
+        while self.late_copies.len() > LATE_KEPT {
+            self.late_copies.pop_front();
+        }
         self.copies_asked.retain(young);
         // past the limit the oldest goes, its size kept: an anchor of that
         // size asks first anywhere, since its place is no longer known.

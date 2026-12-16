@@ -477,6 +477,9 @@ pub struct Entry {
     pub local_scene: bool,
     pub local_scene_size: Option<glam::Vec3>,
     pub watch: Option<local::Watch>,
+    /// The other files its source reads (a glTF material's maps and
+    /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
+    pub dependencies: Vec<std::path::PathBuf>,
     pub material_index: usize,
     pub empty_alpha: bool,
     pub local_live: bool,
@@ -625,6 +628,7 @@ impl Entry {
             local_scene,
             local_scene_size: None,
             watch: None,
+            dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
             local_assume_meters: false,
@@ -1979,6 +1983,9 @@ impl Imports {
                                     draft.lods[level].file = Some(scene);
                                     draft.lods[level].path = Some(path);
                                     draft.lods[level].source = mesh::LodSource::File;
+                                    // its file's triangles are a ceiling for
+                                    // the levels under it
+                                    draft.fit_lod_targets();
                                 } else {
                                     draft.physics_file = Some(scene);
                                     draft.physics_path = Some(path);

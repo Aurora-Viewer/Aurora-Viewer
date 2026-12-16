@@ -396,3 +396,28 @@ fn a_level_under_a_file_stops_at_the_file_s_triangles() {
     set_lod_target(&mut lods, 1, 27_000, 27_000, 1);
     assert_eq!(lods[1].triangles, in_file);
 }
+
+/// A level that starts imposing a ceiling (back to triangles from an error
+/// limit, or to a generated source) pulls the levels under it down to it;
+/// a level under one limited by error is passed over to the next above.
+#[test]
+fn a_level_limited_by_triangles_again_pulls_the_levels_under_it_down() {
+    let mut lods = levels();
+    lods[1].triangles = 5_000;
+    lods[2].error_mode = true;
+    lods[2].triangles = 2_000;
+    assert!(
+        !fit_lod_targets(&mut lods, 27_000),
+        "Low under High while Medium is limited by error"
+    );
+    lods[2].error_mode = false;
+    assert!(fit_lod_targets(&mut lods, 27_000));
+    assert_eq!(lods[1].triangles, 2_000, "Low under Medium");
+    assert_eq!(lods[0].triangles, 1_000, "Lowest already under it");
+    lods[1].error_mode = true;
+    lods[1].triangles = 50_000;
+    assert!(
+        !fit_lod_targets(&mut lods, 27_000),
+        "a level limited by error keeps its saved target"
+    );
+}

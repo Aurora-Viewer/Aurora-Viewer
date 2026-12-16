@@ -396,6 +396,9 @@ fn levels(
                         ],
                     ) {
                         draft.lods[level].error_mode = by == 1;
+                        // a level limited by triangles again is a ceiling
+                        // for the ones under it
+                        draft.fit_lod_targets();
                         edited = true;
                     }
                 });
@@ -412,6 +415,9 @@ fn levels(
                     // a generated level starts under the one above it
                     draft.set_lod_target(level, draft.lods[level].triangles);
                 }
+                // a level of its own file or of triangles is a ceiling for
+                // the ones under it
+                draft.fit_lod_targets();
                 edited = true;
             }
         }

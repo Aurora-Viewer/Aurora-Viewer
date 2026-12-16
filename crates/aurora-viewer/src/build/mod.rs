@@ -1333,6 +1333,9 @@ pub struct BuildTool {
     /// exceeded): their place is gone, so an anchor of such a size asks the
     /// person first wherever it goes (`late_unsure_near`).
     late_evicted: Vec<Vec3>,
+    /// When the copies and rezzes the build tools stopped waiting for were
+    /// asked (`expire`): their prims can still come, anywhere.
+    late_copies: std::collections::VecDeque<std::time::Instant>,
     /// A copy or a rez was asked while a preview anchor was on its way: the
     /// anchor was given up (`expect_copies`), for the import window to say
     /// so (`take_anchor_abandoned`).
@@ -1437,6 +1440,7 @@ impl Default for BuildTool {
             new_asked: Default::default(),
             late: Default::default(),
             late_evicted: Vec::new(),
+            late_copies: Default::default(),
             anchor_abandoned: false,
             frame: None,
             copies_asked: Default::default(),

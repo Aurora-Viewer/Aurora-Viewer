@@ -510,7 +510,16 @@ impl Imports {
             });
             return None;
         }
-        if self.pending_files.is_some() || self.busy() || self.entries.len() >= 512 {
+        // an automatic refresh asked for a row that is gone (removed, the
+        // queue cleared): nothing to update, and no row is made from it; a
+        // new row comes only from Add or Import
+        if ask.is_some_and(|ask| !ask.explicit) {
+            self.live.asking = None;
+            return None;
+        }
+        // a new row waits while the paid confirmation is open: adding it
+        // would change the selection the person is about to pay for
+        if self.pending_files.is_some() || self.confirm || self.busy() || self.entries.len() >= 512 {
             return Some(bundle);
         }
         self.live.asking = None;
@@ -1134,5 +1143,42 @@ mod tests {
         for model in &draft.scene.models {
             assert_eq!(model.skin.as_ref().expect("skin").names, ["mPelvis"]);
         }
+    }
+
+    /// An automatic refresh in flight for a row removed meanwhile makes no
+    /// row; an Add waits while the paid confirmation is open, so the rows
+    /// being paid for stay selected, then comes in.
+    #[test]
+    fn a_refresh_for_a_removed_row_makes_none_and_an_add_waits_for_the_confirmation() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let (source, bundle) = static_bundle();
+        let mut imports = Imports::default();
+        imports.entries.push(row_from(&bundle));
+        let start = Instant::now();
+        imports.report_streamed([(source.id, source.name.clone(), source.digest + 1, false, 12)], start);
+        let later = start + QUIET * 4;
+        assert_eq!(imports.next_live_ask(later), Some(source.id), "an automatic refresh");
+        assert!(imports.live.asking.is_some_and(|ask| !ask.explicit));
+        imports.entries.clear();
+        assert!(imports.receive_live(static_bundle().1, &jobs, &ctx).is_none());
+        assert!(imports.entries.is_empty(), "the removed row is not made again");
+        assert!(imports.live.asking.is_none());
+        // Add, while a payment is being confirmed
+        let mut priced = row_from(&bundle);
+        priced.live_source = None;
+        priced.selected = true;
+        imports.entries.push(priced);
+        imports.confirm = true;
+        imports.want_live(source.id);
+        let ask = later + QUIET * 4;
+        assert_eq!(imports.next_live_ask(ask), Some(source.id));
+        let waiting = imports.receive_live(static_bundle().1, &jobs, &ctx);
+        assert!(waiting.is_some(), "held while the confirmation is open");
+        assert_eq!(imports.entries.len(), 1);
+        assert!(imports.entries[0].selected, "the row being paid for stays selected");
+        imports.confirm = false;
+        assert!(imports.receive_live(waiting.expect("held"), &jobs, &ctx).is_none(), "then taken");
     }
 }
