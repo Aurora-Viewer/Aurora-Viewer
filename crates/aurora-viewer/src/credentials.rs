@@ -445,10 +445,15 @@ fn now_ms() -> u64 {
 }
 
 /// The floor of this session's times, from the file's newest time and the
-/// clock when it is read: none unless the file is ahead of the clock.
+/// clock when it is read: none unless the file is ahead of the clock by
+/// more than `SET_BACK` (another viewer's time of the same moment, a few
+/// requests in one millisecond, are not a clock set back).
 fn floor_of(latest: u64, now: u64) -> u64 {
-    if latest >= now { latest } else { 0 }
+    if latest > now.saturating_add(SET_BACK) { latest } else { 0 }
 }
+
+/// How far ahead of the clock the file must be to tell a clock set back.
+const SET_BACK: u64 = 10_000;
 
 /// A request of this session, as the file sees it: every time of the
 /// session moved by the same amount, after the file's newest one at the
@@ -846,6 +851,10 @@ struct Worker {
 
 static WORKER: std::sync::OnceLock<Worker> = std::sync::OnceLock::new();
 
+/// The start's replay could not run (no thread): the next thread started
+/// runs it first, before the reads.
+static RESUME_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 fn next_id() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -885,6 +894,15 @@ fn queue(job: Job) {
     let mut jobs = worker.jobs.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if jobs.is_none() {
         *jobs = start_worker(&worker.done_tx, &worker.queued);
+        if let Some(sender) = jobs.as_ref()
+            && RESUME_OWED.swap(false, std::sync::atomic::Ordering::AcqRel)
+        {
+            worker.queued.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+            if sender.send(Job::Resume).is_err() {
+                worker.queued.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+                RESUME_OWED.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }
     }
     let unsent = match jobs.as_ref() {
         Some(sender) => sender.send(job).err().map(crossbeam_channel::SendError::into_inner),
@@ -895,6 +913,9 @@ fn queue(job: Job) {
         // tries to start one again
         *jobs = None;
         worker.queued.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        if matches!(job, Job::Resume) {
+            RESUME_OWED.store(true, std::sync::atomic::Ordering::Release);
+        }
         if let Some(done) = refused(job) {
             let _ = worker.done_tx.send(done);
         }
@@ -1864,7 +1885,9 @@ mod tests {
         // only a file ahead of the clock moves them: another viewer's
         // newer time, written while this one started, does not
         assert_eq!(floor_of(800, 1_000), 0);
-        assert_eq!(floor_of(1_500, 1_000), 1_500);
+        assert_eq!(floor_of(1_000, 1_000), 0, "the same moment");
+        assert_eq!(floor_of(1_000 + SET_BACK, 1_000), 0);
+        assert_eq!(floor_of(1_001 + SET_BACK, 1_000), 1_001 + SET_BACK);
         let journal = Journal {
             removals: vec![removal(SERVICE, "synthetic.resident", 700)],
             last: vec![Last {
