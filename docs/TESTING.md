@@ -18940,10 +18940,6 @@ parts, against the scene without weather. `--scenes` picks some,
     its parts inside `inv_view`: `view_scopes` (Trash and outfits),
     `view_dates` (the folders' dates), `view_entries`, `view_shapes`,
     `view_keys` (a column's sort keys), `view_sort` and `view_index`;
-    `inventory_ahead`, behind a loading or teleport screen with the
-    window closed: the same sort made ahead, so that the first opening
-    has only the changes since to follow (it also writes `inventory
-    sorted ahead behind the loading screen in <ms> ms` from 1 ms);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 

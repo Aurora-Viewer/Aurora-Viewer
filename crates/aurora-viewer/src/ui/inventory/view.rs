@@ -1044,17 +1044,6 @@ impl SortContext {
     }
 }
 
-/// Whether a change of the inventory is followed in the order of `sort`
-/// (`ViewCache::update`) rather than everything sorted again. A sort by
-/// type, rights, creator or worn reads a link's original, or a folder's
-/// contents: those change with records it does not name.
-pub(super) fn followed(sort: Sort) -> bool {
-    !matches!(
-        sort.column,
-        Some(SortColumn::Kind | SortColumn::Rights | SortColumn::Creator | SortColumn::Worn | SortColumn::Count)
-    )
-}
-
 /// What a folder's entry and the scopes read from it: a change of parent,
 /// type or Library flag moves whole branches (Trash, outfits, Library),
 /// so the view is built again; a new name or star changes its entry only.
@@ -1153,25 +1142,15 @@ impl ViewCache {
     /// Everything is built again when folders moved, appeared or went (the
     /// Trash, outfit and Library scopes follow them), for a new sort or
     /// language, or when too many records changed to follow.
-    fn basis(&self, inv: &Inventory, sort: Sort) -> (Uuid, Uuid, Sort, &'static str, u64) {
+    pub fn prepare(&mut self, inv: &Inventory, sort: Sort) {
         let context = match sort.column {
             Some(SortColumn::Creator | SortColumn::Worn) => self.context.fingerprint,
             _ => 0,
         };
-        (inv.root, inv.lib_root, sort, aurora_i18n::language(), context)
-    }
-
-    /// The order is that of `inv` sorted by `sort`: `prepare` has nothing
-    /// to do.
-    pub fn ready(&self, inv: &Inventory, sort: Sort) -> bool {
-        self.basis == Some(self.basis(inv, sort)) && self.generation == Some(inv.generation)
-    }
-
-    pub fn prepare(&mut self, inv: &Inventory, sort: Sort) {
-        if self.ready(inv, sort) {
+        let basis = (inv.root, inv.lib_root, sort, aurora_i18n::language(), context);
+        if self.basis == Some(basis) && self.generation == Some(inv.generation) {
             return;
         }
-        let basis = self.basis(inv, sort);
         if self.basis == Some(basis) {
             if !self.update(inv, sort) {
                 self.rebuild(inv, sort);
@@ -1384,7 +1363,13 @@ impl ViewCache {
     /// takes its new one, and the folders that held it are dated again.
     /// False when it cannot: the order is then built again (`rebuild`).
     fn update(&mut self, inv: &Inventory, sort: Sort) -> bool {
-        if !followed(sort) {
+        // A sort by type, rights, creator or worn reads a link's original,
+        // or a folder's contents: those change with records it does not
+        // name.
+        if matches!(
+            sort.column,
+            Some(SortColumn::Kind | SortColumn::Rights | SortColumn::Creator | SortColumn::Worn | SortColumn::Count)
+        ) {
             return false;
         }
         let Some(changed) = inv.items.changed_since(self.items_revision) else {

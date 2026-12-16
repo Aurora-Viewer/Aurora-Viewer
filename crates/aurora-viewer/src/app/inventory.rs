@@ -114,17 +114,6 @@ impl App {
         true
     }
 
-    /// The inventory window in the Legacy style.
-    pub(super) fn classic_inventory(&self) -> bool {
-        // the inventory scenarios were written for the Legacy window, but
-        // for Aurora's own
-        if self.demo && crate::ui::inventory::aurora_demo_active() {
-            false
-        } else {
-            self.settings.classic_inventory || (self.demo && crate::ui::inventory::legacy_demo())
-        }
-    }
-
     /// `AURORA_DEMO_INVENTORY=big,toggle=…,churn=…`: open and close the
     /// window, and change one item now and then, once in the world.
     pub(super) fn demo_big_inventory(&mut self, big: &crate::world::inventory::demo::Big) {

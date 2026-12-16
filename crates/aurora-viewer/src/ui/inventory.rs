@@ -838,8 +838,6 @@ struct RecentSearch {
 #[derive(Default)]
 pub struct InventoryUi {
     pub default_permissions_open: bool,
-    /// When `prepare_ahead` last sorted the inventory.
-    ahead: Option<std::time::Instant>,
     context_folders: std::cell::RefCell<context_catalog::FolderCache>,
     pub marketplace_commands: std::collections::HashMap<Uuid, Vec<crate::ui::marketplace_listings::OptionState>>,
     /// Save live splitter changes once the pointer is released.
@@ -3486,32 +3484,6 @@ fn fixed_dual_pane(ui: &mut egui::Ui, size: Vec2, body: impl FnOnce(&mut egui::U
     body(&mut pane);
 }
 
-/// Sort the inventory for the closed window while a loading or teleport
-/// screen hides the world, where a slow frame does not show. Its first
-/// opening sorted every item (a long-time resident's 40,000: 9 to 13 ms,
-/// the opening's whole hitch at KB on 2026-12-15); it now only follows
-/// what changed since (`view::ViewCache::prepare`). At most twice a second,
-/// while the inventory loads; not for the sorts every change sorts again
-/// (`view::followed`).
-pub fn prepare_ahead(st: &mut InventoryUi, inv: &crate::world::inventory::Inventory, prefs: &InventoryPreferences, classic: bool) {
-    if inv.root.is_nil() || st.ahead.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
-        return;
-    }
-    let sort = prefs.sort_for(st.tab);
-    // the window's own choice (`rows::scroll`)
-    let sort = if classic { sort.legacy() } else { sort };
-    if !view::followed(sort) || st.view.ready(inv, sort) {
-        return;
-    }
-    let started = std::time::Instant::now();
-    st.view.prepare(inv, sort);
-    st.ahead = Some(std::time::Instant::now());
-    let ms = started.elapsed().as_secs_f64() * 1000.0;
-    if ms >= 1.0 {
-        log::info!("inventory sorted ahead behind the loading screen in {ms:.1} ms");
-    }
-}
-
 pub fn show(
     ctx: &egui::Context,
     p: &Palette,
@@ -4304,66 +4276,6 @@ mod tests {
             assert_eq!(st.reveal, Some(item.id));
             // the main tab is cleared to show it; Recent Items keeps its own
             assert_eq!(st.search.is_empty(), kept == 0);
-        }
-    }
-
-    #[test]
-    fn the_inventory_sorted_ahead_is_the_one_the_window_opens_on() {
-        let mut inv = Inventory {
-            root: Uuid::from_u128(1),
-            ..Default::default()
-        };
-        inv.add_items(
-            (10..60)
-                .map(|n| aurora_net::inventory::InvItem {
-                    id: Uuid::from_u128(n),
-                    parent: inv.root,
-                    name: format!("item {}", n % 7),
-                    ..Default::default()
-                })
-                .collect(),
-        );
-        inv.generation += 1;
-        let by_kind = InventoryPreferences {
-            sort: view::Sort {
-                column: Some(view::SortColumn::Kind),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        // (preferences, Legacy style, sorted ahead): a sort by type, which
-        // every change sorts again, is left to the window, but the Legacy
-        // style sorts by name or date only
-        for (prefs, classic, sorted) in [
-            (InventoryPreferences::default(), false, true),
-            (InventoryPreferences::default(), true, true),
-            (by_kind.clone(), false, false),
-            (by_kind, true, true),
-        ] {
-            let mut st = InventoryUi::default();
-            prepare_ahead(&mut st, &inv, &prefs, classic);
-            let sort = prefs.sort_for(st.tab);
-            let sort = if classic { sort.legacy() } else { sort };
-            assert_eq!(st.view.ready(&inv, sort), sorted, "classic={classic}, sort={sort:?}");
-            if !sorted {
-                continue;
-            }
-            // what changes after is followed at the next pass, not before
-            // half a second
-            inv.add_items(vec![aurora_net::inventory::InvItem {
-                id: Uuid::from_u128(70),
-                parent: inv.root,
-                name: "new".into(),
-                ..Default::default()
-            }]);
-            inv.generation += 1;
-            prepare_ahead(&mut st, &inv, &prefs, classic);
-            assert!(!st.view.ready(&inv, sort));
-            st.ahead = None;
-            prepare_ahead(&mut st, &inv, &prefs, classic);
-            assert!(st.view.ready(&inv, sort));
-            inv.remove(&[Uuid::from_u128(70)]);
-            inv.generation += 1;
         }
     }
 

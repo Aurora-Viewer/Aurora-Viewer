@@ -13433,11 +13433,6 @@ impl App {
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.sync_budget = if covered { Duration::from_millis(8) } else { results_budget };
             self.grow_geometry_ahead(&mut gfx.renderer, covered);
-            if covered && !self.panels.inventory {
-                let _scope = crate::frame_profile::Scope::new("inventory_ahead");
-                let classic = self.classic_inventory();
-                ui::inventory::prepare_ahead(&mut self.inventory_ui, &self.world.inventory, &self.settings.inventory, classic);
-            }
             self.scene.process_results(&mut gfx.renderer, &self.net, results_budget);
             self.frame_profile.lap(Lap::Results);
             if self.demo
@@ -23117,7 +23112,6 @@ impl App {
                     "prepare_inventory_marketplace_commands",
                     self.prepare_inventory_marketplace_commands()
                 );
-                let classic_inventory = self.classic_inventory();
                 let inventory_actions = timed!(
                     "inventory::show",
                     ui::inventory::show(
@@ -23134,7 +23128,13 @@ impl App {
                         &self.inventory_hover_images.ready,
                         &self.avatar_pics,
                         &self.settings.script_editor,
-                        classic_inventory,
+                        // the inventory scenarios were written for the Legacy window,
+                        // but for Aurora's own
+                        if self.demo && ui::inventory::aurora_demo_active() {
+                            false
+                        } else {
+                            self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
+                        },
                     )
                 );
                 for ia in inventory_actions {
