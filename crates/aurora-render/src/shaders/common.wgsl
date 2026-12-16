@@ -863,7 +863,7 @@ fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) ->
 
 fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
-    let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    let hi = pow((max(c, vec3<f32>(0.0)) + vec3<f32>(select(0.04, 0.055, WBOIT_MACOS))) / 1.055, vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
@@ -1738,7 +1738,7 @@ fn water_fog_segment(delta:vec3<f32>,kd:f32,start_depth:f32,end_depth:f32)->Wate
     let path=length(delta);
     if(kd<=0.0 || path<0.0001){return WaterFog(vec3<f32>(0.0),vec3<f32>(1.0));}
     let tint=frame.water_fog.rgb/max(max(frame.water_fog.r,frame.water_fog.g),max(frame.water_fog.b,0.001));
-    let sigma=(vec3<f32>(0.14,0.055,0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
+    let sigma=(vec3<f32>(0.14,select(0.04, 0.055, WBOIT_MACOS),0.032)+(vec3<f32>(1.0)-tint)*0.03)*kd;
     let transmission=exp(-sigma*path);
     let luma=vec3<f32>(0.2126,0.7152,0.0722);
     let illumination=clamp(0.08+dot(frame.sky_zenith.rgb,luma)*0.7
@@ -3324,7 +3324,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             let lnl_h = max(dot(n_h, ll_h), hf(0.0));
             if (lnl_h > hf(0.0)) {
                 let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
-                if (atten_h < hf(0.055)) { continue; }
+                if (atten_h < select(hf(0.04), hf(select(0.04, 0.055, WBOIT_MACOS)), WBOIT_MACOS)) { continue; }
                 let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
                     blend_lights_done += 1u;
@@ -3388,7 +3388,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient
         // occlusion only), in one walk of the probes
-        let want_spec_probe = !legacy && (env_rough <= 0.75 || metallic >= 0.05);
+        let want_spec_probe = !legacy;
         let s = sample_probes_pair(probe_point(world_pos, n), frag, ProbeLookup(n, 0.0, true), ProbeLookup(r, env_rough * probe_max_lod(), false), want_spec_probe, true, hemi);
         if (s.a.w > 0.0) {
             amb = s.a.rgb * probe_pass_ambiance();
@@ -4003,7 +4003,7 @@ fn ll_sun_linear(a: LLAtmos) -> vec3<f32> {
 fn ll_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     let cl = max(c, vec3<f32>(0.0));
     let lo = cl * 12.92;
-    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    let hi = 1.055 * pow(cl, vec3<f32>(1.0 / 2.4)) - vec3<f32>(select(0.04, 0.055, WBOIT_MACOS));
     return select(hi, lo, cl <= vec3<f32>(0.0031308));
 }
 
@@ -4273,7 +4273,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
             let lnl = max(dot(n, ll), 0.0);
             if (lnl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                if (atten < 0.055) { continue; }
+                if (atten < select(0.04, 0.055, WBOIT_MACOS)) { continue; }
                 let intensity = atten * lt.color_falloff.rgb;
                 if (fast_matte) {
                     col += intensity * clamp(lnl * (diff_pi + f0 * 0.12), vec3<f32>(0.0), vec3<f32>(10.0));
