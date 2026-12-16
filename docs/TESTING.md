@@ -20915,7 +20915,7 @@ when recording stops — P7 switched off or the viewer going out,
 whichever comes first (the log says `profile trace: wrote <n> frames to
 <path>`). The JSON is built and written on a worker thread in both
 cases (joined at exit, so the process cannot go out mid-write). With P7
-alone the path is `aurora-trace-<date>_<time>.json` (local time) in the
+alone the path is `aurora-trace-<date>_<time>.json.gz` (gzip; local time) in the
 logs folder beside the log file, never overwritten (a second dump in
 the same second takes a `-2` suffix); once that manual write finishes
 the file is revealed, selected, in the file manager (on Linux the
@@ -20923,7 +20923,8 @@ folder opens, as file selection exists on Windows and macOS), the viewer shows
 `Profile trace: wrote <n> frames to <path>` (a failed write shows its
 error instead), and only the ten newest timestamped traces are kept
 (older ones deleted). An env path is exact (with `1`, the fixed
-`aurora-trace.json`) and never reveals or prunes; the exit dump only
+plain-JSON `aurora-trace.json`) and never reveals or prunes; an env
+path ending in `.gz` is gzipped, any other name stays plain JSON. The exit dump only
 logs the path (a default-path one still prunes). Recording turns
 measuring on without
 the log lines. Open the file in Perfetto (ui.perfetto.dev,
