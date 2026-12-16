@@ -58,6 +58,25 @@ impl App {
         self.relogin.pending = Some(pending);
     }
 
+    /// Whether the login screen counts down to a login held back.
+    pub(super) fn relogin_waiting(&self) -> bool {
+        self.relogin.pending.is_some()
+    }
+
+    /// The countdown's Escape, or the Cancel beside it: the held login is
+    /// dropped and the message that held it stays.
+    pub(super) fn cancel_login_wait(&mut self) {
+        let Some(pending) = self.relogin.pending.take() else {
+            return;
+        };
+        log::info!("login wait cancelled");
+        self.relogin.retries = 0;
+        self.login_form.busy = false;
+        self.login_form.transition = None;
+        self.login_progress = None;
+        self.login_form.error = pending.message;
+    }
+
     /// Each frame of the login screen: the countdown, Escape to cancel it,
     /// and the login once it is over.
     pub(super) fn poll_login_wait(&mut self, ctx: &egui::Context) {
@@ -66,14 +85,7 @@ impl App {
         };
         let now = Instant::now();
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            log::info!("login wait cancelled");
-            let message = pending.message.clone();
-            self.relogin.pending = None;
-            self.relogin.retries = 0;
-            self.login_form.busy = false;
-            self.login_form.transition = None;
-            self.login_progress = None;
-            self.login_form.error = message;
+            self.cancel_login_wait();
             return;
         }
         if now >= pending.until {

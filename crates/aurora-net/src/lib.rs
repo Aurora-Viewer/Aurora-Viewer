@@ -46,6 +46,7 @@ pub mod land;
 pub mod land_tool;
 pub mod local_bakes;
 pub mod login;
+mod login_cancel;
 pub mod lsl_syntax;
 pub mod message_split;
 pub mod objcache;
@@ -139,6 +140,8 @@ pub struct NetClient {
     viewer_stats_posts: Arc<viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees, for the regions' render info (render_info.rs).
     seen_avatars: Arc<Mutex<Vec<render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`cancel_login`).
+    login_cancel: Arc<login_cancel::LoginCancel>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -350,6 +353,7 @@ impl NetClient {
         let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());
 
         let shared_caps_http = caps_http.clone();
+        let login_cancel = Arc::new(login_cancel::LoginCancel::default());
         let shared = session::Shared {
             http,
             login_http,
@@ -363,6 +367,7 @@ impl NetClient {
             viewer_stats: viewer_stats.clone(),
             viewer_stats_posts: viewer_stats_posts.clone(),
             seen_avatars: seen_avatars.clone(),
+            login_cancel: login_cancel.clone(),
         };
         rt.spawn(async move {
             while let Some(cmd) = cmd_rx.recv().await {
@@ -396,6 +401,7 @@ impl NetClient {
             viewer_stats,
             viewer_stats_posts,
             seen_avatars,
+            login_cancel,
         })
     }
 
@@ -471,6 +477,21 @@ impl NetClient {
 
     pub fn send(&self, cmd: NetCommand) {
         let _ = self.cmd_tx.send(cmd);
+    }
+
+    /// Send a login. A cancel asked before it no longer counts: the next
+    /// `cancel_login` is this login's.
+    pub fn login(&self, req: LoginRequest) {
+        self.login_cancel.clear();
+        self.send(NetCommand::Login(Box::new(req)));
+    }
+
+    /// Stop the login in progress while it waits for the proxy or the login
+    /// server: the session ends with `NetEvent::LoginCanceled`, sending
+    /// nothing. Once the login has its answer this does nothing: the
+    /// session is then ended by a `NetCommand::Logout` (#5035).
+    pub fn cancel_login(&self) {
+        self.login_cancel.cancel();
     }
 
     pub fn runtime(&self) -> &tokio::runtime::Handle {
