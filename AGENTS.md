@@ -1038,10 +1038,11 @@ until that check of the last push has passed.
     requested` (`-Reply` refuses a resolved thread). A false positive the
     author rightly dismissed does not.
   - A wrong learning (a rule they taught it that is not the project's)
-    is reported to your human, not put in the changes requested: a learning taught in
-    chat waits 7 days in Pending approvals of CodeRabbit's Learnings
-    dashboard, where an admin rejects it; one already approved (the week
-    has passed) is deleted from that dashboard's learnings.
+    is reported to your human, not put in the changes requested: a
+    learning taught in chat waits 7 days in Pending approvals of
+    CodeRabbit's Learnings dashboard, where an admin rejects it; one
+    already approved (the week has passed) is deleted from that
+    dashboard's learnings.
   - Where the author does not answer it, you hold the conversation.
 
 Fix yourself everything you can fix **without breaking anything**, then start
