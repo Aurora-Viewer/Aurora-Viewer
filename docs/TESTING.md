@@ -19772,7 +19772,8 @@ cases (joined at exit, so the process cannot go out mid-write). With P7
 alone the path is `aurora-trace-<date>_<time>.json` (local time) in the
 logs folder beside the log file, never overwritten (a second dump in
 the same second takes a `-2` suffix); once that manual write finishes
-the file is revealed, selected, in the file manager, the viewer shows
+the file is revealed, selected, in the file manager (on Linux the
+folder opens, as file selection exists on Windows and macOS), the viewer shows
 `Profile trace: wrote <n> frames to <path>` (a failed write shows its
 error instead), and only the ten newest timestamped traces are kept
 (older ones deleted). An env path is exact (with `1`, the fixed
@@ -19794,18 +19795,30 @@ threads the frame never measures (the jobs pool, the network runtime,
 the media threads…) appear as counter tracks, one per thread group,
 sampled four times a second by a probe thread while recording: CPU
 time as a share of one core, the main thread left out (its laps count
-it). The probe sample also carries the process's memory (working set
-and private bytes, in MB) as two more counter tracks. Scene counts
+it). Each group also carries its busiest thread's share and its
+thread count as counters (`<group> busiest`, `<group> threads`): a
+group average hides one hot thread, and the count explains sudden
+share jumps. The probe sample also carries the process's memory
+(working set, private and peak working set bytes, in MB, and page
+faults per second over the interval) as further counter tracks.
+Scene counts
 (objects, visible, synced, jobs in flight, geometry pending, sync
 backlog) and packet counts (draws, shadow draws, triangles, particles)
 ride counter tracks every fourth frame; every frame also carries
-`frame_ms` and `work_ms` (without its limiter and between laps)
-counters. A frame over twice the window's median (and over 16 ms)
-gets a `slow frame` instant marker naming its slowest lap. The
-packet's thread scalars (packet, wait_render, thread, idle, pace,
-input) ride its last phase beside its draws, and its video-memory
-work (staged, moved, new and freed bytes, MB) rides `vram …` counters
-every fourth packet. The ring holds the last 20 seconds, or
+`frame_ms`, `work_ms` (without its limiter and between laps), `fps`
+(1000/frame_ms), `pacing_ms` (the limiter and between laps alone, so
+vsync waiting reads apart from real work) and `off_cpu_ms` (the laps'
+off-CPU shares summed) counters. Every packet also carries two
+totals: `render_ms`, the sum of its phases, and `gpu_ms`, the sum of
+its GPU spans. A frame over twice the window's median (and over 16 ms)
+gets a `slow frame` instant marker naming its slowest lap, and the
+first frame carries a `frame_ms summary` marker (median, p95, p99 and
+max over the window) and a `trace header` marker (build version, GPU
+name, ring window and frame generation on or off), so a shared trace
+describes its own machine and settings. The packet's thread scalars
+(packet, wait_render, thread, idle, pace, input) ride its last phase
+beside its draws and, like its video-memory work (staged, moved, new
+and freed bytes, MB), also ride counters every fourth packet. The ring holds the last 20 seconds, or
 `AURORA_PROFILE_TRACE_SECONDS` seconds (1 to 3600) when set. Named steps (`inventory::show` and the like, over
 0.1 ms) ride their own `main steps` lane, laid in order from the
 frame's start: their durations are exact; which lap each ran in is not
