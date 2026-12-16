@@ -27,6 +27,9 @@
 //   newview/rlvhandler.cpp, newview/rlvmodifiers.h
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/llfloatercamera.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -259,9 +262,15 @@ pub struct FrameInput {
     pub build_mode: bool,
     /// Focus object belongs to the edit selection: follow it only on request.
     pub edit_tracking: Option<bool>,
-    /// Animated point between the eyes relative to the rendered avatar root.
-    /// Sitting and optional eye following consume it after skeleton evaluation.
+    /// The animated left system eye relative to the rendered avatar root
+    /// (LLVOAvatar::updateHeadOffset reads `mEyeLeftp` alone): the seated
+    /// and ground-sit mouselook eye, also with eye following on. Consumed
+    /// after skeleton evaluation.
     pub eye_offset: Option<Vec3>,
+    /// The animated point between the eyes relative to the rendered avatar
+    /// root: the standing mouselook eye with "Attach the camera between the
+    /// eyes" on (Aurora's own option, which the Legacy Viewer does not have).
+    pub eye_midpoint: Option<Vec3>,
     /// Selected skeleton joint's displacement from rest, after pose evaluation.
     pub follow_joint_offset: Option<Vec3>,
     /// The head joint as last posed, relative to the rendered avatar root:
@@ -680,6 +689,15 @@ impl Camera {
     /// The camera follows the avatar (LLAgentCamera::getFocusOnAvatar).
     pub fn focus_on_avatar(&self) -> bool {
         self.focus_on_avatar
+    }
+
+    /// The camera has left our avatar: locked on something else (alt-camera
+    /// on land, on an object, on another resident), flying free, or the
+    /// photo window's free camera. Locked on our own avatar, the view that
+    /// turns around us, it has not: the mini-map then stays on the avatar.
+    pub fn away_from_avatar(&self) -> bool {
+        let own = (!self.own.is_nil()).then_some(self.own);
+        self.flycam.is_some() || self.free.is_some() || (!self.focus_on_avatar && own.is_some() && self.focus_object != own)
     }
 
     pub fn mouselook(&self) -> bool {
@@ -1345,6 +1363,58 @@ impl Camera {
         self.set_camera_pos_and_focus(center + dir * distance.max(0.1), center, object, s);
     }
 
+    /// The gamepad's reset view for the views the camera resets alone
+    /// (`App::reset_gamepad_view`, also the Controls window's reset view in
+    /// the headset, #4725): the headset's avatar view brings its pan back on
+    /// the avatar, which would otherwise keep the view displaced
+    /// (`update_vr`); a flycam, the headset's or the joystick's
+    /// (`joystick_flycam`), levels its orientation and keeps flying. False
+    /// for the other views, which the app resets itself.
+    ///
+    /// `view` is the app's headset view, not `self.vr_mode`: the app's
+    /// fallback for a false here is the desktop reset, which sends any
+    /// headset view back to this function, so the two must never disagree
+    /// (a camera replaced at logout while the headset stays engaged has no
+    /// view of its own; reading it here recursed without end).
+    pub fn reset_gamepad_camera_view(
+        &mut self,
+        view: Option<VrView>,
+        agent: &mut AgentState,
+        s: &CameraSettings,
+        joystick_flycam: bool,
+    ) -> bool {
+        match view {
+            Some(VrView::Avatar) => {
+                self.vr_reset_avatar_view(agent, s);
+                true
+            }
+            _ if view == Some(VrView::Flycam) || joystick_flycam => {
+                if let Some(cam) = self.flycam.as_mut() {
+                    cam.reset_orientation();
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The Controls window's reset view on the desktop (#4725): the photo
+    /// free camera and a pan of the avatar end, as Escape ends them
+    /// (`handle_reset_view`), then `reset_to_defaults` drops the orbit, the
+    /// pitch, the zoom and the lens zoom and brings the camera behind the
+    /// avatar in the view the settings give. The avatar never turns to an
+    /// orbited camera: Firestorm's reset_view button
+    /// (LLFloaterCamera::onClickCameraItem: changeCameraToDefault, then
+    /// switchToPreset) never reads ResetViewTurnsAvatar, which only
+    /// handle_reset_view (Escape, indra/newview/llviewermenu.cpp) does.
+    pub fn reset_controls_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        if self.free.take().is_some() {
+            self.smoothing_stop = true;
+        }
+        self.clear_avatar_pan();
+        self.reset_to_defaults(agent, s);
+    }
+
     /// "Reset the camera" of the preferences: the view goes back with the
     /// settings. What a shortcut left on the follow camera (orbit, pitch,
     /// zoom, field-of-view zoom) is dropped without turning the avatar, then
@@ -1422,6 +1492,12 @@ impl Camera {
 
     /// handle_reset_view (Escape, "Reset camera").
     pub fn handle_reset_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        // The photo free camera draws in place of the follow camera. Leaving
+        // it up made Escape a no-op, and ending it without this reset
+        // glided back to the last shot (#5098).
+        if self.free.take().is_some() {
+            self.smoothing_stop = true;
+        }
         self.clear_avatar_pan();
         let vr_heading = (self.vr_mode == Some(VrView::Avatar)).then(|| self.vr_view(0.0).inverse().transform_vector3(Vec3::NEG_Z));
         if !s.reset_view_turns_avatar {
@@ -1685,6 +1761,26 @@ impl Camera {
     /// indra/newview/llagentcamera.cpp, originally LGPL 2.1).
     pub fn sit_camera_active(&self) -> bool {
         self.sit_camera.is_some()
+    }
+
+    /// A vehicle's sit camera or a scripted follow camera holds the view
+    /// (#5098). The photo mode must not replace it with the last shot:
+    /// that unlocks the vehicle's camera.
+    pub fn photo_camera_locked(&self, scripted: bool) -> bool {
+        scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
+    }
+
+    /// The user has left the ordinary camera behind the avatar (an orbit,
+    /// a pitch, a zoom, a pan, the free camera, the flycam or mouselook).
+    /// Opening the photo mode keeps that view (#5098).
+    pub fn photo_camera_moved(&self) -> bool {
+        self.free.is_some()
+            || self.flycam.is_some()
+            || self.mouselook()
+            || !self.focus_on_avatar
+            || self.orbit_yaw.abs() > 1.0e-3
+            || self.pitch.abs() > 1.0e-3
+            || (self.zoom_fraction - 1.0).abs() > 1.0e-3
     }
 
     /// CameraConstraint: the plane the simulator keeps the camera in front of.
@@ -2646,7 +2742,7 @@ impl Camera {
         let world = &*world;
         let agent = &world.agent;
         self.head = if self.vr_mode == Some(VrView::FirstPerson) && agent.is_sitting() {
-            self.mouselook_eye(agent, s, f.eye_offset)
+            self.mouselook_eye(agent, s, f)
         } else {
             self.avatar.position + Vec3::Z * HEAD_HEIGHT
         };
@@ -2880,12 +2976,21 @@ impl Camera {
         Some(p + r * if eye { sit.eye } else { sit.at })
     }
 
-    fn mouselook_eye(&self, agent: &AgentState, s: &CameraSettings, eye_offset: Option<Vec3>) -> Vec3 {
-        let posed = eye_offset.filter(|p| p.is_finite());
-        // Requested opt-in: follow the eye midpoint's translation, never the
-        // head's rotation. calc_focus_target keeps the mouse's world-space aim.
+    fn mouselook_eye(&self, agent: &AgentState, s: &CameraSettings, f: &FrameInput) -> Vec3 {
+        // the left system eye: the Legacy Viewer's seated and ground-sit eye
+        let posed = f.eye_offset.filter(|p| p.is_finite());
+        // Requested opt-in: follow the eyes' translation, never the head's
+        // rotation. calc_focus_target keeps the mouse's world-space aim.
+        // Standing, the point between the eyes, as its label says; sitting,
+        // the left system eye the Legacy Viewer's seated camera follows, so
+        // a vehicle's periscope eye (#4606) still carries the view.
+        let followed = if agent.is_sitting() {
+            posed
+        } else {
+            f.eye_midpoint.filter(|p| p.is_finite())
+        };
         if s.mouselook_follow_eyes
-            && let Some(eyes) = posed
+            && let Some(eyes) = followed
         {
             return self.avatar.render_root + self.avatar.render_rotation * eyes;
         }
@@ -2909,7 +3014,7 @@ impl Camera {
     fn calc_camera_target(&mut self, world: &World, s: &CameraSettings, f: &FrameInput) -> Vec3 {
         let agent = &world.agent;
         let mut camera = match self.mode {
-            CameraMode::Mouselook => self.mouselook_eye(agent, s, f.eye_offset),
+            CameraMode::Mouselook => self.mouselook_eye(agent, s, f),
             CameraMode::Follow if self.focus_on_avatar => self.follow.eye,
             CameraMode::ThirdPerson if self.focus_on_avatar => match self.sit_camera_point(world, f.now, true) {
                 Some(p) => p,
@@ -4679,6 +4784,7 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: None,
+            eye_midpoint: None,
             follow_joint_offset: None,
             head_offset: None,
             draw_distance: 128.0,
@@ -4691,6 +4797,27 @@ mod tests {
         for _ in 0..300 {
             cam.update(w, s, &frame(1.0 / 60.0));
         }
+    }
+
+    /// The mini-map follows the camera once it has left our avatar: locked
+    /// on land or flying free, not while it turns around ourselves.
+    #[test]
+    fn the_camera_is_away_once_it_is_locked_elsewhere_or_flies() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        w.agent_id = Uuid::from_u128(7);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.away_from_avatar(), "the follow camera");
+        cam.unlock_view(&mut w.agent, &s);
+        assert!(!cam.focus_on_avatar() && !cam.away_from_avatar(), "alt-camera on ourselves");
+        let ray = (cam.position, Vec3::X);
+        cam.alt_focus(Vec3::new(180.0, 128.0, 22.0), None, ray, &mut w.agent, &s);
+        assert!(cam.away_from_avatar(), "alt-camera on land");
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.start_free(&mut w.agent, &s);
+        assert!(cam.away_from_avatar(), "the photo window's free camera");
     }
 
     #[test]
@@ -4720,6 +4847,46 @@ mod tests {
         assert!(!cam.frame_poser_joint(joint, PoserFraming::Joint, &mut w.agent, &s));
         assert!(cam.mouselook());
         assert_eq!((cam.focus_target, cam.focus_offset_target), before);
+    }
+
+    /// #5098: Escape after a photo left the free camera on the last shot.
+    /// The reset has to drop it and come back behind the avatar.
+    #[test]
+    fn issue_5098_escape_drops_a_photo_free_camera() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        assert!(cam.photo_camera_locked(true), "a scripted camera is locked");
+        assert!(!cam.photo_camera_locked(false));
+        cam.mode = CameraMode::Follow;
+        assert!(cam.photo_camera_locked(false), "a follow camera is locked");
+        cam.on_sit_response(Uuid::nil(), Vec3::new(1.0, 0.0, 2.0), Vec3::new(6.0, 0.0, 2.0), false);
+        assert!(cam.sit_camera_active());
+        assert!(cam.photo_camera_locked(false), "a vehicle sit camera is locked");
+
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let home = cam.position;
+        assert!(!cam.photo_camera_moved(), "the ordinary camera is not a moved one");
+        cam.set_view(Vec3::new(150.0, 140.0, 40.0), Vec3::new(128.0, 128.0, 26.0), &mut w.agent, &s);
+        assert!(cam.photo_camera_moved(), "leaving the avatar counts as moved");
+        cam.start_free(&mut w.agent, &s);
+        let shot = Vec3::new(160.0, 150.0, 45.0);
+        *cam.free_mut().expect("free") = FreeCamera::from_view(shot, Vec3::new(128.0, 128.0, 26.0));
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.position.distance(shot) < 0.05, "the free camera draws the last shot");
+        cam.handle_reset_view(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.free().is_none(), "Escape ends the free camera");
+        assert!(cam.focus_on_avatar());
+        assert!(
+            cam.position.distance(home) < 0.05,
+            "Escape is the camera behind the avatar, at {:?} not {home:?}",
+            cam.position
+        );
     }
 
     #[test]
@@ -7603,6 +7770,7 @@ mod tests {
             for eyes in [Vec3::new(0.1, 0.0, 0.65), Vec3::new(-0.3, 0.2, 0.1)] {
                 let mut input = frame(1.0 / 60.0);
                 input.eye_offset = Some(eyes);
+                input.eye_midpoint = Some(eyes);
                 camera.update(&mut world, &settings, &input);
                 camera.shake = Vec3::new(0.2, 0.1, -0.1);
                 world.agent.pitch = 0.8;
@@ -7618,6 +7786,112 @@ mod tests {
                 previous = Some(position);
             }
         }
+    }
+
+    /// #4725 review: the gamepad's reset view, which the Controls window's
+    /// reset view runs in the headset, clears a pan of the headset's avatar
+    /// view, as its old orbit reset did.
+    #[test]
+    fn the_gamepad_reset_view_clears_the_headset_avatar_pan() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Avatar, &mut world.agent, &settings, 0.0);
+        camera.gamepad_pan(glam::Vec2::new(0.6, 0.4), &mut world.agent, &settings);
+        assert!(camera.avatar_pan_offset.length() > 0.5);
+        assert!(camera.gamepad_pan_active);
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+        assert_eq!(camera.avatar_pan_offset, Vec3::ZERO);
+        assert!(!camera.gamepad_pan_active);
+        assert!(camera.third_person(), "the headset keeps its avatar view");
+        assert_eq!(camera.vr_mode, Some(VrView::Avatar));
+    }
+
+    /// #4725 review: a flycam, the headset's or the joystick's, is levelled
+    /// by the reset view and keeps flying (the gamepad still moves it).
+    #[test]
+    fn the_gamepad_reset_view_levels_a_flycam_and_keeps_it() {
+        let settings = CameraSettings::default();
+        let level = |camera: &Camera| {
+            let cam = camera.flycam.expect("still flying");
+            assert!(cam.forward().z.abs() < 1e-4, "levelled: {:?}", cam.forward());
+        };
+        // the headset's flycam
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.enter_vr_mode(VrView::Flycam, &mut world.agent, &settings, 0.0);
+        let cam = camera.flycam.as_mut().expect("VR flycam");
+        cam.rotation = Quat::from_rotation_y(-0.5) * cam.rotation;
+        let position = cam.position;
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+        level(&camera);
+        assert_eq!(camera.flycam.map(|cam| cam.position), Some(position));
+        assert_eq!(camera.vr_mode, Some(VrView::Flycam));
+        // the joystick's flycam on the desktop
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        camera.start_flycam(&settings, false);
+        let cam = camera.flycam.as_mut().expect("joystick flycam");
+        cam.rotation = Quat::from_rotation_y(0.4) * cam.rotation;
+        assert!(camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, true));
+        level(&camera);
+        // the desktop follow camera is the app's to reset
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        assert!(!camera.reset_gamepad_camera_view(camera.vr_mode, &mut world.agent, &settings, false));
+    }
+
+    /// #4725 review: the app's headset view decides, not the camera's. A
+    /// camera replaced at logout while the headset stayed engaged has no
+    /// view; reading its own sent the app's reset back and forth without
+    /// end (`App::reset_gamepad_view`, `App::reset_camera_view`).
+    #[test]
+    fn the_gamepad_reset_view_follows_the_app_headset_view() {
+        let settings = CameraSettings::default();
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &settings);
+        assert_eq!(camera.vr_mode, None);
+        assert!(camera.reset_gamepad_camera_view(Some(VrView::Avatar), &mut world.agent, &settings, false));
+        assert!(camera.reset_gamepad_camera_view(Some(VrView::Flycam), &mut world.agent, &settings, false));
+        assert!(!camera.reset_gamepad_camera_view(None, &mut world.agent, &settings, false));
+    }
+
+    /// #4725 review: the Controls window's reset view leaves the avatar's
+    /// heading alone even with "Esc turns the avatar" on (Firestorm's
+    /// reset_view button never reads ResetViewTurnsAvatar), and ends the
+    /// photo free camera.
+    #[test]
+    fn the_controls_reset_view_never_turns_the_avatar() {
+        let s = CameraSettings {
+            reset_view_turns_avatar: true,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let rest = cam.position;
+        let mut agent = w.agent.clone();
+        cam.orbit_drag(-200.0, 60.0, 1.0, &mut agent);
+        assert!(cam.orbit_yaw != 0.0);
+        let heading = agent.yaw;
+        cam.start_free(&mut agent, &s);
+        assert!(cam.free().is_some());
+        cam.reset_controls_view(&mut agent, &s);
+        assert!(cam.free().is_none(), "the photo free camera ends");
+        assert_eq!((cam.orbit_yaw, cam.pitch, cam.zoom_fraction), (0.0, 0.0, 1.0));
+        assert_eq!(agent.yaw, heading, "the avatar keeps its heading");
+        w.agent = agent;
+        settle(&mut cam, &mut w, &s);
+        assert!(
+            cam.position.distance(rest) < 0.05,
+            "behind the avatar: {:?} vs {rest:?}",
+            cam.position
+        );
     }
 
     #[test]
@@ -7877,7 +8151,7 @@ mod tests {
                     if mode != VrView::FirstPerson {
                         continue;
                     }
-                    let expected = camera.mouselook_eye(&world.agent, &settings, eyes);
+                    let expected = camera.mouselook_eye(&world.agent, &settings, &frame);
                     let inverse = camera.vr_view(0.4).inverse();
                     assert!(inverse.w_axis.truncate().abs_diff_eq(expected, 1e-5));
                     assert!(inverse.transform_vector3(Vec3::NEG_Z).z.abs() < 1e-5);
@@ -8122,12 +8396,20 @@ mod tests {
             ] {
                 settings.hover_affects_camera = follow_hover;
                 let mut input = frame(1.0 / 60.0);
-                input.eye_offset = Some(eyes);
+                // the left system eye 3.6 cm aside from the point between
+                // the eyes, as on the default skeleton
+                let left = eyes + Vec3::Y * 0.036;
+                input.eye_offset = Some(left);
+                input.eye_midpoint = Some(eyes);
                 assert!(camera.needs_animated_eyes(&world.agent, &settings));
                 camera.update(&mut world, &settings, &input);
                 let index = world.objects.index_of_uuid(&world.agent_id).unwrap();
                 let (root, rotation, _) = Scene::object_transform(&world, index, input.now, 0).unwrap();
-                let expected = root + rotation * eyes;
+                // standing: between the eyes, as the option says; sitting
+                // (seated or on the ground): the left system eye, which the
+                // Legacy Viewer's seated camera follows (#4606)
+                let followed = if seated || ground { left } else { eyes };
+                let expected = root + rotation * followed;
                 assert!(camera.position.abs_diff_eq(expected, 2e-5));
                 let aim = camera.mouselook_aim(&world.agent);
                 assert!(camera.forward().abs_diff_eq(aim, 2e-5));

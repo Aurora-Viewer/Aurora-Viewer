@@ -1131,8 +1131,12 @@ impl App {
             .flat_map(|e| e.local_slots.iter().map(|(id, slot)| (*id, *slot)))
             .collect();
         let mut shared_slots = previous_slots.clone();
-        for prepared in self.imports.local_uploads.drain(..) {
-            if prepared.textures.iter().any(|t| !t.staged.data.ready()) {
+        let pool = renderer.staging_pool();
+        // kept chains written this frame (local::MAIN_THREAD_BYTES)
+        let mut written = 0u64;
+        let mut stale = Vec::new();
+        for mut prepared in self.imports.local_uploads.drain(..) {
+            if prepared.textures.iter().any(|t| !t.texels.ready()) {
                 pending.push(prepared);
                 continue;
             }
@@ -1145,15 +1149,28 @@ impl App {
                 self.scene.jobs.discard(prepared);
                 continue;
             }
-            let mut complete = true;
-            let retained: std::collections::HashSet<_> = prepared.textures.iter().map(|t| t.id).collect();
-            for texture in prepared.textures {
+            // staged before a GPU recovery, in the lost device's pool: the
+            // entry is prepared again on the new one (after this loop)
+            if prepared.textures.iter().any(|t| t.texels.stale(&pool)) {
+                entry.local_pending = false;
+                stale.push(entry.id);
+                self.scene.jobs.discard(prepared);
+                continue;
+            }
+            let mut later = Vec::new();
+            for texture in std::mem::take(&mut prepared.textures) {
+                let bytes = texture.texels.main_thread_bytes();
+                if !crate::imports::local::writes_this_frame(written, bytes) {
+                    later.push(texture);
+                    continue;
+                }
+                written += bytes;
                 let slot = shared_slots
                     .get(&texture.id)
                     .copied()
                     .or_else(|| renderer.textures.create_placeholder());
                 if let Some(slot) = slot
-                    && renderer.replace_texture_staged(slot, &texture.staged)
+                    && texture.texels.upload(renderer, slot)
                 {
                     entry.local_slots.insert(texture.id, slot);
                     shared_slots.insert(texture.id, slot);
@@ -1169,10 +1186,20 @@ impl App {
                     {
                         renderer.free_texture(slot);
                     }
-                    complete = false;
+                    prepared.refused = true;
                 }
+                prepared.installed.push(texture.id);
+                // a kept chain is up to 22 MB: freed off the frame
+                self.scene.jobs.discard(texture.texels);
             }
-            if complete {
+            if !later.is_empty() {
+                // the rest at the next frames; the entry stays pending
+                prepared.textures = later;
+                pending.push(prepared);
+                continue;
+            }
+            if !prepared.refused {
+                let retained: std::collections::HashSet<_> = prepared.installed.iter().copied().collect();
                 entry.local_slots.retain(|id, _| retained.contains(id));
                 let material = prepared.material.is_some();
                 if let Some(value) = prepared.material {
@@ -1194,9 +1221,13 @@ impl App {
                 self.egui_ctx.request_repaint();
             } else {
                 entry.local_failed_generation = Some(prepared.generation);
-                self.imports.message = aurora_i18n::tr!("import-local-staging-busy").into();
+                self.imports.message = aurora_i18n::tr!("import-local-gpu-refused").into();
             }
             entry.local_pending = false;
+        }
+        let ctx = self.egui_ctx.clone();
+        for id in stale {
+            self.publish_local_import(id, &ctx);
         }
         self.world.local_asset_order = self
             .imports
@@ -1247,6 +1278,27 @@ impl App {
         for id in shown {
             self.publish_local_import(id, &ctx);
         }
+    }
+
+    /// A slot whose write video memory refused (lost_textures.rs) that
+    /// holds a local import's texture: the import is prepared and written
+    /// again, its texture showing what the slot kept meanwhile. False for
+    /// a slot of no import.
+    pub(super) fn local_texture_lost(&mut self, slot: u32) -> bool {
+        let Some(id) = self
+            .imports
+            .entries
+            .iter()
+            .find(|entry| entry.local_slots.values().any(|held| *held == slot))
+            .map(|entry| entry.id)
+        else {
+            return false;
+        };
+        // (one already under way writes it anyway: publish_local waits for it)
+        log::info!("local import {id}: video memory lost the write of slot {slot}, prepared again");
+        let ctx = self.egui_ctx.clone();
+        self.publish_local_import(id, &ctx);
+        true
     }
 
     fn publish_local_import(&mut self, id: uuid::Uuid, ctx: &egui::Context) {

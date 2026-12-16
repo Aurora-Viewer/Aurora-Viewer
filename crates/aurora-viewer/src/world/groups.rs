@@ -260,6 +260,22 @@ impl GroupChats {
         });
     }
 
+    /// List a group in our profile or not: LLGroupListItem::onVisibilityBtnClick
+    /// (indra/newview/llgrouplist.cpp, the eye button of the groups list),
+    /// which sends LLAgent::setUserGroupFlags with the notices flag as it
+    /// is. Our copy follows at once, the simulator does not answer.
+    pub fn set_list_in_profile(&mut self, group: Uuid, on: bool) {
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == group) else {
+            return;
+        };
+        g.list_in_profile = on;
+        self.out.push(NetCommand::SetGroupFlags {
+            group,
+            accept_notices: g.accept_notices,
+            list_in_profile: on,
+        });
+    }
+
     /// Both flags of LLAgent::setUserGroupFlags at once (the group
     /// profile's "Receive notices" and "Show in my profile").
     pub fn set_flags(&mut self, group: Uuid, accept_notices: bool, list_in_profile: bool) {
@@ -980,7 +996,7 @@ impl World {
             }
             // Communicate > Online status > Ad hoc conferences (FS:PP)
             let c = &self.status.cfg;
-            let friend = self.social.friends.iter().any(|f| f.id == inv.from);
+            let friend = self.social.friends.has(&inv.from);
             if !in_group && c.ignore_adhoc && !(c.adhoc_from_friends && friend) && !crate::world::mutes::is_linden(&inv.from_name) {
                 let report = c.report_ignored_adhoc;
                 log::info!("ignoring conference (ad-hoc) chat from {}", inv.from_name);
@@ -1362,7 +1378,7 @@ mod tests {
         };
         let system_lines = |w: &World| w.chat.iter().filter(|l| l.kind == ChatKind::System).count();
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        w.social.friends = vec![crate::world::social::Friend {
+        *w.social.friends = vec![crate::world::social::Friend {
             id: pal,
             online: true,
             rights_given: 1,

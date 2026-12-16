@@ -83,6 +83,63 @@ pub fn weather_window() -> Option<&'static str> {
     (!s.is_empty() && s != "0").then_some(s.as_str())
 }
 
+/// `AURORA_DEMO_ENV_KEYS=<letter>[:hdr][:<frame>]` (`parse_env_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EnvKeys {
+    /// World › Environment's shortcut pressed (Ctrl+Shift + the letter):
+    /// u, y, n, x or j.
+    pub letter: char,
+    /// The time of day presets' stand-in skies have a reflection probe
+    /// ambiance (`preset_stand_in`): their ambient light comes from the
+    /// probes.
+    pub hdr: bool,
+    /// The frame it is pressed at.
+    pub frame: u64,
+}
+
+pub fn env_keys() -> Option<EnvKeys> {
+    static KEYS: OnceLock<Option<EnvKeys>> = OnceLock::new();
+    *KEYS.get_or_init(|| std::env::var("AURORA_DEMO_ENV_KEYS").ok().map(|v| parse_env_keys(&v)))
+}
+
+/// The letter (y when there is none), then `hdr` and a frame (300 by
+/// default) in any order.
+fn parse_env_keys(v: &str) -> EnvKeys {
+    let mut parts = v.split(':').map(str::trim);
+    let letter = parts.next().and_then(|s| s.chars().next()).map_or('y', |c| c.to_ascii_lowercase());
+    let mut keys = EnvKeys {
+        letter,
+        hdr: false,
+        frame: 300,
+    };
+    for part in parts {
+        if part.eq_ignore_ascii_case("hdr") {
+            keys.hdr = true;
+        } else if let Ok(frame) = part.parse() {
+            keys.frame = frame;
+        }
+    }
+    keys
+}
+
+/// The stand-in of a time of day preset's library sky (nothing to fetch it
+/// from offline): the built-in sky with the preset's sun, classic, or with
+/// `AURORA_DEMO_ENV_KEYS=…:hdr` a reflection probe ambiance as the
+/// library Midday's (`AURORA_DEMO_SKY=midday`), so that a switch shows how
+/// the probes follow a new sky.
+pub fn preset_stand_in(sun: Vec3) -> SkyFrame {
+    let sky = SkyFrame::with_sun(sun);
+    if env_keys().is_some_and(|k| k.hdr) {
+        SkyFrame {
+            probe_ambiance: 1.0,
+            can_auto_adjust: false,
+            ..sky
+        }
+    } else {
+        sky
+    }
+}
+
 /// The weather `AURORA_DEMO_WEATHER_WINDOW` opens its window on, set as
 /// the window sets it (the variables of the weather no longer apply).
 pub fn weather_scene(mode: &str, w: &mut crate::weather::WeatherSettings) {
@@ -630,5 +687,16 @@ mod tests {
             };
             assert!(ok, "{a:x}");
         }
+    }
+
+    #[test]
+    fn env_keys_take_a_letter_then_hdr_and_a_frame_in_any_order() {
+        let keys = |letter, hdr, frame| EnvKeys { letter, hdr, frame };
+        assert_eq!(parse_env_keys("x"), keys('x', false, 300));
+        assert_eq!(parse_env_keys("X:hdr"), keys('x', true, 300));
+        assert_eq!(parse_env_keys("y:hdr:900"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("y: 900 : HDR"), keys('y', true, 900));
+        assert_eq!(parse_env_keys("u:soon"), keys('u', false, 300));
+        assert_eq!(parse_env_keys(""), keys('y', false, 300));
     }
 }

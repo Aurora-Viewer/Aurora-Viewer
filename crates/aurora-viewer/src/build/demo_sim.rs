@@ -93,6 +93,32 @@ fn echo_delay() -> Option<Duration> {
     })
 }
 
+/// `AURORA_DEMO_CONTENTS_ITEMS=<n>`: `n` items in the demo object's
+/// contents instead of the four reference ones, to profile the list at scale.
+/// Names carry numbers (natural order); a few lose Copy or Transfer.
+fn contents_many() -> Option<usize> {
+    std::env::var("AURORA_DEMO_CONTENTS_ITEMS")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+}
+
+fn demo_contents_many(object: Uuid, n: usize) -> Vec<TaskItem> {
+    const KINDS: [(i8, i8, &str); 4] = [(0, 0, "Texture"), (6, 6, "Object"), (7, 7, "Note card"), (10, 10, "Script")];
+    (0..n)
+        .map(|k| {
+            let (asset_type, inv_type, kind) = KINDS[k % KINDS.len()];
+            let mut item = demo_item(object, 1_000_000 + k as u128, &format!("{kind} {k}"), asset_type, inv_type);
+            match k % 10 {
+                3 => item.owner_mask &= !perm::COPY,
+                7 => item.owner_mask &= !perm::TRANSFER,
+                _ => {}
+            }
+            item
+        })
+        .collect()
+}
+
 /// The owner a simulator reports for the object `id`: its own when the
 /// update names one, else an attachment's wearer (a linked prim of it hangs
 /// from its root, which hangs from the avatar), else us.
@@ -292,6 +318,10 @@ impl DemoSim {
                     },
                 );
             }
+            // A large listing for the Contents list's profiling scenario.
+            if let Some(n) = contents_many() {
+                return (1, demo_contents_many(id, n));
+            }
             let mut items = vec![
                 demo_item(id, 1, aurora_i18n::tr!("build-demo-sim-door-script"), 10, 10),
                 demo_item(id, 2, aurora_i18n::tr!("build-demo-sim-instructions"), 7, 7),
@@ -458,6 +488,64 @@ impl DemoSim {
                     result: Ok(items),
                 }]
             }
+            // ObjectDuplicate (Ctrl+D, a shift-drag): a copy of each root
+            // with its child prims, new ids, at the simulator's placement of
+            // the original plus the offset; the viewer has moved the
+            // original already when a shift-drag sends it (#5499).
+            BuildCmd::Duplicate {
+                handle,
+                local_ids,
+                offset,
+                flags,
+                ..
+            } => {
+                // FLAGS_CREATE_SELECTED comes with the copy only when the
+                // viewer asks for it (Ctrl+D), never from the original: a
+                // shift-drag's copy arrives unselected
+                let selected = crate::build::FLAGS_CREATE_SELECTED;
+                let mut objects = Vec::new();
+                for &local_id in local_ids {
+                    let key = crate::world::objects::ObjKey { region: *handle, local_id };
+                    let Some(root) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) else {
+                        continue;
+                    };
+                    let (position, rotation, scale) =
+                        self.history
+                            .get(&root.full_id)
+                            .and_then(|h| h.placed)
+                            .unwrap_or((root.position, root.rotation, root.scale));
+                    let mut copy = super::replace::demo_update(root);
+                    copy.local_id = crate::demo::next_rez_local_id();
+                    copy.full_id = Uuid::new_v4();
+                    copy.position = position + *offset;
+                    copy.rotation = rotation;
+                    copy.scale = scale;
+                    copy.update_flags = (copy.update_flags & !selected) | (flags & selected);
+                    let props = self.props_of(world, root.full_id).clone();
+                    self.props.insert(
+                        copy.full_id,
+                        ObjectProps {
+                            object_id: copy.full_id,
+                            ..props
+                        },
+                    );
+                    let parent = copy.local_id;
+                    objects.push(copy);
+                    for &child in world.objects.children_of(&key) {
+                        let Some(o) = world.objects.get(child).filter(|o| !o.is_avatar()) else {
+                            continue;
+                        };
+                        let mut part = super::replace::demo_update(o);
+                        part.local_id = crate::demo::next_rez_local_id();
+                        part.full_id = Uuid::new_v4();
+                        part.parent_id = parent;
+                        part.update_flags &= !selected;
+                        objects.push(part);
+                    }
+                }
+                log::info!("demo server: ObjectDuplicate of {} prims", objects.len());
+                vec![NetEvent::ObjectUpdates { handle: *handle, objects }]
+            }
             // worn: it leaves the world (the demo has no inventory item to
             // wear it from)
             BuildCmd::Attach { handle, objects, .. } => vec![NetEvent::ObjectsKilled {
@@ -572,6 +660,12 @@ impl DemoSim {
                     let Some((op, or)) = super::replace::region_transform(world, idx) else {
                         continue;
                     };
+                    if idx == root {
+                        // the root stays where it is in the region: an
+                        // ObjectDuplicate copies it from there (not from
+                        // where a drag has moved it since)
+                        self.history.entry(*id).or_default().placed = Some((op, or, o.scale));
+                    }
                     let mut o = super::replace::demo_update(o);
                     o.parent_id = if idx == root { 0 } else { ro.key.local_id };
                     o.position = if idx == root { op } else { r.inverse() * (op - p) };
