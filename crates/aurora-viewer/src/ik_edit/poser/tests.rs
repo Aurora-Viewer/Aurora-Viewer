@@ -4538,3 +4538,35 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+#[test]
+fn the_close_question_can_be_cancelled() {
+    use ui::CloseAnswer;
+
+    let (_, mut editor) = fixture();
+    let asked = |editor: &mut Editor| {
+        editor.open = true;
+        editor.poser.active = true;
+        editor.poser.confirm_close = true;
+        editor.poser.close_asked = true;
+        editor.poser.close_dont_ask = true;
+    };
+
+    // Cancel: the window and the pose stay, and it asks again next time
+    asked(&mut editor);
+    editor.answer_close(CloseAnswer::Cancel);
+    assert!(editor.open && editor.poser.active && !editor.poser.close_asked);
+    assert!(editor.poser.confirm_close, "the box ticked counts only with an answer that goes on");
+    assert!(!editor.poser.close_dont_ask);
+
+    // Minimize keeps the window too, and takes the box
+    asked(&mut editor);
+    editor.answer_close(CloseAnswer::Minimize);
+    assert!(editor.open && editor.poser.active && !editor.poser.close_asked);
+    assert!(!editor.poser.confirm_close);
+
+    // Close anyway closes
+    asked(&mut editor);
+    editor.answer_close(CloseAnswer::Close);
+    assert!(!editor.open && !editor.poser.close_asked);
+}
