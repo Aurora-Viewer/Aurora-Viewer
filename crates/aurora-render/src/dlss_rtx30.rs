@@ -55,8 +55,8 @@
 
 use std::ffi::c_void;
 use std::path::Path;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// The detected card is an RTX 30 (SM86): NVAPI architecture 0x170
 /// with a consumer Ampere implementation (GA102/103/104/106/107;
@@ -1121,44 +1121,63 @@ struct NgxSites {
     create: usize,
 }
 
-/// The located NGX sites, asked once: None where NGX core is not
+/// The located NGX sites: found on the first ask where NGX core is
+/// loaded and both patterns match exactly once with the tested
+/// branch bytes, then kept. A miss is not cached: the first
+/// set-options can run before Streamline loads NGX core (its cubins
+/// load after it), and caching that miss left every later call
+/// unflipped while frame generation still worked. A miss is warned
+/// once.
+fn ngx_sites() -> Option<NgxSites> {
+    static SITES: Mutex<Option<NgxSites>> = Mutex::new(None);
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+    if let Some(sites) = *SITES.lock().unwrap_or_else(|e| e.into_inner()) {
+        return Some(sites);
+    }
+    match locate_ngx_sites() {
+        Some(found) => {
+            *SITES.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+            Some(found)
+        }
+        None => {
+            if !LOGGED.swap(true, Ordering::Relaxed) {
+                log::warn!(
+                    "DLSS RTX 30: NGX core arch branches not located yet (nvngx_dlss.dll unloaded or patterns differ); set-options runs unflipped this call"
+                );
+            }
+            None
+        }
+    }
+}
+
+/// One locate attempt ([`ngx_sites`]): None where NGX core is not
 /// loaded (yet) or a pattern is not exactly one match with the
 /// tested branch byte.
-fn ngx_sites() -> Option<NgxSites> {
-    static SITES: OnceLock<Option<NgxSites>> = OnceLock::new();
-    static LOGGED: AtomicBool = AtomicBool::new(false);
-    let sites = SITES.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        let name: Vec<u16> = "nvngx_dlss.dll".encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: `name` is NUL-terminated and lives through the call.
-        let handle = unsafe { GetModuleHandleW(name.as_ptr()) };
-        if handle.is_null() {
-            return None;
-        }
-        let base = handle as usize;
-        let (size, sections) = crate::dlss_unlock::image_sections(base)?;
-        let ranges: Vec<(usize, usize)> = sections
-            .into_iter()
-            .filter(|&(_, _, chars)| chars & 0x2000_0000 != 0)
-            .map(|(start, end, _)| (start, end))
-            .collect();
-        // SAFETY: `size` bytes at `base` are the loaded NGX core image.
-        let image = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
-        let meta = crate::dlss_unlock::find_unique_masked(image, &ranges, &NGX_METADATA_PATTERN, &NGX_METADATA_MASK)
-            .filter(|&at| image[at + NGX_METADATA_BRANCH] == NGX_METADATA_ORIGINAL)?;
-        let create = crate::dlss_unlock::find_unique_masked(image, &ranges, &NGX_CREATE_PATTERN, &NGX_CREATE_MASK)
-            .filter(|&at| image[at + NGX_CREATE_BRANCH] == NGX_CREATE_ORIGINAL)?;
-        Some(NgxSites {
-            metadata: base + meta + NGX_METADATA_BRANCH,
-            create: base + create + NGX_CREATE_BRANCH,
-        })
-    });
-    if sites.is_none() && !LOGGED.swap(true, Ordering::Relaxed) {
-        log::warn!(
-            "DLSS RTX 30: NGX core arch branches not located (nvngx_dlss.dll unloaded or patterns differ); set-options runs unflipped"
-        );
+fn locate_ngx_sites() -> Option<NgxSites> {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    let name: Vec<u16> = "nvngx_dlss.dll".encode_utf16().chain(std::iter::once(0)).collect();
+    // SAFETY: `name` is NUL-terminated and lives through the call.
+    let handle = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if handle.is_null() {
+        return None;
     }
-    *sites
+    let base = handle as usize;
+    let (size, sections) = crate::dlss_unlock::image_sections(base)?;
+    let ranges: Vec<(usize, usize)> = sections
+        .into_iter()
+        .filter(|&(_, _, chars)| chars & 0x2000_0000 != 0)
+        .map(|(start, end, _)| (start, end))
+        .collect();
+    // SAFETY: `size` bytes at `base` are the loaded NGX core image.
+    let image = unsafe { std::slice::from_raw_parts(base as *const u8, size) };
+    let meta = crate::dlss_unlock::find_unique_masked(image, &ranges, &NGX_METADATA_PATTERN, &NGX_METADATA_MASK)
+        .filter(|&at| image[at + NGX_METADATA_BRANCH] == NGX_METADATA_ORIGINAL)?;
+    let create = crate::dlss_unlock::find_unique_masked(image, &ranges, &NGX_CREATE_PATTERN, &NGX_CREATE_MASK)
+        .filter(|&at| image[at + NGX_CREATE_BRANCH] == NGX_CREATE_ORIGINAL)?;
+    Some(NgxSites {
+        metadata: base + meta + NGX_METADATA_BRANCH,
+        create: base + create + NGX_CREATE_BRANCH,
+    })
 }
 
 /// Runs `call` (one `slDLSSGSetOptions`) with NGX core's two

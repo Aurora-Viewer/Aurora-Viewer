@@ -3214,9 +3214,16 @@ mod imp {
             return;
         }
         if INITED.swap(false, Ordering::Relaxed) {
+            let shutdown_started = std::time::Instant::now();
             // SAFETY: as sl.h declares it, under the lock
             if let Err(e) = sl::check(unsafe { (lib.shutdown)() }) {
                 log::warn!("DLSS: slShutdown: {e}");
+            }
+            // (a shutdown that stalls inside the driver leaves this
+            // line and the timed one as its whole trail: said once,
+            // after the fact, when it took long enough to matter)
+            if shutdown_started.elapsed() > std::time::Duration::from_secs(2) {
+                log::warn!("DLSS: slShutdown took {:?}", shutdown_started.elapsed());
             }
             // the start this `slShutdown` ended is gone: the next start
             // prepares again ([`ensure_init`]), until then nothing is
