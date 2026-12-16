@@ -1755,21 +1755,26 @@ fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
 }
 
 /// The link tables built, by what their labels are written with
-/// ([`LabelsKey`]), kept for the session.
+/// ([`LabelsKey`]): the last [`KEPT_TABLES`] of the session.
 struct LinkTables {
     built: Vec<(LabelsKey, std::sync::Arc<SettingLabels>)>,
     /// The last table kept: what a frame reads while the table of a new
     /// language or money is being built.
     latest: Option<std::sync::Arc<SettingLabels>>,
-    /// The table a background thread was started for.
-    pending: Option<LabelsKey>,
+    /// The background thread runs ([`spawn_setting_links`]).
+    worker: bool,
 }
+
+/// The link tables kept at most: a language and a money or two, and the
+/// ones just left. The money's symbol follows the region, so a grid could
+/// name as many as it has regions; past this, the oldest table goes.
+const KEPT_TABLES: usize = 4;
 
 fn link_tables() -> std::sync::MutexGuard<'static, LinkTables> {
     static TABLES: std::sync::Mutex<LinkTables> = std::sync::Mutex::new(LinkTables {
         built: Vec::new(),
         latest: None,
-        pending: None,
+        worker: false,
     });
     TABLES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -1811,6 +1816,9 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
     let keep = current && aurora_i18n::changes() == changes && LabelsKey::now() == key;
     if keep {
         let mut tables = link_tables();
+        if tables.built.len() >= KEPT_TABLES {
+            tables.built.remove(0);
+        }
         tables.built.push((key, table.clone()));
         tables.latest = Some(table.clone());
     }
@@ -1823,19 +1831,14 @@ fn build_setting_labels(key: LabelsKey) -> (std::sync::Arc<SettingLabels>, bool)
 /// false. `None` before any table is kept. The last one only shows: a link
 /// to open waits for the table of its language ([`setting_links_exact`]).
 fn frame_setting_labels(key: LabelsKey) -> Option<(std::sync::Arc<SettingLabels>, bool)> {
-    let mut tables = link_tables();
-    if let Some((_, table)) = tables.built.iter().find(|(built, _)| *built == key) {
-        return Some((table.clone(), true));
-    }
-    let latest = tables.latest.clone()?;
-    let start = tables.pending != Some(key);
-    if start {
-        tables.pending = Some(key);
-    }
-    drop(tables);
-    if start {
-        spawn_setting_links(key);
-    }
+    let latest = {
+        let tables = link_tables();
+        if let Some((_, table)) = tables.built.iter().find(|(built, _)| *built == key) {
+            return Some((table.clone(), true));
+        }
+        tables.latest.clone()?
+    };
+    prepare_setting_links();
     Some((latest, false))
 }
 
@@ -1873,51 +1876,58 @@ fn setting_links_exact() -> bool {
 /// that reads it ([`build_setting_labels`]). Called once the settings chose
 /// the language, and when a grid's money changes the symbol.
 pub fn prepare_setting_links() {
-    let key = LabelsKey::now();
     {
         let mut tables = link_tables();
-        if tables.pending == Some(key) || tables.built.iter().any(|(built, _)| *built == key) {
+        let key = LabelsKey::now();
+        if tables.worker || tables.built.iter().any(|(built, _)| *built == key) {
             return;
         }
-        tables.pending = Some(key);
+        tables.worker = true;
     }
-    spawn_setting_links(key);
+    spawn_setting_links();
 }
 
-fn spawn_setting_links(key: LabelsKey) {
-    let spawned = std::thread::Builder::new().name("aurora-setting-links".into()).spawn(move || {
-        // (a newer language or money asked for its own table meanwhile)
-        if LabelsKey::now() == key {
+/// The background thread of the link tables: it builds the table of the
+/// catalogue and money in use until one is kept, then ends. One thread at
+/// a time (`LinkTables::worker`): a language or money that changes during
+/// its build is built next by the same thread. It reads what is in use
+/// under the tables' lock, so a change made before [`prepare_setting_links`]
+/// found it running is one it still sees.
+fn spawn_setting_links() {
+    let spawned = std::thread::Builder::new().name("aurora-setting-links".into()).spawn(|| {
+        loop {
+            let key = {
+                let mut tables = link_tables();
+                let key = LabelsKey::now();
+                if tables.built.iter().any(|(built, _)| *built == key) {
+                    tables.worker = false;
+                    return;
+                }
+                key
+            };
             let started = std::time::Instant::now();
             let (table, kept) = build_setting_labels(key);
             let ms = started.elapsed().as_secs_f64() * 1000.0;
+            // (the symbol is the grid's text: written escaped)
             if kept {
                 log::info!(
-                    "setting links ready: {} for {} ({}) in {ms:.1} ms",
+                    "setting links ready: {} for {} ({:?}) in {ms:.1} ms",
                     table.len(),
                     key.language,
                     key.currency
                 );
             } else {
                 log::info!(
-                    "setting links for {} ({}) not kept: the language or money changed during the build",
+                    "setting links for {} ({:?}) not kept: the language or money changed during the build",
                     key.language,
                     key.currency
                 );
             }
         }
-        // a table not kept is asked for again by the next frame that reads it
-        let mut tables = link_tables();
-        if tables.pending == Some(key) {
-            tables.pending = None;
-        }
     });
     if let Err(e) = spawned {
-        log::warn!("setting links: no thread ({e}), built when first read");
-        let mut tables = link_tables();
-        if tables.pending == Some(key) {
-            tables.pending = None;
-        }
+        log::warn!("setting links: no thread ({e}), asked again by the next read");
+        link_tables().worker = false;
     }
 }
 
