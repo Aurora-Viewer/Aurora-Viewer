@@ -4609,8 +4609,21 @@ impl Settings {
     /// Back to the defaults ("Reset everything"), keeping the account and
     /// grid used to log in, the start location and the window size.
     pub fn reset_keeping_account(&mut self) {
+        self.reset_keeping_account_holding(crate::cache_location::scripted_hold());
+    }
+
+    /// `reset_keeping_account`, with the demo's scripted cache folder `hold`
+    /// (`None`: none): that choice stays, so that a save still writes the
+    /// folder the file held at the launch (`ScriptedHold`) and not the
+    /// default one.
+    pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
+        let cache_location = if hold.is_some_and(|hold| hold.scripted == old.cache_location) {
+            std::mem::take(&mut old.cache_location)
+        } else {
+            String::new()
+        };
         // the account logged in keeps its file, which takes the default bars
         let interface = old.interface_account.take();
         *self = Settings {
@@ -4642,6 +4655,7 @@ impl Settings {
             chat_log_accounts: old.chat_log_accounts,
             chat_log_account: old.chat_log_account,
             chat_log_legacy_default: old.chat_log_legacy_default,
+            cache_location,
             ..Settings::default()
         };
         // the account logged in keeps its file, its responses and the shared

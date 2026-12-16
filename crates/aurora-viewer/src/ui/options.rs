@@ -2409,8 +2409,8 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
-    // a cache folder waiting for the restart is the one change that does
-    // not apply at once: the footer says so while it waits
+    // a cache folder waiting for the restart: the footer says so in place
+    // of "Changes apply immediately", which it would contradict
     let restart_pending = crate::cache_location::pending(&s.cache_location).is_some();
     let t = crate::frame_profile::step("options_page", t);
     footer_bar(ui, p, st, footer, searching, restart_pending, close);
@@ -2863,7 +2863,7 @@ fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, 
         // the hint gives way to the buttons when they leave it no room
         let hint = ui.painter().layout_no_wrap(
             if restart_pending {
-                aurora_i18n::tr!("ui-options-changes-apply-immediately-cache-at-restart")
+                aurora_i18n::tr!("ui-options-cache-folder-at-restart")
             } else {
                 aurora_i18n::tr!("ui-options-changes-apply-immediately")
             }

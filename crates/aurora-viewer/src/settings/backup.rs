@@ -376,13 +376,21 @@ mod tests {
             hold.stored,
             "the file keeps its own folder"
         );
-        // Reset everything: the defaults, the folder chosen by hand saved
-        let reset = Settings {
-            cache_location: "/picked/by/hand".into(),
-            ..Settings::default()
-        };
+        // Reset everything keeps the scripted choice, so the file keeps its
+        // own folder, not the default one
+        let mut reset = restored.clone();
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, hold.scripted);
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.stored);
+        // a folder chosen by hand is saved, and reset to the default one
+        reset.cache_location = "/picked/by/hand".into();
         reset.to_saved_holding(Some(&hold)).write_saved(&path);
         assert_eq!(Settings::load_from(&path).cache_location, "/picked/by/hand");
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "");
         let _ = std::fs::remove_dir_all(dir);
     }
 

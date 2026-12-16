@@ -10045,8 +10045,8 @@ failure. Grid validation and any paid upload are performed by the human.
   be moved there after a restart (Firestorm's and Alchemy's
   `CacheWillBeMoved`); after its OK, the Location row shows the new folder
   with "Moves here when you restart Aurora", and the folder still in use, in
-  the warning colour, and the footer reads "Changes apply immediately; the
-  cache folder when you restart". Combine with
+  the warning colour, and the footer reads "The cache folder changes when
+  you restart Aurora". Combine with
   `AURORA_DEMO_OPTIONS=network:search=cache` to have the row in view; the
   notice's OK is pressed for you at frame 1200: capture at 900 for the
   notice, at 1500 for the row. The scripted choice alone is never saved: at
@@ -10054,8 +10054,10 @@ failure. Grid validation and any paid upload are performed by the human.
   holds the location the settings file has, and every save of the run
   writes it in place of `<folder>`, even after Debug Settings, a backup
   restored or Reset everything replaced the settings
-  (`cache_location::ScriptedHold`). A folder chosen by hand in the same run,
-  or "Default folder", is an ordinary Preferences change and is saved like
+  (`cache_location::ScriptedHold`; Reset everything leaves the scripted
+  choice in place). A folder chosen by hand in the same run, other than
+  `<folder>` itself (which is held as the scripted choice is), or "Default
+  folder", is an ordinary Preferences change and is saved like
   any other, in the demo's settings shared by every worktree, as before.
 - **`AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]`**: opens the preferences
   on a page by its name (`aurora`, `graphics`, `camera`, `avatars`, `chat`,
