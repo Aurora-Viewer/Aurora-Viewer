@@ -191,10 +191,12 @@ impl App {
                 radius: self.settings.planet_radius(),
                 grid: grid.as_deref(),
                 keep,
-                // (not during a photo job: the renderer draws no survey
-                // then, and a square asked for would be waited for until it
-                // is given up, holding the others back)
-                survey: whole && keep && !photo_job && (self.demo || grid.is_some()),
+                survey: whole && keep && (self.demo || grid.is_some()),
+                // (during a photo job the renderer draws no survey, and a
+                // square asked for would be waited for until it is given
+                // up, holding the others back: none is asked for, and the
+                // range is still followed)
+                survey_held: photo_job,
                 quiet,
                 limits,
                 dt: self.prev_dt,

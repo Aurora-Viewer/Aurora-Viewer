@@ -130,6 +130,9 @@ pub struct Input<'a> {
     pub objects_lead: f32,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
+    /// A photo job has the renderer, which draws no survey then: no square
+    /// is asked for, and the range is still followed (`survey::Around::hold`).
+    pub survey_held: bool,
     pub quiet: bool,
     /// Whether the far land is drawn. Off, only the land around is surveyed,
     /// for the maps' pictures (`MapSettings::mini_surveyed`): what of each
@@ -590,7 +593,7 @@ impl FarTerrain {
         }
         // (the frames' length over the last second or so)
         self.pace += (input.dt.min(0.5) - self.pace) * (input.dt.min(0.5) * 1.5).min(1.0);
-        if input.survey && !self.looking && self.to_look.is_none() && self.look.is_none() {
+        if input.survey && !input.survey_held && !self.looking && self.to_look.is_none() && self.look.is_none() {
             self.to_look = self
                 .looks
                 .next(
@@ -767,6 +770,7 @@ impl FarTerrain {
             quiet: input.quiet || !input.land,
             kept: kept.as_ref(),
             whole: input.land,
+            hold: input.survey_held,
         });
         if let Some((tag, place, _)) = next {
             // (read now, for when its pictures come)

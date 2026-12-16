@@ -751,6 +751,10 @@ pub struct Around<'a> {
     /// The far land is on too: with `kept`, a square all within the draw
     /// distance is still taken whole every `AGAIN`, as without the maps.
     pub whole: bool,
+    /// No square is asked for now (a photo job has the renderer, which
+    /// draws no survey then): the range is still followed, so that a square
+    /// left and come back to meanwhile settles anew.
+    pub hold: bool,
 }
 
 impl Rounds {
@@ -807,7 +811,7 @@ impl Rounds {
                 }
             }
         }
-        if self.asked.is_some() || (!a.quiet && a.kept.is_none()) {
+        if a.hold || self.asked.is_some() || (!a.quiet && a.kept.is_none()) {
             return None;
         }
         let (_, place, parts) = near
@@ -1366,6 +1370,7 @@ mod tests {
             quiet,
             kept: None,
             whole: false,
+            hold: false,
         };
         let mut rounds = Rounds::default();
         assert_eq!(rounds.next(&around(0, true)), None, "just come");
@@ -1394,6 +1399,22 @@ mod tests {
             // (the first one given up, 10 s after it was asked)
             assert_eq!(step(26, 96.0), None, "in range since 18 s only, not since 0");
             assert!(step(31, 96.0).is_some(), "settled once more");
+        }
+        // held (a photo job): none is asked for, and the range is followed
+        {
+            let mut rounds = Rounds::default();
+            let mut step = |secs: u64, eye: f64, hold: bool| {
+                let mut a = around(secs, true);
+                a.eye = (256_000.0 + eye, 256_000.0 + eye);
+                a.hold = hold;
+                rounds.next(&a).map(|n| n.1)
+            };
+            assert_eq!(step(0, 96.0, false), None);
+            assert_eq!(step(14, 96.0, true), None, "settled, and held");
+            assert_eq!(step(16, 4000.0, true), None, "away while held");
+            assert_eq!(step(18, 96.0, true), None, "back");
+            assert_eq!(step(26, 96.0, false), None, "in range since 18 s only, not since 0");
+            assert!(step(31, 96.0, false).is_some(), "settled once more");
         }
         // the answer never comes: given up, and asked again
         let (third, place, _) = rounds.next(&around(50, true)).expect("again");
@@ -1441,6 +1462,7 @@ mod tests {
             quiet: true,
             kept: (kept == "kept").then_some(&nothing),
             whole: false,
+            hold: false,
         };
         let mut far = Rounds::default();
         far.next(&around(0, "far land"));
@@ -1534,6 +1556,7 @@ mod tests {
             quiet: true,
             kept: Some(&kept),
             whole: false,
+            hold: false,
         };
         let mut rounds = Rounds::default();
         let asked = |rounds: &mut Rounds, from: u64| {
@@ -1580,6 +1603,7 @@ mod tests {
                 quiet,
                 kept: kept.as_ref(),
                 whole,
+                hold: false,
             };
             rounds.next(&a(0));
             (20..60).find_map(|t| rounds.next(&a(t)).filter(|n| n.1 == place).map(|n| n.2))
@@ -1619,6 +1643,7 @@ mod tests {
                 quiet: true,
                 kept: Some(&kept),
                 whole: false,
+                hold: false,
             };
             rounds.next(&a(0));
             std::iter::successors(rounds.next(&a(20)), |_| rounds.next(&a(22)))
@@ -1650,6 +1675,7 @@ mod tests {
             quiet: true,
             kept: Some(&reading),
             whole: false,
+            hold: false,
         };
         rounds.next(&a(0));
         assert_eq!(rounds.next(&a(20)), None);
@@ -1669,6 +1695,7 @@ mod tests {
             quiet: true,
             kept: Some(&kept),
             whole: false,
+            hold: false,
         };
         let mut rounds = Rounds::default();
         rounds.next(&a(0));
@@ -1738,6 +1765,7 @@ mod tests {
             quiet: true,
             kept: Some(&kept),
             whole: false,
+            hold: false,
         };
         let mut rounds = Rounds::default();
         rounds.next(&a(0));
@@ -1786,6 +1814,7 @@ mod tests {
             quiet: true,
             kept: None,
             whole: false,
+            hold: false,
         };
         let mut rounds = Rounds::default();
         rounds.in_range.insert(place, [Some(start); 16]);
