@@ -173,6 +173,9 @@ pub(crate) struct State {
     redo: Vec<Layout>,
     regions: Vec<egui::Rect>,
     submenus: Vec<egui::LayerId>,
+    /// Last drawn height of a submenu body, so a short cascade stays
+    /// unscrolled and a taller one keeps its scroll.
+    submenu_body_height: std::collections::BTreeMap<String, f32>,
     /// Offline capture fixture: the first pointer frame of a held drag.
     demo_drag: Option<u64>,
     pub(crate) notecard: Option<super::context_notecards::Mode>,
@@ -197,6 +200,7 @@ impl State {
         self.keep_open_frame = None;
         self.regions.clear();
         self.submenus.clear();
+        self.submenu_body_height.clear();
         self.demo_drag = None;
         self.queries.clear();
     }
@@ -271,21 +275,34 @@ impl State {
     }
 }
 
-/// egui mis-positions further cascading sub-menus when a horizontal one's body
-/// sits inside a [`ScrollArea`] (Wear › Attach to › body part on scene objects).
-/// Inventory menus keep their scroll: only a scene menu uses this.
-fn skip_submenu_scroll(resolved: &Resolved, child: &str) -> bool {
-    resolved.get(child).is_some_and(|entries| {
-        entries.iter().any(|entry| {
-            matches!(
-                entry.kind,
+/// A further horizontal sub-menu opened from inside this zone.
+/// egui anchors that popup on the row's clipped `interact_rect`
+/// (`SubMenu::show`, egui 0.37). A [`ScrollArea`] around the row clips it,
+/// so Wear › Attach to › a body part stack on top of each other. The same
+/// menus in inventory (New › New clothes) use this path. A vertical group
+/// draws its children in the same scroll, and an icon bar opens a group
+/// from a cell: both count.
+fn skip_submenu_scroll(resolved: &Resolved, zone: &str) -> bool {
+    fn nested(resolved: &Resolved, zone: &str, depth: u8) -> bool {
+        if depth > 8 {
+            return false;
+        }
+        resolved.get(zone).is_some_and(|entries| {
+            entries.iter().any(|entry| match entry.kind {
                 Kind::Group {
                     direction: Direction::Horizontal,
                     ..
-                }
-            )
+                } => true,
+                Kind::Group {
+                    direction: Direction::Vertical,
+                    ..
+                } => nested(resolved, &children(&entry.id), depth + 1),
+                Kind::IconBar => nested(resolved, &icon_zone(&entry.id), depth + 1),
+                Kind::Action(_) | Kind::Lock | Kind::Separator => false,
+            })
         })
-    })
+    }
+    nested(resolved, zone, 0)
 }
 
 pub(crate) fn show(
@@ -810,7 +827,17 @@ impl View<'_> {
                     self.query.clear();
                 }
                 let child = children(&entry.id);
-                let scroll_submenu_body = !(self.scope.starts_with("scene:") && skip_submenu_scroll(self.resolved, &child));
+                let max_submenu = (ui.ctx().content_rect().height() - 40.0).min(550.0);
+                // A short cascade stays out of the scroll so the next popup
+                // lines up with its row. Last frame's height puts the scroll
+                // back once the body no longer fits, so the lower rows stay
+                // reachable. Inventory and scene menus share this.
+                let scroll_submenu_body = !skip_submenu_scroll(self.resolved, &child)
+                    || self
+                        .state
+                        .submenu_body_height
+                        .get(&child)
+                        .is_some_and(|height| *height > max_submenu);
                 let mut bottom = response.rect.bottom();
                 let inside = !icon
                     && ui
@@ -826,20 +853,19 @@ impl View<'_> {
                             icon,
                             self.scope.starts_with("scene:"),
                             |ui| {
-                                let max_height = (ui.ctx().content_rect().height() - 40.0).min(550.0);
                                 self.state.submenus.push(ui.layer_id());
                                 menu::distinct_surface(ui);
                                 ui.set_min_width(WIDTH);
-                                if scroll_submenu_body {
-                                    egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
-                                        self.zone(ui, &child, depth + 1);
-                                    });
+                                let measured = if scroll_submenu_body {
+                                    egui::ScrollArea::vertical()
+                                        .max_height(max_submenu)
+                                        .show(ui, |ui| self.zone(ui, &child, depth + 1))
+                                        .content_size
+                                        .y
                                 } else {
-                                    ui.set_max_height(max_height);
-                                    self.zone(ui, &child, depth + 1);
-                                }
-                                // The scroll content's rect is the full list, taller than the
-                                // popup. A click under the popup must not count as inside it.
+                                    ui.scope(|ui| self.zone(ui, &child, depth + 1)).response.rect.height()
+                                };
+                                self.state.submenu_body_height.insert(child.clone(), measured);
                                 self.state.regions.push(ui.min_rect().expand(4.0));
                             },
                         );
@@ -2596,24 +2622,22 @@ mod tests {
         assert!(h.open);
     }
 
+    fn group_row(id: &str, zone: String, direction: Direction) -> Entry {
+        Entry {
+            id: id.into(),
+            label: id.into(),
+            icon: "paperclip".into(),
+            enabled: true,
+            checked: None,
+            kind: Kind::Group { direction, open: false },
+            zone,
+            slot: None,
+        }
+    }
+
     #[test]
     fn skip_submenu_scroll_detects_nested_horizontal_groups() {
-        let nested = BTreeMap::from([(
-            children("wear"),
-            vec![Entry {
-                id: "attach".into(),
-                label: "Attach".into(),
-                icon: "paperclip".into(),
-                enabled: true,
-                checked: None,
-                kind: Kind::Group {
-                    direction: Direction::Horizontal,
-                    open: false,
-                },
-                zone: children("wear"),
-                slot: None,
-            }],
-        )]);
+        let nested = BTreeMap::from([(children("wear"), vec![group_row("attach", children("wear"), Direction::Horizontal)])]);
         assert!(super::skip_submenu_scroll(&nested, &children("wear")));
         let flat = BTreeMap::from([(
             children("wear"),
@@ -2629,6 +2653,81 @@ mod tests {
             }],
         )]);
         assert!(!super::skip_submenu_scroll(&flat, &children("wear")));
+        let vertical = BTreeMap::from([(children("wear"), vec![group_row("list", children("wear"), Direction::Vertical)])]);
+        assert!(!super::skip_submenu_scroll(&vertical, &children("wear")));
+        let buried = BTreeMap::from([
+            (children("wear"), vec![group_row("list", children("wear"), Direction::Vertical)]),
+            (children("list"), vec![group_row("attach", children("list"), Direction::Horizontal)]),
+        ]);
+        assert!(super::skip_submenu_scroll(&buried, &children("wear")));
+        let icons = BTreeMap::from([
+            (
+                children("wear"),
+                vec![Entry {
+                    id: "bar".into(),
+                    label: String::new(),
+                    icon: String::new(),
+                    enabled: true,
+                    checked: None,
+                    kind: Kind::IconBar,
+                    zone: children("wear"),
+                    slot: None,
+                }],
+            ),
+            (icon_zone("bar"), vec![group_row("attach", icon_zone("bar"), Direction::Horizontal)]),
+        ]);
+        assert!(super::skip_submenu_scroll(&icons, &children("wear")));
+    }
+
+    #[test]
+    fn wear_attach_head_popups_sit_beside_their_rows() {
+        for scope in ["scene:object", "shared"] {
+            let mut h = Harness::new();
+            h.scope = scope.into();
+            h.profile.locked = true;
+            h.ctx.global_style_mut(|style| style.animation_time = 0.0);
+            h.entries.push(group_row("wear", TEXT.into(), Direction::Horizontal));
+            h.entries.push(group_row("attach", children("wear"), Direction::Horizontal));
+            h.entries.push(group_row("head", children("attach"), Direction::Horizontal));
+            h.entries.push(Entry {
+                id: "skull".into(),
+                label: "Skull".into(),
+                icon: "man-filled".into(),
+                enabled: true,
+                checked: None,
+                kind: Kind::Action(9),
+                zone: children("head"),
+                slot: None,
+            });
+            for _ in 0..4 {
+                h.frame(Vec::new(), Modifiers::NONE);
+            }
+            for id in ["wear", "attach", "head"] {
+                let pos = h.state.rects[id].center();
+                for _ in 0..6 {
+                    h.frame(vec![Event::PointerMoved(pos)], Modifiers::NONE);
+                }
+            }
+            let wear = h.state.rects["wear"];
+            let attach = h.state.rects["attach"];
+            let head = h.state.rects["head"];
+            assert!(
+                attach.left() + 1.0 >= wear.right(),
+                "{scope}: Attach to {attach:?} is not right of Wear {wear:?}"
+            );
+            assert!(
+                (attach.top() - wear.top()).abs() < 12.0,
+                "{scope}: Attach to {attach:?} is not level with Wear {wear:?}"
+            );
+            assert!(
+                head.left() + 1.0 >= attach.right(),
+                "{scope}: Head {head:?} is not right of Attach to {attach:?}"
+            );
+            assert!(
+                (head.top() - attach.top()).abs() < 12.0,
+                "{scope}: Head {head:?} is not level with Attach to {attach:?}"
+            );
+        }
     }
 
     #[test]
