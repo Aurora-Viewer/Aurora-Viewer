@@ -12456,7 +12456,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     arrows inside it, the messages at their full height, the matches on an
     amber background and an amber stroke along the current match's message
     only (from its author's row to its last line, not the day and "New"
-    lines above it). `find:none` types a word that is not there ("No match"
+    lines above it). The field is outlined in violet while it has the
+    keyboard, and a violet wash rises and falls twice (0.9 s) each time
+    Ctrl+F lands on it, opening it or again while it is open (held still
+    with Reduce animations). `find:none` types a word that is not there ("No match"
     in the warning colour, the arrows greyed), `find:legacy` the same in the
     Legacy style (a cross at the field's end), `find:narrow` a window
     narrow enough for the rail.

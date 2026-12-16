@@ -18,6 +18,12 @@
 //! in the head's row (the lines stay, the matches are highlighted and
 //! visited one after the other, like LLFloaterSearchReplace on a chat
 //! history). Each conversation has its own.
+//!
+//! The field shows where Ctrl+F went (issues #6494 and #5571: it opened
+//! unnoticed in the head's row and kept the keyboard, so the next Ctrl+F
+//! seemed to do nothing): an outline in the attention violet while it has
+//! the keyboard, and a short violet wash each time it is opened or Ctrl+F
+//! lands on it again.
 
 use super::view::View;
 use crate::theme::Palette;
@@ -27,6 +33,30 @@ use uuid::Uuid;
 /// Height of the find bar.
 pub const BAR_H: f32 = 26.0;
 
+/// The wash shown when Ctrl+F lands on the field: two soft rises of this
+/// length each, as the conversations' flash rises and falls
+/// (`flash.rs`, FlashPeriod), then nothing.
+const FLASH_PERIOD: f64 = 0.45;
+const FLASH_COUNT: f64 = 2.0;
+/// The violet's strength at the top of a rise: under the selected
+/// conversation's 0.22, the text stays readable through it.
+const FLASH_PEAK: f32 = 0.2;
+
+/// The wash `elapsed` seconds after Ctrl+F landed on the field, from 0 to
+/// [`FLASH_PEAK`]; 0 once over. With Reduce animations (`still`), it holds
+/// the peak for the same span instead of rising and falling.
+fn flash_wash(elapsed: f64, still: bool) -> f32 {
+    let span = FLASH_PERIOD * FLASH_COUNT;
+    if !(0.0..span).contains(&elapsed) {
+        return 0.0;
+    }
+    if still {
+        return FLASH_PEAK;
+    }
+    let rise = (std::f64::consts::PI * elapsed / FLASH_PERIOD).sin();
+    FLASH_PEAK * (rise * rise) as f32
+}
+
 #[derive(Default)]
 pub struct Search {
     /// Text of the toolbar's filter (None = closed).
@@ -35,10 +65,12 @@ pub struct Search {
 }
 
 impl Search {
-    /// Open the find bar (keeping its text when it is already open) and put
-    /// the keyboard in it.
+    /// Open the find bar (keeping its text when it is already open), put
+    /// the keyboard in it and flash it, so that it is seen where it is.
     pub fn open_find(&mut self) {
-        self.find.get_or_insert_with(Find::default).focus = true;
+        let find = self.find.get_or_insert_with(Find::default);
+        find.focus = true;
+        find.flash = true;
     }
 }
 
@@ -51,6 +83,10 @@ pub struct Find {
     restart: bool,
     /// Put the keyboard in the field.
     focus: bool,
+    /// Flash the field at its next frame (it was opened, or Ctrl+F landed
+    /// on it again), and when its flash began.
+    flash: bool,
+    flash_since: Option<f64>,
 }
 
 impl Find {
@@ -72,6 +108,32 @@ impl Find {
             }
         }
         self.current = self.current.min(n.saturating_sub(1));
+    }
+
+    /// The flash's wash at `now` (seconds, the context's clock): a flash
+    /// asked since the last frame starts at `now`, one that is over is
+    /// forgotten. `still`: Reduce animations. A start from another clock
+    /// (the field drawn in a window outside the viewer's, whose clock
+    /// started elsewhere) is forgotten too, so the field never keeps asking
+    /// for frames.
+    fn flash_at(&mut self, now: f64, still: bool) -> f32 {
+        if std::mem::take(&mut self.flash) {
+            self.flash_since = Some(now);
+        }
+        let Some(since) = self.flash_since else {
+            return 0.0;
+        };
+        let elapsed = now - since;
+        if !(0.0..FLASH_PERIOD * FLASH_COUNT).contains(&elapsed) {
+            self.flash_since = None;
+            return 0.0;
+        }
+        flash_wash(elapsed, still)
+    }
+
+    /// The flash is still under way: the field must be drawn again.
+    fn flashing(&self) -> bool {
+        self.flash || self.flash_since.is_some()
     }
 
     /// Go to the next (older lines are before: "previous" goes up) match.
@@ -160,6 +222,8 @@ const BUTTON: f32 = 20.0;
 /// previous (older) match, Shift+Enter to the next one; Escape closes, as
 /// the cross at its end when `cross` (a head without the magnifier's
 /// button). True when it was closed. `conversation`: whose it is.
+/// While the field has the keyboard it is outlined in the attention violet
+/// (`widgets::attention_mark`), and it flashes when Ctrl+F lands on it.
 #[allow(clippy::too_many_arguments)]
 pub fn field(
     ui: &mut egui::Ui,
@@ -173,7 +237,18 @@ pub fn field(
 ) -> bool {
     use super::super::widgets;
     let mut close = false;
-    ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, face);
+    let radius = ui.visuals().widgets.inactive.corner_radius;
+    ui.painter().rect_filled(rect, radius, face);
+    // Reduce animations sets egui's transitions to nothing (theme::apply_motion)
+    let still = ui.style().animation_time == 0.0;
+    let wash = f.flash_at(ui.input(|i| i.time), still);
+    let focused = ui.ctx().memory(|m| m.has_focus(field_id(conversation)));
+    if focused || wash > 0.0 {
+        widgets::attention_mark(ui.painter(), p, rect, radius, wash);
+    }
+    if f.flashing() {
+        ui.ctx().request_repaint();
+    }
     let n = view.hits().len();
     let count = if f.text.is_empty() {
         String::new()
@@ -294,6 +369,43 @@ mod tests {
             modifiers: egui::Modifiers::COMMAND,
         };
         frame(&mut frames, vec![key], keyboard)
+    }
+
+    /// Ctrl+F on the field (opening it, or again while it is open) flashes
+    /// it: two soft rises, then nothing, and the flash restarts each time.
+    #[test]
+    fn ctrl_f_flashes_the_find_field() {
+        let mut search = Search::default();
+        search.open_find();
+        let f = search.find.as_mut().expect("opened");
+        assert!(f.flashing(), "asked at the opening");
+        assert_eq!(f.flash_at(10.0, false), 0.0, "starts from nothing");
+        let top = f.flash_at(10.0 + FLASH_PERIOD / 2.0, false);
+        assert!((top - FLASH_PEAK).abs() < 1e-4, "{top}");
+        assert!(f.flash_at(10.0 + FLASH_PERIOD * 1.5, false) > 0.19, "second rise");
+        assert_eq!(f.flash_at(10.0 + FLASH_PERIOD * FLASH_COUNT, false), 0.0, "over");
+        assert!(!f.flashing(), "nothing left to draw");
+        // Ctrl+F again while the field is open: it flashes again
+        search.open_find();
+        let f = search.find.as_mut().expect("still open");
+        assert_eq!(f.text, "", "the text is kept, here empty");
+        f.flash_at(20.0, false);
+        assert!(f.flash_at(20.0 + FLASH_PERIOD / 2.0, false) > 0.19);
+        // a clock that went back (the field moved to another window's
+        // clock): the flash is forgotten, no frame asked for ever after
+        assert_eq!(f.flash_at(5.0, false), 0.0);
+        assert!(!f.flashing());
+    }
+
+    /// Reduce animations: the wash holds still at its peak for the flash's
+    /// span, then goes.
+    #[test]
+    fn reduce_animations_holds_the_flash_still() {
+        for t in [0.0, 0.1, FLASH_PERIOD, FLASH_PERIOD * FLASH_COUNT - 0.01] {
+            assert_eq!(flash_wash(t, true), FLASH_PEAK, "{t}");
+        }
+        assert_eq!(flash_wash(FLASH_PERIOD * FLASH_COUNT, true), 0.0);
+        assert_eq!(flash_wash(-1.0, true), 0.0);
     }
 
     #[test]
