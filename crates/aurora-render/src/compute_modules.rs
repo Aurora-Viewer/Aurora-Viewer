@@ -920,6 +920,12 @@ mod tests {
             "the count halves from 128: eight passes",
         ),
         (
+            "shaders/object.wgsl",
+            "for (var li = next_light(&h_lights); li >= 0 && h_cnt < 4u && h_iters < 12u; li = next_light(&h_lights))",
+            1,
+            "bounded by h_iters < 12u (at most 12 iterations)",
+        ),
+        (
             "shaders/water_ocean.wgsl",
             "for (var len = 2u; len <= N; len = len << 1u)",
             1,

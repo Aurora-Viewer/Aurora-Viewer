@@ -32,11 +32,16 @@ var<private> frame: Frame;
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> classic_mode: bool = true;
+var<private> in_blend_shade: bool = false;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
 var<private> ray_reads: u32 = 0u;
 var<private> reflection_probe: bool = false;
 const PI: f32 = 3.14159265359;
+alias hf = f32;
+alias hv2 = vec2<f32>;
+alias hv3 = vec3<f32>;
+alias hv4 = vec4<f32>;
 ",
     );
     for name in ["Light", "LightWalk", "LightAt", "ProbeLookup", "ProbePair", "LLAtmos"] {
@@ -544,25 +549,28 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
     assert_eq!(slots[1..], [FLAT_NORMAL, WHITE, WHITE], "a face without maps");
     let object = crate::object_wgsl().replace("\r\n", "\n");
     let body = shader_function(&object, "eval_material_base", &[]);
-    for (texel, kept, read) in [
+    for (texel, outer, kept, read) in [
         (
             "var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);",
+            "!skip_maps",
             "rec.tex.y != 1u",
             "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
         ),
         (
-            "var mr_s = vec4<f32>(1.0);",
+            "var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 1.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);",
+            "!skip_maps",
             "rec.tex.z != 0u",
             "mr_s = sample_tex(rec.tex.z, in.uv_s);",
         ),
         (
             "var em_s = vec4<f32>(1.0);",
+            "!transparent_empty",
             "rec.tex.w != 0u",
             "em_s = sample_tex(rec.tex.w, in.uv_e);",
         ),
     ] {
         assert!(body.contains(&format!("    {texel}\n")), "{texel}");
-        let guarded = format!("    if (!lean || {kept}) {{\n        {read}\n    }}\n");
+        let guarded = format!("    if ({outer} && (!lean || {kept})) {{\n        {read}\n    }}\n");
         assert!(body.contains(&guarded), "{read}");
         assert_eq!(body.matches(read).count(), 1, "one read of the map: {read}");
     }
@@ -581,6 +589,6 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
         ]
     );
     assert!(body.contains(
-        "    m.n = n;\n    if (!lean || rec.tex.y != 1u) {\n        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);\n        if (rec.tex.y != 1u) {\n            m.n = mapped;\n        }\n    }\n"
+        "    m.n = n;\n    if (!skip_maps && (!lean || rec.tex.y != 1u)) {\n        let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);\n        if (rec.tex.y != 1u) {\n            m.n = mapped;\n        }\n    }\n"
     ));
 }

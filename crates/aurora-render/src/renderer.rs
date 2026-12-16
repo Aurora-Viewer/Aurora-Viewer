@@ -1846,6 +1846,7 @@ struct GpuTimer {
     /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
     /// elsewhere: Vulkan orders the copy after the passes.
     slot_sets: Vec<wgpu::QuerySet>,
+    slot_active: bool,
     /// Metal: the slots whose frame is submitted, with the GPU's word that
     /// it is done (`Queue::on_submitted_work_done`).
     awaiting: Vec<(usize, Arc<AtomicBool>)>,
@@ -2374,6 +2375,7 @@ impl GpuTimer {
             pass_marks,
             slot_written: Default::default(),
             slot_sets,
+            slot_active: false,
             awaiting: Vec::new(),
             resolved: Vec::new(),
             last_elements: None,
@@ -2554,9 +2556,11 @@ impl GpuTimer {
                 if let Some(set) = self.slot_sets.get(idx) {
                     self.query_set = set.clone();
                 }
+                self.slot_active = true;
                 return Some(idx);
             }
         }
+        self.slot_active = false;
         None
     }
 }
@@ -2896,7 +2900,7 @@ fn ts_span(t: &Option<GpuTimer>, a: Option<u32>, b: Option<u32>) -> Option<wgpu:
     if a.is_none() && b.is_none() {
         return None;
     }
-    t.as_ref().filter(|t| !t.marks).map(|t| wgpu::RenderPassTimestampWrites {
+    t.as_ref().filter(|t| !t.marks && t.slot_active).map(|t| wgpu::RenderPassTimestampWrites {
         query_set: &t.query_set,
         beginning_of_pass_write_index: a,
         end_of_pass_write_index: b,
@@ -4126,7 +4130,7 @@ fn main_view_lists<'a>(lists: &'a DrawLists, cutout: bool) -> [(&'a [DrawCmd], u
 fn cull_to_view(view_proj: Mat4, list: &[ShadowCaster]) -> Vec<DrawCmd> {
     let planes = crate::gpu_cull::view_planes(view_proj).map(|p| p.to_array());
     list.iter()
-        .filter(|c| (!cfg!(target_os = "macos") || c.radius >= 0.55) && crate::gpu_cull::sphere_in(&planes, c.center, c.radius))
+        .filter(|c| crate::gpu_cull::sphere_in(&planes, c.center, c.radius))
         .map(|c| c.cmd)
         .collect()
 }
@@ -4410,12 +4414,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
     let f16_dir = if f16_on { "enable f16;\n" } else { "" };
     let src = format!(
         "{f16_dir}{common}\n{}\n{}\n{}",
-        {
-            let obj = crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features)));
-            #[cfg(not(target_os = "macos"))]
-            let obj = obj.replace("instance_records[in.instance]", "in.instance");
-            obj
-        },
+        crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
         include_str!("shaders/debris.wgsl")
     );
@@ -6203,12 +6202,7 @@ impl Impostors {
         format!(
             "{}\n{}\n{}",
             common_shader_for(paths),
-            {
-                let obj = paths.apply(&crate::object_shader_source(features));
-                #[cfg(not(target_os = "macos"))]
-                let obj = obj.replace("instance_records[in.instance]", "in.instance");
-                obj
-            },
+            paths.apply(&crate::object_shader_source(features)),
             crate::env_shader_source(features)
         )
     }
@@ -15317,17 +15311,6 @@ impl Backend {
                 if list.len() > 1 {
                     list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record));
                 }
-            }
-        }
-        #[cfg(target_os = "macos")]
-        for list in [
-            &mut draw_lists.opaque,
-            &mut draw_lists.opaque_two_sided,
-            &mut draw_lists.mask,
-            &mut draw_lists.mask_two_sided,
-        ] {
-            if list.len() > 1 {
-                list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record));
             }
         }
         #[cfg(target_os = "macos")]

@@ -535,6 +535,9 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
             .replace("const BLEND_PAGES: u32 = 6u;", "const BLEND_PAGES: u32 = 1u;")
             .replace("const BLEND_MOST: u32 = 42u;", "const BLEND_MOST: u32 = 12u;"),
     );
+    #[cfg(not(target_os = "macos"))]
+    let source: std::borrow::Cow<'static, str> =
+        std::borrow::Cow::Owned(source.replace("instance_records[in.instance]", "in.instance"));
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -551,6 +554,9 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
 /// from env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
+    #[cfg(not(target_os = "macos"))]
+    let source: std::borrow::Cow<'static, str> =
+        std::borrow::Cow::Owned(source.replace("instance_records[in.instance]", "in.instance"));
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {

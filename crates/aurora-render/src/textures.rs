@@ -4261,11 +4261,12 @@ mod tests {
         const RESERVED_PAGES: u32 = 2;
         let inline = table.pages_made().inline;
         assert_eq!((table.pages(), table.pages_made().threaded), (RESERVED_PAGES, 0));
-        // 64² with its mips is 21 KB: pages of 96 layers at first
-        const COUNT: u32 = 100;
+        // 64² with its mips is 21 KB: 96 layers on 2 MiB pages, 768 on 16 MiB (macOS)
         let key = PageKey::of_chain(TexelFormat::Rgba8, 64, 64, 7);
+        let per_page = page_layers(21_844, 0, device.limits().max_texture_array_layers);
+        let count: u32 = per_page + 4;
         let chain = |i: u32| -> Vec<Vec<u8>> { (0..7).map(|l| texels(i, 64, 64, l)).collect() };
-        let slots: Vec<u32> = (0..COUNT).map(|_| table.create_placeholder().expect("slot")).collect();
+        let slots: Vec<u32> = (0..count).map(|_| table.create_placeholder().expect("slot")).collect();
         // true once the upload of `slot` can go, as the frames of the streamer ask
         let ready = |table: &mut TextureTable, slot: u32, queued: u32| {
             let t0 = Instant::now();
@@ -4275,12 +4276,12 @@ mod tests {
             }
         };
         // no page of that size yet: the page thread makes it, the upload waits
-        assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), COUNT - 1));
+        assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), count - 1));
         assert_eq!((table.pages(), table.store.free_layers(key)), (RESERVED_PAGES, 0));
         for (i, &slot) in slots.iter().enumerate() {
             // (the second page was asked with the first upload: 99 waited
             // behind it for the 95 layers left)
-            ready(&mut table, slot, COUNT - 1 - i as u32);
+            ready(&mut table, slot, count - 1 - i as u32);
             let levels = chain(i as u32);
             let mips: Vec<MipLevel> = levels
                 .iter()
@@ -4297,7 +4298,7 @@ mod tests {
         }
         let made = table.pages_made();
         assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, RESERVED_PAGES + 2));
-        assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * 96 - COUNT, 0));
+        assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * per_page - count, 0));
         table.maintain(&device, &mut writes, &mut uploads, false);
         writes.replay(&mut QueueSink(&queue));
         for (i, &slot) in slots.iter().enumerate() {
