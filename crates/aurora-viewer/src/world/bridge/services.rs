@@ -130,7 +130,22 @@ impl Services {
         true
     }
 
-    pub fn update(&mut self, endpoint: Option<&Endpoint>, now: Instant) -> (Option<NetCommand>, Option<String>) {
+    /// Check local deadlines even while sync_world withholds the HTTP endpoint.
+    pub fn update_world(
+        &mut self,
+        world: &crate::world::World,
+        endpoint: Option<Endpoint>,
+        interrupted: bool,
+        now: Instant,
+    ) -> (Option<NetCommand>, Option<String>) {
+        let (endpoint, cancellation) = self.sync_world(world, endpoint, interrupted);
+        if cancellation.is_some() {
+            return (None, cancellation);
+        }
+        self.update(endpoint.as_ref(), now)
+    }
+
+    fn update(&mut self, endpoint: Option<&Endpoint>, now: Instant) -> (Option<NetCommand>, Option<String>) {
         let Some(pending) = &mut self.inspection else { return (None, None) };
         let timeout = if pending.request.is_some() {
             QUERY_TIMEOUT

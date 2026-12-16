@@ -129,11 +129,9 @@ impl App {
         for command in std::mem::take(&mut self.bridge_runtime.commands) {
             self.send(command);
         }
-        let endpoint = self.sync_bridge_queries();
-        if interrupted {
-            return;
-        }
-        let (command, message) = self.bridge_services.update(endpoint.as_ref(), Instant::now());
+        let (command, message) =
+            self.bridge_services
+                .update_world(&self.world, self.bridge_runtime.query_endpoint(), interrupted, Instant::now());
         if let Some(command) = command {
             self.send(command);
         }
@@ -141,6 +139,7 @@ impl App {
             self.world.system_message(message);
         }
         if self.demo
+            && !interrupted
             && self.frame_count == 700
             && std::env::var("AURORA_DEMO_BRIDGE_QUERY").is_ok_and(|m| matches!(m.as_str(), "scripts" | "object" | "error"))
         {

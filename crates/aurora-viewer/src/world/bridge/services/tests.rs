@@ -308,6 +308,31 @@ fn teleport_during_an_outage_discards_an_in_flight_inspection() {
     assert!(services.sync_world(&world, Some(endpoint()), true).1.is_none());
 }
 
+#[test]
+fn an_outage_defers_inspections_but_keeps_both_deadlines() {
+    let (world, _, _) = radar_world();
+    let now = Instant::now();
+    for sent in [false, true] {
+        let mut services = Services::default();
+        let _ = services.sync_world(&world, None, false);
+        assert!(services.inspect(id(42), now));
+        let initial = sent.then(endpoint);
+        let (command, _) = services.update_world(&world, initial, false, now);
+        assert_eq!(command.is_some(), sent);
+        let deadline = now + Duration::from_secs(if sent { 5 } else { 60 });
+        let before = deadline - Duration::from_millis(1);
+        let (command, message) = services.update_world(&world, Some(endpoint()), true, before);
+        assert!(command.is_none() && message.is_none());
+        assert!(!services.inspect(id(42), before));
+        let (command, message) = services.update_world(&world, Some(endpoint()), true, deadline);
+        assert!(command.is_none());
+        assert_eq!(message.as_deref(), Some(aurora_i18n::tr!("bridge-query-timeout")));
+        assert!(services.inspect(id(42), deadline));
+        assert!(services.update_world(&world, Some(endpoint()), true, deadline).0.is_none());
+        assert!(services.update_world(&world, Some(endpoint()), false, deadline).0.is_some());
+    }
+}
+
 fn high_coarse(world: &mut crate::world::World, region: RegionHandle) {
     let _ = world.apply(NetEvent::CoarseLocations {
         handle: region,
