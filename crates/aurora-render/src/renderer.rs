@@ -365,6 +365,10 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// The sand snakes' wind frame (env.wgsl `sand_snakes`, types.rs
+    /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
+    /// (m), w the angle of the wind's steady way (rad).
+    wind_frame: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -2736,10 +2740,22 @@ struct FrameGroups {
 const SURFACE_SHARED: &str = "the second camera holds the window";
 
 /// How long a frame handed to sl-ngx's presenter waits for the frame
-/// before it to be taken up: past it, the frame is not shown. Under Fifo
-/// the presenter takes one every two refreshes (33 ms at 60 Hz).
+/// before it to be taken up, at most (less where one waited in vain just
+/// before, `dlss_fg::Backlog::patience`): past it, the frame is not shown.
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+const FG_HAND_OVER_WAIT: Duration = crate::dlss_fg::KEEPS_UP;
+
+/// What a frame draws into with sl-ngx's presenter (`Backend::fg_slot`).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FgSlot {
+    /// no presenter: the window's image
+    None,
+    /// its slot of the ring
+    Draw,
+    /// nothing: the presenter has no room for it, and holds the window
+    Skip,
+}
 
 /// How long after sl-ngx's presenter first stalled (a frame's images not
 /// released in time) it is tried once more: a stall from a moment's
@@ -4754,6 +4770,20 @@ impl RainWet {
     /// not dry or melt at once).
     fn restart_texels(&mut self) {
         self.origin = None;
+    }
+
+    /// The Weather window's buttons. `clean`: the memory starts again,
+    /// every cell new, as dry and bare as the open is now. `fill`: started
+    /// again with the open's snow whole, which every cell takes as new (its
+    /// share of it in the lee). The app sends each with one frame only, so a
+    /// frame whose scene is not drawn applies them too.
+    fn restart(&mut self, clean: bool, fill: bool) {
+        if clean || fill {
+            *self = RainWet::default();
+        }
+        if fill {
+            self.snow = 1.0;
+        }
     }
 
     /// One frame of a rain of `rain` and a snow of `snow` with the camera at
@@ -12745,11 +12775,12 @@ impl Backend {
 
     /// Linux: with sl-ngx's presenter, this frame's slot of the ring (made
     /// or made again at the window's size), once the presenter has read
-    /// what it held. False without the presenter, or when it stopped.
+    /// what it held. [`FgSlot::None`] without the presenter, or when it
+    /// stopped; [`FgSlot::Skip`] while it has no room for a frame.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fn fg_slot(&mut self) -> bool {
+    fn fg_slot(&mut self) -> FgSlot {
         let Some(presenter) = &self.fg_presenter else {
-            return false;
+            return FgSlot::None;
         };
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, true)) {
@@ -12772,18 +12803,23 @@ impl Backend {
                     FgRefusal::Stalled
                 };
                 self.stop_fg_presenter(Some(why));
-                return false;
+                return FgSlot::None;
             }
         }
-        let (Some(presenter), Some(fg)) = (&self.fg_presenter, &mut self.fg) else {
-            return false;
+        let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
+            return FgSlot::None;
         };
-        let wait = fg.advance();
-        if wait != 0 && !presenter.wait_released(wait) {
-            self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
-            return false;
+        match presenter.turn(fg.waits_for()) {
+            crate::dlss_fg::Turn::Draw => {
+                fg.advance();
+                FgSlot::Draw
+            }
+            crate::dlss_fg::Turn::Skip => FgSlot::Skip,
+            crate::dlss_fg::Turn::Stalled => {
+                self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
+                FgSlot::None
+            }
         }
-        true
     }
 
     /// Linux: this frame handed to sl-ngx's presenter, once submitted:
@@ -13097,6 +13133,14 @@ impl Backend {
             .rain_look
             .tint
             .uniform(f.rain_look.gust, f.rain_look.fall_speed, f.rain_look.flutter, f.rain_look.sand);
+        // (the ribbons run at an eighth of the wind)
+        let run = if f.rain_look.run.is_finite() {
+            f.rain_look.run * 0.125
+        } else {
+            0.0
+        };
+        let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
+        u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -14482,13 +14526,20 @@ impl Backend {
         // and handed over at its end, no window image acquired (never on a
         // lost device: the ring is not made or waited on; nor while
         // minimised, where the window has no image to give: the frame is
-        // skipped, as the desktop's)
+        // skipped, as the desktop's, and as one the presenter has no room
+        // for)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() {
+            self.fg_slot()
+        } else {
+            FgSlot::None
+        };
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_presented = fg_slot == FgSlot::Draw;
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_window_held = self.fg_presenter_left.is_some();
+        let fg_window_held = fg_slot == FgSlot::Skip || self.fg_presenter_left.is_some();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_window_held = false;
         let surface_tex = if self.lost.get() {
@@ -14541,8 +14592,9 @@ impl Backend {
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
-            // (sl-ngx's presenter could not be stopped: its swapchain may
-            // still hold the window, which is not the viewer's to draw to)
+            // (sl-ngx's presenter has no room for a frame, or could not be
+            // stopped: its swapchain holds the window, which is not the
+            // viewer's to draw to)
             None
         } else if !self.external && !self.first_configuration.configured() {
             // (its surface made again, and refused by wgpu: an image asked
@@ -14666,6 +14718,11 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         stats.window_refused = self.first_configuration.given_up();
+        // (nor the Weather window's buttons, sent with this frame alone: the
+        // window may be outside, in use, while the viewer's takes no frames)
+        if surface_tex.is_none() || self.oom.targets {
+            self.rain_wet.restart(params.rain_look.clean, params.rain_look.fill);
+        }
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
@@ -15125,18 +15182,9 @@ impl Backend {
         // blowing sand gathers in drifts as snow does (its colour the snow's
         // tint, from the viewer), slowly; and stays while it blows
         let snow = snow.max(f.rain_look.sand * 0.35);
-        // cleaned up (the Weather window): the memory starts again, every
-        // cell new, as dry and bare as the open is now (a region's snow so
-        // far, given below, is still the region's)
-        if f.rain_look.clean {
-            self.rain_wet = RainWet::default();
-        }
-        // filled with snow: started again with the open's snow whole, which
-        // every cell takes as new (its share of it in the lee)
-        if f.rain_look.fill {
-            self.rain_wet = RainWet::default();
-            self.rain_wet.snow = 1.0;
-        }
+        // cleaned up or filled with snow (a region's snow so far, given
+        // below, is still the region's)
+        self.rain_wet.restart(f.rain_look.clean, f.rain_look.fill);
         // the memory's square, as far as the weather is drawn, while there
         // is weather to keep (falling, or still on the ground); the
         // smallest while it is empty, which loses nothing. A new size makes
@@ -22821,6 +22869,33 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    /// The Weather window's buttons on a frame that is not drawn: what they
+    /// ask for is there at the next one drawn, every cell new to it.
+    #[test]
+    fn the_weather_buttons_hold_until_the_next_drawn_frame() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        for _ in 0..3 {
+            wet.advance(0.0, 1.0, at, false, false, 128.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wet.snow = 0.5;
+        // neither pressed: the memory goes on
+        wet.restart(false, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert!(wet.step[2] >= 0.0 && wet.snow >= 0.5);
+        // filled on a frame not drawn, then one drawn in clear weather
+        wet.restart(false, true);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow > 0.99);
+        // cleaned up on a frame not drawn, then one drawn while it snows
+        wet.restart(true, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow < 0.01);
     }
 
     /// The 3D drawing paused (`FrameParams::scene_paused`) does not step
