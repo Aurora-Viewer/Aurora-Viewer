@@ -170,7 +170,7 @@ pub enum BarAction {
     /// Toolbar `face_nearest_avatar`, Me › Face nearest avatar
     /// (Avatar.FaceNearest).
     FaceNearestAvatar,
-    /// Advanced › Quiet snapshots (PlayModeUISndSnapshot).
+    /// Advanced › Quiet photos (PlayModeUISndSnapshot).
     ToggleQuietSnapshots,
     /// Advanced › Animation Speed: global session-only keyframe rate.
     AnimationSpeed(f32),
@@ -385,7 +385,7 @@ pub struct StatusInfo<'a> {
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,
     /// Photos are taken without the shutter sound nor the snapshot
-    /// animation (Advanced › Quiet snapshots).
+    /// animation (Advanced › Quiet photos).
     pub quiet_snapshots: bool,
     pub animation_speed: f32,
     pub slow_motion_animations: bool,
@@ -2127,8 +2127,12 @@ fn build_menu(
     save_to_contents: bool,
     options: crate::build::MenuOptions,
 ) {
-    if menu::command(ui, p, "avatar-studio-title").check("man-filled", aurora_i18n::tr!("avatar-studio-title"), panels.avatar_studio, true)
-    {
+    if menu::command(ui, p, "avatar-studio-title").check(
+        "accessible-filled",
+        aurora_i18n::tr!("avatar-studio-title"),
+        panels.avatar_studio,
+        true,
+    ) {
         *action = run_command(ui.ctx(), "avatar_studio", panels);
     }
     if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {

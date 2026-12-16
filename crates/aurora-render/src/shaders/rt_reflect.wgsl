@@ -48,6 +48,13 @@ struct Params {
     // `cs_gloss`: last frame's projection and eye; w: 0 when no hit takes
     // the scene copy's colour (AURORA_RT_REFLECT_OWN: `seen`), 1 otherwise.
     prev_clip_from_world: mat4x4<f32>,
+    // This frame's clip space to last frame's, each with its jitter
+    // (rt_shadows.rs `prev_clip_from_clip`): where the glossy history is
+    // read (rt_history.wgsl `prev_pixel_through`).
+    prev_clip_from_clip: mat4x4<f32>,
+    // x: 1 for the history read at its old place (rt_shadows.rs `ab_off`:
+    // the diagnosis `AURORA_RT_AB`)
+    ab: vec4<f32>,
     prev_camera: vec4<f32>,
     // half resolution: width, height; z: the frame's number, w: the frames
     // the glossy history averages at most.
@@ -648,7 +655,11 @@ fn cs_gloss(@builtin(global_invocation_id) id: vec3<u32>) {
         let l = luma(light);
         moment += l * l;
     }
-    let back = back_of(pixel, world, dist);
+    var back = back_from(pixel, prev_pixel_through(params.prev_clip_from_clip, pixel, depth), world, dist);
+    // (`AURORA_RT_AB`'s `height` taken out)
+    if (params.ab.x > 0.5) {
+        back = back_of(pixel, world, dist);
+    }
     let k = gloss_kept(back, face);
     // The frames the history averages: as many as it may for a wide spread,
     // fewer for a narrow one, and no more than the eye's move lets the

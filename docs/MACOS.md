@@ -89,7 +89,7 @@ and Command does not change the camera wheel.
 
 A few shortcuts are labeled with the Control key (⌃), the same list as the
 Legacy Viewer: Nearby Chat (⌃H), Conversations (⌃T), the World Map (⌃M),
-Highlight Transparent (⌃⌥T), Snapshot to Disk (⌃`). Command runs those too,
+Highlight Transparent (⌃⌥T), Save photo to disk (⌃`). Command runs those too,
 except Nearby Chat and the World Map: macOS keeps Command+M for minimizing,
 so the World Map stays Control+M. Command+H hides the application, as it
 does in the Legacy Viewer, and Control+H opens Nearby Chat (or brings it

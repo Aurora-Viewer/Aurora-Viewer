@@ -49,6 +49,7 @@ pub(crate) mod export;
 mod features;
 mod floaters;
 pub(crate) mod general;
+pub(crate) mod held;
 mod item_properties;
 mod keyboard;
 mod layout;
@@ -263,6 +264,12 @@ impl FloaterState {
 pub struct FloaterState {
     /// Active presentation, mirrored before input routing (not a preference).
     legacy_window: bool,
+    /// What the mouse holds in the world, set by the app each frame before
+    /// the windows are drawn (`held.rs`).
+    pub world_hold: held::WorldHold,
+    /// Whether the world press has left the click's slop (`held.rs`),
+    /// updated by the app before it sets `world_hold`.
+    pub press_drag: held::PressDrag,
     transform_height: Option<f32>,
     status_notice: Option<(String, f64)>,
     pub layout: layout::State,
@@ -516,7 +523,18 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
+                // The world menu leaves Delete to the build tools while it
+                // shows its pie over them (app.rs, `delete_key`). The Second
+                // Life viewer's, Firestorm's and Alchemy's handle_object_delete
+                // (indra/newview/llviewermenu.cpp) close the pie and context
+                // menus once the delete is sent; their Delete is greyed out
+                // when nothing can go (LLSelectMgr::canDoDelete), and then
+                // closes nothing.
+                let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 command.run(tool, world, s);
+                if deletes {
+                    crate::ui::menu::hide_menus(ctx);
+                }
             }
             // Repeated non-repeatable commands still own their keys.
             ctx.input_mut(|i| {
@@ -552,6 +570,8 @@ pub fn show(
         detach::park(ctx, s);
         return false;
     }
+    // Off screen, still open, while a world tool holds the mouse (held.rs).
+    let stepped_aside = held::apply(ctx, tool, tool.ui.world_hold);
     // Sampled before a press can surrender the field: an empty click while
     // the window already holds the keyboard commits that field, and does
     // not select it again.
@@ -808,7 +828,10 @@ pub fn show(
         tool_floaters::show(ctx, p, tool, world, s, mods, env);
     }
     if !outside && main_shown {
-        layout::settings(ctx, p, tool, world, s, mods, layout::Beside::Window);
+        // (beside the window: it steps aside with it)
+        if !stepped_aside {
+            layout::settings(ctx, p, tool, world, s, mods, layout::Beside::Window);
+        }
         layout::finish(ctx, p, tool, s);
     }
     notecards::show(ctx, p, tool, world, s);
@@ -845,11 +868,13 @@ pub fn show(
         tool.dismiss_texture_picker();
         tool.close_main(world, s);
     }
-    status_notice(ctx, p, tool);
+    status_notice(ctx, p, tool, stepped_aside);
     *s != before || *env.property_lines != property_lines_before
 }
 
-fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
+/// The construction notice under the window; not drawn while the window
+/// steps aside (`stepped_aside`), and kept for its return.
+fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, stepped_aside: bool) {
     let now = ctx.input(|input| input.time);
     if !tool.status.is_empty() {
         tool.ui.status_notice = Some((std::mem::take(&mut tool.status), now + 6.0));
@@ -858,6 +883,9 @@ fn status_notice(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool) {
         tool.ui.status_notice = None;
     }
     let Some((text, until)) = &tool.ui.status_notice else { return };
+    if stepped_aside {
+        return;
+    }
     // under the main window, or with it closed under the tool's window
     let window = if tool.main_open {
         INSPECTOR_ID

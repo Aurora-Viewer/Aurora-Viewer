@@ -61,7 +61,7 @@ fn step(i: u32) -> (f32, f32) {
 
 /// At `PRESS_FRAME`, sixteen steps added to the region's footprints, as
 /// `SnowTrails::press` keeps them (pressed now, a foot's sole heading
-/// north on the ground).
+/// north on the ground, as hard as a foot presses).
 pub fn tick(scene: &mut crate::scene::Scene, frame: u64) {
     if !trail_on() || frame != PRESS_FRAME {
         return;
@@ -71,7 +71,16 @@ pub fn tick(scene: &mut crate::scene::Scene, frame: u64) {
     let prints = std::sync::Arc::make_mut(&mut trails.prints);
     for i in 0..16 {
         let (x, y) = step(i);
-        prints.push([x, y, std::f32::consts::FRAC_PI_2, 0.13, floor_at(x, y), fallen, 0.0, 0.0]);
+        prints.push([
+            x,
+            y,
+            std::f32::consts::FRAC_PI_2,
+            0.13,
+            floor_at(x, y),
+            fallen,
+            crate::scene::snow_trail::FOOT_PRESS,
+            0.0,
+        ]);
     }
     trails.generation += 1;
     log::info!("demo footprints: a trail of 16 steps pressed at frame {frame}");

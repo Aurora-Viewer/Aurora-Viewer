@@ -278,7 +278,7 @@ fn fs_far_block_g(in: FarOut) -> GOut {
 struct FarPlace {
     origin: vec2<f32>,      // the region's corner (region m)
     hidden: f32,            // objects nearer than that are the scene's
-    pad: f32,
+    push: f32,              // drawn that much farther (part of the distance)
 };
 
 @group(3) @binding(7) var<storage, read> far_places: array<FarPlace>;
@@ -307,6 +307,9 @@ fn vs_far_model(
     var out: FarModelOut;
     out.world_pos = vec3<f32>(place.origin + xy * FAR_SPAN + FAR_LOWEST, z);
     out.clip = world_clip(out.world_pos);
+    // (reverse-Z: the depth of a point `push` farther, at the same place on
+    // the screen; behind the scene's own object while both are drawn)
+    out.clip.z = out.clip.z / (1.0 + place.push);
     // (as the scene's own cull, cull.wgsl: one or the other draws it)
     let o = far_objects[object];
     if (distance(vec3<f32>(place.origin, 0.0) + o.xyz, far.eye.xyz) - o.w <= place.hidden) {

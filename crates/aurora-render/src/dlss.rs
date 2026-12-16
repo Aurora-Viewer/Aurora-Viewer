@@ -2198,6 +2198,21 @@ mod imp {
     #[cfg(target_os = "linux")]
     const PRESENTER_LOW_LATENCY2: u32 = 1 << 0;
 
+    /// Linux: sl-ngx was asked to make a presenter in this process (frame
+    /// generation, or Reflex alone), even one ended since, or one that
+    /// failed: a failed start only keeps a device more at exit
+    /// ([`presenter_ever_started`]).
+    #[cfg(target_os = "linux")]
+    static PRESENTER_EVER: AtomicBool = AtomicBool::new(false);
+
+    /// Linux: whether sl-ngx's presenter was ever asked to start in this
+    /// process: the device then stays to the process at the viewer's exit
+    /// once a window outside had a swapchain (`outside::device_kept_at_exit`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn presenter_ever_started() -> bool {
+        PRESENTER_EVER.load(Ordering::Relaxed)
+    }
+
     /// Linux: what the device opened with for sl-ngx's presenter: None
     /// without its queue, else the `SlngxPresenterDeviceBits` enabled.
     #[cfg(target_os = "linux")]
@@ -4248,6 +4263,7 @@ mod imp {
                 // renderer's DLSS work) is no setup of this thread's
                 let _setup = crate::setup_work::begin("DLSS frame generation's presenter");
                 let mut raw = std::ptr::null_mut();
+                PRESENTER_EVER.store(true, Ordering::Relaxed);
                 let r = (fns.create)(&desc, &mut raw);
                 if r != vk::Result::SUCCESS || raw.is_null() {
                     return Err(format!("slngxPresenterCreate: {r}"));
@@ -7752,7 +7768,7 @@ pub(crate) use imp::{
     snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
 #[cfg(windows)]
 pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]

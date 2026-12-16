@@ -360,7 +360,7 @@ pub(crate) fn st_scene_source(device: &wgpu::Device) -> String {
         enable_directive(device),
         crate::common_shader_source(),
         object,
-        crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"))
+        crate::env_shader_source(device.features())
     )
 }
 

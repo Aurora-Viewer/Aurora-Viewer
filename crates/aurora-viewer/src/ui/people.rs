@@ -1200,7 +1200,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                 };
                 // menu_fs_block_list.xml
                 menu::context_menu(&r, p, |ui| {
-                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
                         actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
                     }
                     if m.kind != MuteType::ByName {

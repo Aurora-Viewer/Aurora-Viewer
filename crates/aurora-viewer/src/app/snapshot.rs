@@ -1490,7 +1490,7 @@ impl App {
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and
     /// the shutter (UISndSnapshot) as a SoundTrigger, both seen and heard by
-    /// everyone around; "Quiet snapshots" (PlayModeUISndSnapshot, the
+    /// everyone around; "Quiet photos" (PlayModeUISndSnapshot, the
     /// setting off) skips the two.
     pub(super) fn photo_shutter(&mut self) {
         if !self.settings.snapshot.sound {
@@ -2539,7 +2539,7 @@ LUT_3D_SIZE {n}
             } else if quality_note {
                 // the photo quality lowered for the video memory: said once
                 let now = ctx.input(|i| i.time);
-                let line = aurora_i18n::tr!("photo-quality-reduced").to_owned();
+                let line = aurora_i18n::tr!("photo-quality-capped").to_owned();
                 self.snapshots.vf.message = Some((line, false, now + 4.0));
             }
             let message = self.snapshots.message.clone();

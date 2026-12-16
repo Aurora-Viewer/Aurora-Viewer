@@ -2889,3 +2889,58 @@ fn clicking_switch_to_offer_updates_account_folder_row() {
     assert!(!texts.iter().any(|(t, _)| t == &switch_label), "{texts:?}");
     assert!(texts.iter().any(|(t, _)| t == default_label), "{texts:?}");
 }
+
+/// #4942: the Chat page leads to the Conversations style of the Aurora page
+/// (Compact: one row per message), which its search finds too, without
+/// changing it.
+#[test]
+fn the_chat_page_leads_to_the_conversations_style() {
+    let mut s = Settings::default();
+    let query = aurora_i18n::tr!("ui-options-aurora-compact");
+    // The new row itself answers the search (the page already had other
+    // rows naming "compact", so the page's hit count alone proves nothing).
+    let row = format!(
+        "{} {}",
+        aurora_i18n::tr!("ui-options-chat-people-look"),
+        aurora_i18n::tr!("ui-options-chat-people-look-hint")
+    );
+    assert!(cx::found(&row, &cx::words(query)), "{row}");
+    // How many of the page's other rows share the word depends on the
+    // language ("compacts" does not start with "compacte" in French): the
+    // row checked above is the one that matters, the page only has to answer.
+    assert!(counts(&mut s, query).hits(Page::Chat) >= 1, "the Chat page answers the search");
+
+    let mut frames = Frames::new();
+    let (mut st, mut r) = (OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, Vec::new());
+    }
+    let label = texts
+        .iter()
+        .find(|t| t.source == aurora_i18n::tr!("ui-options-chat-people-look"))
+        .expect("the link row")
+        .rect;
+    let button = texts
+        .iter()
+        .filter(|t| t.source == Page::Aurora.name())
+        .min_by(|a, b| {
+            (a.rect.center().y - label.center().y)
+                .abs()
+                .total_cmp(&(b.rect.center().y - label.center().y).abs())
+        })
+        .expect("the link's button")
+        .rect
+        .center();
+    let style = s.chat_style;
+    for events in click(button).into_iter().chain([Vec::new()]) {
+        page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, events);
+    }
+    assert!(
+        matches!(st.go_to, Some((Page::Aurora, 0, Some(RowFlash::Link(_))))),
+        "{:?}",
+        st.go_to.map(|g| (g.0, g.1))
+    );
+    assert_eq!(s.chat_style, style);
+    assert!(!r.changed);
+}

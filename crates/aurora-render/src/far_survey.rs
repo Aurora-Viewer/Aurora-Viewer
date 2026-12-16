@@ -122,7 +122,7 @@ pub(crate) fn shader_source(features: wgpu::Features) -> String {
             shadows: false,
         }),
         crate::object_shader_source(features),
-        crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl")),
+        crate::env_shader_source(features),
         include_str!("shaders/far_survey.wgsl"),
     )
 }

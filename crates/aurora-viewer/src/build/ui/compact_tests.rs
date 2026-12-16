@@ -4135,6 +4135,61 @@ fn a_value_typed_for_one_selection_lands_on_it_not_on_the_next() {
     }
 }
 
+/// A value typed, then a drag in the world with the move tool: the press
+/// takes the keyboard and waits for one interface pass (`press_while_typing`,
+/// app/click_pick.rs), where the field commits, and only then does the world
+/// hold the mouse and the build windows step aside (held.rs). The value
+/// stays committed while they are off screen and after they come back,
+/// as Firestorm's field commits when the world takes its focus. Both styles.
+#[test]
+fn a_value_typed_before_a_world_drag_is_kept_while_the_windows_step_aside() {
+    let caption = aurora_i18n::tr!("build-ui-texture-transparency");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.edit_mode = EditMode::Move;
+        let a = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(a).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[2].color[3] = 0.5;
+        for _ in 0..5 {
+            inspector.show(vec![]);
+        }
+        let (_, texts) = inspector.show(vec![]);
+        let (_, field) = row_field(&texts, caption).expect("transparency field");
+        press(&mut inspector, field.center());
+        inspector.show(vec![egui::Event::Text("0".into())]);
+        // the raw press in the world takes the keyboard, then waits for a pass
+        inspector.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        inspector.show(vec![]);
+        // the world holds the mouse: the windows step aside
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold {
+            press: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let (_, texts) = inspector.show(vec![]);
+            assert!(row_field(&texts, caption).is_none(), "legacy={legacy}: off screen while held");
+        }
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(
+            te.faces[2].color[3], 1.0,
+            "legacy={legacy}: committed before the windows stepped aside"
+        );
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold::default();
+        inspector.show(vec![]);
+        let (_, texts) = inspector.show(vec![]);
+        assert!(row_field(&texts, caption).is_some(), "legacy={legacy}: back on release");
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(te.faces[2].color[3], 1.0, "legacy={legacy}: kept after the release");
+    }
+}
+
 /// A press on the build window outside the typing field takes its focus at
 /// once, as LLButton::handleMouseDown does: the field commits to the face it
 /// was typed for before the release, where the next part / face button, the
@@ -5010,4 +5065,48 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
     click_at(&mut inspector, first);
     assert_eq!(inspector.tool.tool, Tool::Create);
     assert_eq!(inspector.settings.create_shape, 0);
+}
+
+/// The build tools' Delete key closes the menus in the frame it sends the
+/// delete, the world's pie menu included, which leaves the key to them while
+/// it shows over the build window (the Second Life viewer's, Firestorm's and
+/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
+/// nothing (a worn object, an empty selection) closes nothing.
+#[test]
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+    let delete = |inspector: &mut Inspector| -> bool {
+        inspector.tool.out.clear();
+        let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        inspector.show(
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        let sent = inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
+        let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
+        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        sent
+    };
+    let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    assert!(crate::ui::menu::hidden_through(&inspector.ctx).is_none());
+    assert!(delete(&mut inspector), "Delete sends the selection to the trash");
+    // nothing left selected: Delete sends nothing and the menus stay
+    inspector.tool.deselect_all(&inspector.world);
+    let before = crate::ui::menu::hidden_through(&inspector.ctx);
+    assert!(!delete(&mut inspector));
+    assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
 }

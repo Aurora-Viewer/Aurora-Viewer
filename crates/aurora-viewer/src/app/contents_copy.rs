@@ -23,7 +23,7 @@ use crate::ui::object_actions::{CopyConfirm, CopyRequest};
 use crate::world::appearance::{FT_CLOTHING, WearMode};
 use crate::world::inventory::actions as rules;
 use crate::world::notifications::{Data, Kind};
-use aurora_net::build::TaskMoveProgress;
+use aurora_net::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use uuid::Uuid;
@@ -37,9 +37,9 @@ mod tests;
 const WEAR_TIMEOUT: Duration = Duration::from_secs(60);
 // Unlike Firestorm's single burst (move_task_inventory_callback), Aurora paces
 // original requests in the network session, refetches a stalled destination
-// and stops after 60 seconds without arrivals. This request pattern needs admin approval.
+// and stops after 60 seconds without new arrivals (#5250: simulator load rejections).
 const COPY_TIMEOUT: Duration = Duration::from_secs(60);
-// Local queue capacity, not an arrival window for entirely copyable contents.
+// Arrival-confirmed batch size for mixed/no-copy transfers and Copy and wear.
 const COPY_WINDOW: usize = 16;
 const COPY_RECONCILE: Duration = Duration::from_secs(10);
 
@@ -48,7 +48,16 @@ const COPY_RECONCILE: Duration = Duration::from_secs(10);
 fn refresh_copy(mut request: CopyRequest, build: &crate::build::BuildTool, world: &crate::world::World) -> Result<CopyRequest, String> {
     use crate::build::task_inventory;
     if let Some(inv) = build.contents.objects.get(&request.object) {
-        let current: HashMap<_, _> = inv.items.iter().map(|item| (item.item_id, item)).collect();
+        // A mixed transfer only needs the rows in its ready batch. Do not
+        // rebuild a full source map for each arrival-confirmed submission.
+        let selected =
+            (request.items.len() < inv.items.len()).then(|| request.items.iter().map(|item| item.item_id).collect::<HashSet<_>>());
+        let current: HashMap<_, _> = inv
+            .items
+            .iter()
+            .filter(|item| selected.as_ref().is_none_or(|ids| ids.contains(&item.item_id)))
+            .map(|item| (item.item_id, item))
+            .collect();
         for item in &mut request.items {
             *item = (*current
                 .get(&item.item_id)
@@ -118,12 +127,14 @@ struct PendingCopy {
     moved_batch: Vec<Uuid>,
     confirmed_moved: HashSet<Uuid>,
     active: bool,
+    started: Option<Instant>,
     last_read: Option<Instant>,
     reported: Option<usize>,
     wear: Option<WearMode>,
     since: Instant,
     generation: Option<u64>,
     arrived: usize,
+    max_arrived: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -136,34 +147,47 @@ enum CopyState {
 }
 
 impl PendingCopy {
+    fn timeout_message(&self) -> String {
+        aurora_i18n::tr!(
+            "contents-copy-timeout-missing",
+            folder = self.name.as_str(),
+            missing = self.count.saturating_sub(self.arrived),
+            count = self.count
+        )
+    }
+
     fn new(request: Uuid, folder: Uuid, source: &CopyRequest, now: Instant) -> Self {
         let mut source = source.clone();
         source.items.retain(|item| !item.is_folder);
+        let count = source.items.len();
         Self {
             request,
             folder,
             name: crate::build::task_inventory::contents_folder_name(&source.name),
-            count: source.items.len(),
+            count,
             wear: source.wear,
             source,
             expected: HashMap::new(),
             sent: 0,
-            progress: Arc::new(TaskMoveProgress::default()),
+            progress: Arc::new(TaskMoveProgress::new(count)),
             moved_sent: false,
             moved_batch: Vec::new(),
             confirmed_moved: HashSet::new(),
             active: false,
+            started: None,
             last_read: None,
             reported: None,
             since: now,
             generation: None,
             arrived: 0,
+            max_arrived: 0,
         }
     }
 
     fn activate(&mut self, now: Instant) {
         if !self.active {
             self.active = true;
+            self.started = Some(now);
             self.since = now;
         }
     }
@@ -172,21 +196,20 @@ impl PendingCopy {
         if !self.active || self.sent == self.count || self.progress.cancelled() {
             return None;
         }
-        let queued = self.sent.saturating_sub(self.progress.dispatched());
-        // Copyable contents refill as original requests leave the local queue,
-        // independently of acknowledgements and inventory arrivals. Mixed/no-copy
-        // transfers and Copy and wear retain full-batch arrival confirmation.
-        if (queued != 0 || self.sent != self.arrived) && (self.wear.is_some() || !self.source.transfer.moved.is_empty()) {
-            return None;
-        }
-        let room = COPY_WINDOW.saturating_sub(queued);
-        if room == 0 {
-            return None;
-        }
+        // Entirely copyable contents enter the network pacer in one submission.
+        // Mixed/no-copy transfers and Copy and wear retain arrival-confirmed batches.
+        let end = if self.wear.is_some() || !self.source.transfer.moved.is_empty() {
+            if self.progress.dispatched() != self.sent || self.sent != self.arrived {
+                return None;
+            }
+            (self.sent + COPY_WINDOW).min(self.count)
+        } else {
+            self.count
+        };
         Some(CopyRequest {
             object: self.source.object,
             name: self.source.name.clone(),
-            items: self.source.items[self.sent..(self.sent + room).min(self.count)].to_vec(),
+            items: self.source.items[self.sent..end].to_vec(),
             transfer: self.source.transfer.clone(),
             wear: self.wear,
         })
@@ -234,6 +257,16 @@ impl PendingCopy {
                 .is_none_or(|last| now.saturating_duration_since(last) >= COPY_RECONCILE)
     }
 
+    fn log_result(&self, state: &str, now: Instant) {
+        log::info!(
+            "contents copy result: state={state}, requested={}, received={}, dispatched={}, elapsed={:.3} s",
+            self.count,
+            self.arrived,
+            self.progress.dispatched(),
+            now.saturating_duration_since(self.started.unwrap_or(self.since)).as_secs_f64()
+        );
+    }
+
     fn poll(&mut self, inv: &crate::world::inventory::Inventory, now: Instant) -> CopyState {
         use crate::world::inventory::FetchState;
         let Some(folder) = inv.folders.get(&self.folder) else {
@@ -253,16 +286,19 @@ impl PendingCopy {
             {
                 if item.parent == self.folder {
                     *received
-                        .entry((item.name.clone(), item.asset_type, item.inv_type))
+                        .entry((item.name.as_str(), item.asset_type, item.inv_type))
                         .or_insert(0usize) += 1;
                 }
             }
             let arrived = self
                 .expected
                 .iter()
-                .map(|(key, count)| (*count).min(received.get(key).copied().unwrap_or(0)))
+                .map(|((name, asset_type, inv_type), count)| {
+                    (*count).min(received.get(&(name.as_str(), *asset_type, *inv_type)).copied().unwrap_or(0))
+                })
                 .sum();
-            if arrived > self.arrived {
+            if arrived > self.max_arrived {
+                self.max_arrived = arrived;
                 self.since = now;
                 self.last_read = None;
             }
@@ -271,7 +307,7 @@ impl PendingCopy {
         }
         if folder.state == FetchState::Fetched && self.progress.dispatched() == self.count && self.arrived == self.count {
             CopyState::Complete
-        } else if self.progress.cancelled() {
+        } else if self.progress.dispatched() < self.count && self.progress.cancelled() {
             CopyState::Interrupted
         } else if self.active && now.saturating_duration_since(self.since) >= COPY_TIMEOUT {
             CopyState::Timeout
@@ -291,7 +327,7 @@ struct Wear {
 
 impl ContentsCopies {
     // Aurora refuses duplicate requests while the original is pending; the
-    // Legacy Viewer has no equivalent refusal. A timed-out folder cannot send moves.
+    // Firestorm has no equivalent refusal. A timed-out folder cannot send moves.
     fn object_pending(&self, object: Uuid) -> bool {
         self.confirm.as_ref().is_some_and(|confirm| confirm.request.object == object)
             || self
@@ -308,6 +344,21 @@ impl ContentsCopies {
             && !copy.confirmed_moved.is_empty()
         {
             items.retain(|item| !copy.confirmed_moved.contains(&item.item_id));
+        }
+    }
+
+    /// A logged-out viewer cannot observe further inventory arrivals. Keep a
+    /// final count without calling a fully dispatched transfer interrupted.
+    pub(super) fn end_session(&mut self, inv: &crate::world::inventory::Inventory, now: Instant) {
+        for mut copy in self.copies.drain(..) {
+            copy.progress.interrupt(TaskMoveInterruption::SessionEnded);
+            let state = copy.poll(inv, now);
+            copy.progress.cancel();
+            if state == CopyState::Pending {
+                copy.log_result("SessionClosed", now);
+            } else {
+                copy.log_result(&format!("{state:?}"), now);
+            }
         }
     }
 
@@ -371,6 +422,7 @@ fn dispatch_contents_batch(
         .and_then(|i| world.objects.get(i))
         .map(|o| (o.key.region, o.key.local_id))
         .ok_or_else(|| aurora_i18n::tr!("task-transfer-source-gone").to_owned())?;
+    progress.submit(batch.items.len());
     for item in &batch.items {
         build.send(aurora_net::build::BuildCmd::MoveTaskInventory {
             handle,
@@ -384,7 +436,7 @@ fn dispatch_contents_batch(
 }
 
 // Keep both local views current only after destination confirmation, rather
-// than the Legacy Viewer's optimistic removal on send. Final readback still
+// than Firestorm's optimistic removal on send. Final readback still
 // reconciles the simulator's source listing, including ambiguous moves.
 fn remove_confirmed_moves(
     build: &mut crate::build::BuildTool,
@@ -578,7 +630,7 @@ impl App {
     }
 
     /// The folder is there: schedule its contents using LLViewerObject::moveInventory's
-    /// messages, but with Aurora's bounded pacing instead of the Legacy burst.
+    /// messages, but with Aurora's bounded pacing instead of the Firestorm burst.
     pub(super) fn contents_copy_result(&mut self, id: Uuid, result: Result<aurora_net::inventory::operations::Reply, String>) {
         let Some(creation) = self.contents_copies.folders.remove(&id) else {
             return;
@@ -686,6 +738,7 @@ impl App {
                 let copy = self.contents_copies.copies.remove(0);
                 self.inventory_ui.clear_contents_delivery(copy.folder);
                 copy.progress.cancel();
+                copy.log_result("Unavailable", now);
                 self.refresh_copied_source(&copy);
                 self.report_incomplete_copy(&copy, &reason);
             }
@@ -701,6 +754,7 @@ impl App {
         for (mut copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
             self.inventory_ui.clear_contents_delivery(copy.folder);
             copy.progress.cancel();
+            copy.log_result(&format!("{state:?}"), now);
             let moved = copy.confirm_moves(&self.world.inventory);
             remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
             self.refresh_copied_source(&copy);
@@ -723,8 +777,16 @@ impl App {
                     }
                 }
                 CopyState::Unavailable => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-destination-unavailable")),
-                CopyState::Interrupted => self.report_incomplete_copy(&copy, aurora_i18n::tr!("task-transfer-unavailable")),
-                CopyState::Timeout => self.report_incomplete_copy(&copy, aurora_i18n::tr!("contents-copy-stalled")),
+                CopyState::Interrupted => {
+                    let reason = match copy.progress.interruption() {
+                        Some(TaskMoveInterruption::CircuitChanged) => aurora_i18n::tr!("contents-copy-circuit-changed"),
+                        Some(TaskMoveInterruption::SessionEnded) => aurora_i18n::tr!("contents-copy-session-ended"),
+                        Some(TaskMoveInterruption::Restricted) => aurora_i18n::tr!("contents-copy-restricted"),
+                        None => aurora_i18n::tr!("contents-copy-interrupted"),
+                    };
+                    self.report_incomplete_copy(&copy, reason);
+                }
+                CopyState::Timeout => self.contents_copy_failed(copy.request, copy.timeout_message()),
                 CopyState::Pending => {}
             }
         }
@@ -745,6 +807,9 @@ impl App {
             };
             self.inventory_ui.update_contents_copy(copy.request, text);
         }
+    }
+
+    pub(super) fn contents_copy_wear_tick(&mut self, now: Instant) {
         if self.contents_copies.wear.is_empty() {
             return;
         }

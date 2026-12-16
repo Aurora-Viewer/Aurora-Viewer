@@ -823,6 +823,18 @@ fn quality(cx: &mut Cx) {
                 .changed()
             },
         );
+        // Aurora's own (scene/lod_fade.rs): the Second Life viewer, Firestorm
+        // and Alchemy swap an object's level of detail at once
+        cx.keywords("LOD fade transition pop")
+            .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
+        // Aurora's own, apart from the smooth detail changes (the human's
+        // decision, 2026-12-08): the Second Life viewer, Firestorm and
+        // Alchemy draw an object whole or not at all (scene/edge_fade.rs)
+        cx.experimental().keywords("draw distance fade in out dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,
@@ -1366,7 +1378,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1386,6 +1398,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }
@@ -1711,6 +1728,24 @@ fn image(cx: &mut Cx) {
                 .toggle(tr!("ui-options-fsr-fg"), tr!("ui-options-fsr-fg-help"), &field!(fsr_fg));
             if !usable {
                 cx.note(tr!("ui-options-fsr-fg-needs"));
+            }
+        });
+        // MetalFX's reactive mask (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: with MetalFX chosen on a
+        // Mac, greyed before macOS 14.4, which has no reactive mask
+        let metalfx_chosen = cx.st.metalfx != aurora_render::MetalFxSupport::NotMacOs
+            && cx.s.antialiasing == 7
+            && aurora_render::metalfx_wanted(cx.s.metalfx);
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_reactive_supported();
+            cx.also_greyed(!usable);
+            cx.experimental().keywords("MetalFX").toggle(
+                tr!("ui-options-metalfx-reactive"),
+                tr!("ui-options-metalfx-reactive-help"),
+                &field!(metalfx_reactive),
+            );
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-reactive-needs"));
             }
         });
     });
