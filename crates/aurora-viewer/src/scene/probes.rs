@@ -45,7 +45,7 @@
 //! the probe needing it most first (never captured by distance, then the
 //! best `update_score`): a probe's six irradiance faces, then its six
 //! radiance faces (`CapturePass`). Once every probe kept has its capture,
-//! the refresh is paced in time instead ([`REFRESH_CAPTURES_PER_SEC`]).
+//! the refresh is paced in time instead (`refresh_per_sec`).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -97,14 +97,17 @@ const EDGE_EASE: f32 = 0.5;
 /// How fast the edge of the field comes in at most (m/s).
 const EDGE_IN_SPEED: f32 = 16.0;
 const DEFAULT_PERIOD: Duration = Duration::from_secs(2);
-/// Captures drawn per second at most once every probe kept has its capture
-/// (`next_capture`). The Legacy Viewer draws one every frame
-/// (doProbeUpdate), as Aurora did: the refresh cost a capture every frame,
-/// more often as the frame rate rose, for a scene that most of the time
-/// gives the same capture again. 60 a second refresh 5 probes a second
-/// (12 captures a probe, its irradiance and radiance passes), the Legacy
-/// Viewer's at 60 fps.
-const REFRESH_CAPTURES_PER_SEC: f32 = 60.0;
+/// How long a completed probe waits before it may be captured again
+/// (`min_interval`): with few probes kept, the paced rate alone would
+/// recapture the same probe again and again for the same picture.
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
+/// Captures drawn per second by default once every probe kept has its
+/// capture (`next_capture`, `refresh_per_sec`): the pace the Second Life
+/// viewer draws at 20 fps (doProbeUpdate, one pass a frame), common in a
+/// busy region, where the capture cost matters most. The setting
+/// (`probe_refresh`, 5 to 60 a second) chooses it; 60 a second is the
+/// Second Life viewer's at 60 fps, 5 probes a second (12 captures a
+/// probe, its irradiance and radiance passes).
 const SCAN_PERIOD: Duration = Duration::from_millis(500);
 /// The candidate scan visits every object of the scene and of the world: it
 /// is spread over this many frames (in one frame it made a slow frame every
@@ -225,6 +228,46 @@ impl Updating {
 /// `AURORA_PROBE_SPLIT=off|alt`: a probe starting now draws one pass a
 /// frame (as by default), both together as before, or one second in two
 /// each.
+/// `AURORA_PROBE_REFRESH=<n>`: the paced refresh rate for this launch
+/// (captures a second), without changing the setting. Wider than the
+/// slider (1 to 240) so a profile can compare past both ends.
+fn refresh_env(value: Option<&str>) -> Option<f32> {
+    let v: f32 = value?.trim().parse().ok()?;
+    v.is_finite().then(|| v.clamp(1.0, 240.0))
+}
+
+/// `AURORA_PROBE_MIN_INTERVAL=<seconds>`: the minimum interval between
+/// two captures of the same probe for this launch (0 to 60), without
+/// changing the default.
+fn min_interval_env(value: Option<&str>) -> Duration {
+    value
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .filter(|s| s.is_finite())
+        .map_or(MIN_REFRESH_INTERVAL, |s| Duration::from_secs_f32(s.clamp(0.0, 60.0)))
+}
+
+/// The paced refresh rate to use: `AURORA_PROBE_REFRESH` when set, else
+/// the `probe_refresh` setting.
+pub fn refresh_rate(setting: u32) -> f32 {
+    static OVERRIDE: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    OVERRIDE
+        .get_or_init(|| refresh_env(std::env::var("AURORA_PROBE_REFRESH").ok().as_deref()))
+        .unwrap_or(setting as f32)
+}
+
+/// `AURORA_PROBE_LEVEL=<0..3>`: the probe level for this launch, without
+/// changing the shared setting (a profile of the probes must not change
+/// it for the next viewers). Read once, like `AURORA_PROBE_REFRESH`:
+/// the frame loop asks for it every frame.
+pub fn level_override() -> Option<u8> {
+    static OVERRIDE: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| level_env(std::env::var("AURORA_PROBE_LEVEL").ok().as_deref()))
+}
+
+fn level_env(value: Option<&str>) -> Option<u8> {
+    value?.trim().parse::<u8>().ok().map(|v| v.min(3))
+}
+
 fn split_mode() -> u8 {
     match std::env::var("AURORA_PROBE_SPLIT").as_deref().map(str::trim) {
         Ok("off" | "0") => 0,
@@ -269,8 +312,16 @@ pub struct ProbeManager {
     /// default probe is drawn again and again (LLReflectionMapManager::pause).
     crossfading: bool,
     updating: Option<Updating>,
-    /// Captures the paced refresh may draw now, up to 1
-    /// ([`REFRESH_CAPTURES_PER_SEC`]).
+    /// Captures a second of the paced refresh (`refresh_rate`): the
+    /// `probe_refresh` setting, or `AURORA_PROBE_REFRESH` for this launch.
+    pub refresh_per_sec: f32,
+    /// How long a completed probe waits before it may be captured again
+    /// (`AURORA_PROBE_MIN_INTERVAL`, 2 s by default).
+    pub min_interval: Duration,
+    /// Captures the paced refresh may draw now, up to 2: the cap bounds
+    /// the burst after a hitch, and below it the remainder is kept, so
+    /// the pace is the setting's when the frame rate reaches it; below
+    /// that, one capture a frame, as in the Second Life viewer.
     refresh_budget: f32,
     /// The sky has a probe ambiance: the captures have an irradiance face
     /// (the renderer's `irr_capture`); without one a probe draws both
@@ -309,6 +360,8 @@ impl Default for ProbeManager {
             capture_epoch: None,
             crossfading: false,
             updating: None,
+            refresh_per_sec: crate::settings::PROBE_REFRESH_DEFAULT as f32,
+            min_interval: min_interval_env(std::env::var("AURORA_PROBE_MIN_INTERVAL").ok().as_deref()),
             refresh_budget: 0.0,
             irradiance: true,
             split_mode: split_mode(),
@@ -556,9 +609,13 @@ impl ProbeManager {
                     p.fade -= fade_dt;
                 }
                 if leaving && (p.kind != 0.0 || !p.complete || p.fade <= 0.0) {
-                    // free the cube index of distant probes
+                    // free the cube index of distant probes; its capture
+                    // time goes with the cube: the probe shows nothing
+                    // until it is captured again, so the minimum interval
+                    // must not hold that capture back when it returns
                     p.slot = None;
                     p.complete = false;
+                    p.last_update = None;
                     p.fade = 0.0;
                 } else if let Some(s) = p.slot
                     && let Some(u) = used.get_mut(s as usize)
@@ -646,11 +703,15 @@ impl ProbeManager {
     ///
     /// A capture every frame while a probe kept waits for its first
     /// (arrival, teleport, a probe coming into the slots, a settings change:
-    /// `refresh`), as in the Legacy Viewer; once they all have one, the
-    /// refresh goes at [`REFRESH_CAPTURES_PER_SEC`] (`dt`: time since the last
-    /// frame). A difference with the Legacy Viewer: a still scene gives the
+    /// `refresh`), as in the Second Life viewer; once they all have one,
+    /// the refresh goes at `refresh_per_sec` captures a second (`dt`: time
+    /// since the last frame), and a probe that has its capture is not
+    /// captured again until `min_interval` passed since the end of its
+    /// last refresh (not per face). A
+    /// difference with the Second Life viewer: a still scene gives the
     /// same captures, a change shows in the probes later than at a high
-    /// frame rate, as soon as the Legacy Viewer's at 60 fps.
+    /// frame rate, as soon as the Second Life viewer's pace at the frame
+    /// rate the setting matches.
     fn next_capture(&mut self, order: &[Key], eye: Vec3, now: Instant, dt: f32) -> Option<ProbeCapture> {
         // (a probe fading out past the slots is not drawn again)
         let keep = self.slots.saturating_sub(1) as usize;
@@ -666,7 +727,7 @@ impl ProbeManager {
                 .take(keep)
                 .filter_map(live)
                 .any(|p| !p.complete || p.last_update.is_none());
-        self.refresh_budget = (self.refresh_budget + dt * REFRESH_CAPTURES_PER_SEC).min(1.0);
+        self.refresh_budget = (self.refresh_budget + dt * self.refresh_per_sec).min(2.0);
         if !waiting && self.refresh_budget < 1.0 {
             return None;
         }
@@ -708,7 +769,11 @@ impl ProbeManager {
             let candidate = order
                 .iter()
                 .take(keep)
-                .filter(|k| self.probes.get(k).is_some_and(|p| p.slot.is_some() && p.retired.is_none()))
+                .filter(|k| {
+                    self.probes.get(k).is_some_and(|p| {
+                        p.slot.is_some() && p.retired.is_none() && p.last_update.is_none_or(|t| now.duration_since(t) >= self.min_interval)
+                    })
+                })
                 .min_by(|a, b| {
                     let (pa, pb) = (&self.probes[a], &self.probes[b]);
                     capture_order((pa.last_update, pa.distance), (pb.last_update, pb.distance), now)
@@ -905,9 +970,13 @@ impl ProbeManager {
                 // as in the Legacy Viewer. An automatic one keeps showing its
                 // capture until the new one replaces it (`refresh`), its
                 // first in line: objects entering a large cell would else
-                // send a wide area to the default probe at each scan.
+                // send a wide area to the default probe at each scan. Its
+                // capture time is kept too: cleared, it would look never
+                // captured, and every scan a vehicle crossing shifts the
+                // cell bounds would recapture it at once, past both the
+                // paced refresh and the minimum interval.
                 p.complete = old.complete && (!moved || p.kind == 0.0);
-                p.last_update = if moved { None } else { old.last_update };
+                p.last_update = if moved && p.kind != 0.0 { None } else { old.last_update };
                 p.fade = if p.complete { old.fade } else { 0.0 };
             }
             next.insert(k, p);
@@ -1129,6 +1198,9 @@ mod tests {
                 default_last: Some(start),
                 split_mode,
                 irradiance,
+                // (the pass order, not the pace: a capture every frame)
+                refresh_per_sec: 60.0,
+                min_interval: Duration::ZERO,
                 ..Default::default()
             };
             // a refresh: the probe has its capture
@@ -1306,6 +1378,8 @@ mod tests {
     fn a_new_sky_during_the_default_probes_capture_draws_it_once_more() {
         let start = Instant::now();
         let (mut m, order) = settled(start, 1);
+        // at the pace this test draws: a face a frame at 60 fps
+        m.refresh_per_sec = 60.0;
         // the default probe due (two seconds on), drawn a face a frame
         let mut t = start + DEFAULT_PERIOD;
         let dt = 1.0 / 60.0;
@@ -1344,6 +1418,68 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_probe_waits_out_its_minimum_interval() {
+        let start = Instant::now();
+        let mut m = ProbeManager {
+            default_complete: true,
+            // (the default probe is not the one measured here)
+            default_last: Some(start),
+            refresh_per_sec: 240.0,
+            min_interval: Duration::from_secs(2),
+            ..Default::default()
+        };
+        let mut p = cell_probe(Vec3::ZERO, 8.0, true);
+        p.slot = Some(1);
+        p.last_update = Some(start);
+        m.probes.insert(cell_key(0), p);
+        let order = [cell_key(0)];
+        // a whole second at a pace that allows a capture every frame: none
+        assert_eq!(faces_over(&mut m, &order, start, 240, 1.0 / 240.0), 0);
+        // two seconds after its capture the same probe is taken again, and
+        // the default probe (due after the same two seconds) goes first
+        let at = start + Duration::from_secs(2);
+        let mut got = None;
+        for _ in 0..6 {
+            got = m.next_capture(&order, Vec3::ZERO, at, 1.0 / 30.0);
+        }
+        assert_eq!(got.map(|c| c.slot), Some(0));
+        // the default probe done, the local one is captured at once: the
+        // interval counts from its own last capture, not the default's
+        let c = m.next_capture(&order, Vec3::ZERO, at, 1.0 / 30.0).expect("the local probe");
+        assert_eq!(c.slot, 1);
+    }
+
+    #[test]
+    fn probe_min_interval_env_parses_and_clamps() {
+        assert_eq!(min_interval_env(Some("2")), Duration::from_secs(2));
+        assert_eq!(min_interval_env(Some("0")), Duration::ZERO);
+        assert_eq!(min_interval_env(Some("999")), Duration::from_secs(60));
+        assert_eq!(min_interval_env(Some("slow")), MIN_REFRESH_INTERVAL);
+        assert_eq!(min_interval_env(Some("inf")), MIN_REFRESH_INTERVAL);
+        assert_eq!(min_interval_env(None), MIN_REFRESH_INTERVAL);
+    }
+
+    #[test]
+    fn probe_level_env_parses_and_clamps() {
+        assert_eq!(level_env(Some("3")), Some(3));
+        assert_eq!(level_env(Some("0")), Some(0));
+        assert_eq!(level_env(Some("9")), Some(3));
+        assert_eq!(level_env(Some("full")), None);
+        assert_eq!(level_env(Some("-1")), None);
+        assert_eq!(level_env(None), None);
+    }
+
+    #[test]
+    fn probe_refresh_env_is_wider_than_the_slider() {
+        assert_eq!(refresh_env(Some("20")), Some(20.0));
+        assert_eq!(refresh_env(Some("0")), Some(1.0));
+        assert_eq!(refresh_env(Some("999")), Some(240.0));
+        assert_eq!(refresh_env(Some("fast")), None);
+        assert_eq!(refresh_env(Some("inf")), None);
+        assert_eq!(refresh_env(None), None);
+    }
+
+    #[test]
     fn the_probe_split_alternates_by_the_second() {
         let at = |s: u64| std::time::UNIX_EPOCH + Duration::from_secs(s) + Duration::from_millis(400);
         assert!(split_now(1, at(7)) && split_now(1, at(8)));
@@ -1357,8 +1493,12 @@ mod tests {
         let mut m = ProbeManager {
             default_complete: true,
             default_last: Some(start),
+            // (the global pace alone; the minimum interval has its test)
+            min_interval: Duration::ZERO,
             ..Default::default()
         };
+        // at 20 captures a second, whatever the default is
+        m.refresh_per_sec = 20.0;
         for x in 0..4 {
             let mut p = cell_probe(Vec3::new(x as f32 * 16.0, 0.0, 0.0), 8.0, true);
             p.slot = Some(1 + x as u32);
@@ -1366,11 +1506,17 @@ mod tests {
             m.probes.insert(cell_key(x), p);
         }
         let order: Vec<Key> = (0..4).map(cell_key).collect();
-        // one second at 240 fps: 60 captures, not 240
+        // one second at 240 fps: about 20 captures, not 240
         let faces = faces_over(&mut m, &order, start, 240, 1.0 / 240.0);
-        assert!((59..=60).contains(&faces), "{faces}");
-        // under 60 fps the pacing changes nothing: a capture every frame
+        assert!((19..=20).contains(&faces), "{faces}");
+        // the same second at 30 fps: the budget's remainder is kept, so
+        // the pace is still the setting's, not a capture every other frame
         let later = start + Duration::from_secs(1);
+        let faces = faces_over(&mut m, &order, later, 30, 1.0 / 30.0);
+        assert!((19..=20).contains(&faces), "{faces}");
+        // at 60 captures a second, 30 fps still captures every frame
+        m.refresh_per_sec = 60.0;
+        let later = start + Duration::from_secs(2);
         assert_eq!(faces_over(&mut m, &order, later, 30, 1.0 / 30.0), 30);
     }
 
@@ -1468,17 +1614,59 @@ mod tests {
             p.fade = 1.0;
             p.last_update = Some(now);
         }
-        // its bounds move: still shown, and first in line for a new capture
+        // its bounds move: still shown, and its capture time kept, so the
+        // paced refresh and the minimum interval still govern it
         m.commit(pass(&[(a, cell(40.0, 60.0))]), &world, now);
         let p = &m.probes[&ka];
         assert!(p.complete && p.fade == 1.0 && p.retired.is_none() && p.slot == Some(3));
-        assert!(p.last_update.is_none());
+        assert_eq!(p.last_update, Some(now));
         // gone from the scan: retired, not dropped; found again: back
         m.commit(pass(&[(b, cell(40.0, 60.0))]), &world, now);
         assert_eq!(m.probes[&ka].retired, Some(now));
         assert!(!m.probes[&Key::Cell(b.0, b.1)].complete);
         m.commit(pass(&[(a, cell(40.0, 60.0))]), &world, now);
         assert!(m.probes[&ka].retired.is_none() && m.probes[&ka].complete);
+    }
+
+    #[test]
+    fn a_moved_automatic_cell_waits_out_the_minimum_interval() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let now = Instant::now();
+        let mut m = ProbeManager {
+            refresh_per_sec: 240.0,
+            min_interval: Duration::from_secs(2),
+            ..Default::default()
+        };
+        let cell = |lo: f32, hi: f32| (Vec3::splat(lo), Vec3::splat(hi));
+        let pass = |cells: &[((u8, IVec3), (Vec3, Vec3))]| ScanPass {
+            cells: cells.iter().copied().collect(),
+            ..Default::default()
+        };
+        let a = (0u8, IVec3::ZERO);
+        m.commit(pass(&[(a, cell(40.0, 50.0))]), &world, now);
+        let ka = Key::Cell(a.0, a.1);
+        {
+            let p = m.probes.get_mut(&ka).expect("probe");
+            p.complete = true;
+            p.slot = Some(3);
+            p.fade = 1.0;
+            p.last_update = Some(now);
+        }
+        // the cell moves a second later (a vehicle crossing it): the
+        // capture and its time both stay
+        m.commit(pass(&[(a, cell(40.0, 60.0))]), &world, now + Duration::from_secs(1));
+        assert_eq!(m.probes[&ka].last_update, Some(now));
+        assert!(m.probes[&ka].complete);
+        // inside the minimum interval: no capture, budget notwithstanding
+        m.default_complete = true;
+        m.default_last = Some(now + Duration::from_secs(1));
+        let order = [ka];
+        assert!(m.next_capture(&order, Vec3::ZERO, now + Duration::from_secs(1), 1.0).is_none());
+        // once due, it is captured again (the default probe is not due)
+        let c = m
+            .next_capture(&order, Vec3::ZERO, now + Duration::from_secs(2), 1.0)
+            .expect("the moved cell, due");
+        assert_eq!(c.slot, 3);
     }
 
     #[test]
@@ -1590,6 +1778,50 @@ mod tests {
         assert_eq!(weights[2], (-1.0, 1.0));
         assert_eq!(weights[0].0, 0.0);
         assert!(weights[0].1 > 0.0 && weights[0].1 <= 1.0, "{weights:?}");
+    }
+
+    #[test]
+    fn a_probe_that_lost_its_cube_is_captured_again_at_once() {
+        // past the kept probes, a manual probe loses its cube at once:
+        // it shows nothing until captured again, so coming back within
+        // the minimum interval must not wait it out
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let scene = Scene::new(std::path::PathBuf::new(), world.avatar_lib.clone());
+        let now = Instant::now();
+        let mut m = ProbeManager {
+            slots: 3,
+            default_complete: true,
+            default_last: Some(now),
+            last_scan: Some(now),
+            min_interval: Duration::from_secs(60),
+            split_mode: 1,
+            ..Default::default()
+        };
+        let manual = Key::Object(Uuid::from_u128(7));
+        // two completed automatic probes nearer the eye than the manual
+        // one: with three slots the manual one is past the kept two
+        for (x, k) in [(2.0, cell_key(10)), (4.0, cell_key(11))] {
+            let mut p = cell_probe(Vec3::new(x, 0.0, 0.0), 1.0, true);
+            p.last_update = Some(now);
+            m.probes.insert(k, p);
+        }
+        let mut p = cell_probe(Vec3::new(50.0, 0.0, 0.0), 1.0, true);
+        p.kind = 1.0;
+        p.slot = Some(1);
+        p.last_update = Some(now);
+        m.probes.insert(manual, p);
+        m.update(&scene, &world, Vec3::ZERO, 0.0, now, now);
+        let p = &m.probes[&manual];
+        assert!(p.slot.is_none() && !p.complete && p.last_update.is_none());
+        // back within the interval, the nearer probes now far past it:
+        // captured at once, the interval counts only probes that kept
+        // their capture
+        m.probes.get_mut(&manual).expect("the manual probe").origin.x = 1.0;
+        m.probes.get_mut(&cell_key(10)).expect("near").origin.x = 400.0;
+        m.probes.get_mut(&cell_key(11)).expect("near").origin.x = 401.0;
+        let later = now + Duration::from_millis(400);
+        let frame = m.update(&scene, &world, Vec3::ZERO, 0.0, later, later);
+        assert!(frame.capture.is_some(), "the returning probe waits out the interval");
     }
 
     #[test]
