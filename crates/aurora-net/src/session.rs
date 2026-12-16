@@ -647,7 +647,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -659,7 +659,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     // that cannot be used stops here, before any request leaves.
     // Both waits stop on a cancel by hand (#5035): nothing has been sent to
     // the grid's simulators yet, and dropping the request ends it.
-    let Some(proxy) = sh.login_cancel.until(proxy::start(sh)).await else {
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
         log::info!("login cancelled while starting the proxy");
         emit(sh, NetEvent::LoginCanceled);
         return;
@@ -671,7 +671,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             return;
         }
     };
-    let Some(answer) = sh.login_cancel.until(login::login(&sh.login_http, &req)).await else {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
         log::info!("login cancelled while waiting for the login server");
         emit(sh, NetEvent::LoginCanceled);
         return;
@@ -2183,7 +2183,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -9972,7 +9976,9 @@ mod login_cancel_tests {
         };
         let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
         let started = Instant::now();
-        let session = run_session(&sh, req, &mut cmd_rx);
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
         let cancel = async {
             // the request has reached the server: the session waits for it
             let mut socket = held_rx.recv().await.expect("the login reached the server");

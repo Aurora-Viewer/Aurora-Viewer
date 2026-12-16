@@ -35,14 +35,19 @@ pub(super) fn cancel_button(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm
 pub(super) fn connection_progress(ui: &mut egui::Ui, p: &Palette, progress: Option<(&str, f32)>, form: &mut LoginForm) {
     let (message, fraction) = progress.unwrap_or((aurora_i18n::tr!("app-connecting"), 0.05));
     let width = ui.available_width();
-    ui.horizontal(|ui| {
-        let label = width - CANCEL_SIDE - ui.spacing().item_spacing.x;
-        ui.add(widgets::elided_label(
-            ui,
-            RichText::new(message).size(11.5).color(p.violet_pale),
-            label,
-        ));
-        cancel_button(ui, p, form);
+    // a row no taller than its button: the progress keeps the height of the
+    // login button it replaces (derez.rs)
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = CANCEL_SIDE;
+        ui.horizontal(|ui| {
+            let label = width - CANCEL_SIDE - ui.spacing().item_spacing.x;
+            ui.add(widgets::elided_label(
+                ui,
+                RichText::new(message).size(11.5).color(p.violet_pale),
+                label,
+            ));
+            cancel_button(ui, p, form);
+        });
     });
     widgets::progress(ui, p, "account_connection_progress", fraction, width, "", None);
 }

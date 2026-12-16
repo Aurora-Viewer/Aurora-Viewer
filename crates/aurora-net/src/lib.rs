@@ -373,7 +373,8 @@ impl NetClient {
             while let Some(cmd) = cmd_rx.recv().await {
                 match cmd {
                     NetCommand::Login(req) => {
-                        session::run_session(&shared, *req, &mut cmd_rx).await;
+                        let attempt = shared.login_cancel.next_attempt();
+                        session::run_session(&shared, *req, attempt, &mut cmd_rx).await;
                     }
                     // Session-scoped offers cannot be submitted offline. Drop the receipt
                     // without exposing a login session or inventory bucket in diagnostics.
@@ -479,16 +480,16 @@ impl NetClient {
         let _ = self.cmd_tx.send(cmd);
     }
 
-    /// Send a login. A cancel asked before it no longer counts: the next
-    /// `cancel_login` is this login's.
+    /// Send a login. A cancel asked before it does not cover it: the next
+    /// `cancel_login` does.
     pub fn login(&self, req: LoginRequest) {
-        self.login_cancel.clear();
+        self.login_cancel.send();
         self.send(NetCommand::Login(Box::new(req)));
     }
 
-    /// Stop the login in progress while it waits for the proxy or the login
-    /// server: the session ends with `NetEvent::LoginCanceled`, sending
-    /// nothing. Once the login has its answer this does nothing: the
+    /// Stop the logins sent so far while they wait for the proxy or the
+    /// login server (or still wait in the queue): such a session ends with
+    /// `NetEvent::LoginCanceled`, sending nothing. Once the login has its answer this does nothing: the
     /// session is then ended by a `NetCommand::Logout` (#5035).
     pub fn cancel_login(&self) {
         self.login_cancel.cancel();

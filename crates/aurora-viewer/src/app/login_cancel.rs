@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 
 /// Past this, a cancel the network side has not confirmed ends anyway (it
 /// answers within milliseconds before the login reply, and within the
-/// logout's 6 seconds after it).
+/// logout's 6 seconds after it; a login still queued behind a previous
+/// session's end answers once it starts). The cancel stays the login's own
+/// (`NetClient::cancel_login`): a login sent after it is not cancelled.
 const CONFIRM_LIMIT: Duration = Duration::from_secs(15);
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +66,9 @@ fn step(state: LoginCancel, event: &NetEvent) -> Step {
             LoginCancel::Asked(_),
             NetEvent::LoginCanceled | NetEvent::LoginFailed { .. } | NetEvent::LoggedOut | NetEvent::Disconnected { .. },
         ) => Step::Finish,
-        (LoginCancel::LoggingOut(_), NetEvent::LoggedOut | NetEvent::Disconnected { .. }) => Step::Finish,
+        // (a session that fails after its answer, a UDP socket refused,
+        // ends with LoginFailed and no LoggedOut)
+        (LoginCancel::LoggingOut(_), NetEvent::LoggedOut | NetEvent::Disconnected { .. } | NetEvent::LoginFailed { .. }) => Step::Finish,
         _ => Step::Pass,
     }
 }
@@ -118,7 +122,9 @@ impl App {
     /// Before an event is handled: true when the cancel took it.
     pub(super) fn login_cancel_event(&mut self, ev: &NetEvent) -> bool {
         match step(self.login_cancel, ev) {
-            Step::Pass => false,
+            // the end of a login cancelled earlier, whose cancel already
+            // ended by its time limit: nothing left to do
+            Step::Pass => matches!(ev, NetEvent::LoginCanceled),
             Step::Finish => {
                 log::info!("login cancel confirmed");
                 if matches!(self.login_cancel, LoginCancel::LoggingOut(_)) || matches!(ev, NetEvent::LoggedOut) {
@@ -229,6 +235,8 @@ mod tests {
             lost: true,
         };
         assert_eq!(step(out, &lost), Step::Finish);
+        // a session that fails after its answer sends no LoggedOut
+        assert_eq!(step(out, &failed()), Step::Finish);
         // the region's news until then is the old session's, handled as usual
         assert_eq!(step(out, &logged_in()), Step::Pass);
     }
