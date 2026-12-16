@@ -75,7 +75,9 @@ repository's crash triage.
 What each part tells the one who fixes it:
 
 - **Crash**: `Rust panic`, `Native exception 0x…`, `Startup or event loop
-  failure`, `GPU not responding` (the graphics card still held a frame when
+  failure`, `Window refused by the graphics driver` (Linux, after DLSS frame
+  generation or Reflex: the driver refused the window for ten seconds and
+  the viewer closed), `GPU not responding` (the graphics card still held a frame when
   the session ended, the window answering: closed from the stall notice or
   by other means; the stack is the render thread's, waiting in the driver,
   and the row "GPU not responding" says for how long), `Freeze` (the window

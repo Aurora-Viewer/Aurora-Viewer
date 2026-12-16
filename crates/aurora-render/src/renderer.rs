@@ -365,6 +365,10 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// The sand snakes' wind frame (env.wgsl `sand_snakes`, types.rs
+    /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
+    /// (m), w the angle of the wind's steady way (rad).
+    wind_frame: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -2741,10 +2745,22 @@ struct FrameGroups {
 const SURFACE_SHARED: &str = "the second camera holds the window";
 
 /// How long a frame handed to sl-ngx's presenter waits for the frame
-/// before it to be taken up: past it, the frame is not shown. Under Fifo
-/// the presenter takes one every two refreshes (33 ms at 60 Hz).
+/// before it to be taken up, at most (less where one waited in vain just
+/// before, `dlss_fg::Backlog::patience`): past it, the frame is not shown.
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+const FG_HAND_OVER_WAIT: Duration = crate::dlss_fg::KEEPS_UP;
+
+/// What a frame draws into with sl-ngx's presenter (`Backend::fg_slot`).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FgSlot {
+    /// no presenter: the window's image
+    None,
+    /// its slot of the ring
+    Draw,
+    /// nothing: the presenter has no room for it, and holds the window
+    Skip,
+}
 
 /// How long after sl-ngx's presenter first stalled (a frame's images not
 /// released in time) it is tried once more: a stall from a moment's
@@ -3077,10 +3093,11 @@ pub(crate) struct Backend {
     /// The last change of the window's size: frame generation pauses while
     /// it keeps changing (`frame_gen::resize_settled`).
     frame_gen_resized: Option<std::time::Instant>,
-    /// A resize found Streamline's lock busy: frame generation's feature
-    /// of the old size is still to be given back, asked again each frame
-    /// (`dlss::fg_let_go`), and not evaluated until it is.
-    fg_resize_owed: bool,
+    /// Frame generation's feature is still to be given back, and why: a
+    /// resize (the old size's), or failures that turned it off, found
+    /// Streamline's lock busy. Asked again each frame (`dlss::fg_let_go`),
+    /// and not evaluated until it is.
+    fg_release_owed: Option<&'static str>,
     /// Frame generation is off because video memory refused something
     /// (`frame_gen::memory_settled`), for its message.
     frame_gen_memory_full: bool,
@@ -3247,6 +3264,16 @@ pub(crate) struct Backend {
     /// refused frame generation's images at: off at that size, the frame
     /// presented as drawn, until the window's size changes (`make_fg`)
     fg_refused: Option<((u32, u32), bool)>,
+    /// Frame generation turned off after failures in a row
+    /// (`dlss_fg::GaveUp`), and what Preferences was last told: None while
+    /// it is not off, else whether it will be tried again by itself. Outer
+    /// None before this renderer's first frame, which clears what the one
+    /// before it left (GPU recovery)
+    fg_gave_up: crate::dlss_fg::GaveUp,
+    fg_gave_up_shown: Option<Option<bool>>,
+    /// Whether the window's surface took its first configuration since it
+    /// was last made: no image is asked of it before (`configure_first`)
+    first_configuration: crate::present::FirstConfiguration,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -3260,9 +3287,10 @@ pub(crate) struct Backend {
     /// Linux: a presenter that could not be stopped (Streamline's lock not
     /// had, `Presenter::end`): its swapchain may still hold the window, so
     /// the window is not configured and no frame is drawn to it until a
-    /// later frame stops it (`fg_presenter_left_ended`)
+    /// later frame stops it (`fg_presenter_left_ended`). With it the ring
+    /// it may still read, let go once it stops
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fg_presenter_left: Option<crate::dlss::Presenter>,
+    fg_presenter_left: Option<(crate::dlss::Presenter, Option<crate::dlss_fg::FrameGen>)>,
     /// Linux: the presenter's stalls (`FgRefusal::Stalled`) since the
     /// setting was last off, and when the last one stopped it: the first
     /// is tried again once, `FG_STALL_RETRY` later
@@ -3345,7 +3373,9 @@ impl Drop for Backend {
         // (Preferences' line under the switch is the window renderer's:
         // never left showing frame generation's rates after it, through a
         // remake or a device loss; the next renderer measures its own)
-        if self.fg_meter.take().is_some() {
+        // (nor saying it was turned off after failures: the next one's has
+        // not failed)
+        if self.fg_meter.take().is_some() || matches!(self.fg_gave_up_shown, Some(Some(_))) {
             crate::dlss_fg::set_status(None);
         }
         // (and the line under Reflex, Linux's Reflex alone, the same way)
@@ -3360,15 +3390,13 @@ impl Drop for Backend {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         let window_held = {
             let mut held = false;
-            for mut presenter in [self.fg_presenter.take(), self.fg_presenter_left.take()].into_iter().flatten() {
+            let running = self.fg_presenter.take().map(|presenter| (presenter, self.fg.take()));
+            for (mut presenter, ring) in [running, self.fg_presenter_left.take()].into_iter().flatten() {
                 if !presenter.end() {
                     held = true;
                     // (its drop would only wait for the lock once more)
-                    std::mem::forget(presenter);
+                    std::mem::forget((presenter, ring));
                 }
-            }
-            if held {
-                std::mem::forget(self.fg.take());
             }
             held
         };
@@ -4747,6 +4775,20 @@ impl RainWet {
     /// not dry or melt at once).
     fn restart_texels(&mut self) {
         self.origin = None;
+    }
+
+    /// The Weather window's buttons. `clean`: the memory starts again,
+    /// every cell new, as dry and bare as the open is now. `fill`: started
+    /// again with the open's snow whole, which every cell takes as new (its
+    /// share of it in the lee). The app sends each with one frame only, so a
+    /// frame whose scene is not drawn applies them too.
+    fn restart(&mut self, clean: bool, fill: bool) {
+        if clean || fill {
+            *self = RainWet::default();
+        }
+        if fill {
+            self.snow = 1.0;
+        }
     }
 
     /// One frame of a rain of `rain` and a snow of `snow` with the camera at
@@ -6435,6 +6477,8 @@ impl Backend {
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
         }
+        let mut first_configuration = crate::present::FirstConfiguration::default();
+        first_configuration.taken();
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
         // the memory refused (egui-wgpu's `Renderer::new`, #3867), and the
@@ -7460,7 +7504,7 @@ impl Backend {
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
-            fg_resize_owed: false,
+            fg_release_owed: None,
             frame_gen_memory_full: false,
             rlva_overlays: None,
             rlva_resolution_divisor: 1,
@@ -7529,6 +7573,8 @@ impl Backend {
             dlss_aside: None,
             fg: None,
             fg_refused: None,
+            fg_gave_up: Default::default(),
+            fg_gave_up_shown: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_presenter: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
@@ -7537,6 +7583,7 @@ impl Backend {
             fg_presenter_left: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
+            first_configuration,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             reflex_alone_failed: false,
             reflex_alone_shown: None,
@@ -11180,7 +11227,8 @@ impl Backend {
             // the upscaler's viewport before it had its own (made again,
             // memory allowing, once the size holds)
             if !self.external && !self.lost.get() {
-                self.fg_resize_owed = !crate::dlss::fg_let_go(&self.device, &self.queue, crate::dlss::FG_RESIZED);
+                let why = crate::dlss::FG_RESIZED;
+                self.fg_release_owed = (!crate::dlss::fg_let_go(&self.device, &self.queue, why)).then_some(why);
             }
         }
         self.config.width = width;
@@ -12320,13 +12368,19 @@ impl Backend {
         self.set_presentation(vsync, self.fg_paced);
     }
 
+    /// DLSS frame generation is wanted (`RenderSettings::frame_generation`)
+    /// and was not turned off after failures in a row (`dlss_fg::GaveUp`).
+    fn fg_wanted(&self) -> bool {
+        self.settings.frame_generation() && !self.fg_gave_up.is_off()
+    }
+
     /// DLSS frame generation runs on this frame's window image
-    /// (`RenderSettings::frame_generation`, and a DLSS to draw it with),
+    /// ([`Self::fg_wanted`], and a DLSS to draw it with),
     /// while the main thread allows it (`fg_allowed`: the window in front).
     /// Left running behind another workspace, the window's first images
     /// once it was in front again waited up to 1 s each, for up to 11 s.
     fn fg_on(&self) -> bool {
-        self.fg_allowed && self.settings.frame_generation() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
+        self.fg_allowed && self.fg_wanted() && self.taa.as_ref().is_some_and(|t| t.dlss.is_some())
     }
 
     /// Linux: sl-ngx's presenter runs for Reflex alone, real frames only
@@ -12415,8 +12469,9 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
-        log::info!("presentation: the window's surface made again for DLSS frame generation");
+        if self.configure_first() {
+            log::info!("presentation: the window's surface made again for DLSS frame generation");
+        }
         true
     }
 
@@ -12454,6 +12509,7 @@ impl Backend {
             }
         }
         let unwind = AbortOnUnwind;
+        self.first_configuration.made_again();
         // SAFETY: the surface is taken out once and `self.surface` is
         // written again below, on every path that does not abort (a panic
         // meanwhile aborts: `unwind`), before anything reads it or `Drop`
@@ -12483,7 +12539,7 @@ impl Backend {
     /// running, its swapchain sized: the window is the presenter's then,
     /// and no swapchain of wgpu's may be made on it (nor while one that
     /// could not be stopped is left).
-    fn configure_window(&self) {
+    fn configure_window(&mut self) {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if let Some(presenter) = &self.fg_presenter {
             presenter.resize(self.config.width, self.config.height);
@@ -12496,7 +12552,56 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        if self.first_configuration.configured() {
+            crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        } else {
+            self.configure_first();
+        }
+    }
+
+    /// The first configuration of a surface made again (`remake_surface`),
+    /// checked: whether wgpu took it. Refused, the surface is never asked
+    /// for an image (wgpu would panic), and the frames are skipped until a
+    /// later try passes (`retry_window`). Given up, it is not tried again:
+    /// the viewer is already told to close (`RenderStats::window_refused`). A
+    /// device lost meanwhile is left to the recovery.
+    fn configure_first(&mut self) -> bool {
+        if self.first_configuration.given_up() {
+            return false;
+        }
+        let mut config = self.config.clone();
+        crate::present::refuse_for_test(&mut config);
+        let taken = crate::present::try_configure_main(&self.surface, &self.device, &self.lost, &config);
+        if self.lost.get() {
+            return false;
+        }
+        match taken {
+            Ok(()) => {
+                let refused = self.first_configuration.taken();
+                if refused > 0 {
+                    log::info!("presentation: the window's surface configured after {refused} refusals");
+                }
+                true
+            }
+            Err(why) => {
+                let tries = self.first_configuration.refused(Instant::now());
+                if tries == 1 {
+                    log::error!("presentation: the window's surface, made again: {why}; no frame is drawn to it until a later try passes");
+                } else if self.first_configuration.given_up() {
+                    log::error!("presentation: the window's surface refused {tries} times in a row, given up: {why}");
+                }
+                false
+            }
+        }
+    }
+
+    /// A refused first configuration tried again, when it is due
+    /// (`FirstConfiguration`); not while minimised, where the window has no
+    /// size to give a swapchain.
+    fn retry_window(&mut self, minimised: bool) {
+        if !minimised && self.first_configuration.retry_due(Instant::now()) {
+            self.configure_window();
+        }
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -12510,6 +12615,16 @@ impl Backend {
         use crate::dlss_fg::FgRefusal;
         // (none started while one that could not be stopped is left)
         if !self.fg_presenter_left_ended() {
+            return;
+        }
+        // (nor while a VR start waits for the window it was given back for:
+        // taken again each frame, a window wgpu refuses would never be
+        // given up)
+        if self.fg_presenter.is_none() && self.vr_takes_window() {
+            return;
+        }
+        // (nor on a window given up: the viewer closes, `configure_first`)
+        if self.first_configuration.given_up() {
             return;
         }
         let alone = self.reflex_alone();
@@ -12578,15 +12693,28 @@ impl Backend {
                     log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
                 }
                 self.fg_presenter = Some(presenter);
+                // (the window shows again, through it: refusals forgotten)
+                self.first_configuration = Default::default();
                 // (the ring made at the next frame)
                 self.fg = None;
             }
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+                self.configure_first();
             }
         }
+    }
+
+    /// Linux: a VR session is asked for and not made yet, with no try of it
+    /// put off (`xr_retry`): `render_xr` has the window given back for its
+    /// mirror.
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    fn vr_takes_window(&self) -> bool {
+        self.vr.wanted()
+            && self.xr_world.is_none()
+            && self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some())
+            && self.xr_retry.1.is_none_or(|at| Instant::now() >= at)
     }
 
     /// Linux: sl-ngx's presenter stopped (with the reason it failed, if
@@ -12605,31 +12733,30 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+                self.configure_first();
             } else {
                 // Streamline's lock not had: the presenter may still read
-                // the ring, which is left to it (`Presenter::end`), and its
-                // swapchain may still hold the window: configured once a
-                // later frame stops it
-                std::mem::forget(self.fg.take());
-                self.fg_presenter_left = Some(presenter);
+                // the ring, which is kept with it (`Presenter::end`), and
+                // its swapchain may still hold the window: the ring let go
+                // and the window configured once a later frame stops it
+                self.fg_presenter_left = Some((presenter, self.fg.take()));
             }
         }
     }
 
     /// Linux: true once no presenter that could not be stopped is left
-    /// (`fg_presenter_left`): tried again here, and the window configured
-    /// when it stops.
+    /// (`fg_presenter_left`): tried again here, its ring let go and the
+    /// window configured when it stops.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     fn fg_presenter_left_ended(&mut self) -> bool {
-        let Some(presenter) = self.fg_presenter_left.as_mut() else {
+        let Some((presenter, _)) = self.fg_presenter_left.as_mut() else {
             return true;
         };
         if !presenter.end() {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        self.configure_first();
         true
     }
 
@@ -12675,11 +12802,12 @@ impl Backend {
 
     /// Linux: with sl-ngx's presenter, this frame's slot of the ring (made
     /// or made again at the window's size), once the presenter has read
-    /// what it held. False without the presenter, or when it stopped.
+    /// what it held. [`FgSlot::None`] without the presenter, or when it
+    /// stopped; [`FgSlot::Skip`] while it has no room for a frame.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fn fg_slot(&mut self) -> bool {
+    fn fg_slot(&mut self) -> FgSlot {
         let Some(presenter) = &self.fg_presenter else {
-            return false;
+            return FgSlot::None;
         };
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, true)) {
@@ -12702,18 +12830,23 @@ impl Backend {
                     FgRefusal::Stalled
                 };
                 self.stop_fg_presenter(Some(why));
-                return false;
+                return FgSlot::None;
             }
         }
-        let (Some(presenter), Some(fg)) = (&self.fg_presenter, &mut self.fg) else {
-            return false;
+        let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
+            return FgSlot::None;
         };
-        let wait = fg.advance();
-        if wait != 0 && !presenter.wait_released(wait) {
-            self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
-            return false;
+        match presenter.turn(fg.waits_for()) {
+            crate::dlss_fg::Turn::Draw => {
+                fg.advance();
+                FgSlot::Draw
+            }
+            crate::dlss_fg::Turn::Skip => FgSlot::Skip,
+            crate::dlss_fg::Turn::Stalled => {
+                self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
+                FgSlot::None
+            }
         }
-        true
     }
 
     /// Linux: this frame handed to sl-ngx's presenter, once submitted:
@@ -12745,12 +12878,34 @@ impl Backend {
         }
     }
 
+    /// Frame generation turned off after failures in a row, or no longer,
+    /// said in Preferences: as it turns off (`publish_fg_status`), and at
+    /// the start of the frame that forgets it or tries again, which may
+    /// end early (the render targets short of video memory).
+    fn publish_fg_gave_up(&mut self) {
+        use crate::dlss_fg::{FgShown, FgStatus};
+        let gave_up = self.fg_gave_up.is_off().then(|| self.fg_gave_up.will_retry());
+        if !self.external && self.fg_gave_up_shown != Some(gave_up) {
+            self.fg_gave_up_shown = Some(gave_up);
+            self.fg_meter = None;
+            crate::dlss_fg::set_status(gave_up.map(|retries| FgStatus {
+                shown: FgShown::GaveUp { retries },
+                ..FgStatus::default()
+            }));
+        }
+    }
+
     /// Frame generation as it runs, for Preferences (`dlss_fg::status`):
     /// published once a second while it runs on the window (`on`), and
-    /// taken back once it stops.
+    /// taken back once it stops; turned off after failures in a row, said
+    /// as it turns off (`publish_fg_gave_up`).
     fn publish_fg_status(&mut self, on: bool) {
         use crate::dlss_fg::{FgStatus, Meter};
-        if !on || self.external {
+        self.publish_fg_gave_up();
+        let gave_up = self.fg_gave_up.is_off();
+        // (the frame it turned off on still counts as `on`: a meter made
+        // there would take the status back at the next one)
+        if !on || self.external || gave_up {
             if self.fg_meter.take().is_some() {
                 crate::dlss_fg::set_status(None);
             }
@@ -13005,6 +13160,14 @@ impl Backend {
             .rain_look
             .tint
             .uniform(f.rain_look.gust, f.rain_look.fall_speed, f.rain_look.flutter, f.rain_look.sand);
+        // (the ribbons run at an eighth of the wind)
+        let run = if f.rain_look.run.is_finite() {
+            f.rain_look.run * 0.125
+        } else {
+            0.0
+        };
+        let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
+        u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -13055,7 +13218,11 @@ impl Backend {
         ];
         let right = inv_view.transform_vector3(Vec3::X).normalize_or(Vec3::X);
         let up = inv_view.transform_vector3(Vec3::Y).normalize_or(Vec3::Z);
-        u.cam_right = right.extend(0.0).to_array();
+        // w: the distant rain is drawn this frame (`fs_rain_far`, the same
+        // test as its draw), so the blended faces take its veil
+        // (env.wgsl `rain_far_drawn`)
+        let rain_far = !f.cutout && !f.scene_paused && rain_drops(f.rain, f.rain_look.quality) > 0;
+        u.cam_right = right.extend(f32::from(u8::from(rain_far))).to_array();
         u.cam_up = up.extend(f.water_height).to_array();
         // water
         let w = &f.water;
@@ -13439,11 +13606,11 @@ impl Backend {
             }
             // (the mirror presents to the window: sl-ngx's presenter gives
             // it back before a session is made, or the start waits for a
-            // frame that stops it)
+            // frame that stops it, and for wgpu to take the window)
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some()) {
                 self.stop_fg_presenter(None);
-                if !self.fg_presenter_left_ended() {
+                if !self.fg_presenter_left_ended() || !self.first_configuration.configured() {
                     return Err(Box::new(packet));
                 }
             }
@@ -14039,10 +14206,9 @@ impl Backend {
             // swapchain refused, `try_configure_main`: this one stays and a
             // later try configures it again. The surface was configured
             // before, so wgpu reports a refusal to the device's handler, never
-            // the panic of a first configuration; except a surface DLSS frame
-            // generation made again on Wayland, `remake_surface`, which
-            // `stop_fg_presenter` configures unchecked: not guarded yet,
-            // TASKS.md)
+            // the panic of a first configuration; one DLSS frame generation
+            // made again on Wayland and never configured is drawn to only
+            // once wgpu takes it, `configure_first`)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
@@ -14327,7 +14493,20 @@ impl Backend {
             // from the last present; the window's alone, not a second
             // camera's or an outside frame's renderer)
             if !self.external {
-                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.settings.frame_generation()));
+                self.retry_window(surface.minimised);
+                // (before it: failures in a row forgotten, or its one try
+                // again, so that the presenter and Reflex follow; that try
+                // waits for a frame that can run it)
+                let size = (self.config.width, self.config.height);
+                let can_run = self.fg_allowed && !surface.minimised;
+                if self
+                    .fg_gave_up
+                    .frame(self.settings.frame_generation(), size, can_run, Instant::now())
+                {
+                    log::info!("DLSS frame generation: tried once more after its failures");
+                }
+                self.publish_fg_gave_up();
+                crate::dlss::set_reflex(crate::dlss::reflex_wanted(self.settings.dlss_reflex).with_fg(self.fg_wanted()));
             }
             // Linux: sl-ngx's presenter takes the window, or gives it back;
             // its frame's token and first markers (Reflex's sleep is the
@@ -14374,13 +14553,20 @@ impl Backend {
         // and handed over at its end, no window image acquired (never on a
         // lost device: the ring is not made or waited on; nor while
         // minimised, where the window has no image to give: the frame is
-        // skipped, as the desktop's)
+        // skipped, as the desktop's, and as one the presenter has no room
+        // for)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() {
+            self.fg_slot()
+        } else {
+            FgSlot::None
+        };
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_presented = fg_slot == FgSlot::Draw;
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_window_held = self.fg_presenter_left.is_some();
+        let fg_window_held = fg_slot == FgSlot::Skip || self.fg_presenter_left.is_some();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_window_held = false;
         let surface_tex = if self.lost.get() {
@@ -14433,8 +14619,13 @@ impl Backend {
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
-            // (sl-ngx's presenter could not be stopped: its swapchain may
-            // still hold the window, which is not the viewer's to draw to)
+            // (sl-ngx's presenter has no room for a frame, or could not be
+            // stopped: its swapchain holds the window, which is not the
+            // viewer's to draw to)
+            None
+        } else if !self.external && !self.first_configuration.configured() {
+            // (its surface made again, and refused by wgpu: an image asked
+            // of it would panic; tried again by `retry_window`)
             None
         } else if let Some(target) = {
             // FSR frame generation with the setting: while TAA or FSR writes
@@ -14526,6 +14717,8 @@ impl Backend {
         if window_frame && !self.lost.get() {
             let why = if !self.settings.frame_generation() {
                 Some("off")
+            } else if self.fg_gave_up.is_off() {
+                Some("it failed again and again")
             } else if self.oom.targets || self.targets_shrunk {
                 Some("the render targets short of video memory")
             } else if self
@@ -14535,20 +14728,28 @@ impl Backend {
                 Some("its images refused by the video memory")
             } else if crate::dlss::fg_dropped() {
                 Some("the window's DLSS failed")
-            } else if self.fg_resize_owed {
-                Some(crate::dlss::FG_RESIZED)
             } else {
-                None
+                self.fg_release_owed
             };
-            if let Some(why) = why
-                && crate::dlss::fg_let_go(&self.device, &self.queue, why)
-            {
-                self.fg_resize_owed = false;
+            if let Some(why) = why {
+                if crate::dlss::fg_let_go(&self.device, &self.queue, why) {
+                    self.fg_release_owed = None;
+                } else if self.fg_gave_up.is_off() {
+                    // (owed until done: its try again, due at the next frame
+                    // after a long stall, never runs the feature that failed)
+                    self.fg_release_owed = Some(why);
+                }
             }
         }
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
+        stats.window_refused = self.first_configuration.given_up();
+        // (nor the Weather window's buttons, sent with this frame alone: the
+        // window may be outside, in use, while the viewer's takes no frames)
+        if surface_tex.is_none() || self.oom.targets {
+            self.rain_wet.restart(params.rain_look.clean, params.rain_look.fill);
+        }
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
@@ -14652,14 +14853,14 @@ impl Backend {
         // presents; not where the video memory refused its images)
         let fg_linux = fg_linux && (fg_presented || fg_held.is_some());
         // (not while its feature is held for video memory, nor while it
-        // waits for a reading of it: none is made; nor while a resize's
+        // waits for a reading of it: none is made; nor while a
         // release is owed: the evaluate below is skipped, the frame as
         // drawn)
         if window_frame {
             crate::dlss_fg::set_running(crate::dlss_fg::runs_on_frame(
                 fg_linux,
                 crate::dlss::fg_held_for_memory() || crate::dlss::fg_waiting_for_memory(),
-                self.fg_resize_owed,
+                self.fg_release_owed.is_some(),
             ));
         }
         // CPU encode time excludes waiting for the swapchain (vsync).
@@ -15008,18 +15209,9 @@ impl Backend {
         // blowing sand gathers in drifts as snow does (its colour the snow's
         // tint, from the viewer), slowly; and stays while it blows
         let snow = snow.max(f.rain_look.sand * 0.35);
-        // cleaned up (the Weather window): the memory starts again, every
-        // cell new, as dry and bare as the open is now (a region's snow so
-        // far, given below, is still the region's)
-        if f.rain_look.clean {
-            self.rain_wet = RainWet::default();
-        }
-        // filled with snow: started again with the open's snow whole, which
-        // every cell takes as new (its share of it in the lee)
-        if f.rain_look.fill {
-            self.rain_wet = RainWet::default();
-            self.rain_wet.snow = 1.0;
-        }
+        // cleaned up or filled with snow (a region's snow so far, given
+        // below, is still the region's)
+        self.rain_wet.restart(f.rain_look.clean, f.rain_look.fill);
         // the memory's square, as far as the weather is drawn, while there
         // is weather to keep (falling, or still on the ground); the
         // smallest while it is empty, which loses nothing. A new size makes
@@ -21435,23 +21627,24 @@ impl Backend {
         {
             fg.copy_back(&self.device, &mut encoder, &present_view);
             let reset = !fg.chained(index);
-            // (not while the old size's feature is still owed back, its
-            // release having found Streamline busy: this evaluate would
-            // make the new size's on the old viewport, and the release
-            // that follows would give that one back)
-            let evaluated = if self.fg_resize_owed {
+            // (not while the old size's feature, or the one that failed, is
+            // still owed back, its release having found Streamline busy:
+            // this evaluate would make the new size's on the old viewport,
+            // and the release that follows would give that one back)
+            let evaluated = if self.fg_release_owed.is_some() {
                 Ok(None)
             } else {
                 dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset)
             };
             match evaluated {
                 // (not made for want of video memory, said once by
-                // `dlss::fg_room_for`, or a resize's release owed: the
+                // `dlss::fg_room_for`, or a release owed: the
                 // frame as drawn)
                 Ok(None) => {}
                 Ok(Some((commands, generated))) => {
                     fg_ran = true;
                     fg.ran();
+                    self.fg_gave_up.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -21493,6 +21686,22 @@ impl Backend {
                             "DLSS frame generation failed after {} runs ({n} in a row): {}",
                             fg.runs,
                             failed.error
+                        );
+                    }
+                    // (off from the next frame: `fg_on`)
+                    if self.fg_gave_up.failed() {
+                        // (said here for the crash report: the next frames
+                        // may end before they say it, the render targets
+                        // short of video memory)
+                        crate::dlss_fg::set_running(false);
+                        log::error!(
+                            "DLSS frame generation: turned off after failures in a row ({}): {}",
+                            failed.error,
+                            if self.fg_gave_up.will_retry() {
+                                "tried once more in a few seconds"
+                            } else {
+                                "tried again at another window size, or once its setting is turned off and on"
+                            }
                         );
                     }
                     // (what the evaluate recorded, the feature's creation
@@ -22699,6 +22908,33 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    /// The Weather window's buttons on a frame that is not drawn: what they
+    /// ask for is there at the next one drawn, every cell new to it.
+    #[test]
+    fn the_weather_buttons_hold_until_the_next_drawn_frame() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        for _ in 0..3 {
+            wet.advance(0.0, 1.0, at, false, false, 128.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wet.snow = 0.5;
+        // neither pressed: the memory goes on
+        wet.restart(false, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert!(wet.step[2] >= 0.0 && wet.snow >= 0.5);
+        // filled on a frame not drawn, then one drawn in clear weather
+        wet.restart(false, true);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow > 0.99);
+        // cleaned up on a frame not drawn, then one drawn while it snows
+        wet.restart(true, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow < 0.01);
     }
 
     /// The 3D drawing paused (`FrameParams::scene_paused`) does not step

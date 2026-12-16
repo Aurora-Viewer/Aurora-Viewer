@@ -2209,13 +2209,24 @@ fn item_row(
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
         let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
-        if worn.is_some()
-            && let Some(section) = label.sections.first_mut()
-        {
-            super::widgets::embolden(ui, &mut section.format);
+        // A link's target type: a link to a gesture is never italic.
+        let target_type = rules::original(inv, *id)
+            .and_then(|target| inv.items.get(&target))
+            .map(|target| target.asset_type);
+        let style = rows::label_style(worn.is_some(), it.asset_type, target_type);
+        if let Some(section) = label.sections.first_mut() {
+            if style.bold {
+                super::widgets::embolden(ui, &mut section.format);
+            }
+            section.format.italics = style.italics;
         }
-        // The same worn tag as Aurora's rows and Appearance, before the rights.
-        let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        // Firestorm's " (link)" and " (worn)" suffixes, in its order, as the
+        // tags of Aurora's rows, before the rights.
+        let link = style.link.then(|| rows::link_tag(inv, *id));
+        let tags: Vec<_> = rows::row_tags(worn, link)
+            .into_iter()
+            .map(|(text, active)| (p, text, super::widgets::reserve_row_tag(ui, &mut label, text, p), active))
+            .collect();
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2229,8 +2240,8 @@ fn item_row(
                     label,
                     st.selection.contains(id),
                     egui::Sense::click_and_drag(),
-                    worn.is_some(),
-                    tag,
+                    style.bold,
+                    &tags,
                 )
             })
             .inner;
@@ -2350,7 +2361,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag.as_slice());
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2881,8 +2892,15 @@ fn row_width(
         }
     }
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
-    if !folder && let Some(worn) = facts.worn_label(inv, id) {
-        super::widgets::reserve_row_tag(ui, &mut label, worn, p);
+    if !folder {
+        let link = inv
+            .items
+            .get(&id)
+            .is_some_and(|it| matches!(it.asset_type, 24 | 25))
+            .then(|| rows::link_tag(inv, id));
+        for (text, _) in rows::row_tags(facts.worn_label(inv, id), link) {
+            super::widgets::reserve_row_tag(ui, &mut label, text, p);
+        }
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);
@@ -3108,6 +3126,7 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
 fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts) -> (Uuid, bool) {
+    let _timed = crate::frame_profile::Scope::new("inv_scope");
     // LLSidepanelInventory::observeInboxModifications/onInboxChanged
     // (indra/newview/llsidepanelinventory.cpp): scope and fetch the full FT_INBOX.
     // Aurora presents it as a tab, as requested, instead of a second bottom pane.
@@ -3161,6 +3180,7 @@ fn list(
     filtered: bool,
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let _timed = crate::frame_profile::Scope::new("inv_list");
     let key = ListKey {
         tab: st.tab,
         filtered,
@@ -3421,12 +3441,14 @@ fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
 /// The additional window first opens on the left of the main one, so that
 /// both lists sit side by side; then where the resident left it.
 fn additional_window_pos(ctx: &egui::Context, screen: egui::Rect) -> egui::Pos2 {
-    let main = egui::AreaState::load(ctx, egui::Id::unique("inventory"))
+    let id = egui::Id::unique("inventory");
+    let main = egui::AreaState::load(ctx, id)
         .filter(|state| state.size.is_some())
-        .map_or_else(
-            || egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE),
-            |state| state.rect(),
-        );
+        .map(|state| state.rect())
+        // the main window not shown since the start, or since the session
+        // forgot its size (ui/layout/layers.rs): where it was last placed
+        .or_else(|| crate::ui::layout::placed_rect(ctx, id))
+        .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE));
     let left = main.left() - DEFAULT_SIZE.x - 12.0;
     if left >= screen.left() + 8.0 {
         egui::pos2(left, main.top())
@@ -3445,9 +3467,9 @@ fn title_width_action<'a>(
     narrow: &'a mut bool,
 ) -> widgets::Floater<'a> {
     if layout == aurora::Layout::Compact {
-        floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
+        floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
     } else {
-        floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
+        floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
     }
 }
 
@@ -3480,6 +3502,8 @@ pub fn show(
     script_settings: &super::scripts::settings::ScriptSettings,
     classic: bool,
 ) -> Vec<InvAction> {
+    // the parts of the window's frame, named while profiling (`inv_*`)
+    let timed = std::time::Instant::now();
     let mut actions = Vec::new();
     let mut dual_actions = Vec::new();
     st.dual_layout = dual.is_some();
@@ -3674,6 +3698,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_facts", timed);
     let inv = &mut world.inventory;
     // the split view: each pane knows the other's folder (`other_pane`)
     // (None while it lists Recent, Worn, Favorites or results: no folder
@@ -3753,6 +3778,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_prepare", timed);
     let screen = ctx.content_rect();
     let default_size = if dual.is_some() { DUAL_SIZE } else { DEFAULT_SIZE };
     let default_position = if dual.is_some() {
@@ -3851,6 +3877,7 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
+    crate::frame_profile::step("inv_window", timed);
     if dual.is_some() && (widen || narrow) {
         let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
         let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };

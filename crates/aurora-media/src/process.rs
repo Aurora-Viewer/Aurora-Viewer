@@ -20,6 +20,7 @@
 //! Research, Inc., originally LGPL 2.1). Everything runs from `idle()` with non-blocking
 //! sockets, like the parent's idle loop without its optional pump thread.
 
+use crate::cef_profile::Profile;
 use crate::message::PluginMessage;
 use crate::shm::SharedMemory;
 use std::collections::{HashMap, VecDeque};
@@ -153,6 +154,9 @@ pub struct PluginProcess {
     pub cpu_usage: f64,
     /// Counts the process in [`WEB_PAGES`] while it runs (web pages only).
     web_page: Option<WebPageRunning>,
+    /// The folder of the process's browser profile (web pages only),
+    /// removed once the process has ended (`cef_profile.rs`).
+    profile: Option<Profile>,
 }
 
 impl PluginProcess {
@@ -215,7 +219,14 @@ impl PluginProcess {
             plugin_version: String::new(),
             cpu_usage: 0.0,
             web_page,
+            profile: None,
         })
+    }
+
+    /// Remove `profile`, the folder of this process's browser profile, once
+    /// the process has ended (`cef_profile.rs`).
+    pub(crate) fn remove_profile_after_exit(&mut self, profile: Profile) {
+        self.profile = Some(profile);
     }
 
     pub fn state(&self) -> &ProcState {
@@ -245,12 +256,13 @@ impl PluginProcess {
         self.stream = None;
         self.listener = None;
         let web_page = self.web_page.take();
+        let profile = self.profile.take();
         if let Some(mut c) = self.child.take() {
             // Killing returns at once; waiting for the end does not when the
             // process is stuck in a driver (160 s in #3464), so the wait runs
             // on a thread of its own, as on a normal close.
             let _ = c.kill();
-            end_in_background(c, None, Duration::ZERO, web_page);
+            end_in_background(c, None, Duration::ZERO, web_page, profile);
         }
     }
 
@@ -328,6 +340,9 @@ impl PluginProcess {
                 log::info!("media: plugin process exited ({status})");
                 self.child = None;
                 self.web_page = None;
+                if let Some(mut profile) = self.profile.take() {
+                    profile.ended();
+                }
                 true
             }
             Some(Ok(None)) => false,
@@ -580,29 +595,39 @@ impl Drop for PluginProcess {
         }
         // give the plugin time to shut CEF down cleanly, then make sure it is gone
         if let Some(child) = self.child.take() {
-            end_in_background(child, self.stream.take(), EXIT_TIMEOUT, self.web_page.take());
+            end_in_background(child, self.stream.take(), EXIT_TIMEOUT, self.web_page.take(), self.profile.take());
         }
     }
 }
 
 /// Ends `child` on a thread of its own: gives it `grace` to quit by itself,
 /// then closes `stream`, kills it and waits for it to end. A web page
-/// plugin's `web_page` is dropped once it has ended (at once if the thread
-/// cannot start: nothing then watches the process). Nothing here runs on the
-/// caller's thread, which is the UI thread. Returns the thread, for the tests.
+/// plugin's `web_page` and `profile` are dropped once it has ended, its
+/// profile removed only when the wait saw the end (dropped at once if the
+/// thread cannot start: nothing then watches the process, and the profile
+/// stays for the start-up purge). Nothing here runs on the caller's thread,
+/// which is the UI thread. Returns the thread, for the tests.
 fn end_in_background(
     child: Child,
     stream: Option<TcpStream>,
     grace: Duration,
     web_page: Option<WebPageRunning>,
+    profile: Option<Profile>,
 ) -> Option<std::thread::JoinHandle<()>> {
     let mut child = Reap(child);
     let spawned = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
+        // both dropped once the process has ended
+        let mut profile = profile;
         let _web_page = web_page;
+        let mut reaped = || {
+            if let Some(profile) = profile.as_mut() {
+                profile.ended();
+            }
+        };
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.0.try_wait() {
-                return;
+                return reaped();
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -610,7 +635,9 @@ fn end_in_background(
         let _ = child.0.kill();
         #[cfg(test)]
         held_exit(child.0.id());
-        let _ = child.0.wait();
+        if child.0.wait().is_ok() {
+            reaped();
+        }
     });
     spawned
         .map_err(|e| log::warn!("media: no thread to end the plugin process: {e}"))
@@ -800,8 +827,62 @@ mod tests {
             plugin_version: String::new(),
             cpu_usage: 0.0,
             web_page: None,
+            profile: None,
         };
         (process, plugin)
+    }
+
+    /// A process that ends at once, on every system.
+    fn quick() -> Command {
+        if cfg!(windows) {
+            let mut cmd = Command::new("cmd");
+            cmd.args(["/C", "exit", "0"]);
+            cmd
+        } else {
+            Command::new("true")
+        }
+    }
+
+    #[test]
+    fn the_browser_profile_goes_once_its_process_has_ended() {
+        let root = std::env::temp_dir().join(format!("aurora-plugin-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let cache_path = format!("{}{}", root.display(), std::path::MAIN_SEPARATOR);
+        // a web page plugin launched as `launch` does, with its profile
+        let launched = |state: ProcState| {
+            let (mut process, plugin) = running(Instant::now() + Duration::from_secs(60));
+            let child = quick().spawn().expect("spawn");
+            let profile = Profile::create(&cache_path, child.id()).expect("profile");
+            let dir = profile.dir().to_path_buf();
+            let made = dir.join("cef_cache").join(child.id().to_string()).join("Default");
+            std::fs::create_dir_all(&made).expect("profile");
+            std::fs::write(made.join("Cookies"), b"db").expect("file");
+            process.child = Some(child);
+            process.remove_profile_after_exit(profile);
+            process.state = state;
+            (process, plugin, dir)
+        };
+        let gone = |dir: &Path| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while dir.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            !dir.exists()
+        };
+        // asked to quit, and seen to have quit by `idle`
+        let (mut process, _plugin, dir) = launched(ProcState::Exiting);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !process.is_done() && Instant::now() < deadline {
+            process.idle();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(process.is_done());
+        assert!(gone(&dir));
+        // dropped while it runs: the exit thread sees its end
+        let (process, _plugin, dir) = launched(ProcState::Running);
+        drop(process);
+        assert!(gone(&dir));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1257,7 +1338,7 @@ mod tests {
     fn the_exit_thread_waits_out_the_grace_then_kills() {
         let quick = Command::new("sleep").arg("0.1").spawn().expect("sleep");
         let started = Instant::now();
-        end_in_background(quick, None, Duration::from_secs(20), None)
+        end_in_background(quick, None, Duration::from_secs(20), None, None)
             .expect("thread")
             .join()
             .expect("join");
@@ -1269,7 +1350,7 @@ mod tests {
         let stuck = Command::new("sleep").arg("30").spawn().expect("sleep");
         let pid = stuck.id();
         let started = Instant::now();
-        let exit = end_in_background(stuck, None, Duration::from_millis(200), None).expect("thread");
+        let exit = end_in_background(stuck, None, Duration::from_millis(200), None, None).expect("thread");
         std::thread::sleep(Duration::from_millis(50));
         assert!(exists(pid), "left alone during the grace");
         exit.join().expect("join");

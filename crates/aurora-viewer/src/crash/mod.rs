@@ -400,6 +400,21 @@ pub fn failure(message: &str) {
     }
 }
 
+/// The text of `failure.txt` for a window the driver kept refusing.
+const WINDOW_REFUSED: &str = "The graphics driver refused to show the window again.";
+
+/// The same for a window whose surface the driver refused until it was given
+/// up (app.rs): reported under its own title.
+pub fn window_refused() {
+    failure(WINDOW_REFUSED);
+}
+
+/// Whether the session of `dir` ended on a window given up
+/// ([`window_refused`]): an allocation that failed in it was handled.
+fn ended_window_refused(dir: &Path) -> bool {
+    read_limited(&dir.join("failure.txt"), MAX_TRACE).is_ok_and(|text| text.trim() == WINDOW_REFUSED)
+}
+
 /// The GPU has kept a frame for `seconds` while the window still answers:
 /// `gpu-stall.txt` (with the render thread's stack on Windows and Linux), so a
 /// session ended now is reported as such. [`gpu_answered`] takes it back.

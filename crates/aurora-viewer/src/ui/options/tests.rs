@@ -2773,6 +2773,43 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
     }
 }
 
+/// The link table is built once per language and shared by the threads:
+/// the one the viewer builds ahead at start (`prepare_setting_links`) is
+/// the one the first frame of Preferences reads.
+#[test]
+fn the_link_table_is_built_once_and_shared_by_the_threads() {
+    let key = LabelsKey::now();
+    let (here, _) = build_setting_labels(key);
+    let (there, _) = std::thread::spawn(move || build_setting_labels(key))
+        .join()
+        .expect("the thread ends");
+    assert!(!here.is_empty(), "an empty table");
+    // (a test choosing another language meanwhile keeps nothing: built twice)
+    if LabelsKey::now() == key {
+        assert!(std::sync::Arc::ptr_eq(&here, &there), "built twice");
+    }
+    // another money's labels, or the user's own catalogue of the language,
+    // are not this table's: not kept when built for a key not in use
+    let money = LabelsKey { currency: "OS$", ..key };
+    let (other, kept) = build_setting_labels(money);
+    assert!(
+        !kept && !std::sync::Arc::ptr_eq(&here, &other),
+        "the money's symbol is not in the key"
+    );
+    assert_ne!(
+        key,
+        LabelsKey {
+            user_catalog: !key.user_catalog,
+            ..key
+        }
+    );
+    // a frame never builds: it reads the last table kept meanwhile (the
+    // thread it starts sees that money is not in use and builds nothing)
+    if let Some((_, exact)) = frame_setting_labels(money) {
+        assert!(!exact, "a table kept for a money not in use");
+    }
+}
+
 /// Every Preferences row that shows its label can copy a link to itself,
 /// so a row added later is shareable without a follow-up (#5146). A row
 /// failing here needs `cx.link_as("<page>.<row>")` before its `row`/
