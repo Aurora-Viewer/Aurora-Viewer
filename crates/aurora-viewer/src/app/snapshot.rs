@@ -1643,7 +1643,9 @@ impl App {
         let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
         Some(aurora_render::PhotoJob {
             id: self.snapshots.jobs,
-            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0),
+            // (its context too, from a first frame that only waits: the
+            // photo keeps the pixels it began with)
+            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0).max(job.context.pixels()),
         })
     }
 

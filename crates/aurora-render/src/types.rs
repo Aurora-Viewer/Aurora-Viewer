@@ -2592,7 +2592,8 @@ pub struct PhotoJob {
     /// Another for each photo: two of one size may follow each other with
     /// no frame between them.
     pub id: u64,
-    /// The pixels of its largest part, what the video memory has to hold.
+    /// The pixels of its largest part, its tiles' context included until
+    /// it is drawn: what the video memory has to hold.
     pub pixels: u64,
 }
 
