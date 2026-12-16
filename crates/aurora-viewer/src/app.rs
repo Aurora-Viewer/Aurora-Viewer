@@ -10473,9 +10473,11 @@ impl App {
             i.up || joystick_up,
         );
         self.joystick_avatar(&mut i);
+        // Before the GameControl snapshot, so scripts reading the keyboard
+        // input see the pad's turn (the turn buttons are dropped from held).
+        i.joystick_yaw += self.controls_pad_yaw;
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
-        i.joystick_yaw += self.controls_pad_yaw;
         if self.avatar_studio.active && self.camera.free().is_none() {
             i = MoveInput::default();
         }
@@ -20113,6 +20115,9 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
+                    // the Controls window is not drawn, so its pad holds nothing
+                    self.controls_held.clear();
+                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -20127,6 +20132,9 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
+                    // the Controls window is not drawn, so its pad holds nothing
+                    self.controls_held.clear();
+                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -20172,6 +20180,9 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
+                    // the Controls window is not drawn, so its pad holds nothing
+                    self.controls_held.clear();
+                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows

@@ -2064,16 +2064,21 @@ fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Act
         }
         gesture
     });
-    let covered = ui
-        .input(|i| i.pointer.interact_pos())
-        .is_some_and(|pos| ui.ctx().layer_id_at(pos).is_some_and(|layer| layer != ui.layer_id()));
+    let covered = ui.input(|i| i.pointer.interact_pos()).is_some_and(|pos| {
+        ui.ctx().layer_id_at(pos).is_some_and(|layer| {
+            // egui registers the root background as an area over the
+            // whole screen, so the world behind the pad is the
+            // Background layer: only a window above it covers the pad.
+            layer != ui.layer_id() && layer.order > egui::Order::Background
+        })
+    });
     if covered {
         return (Vec::new(), 0.0);
     }
     let Some(gesture) = gesture else { return (Vec::new(), 0.0) };
     let under = buttons.iter().find(|(resp, _)| resp.contains_pointer()).map(|(_, action)| *action);
     if matches!(gesture.origin, Action::Forward | Action::Back) {
-        let (mut held, amount) = pad_joystick(gesture.origin, pos.unwrap_or(gesture.position) - gesture.position);
+        let (held, amount) = pad_joystick(gesture.origin, pos.unwrap_or(gesture.position) - gesture.position);
         // The button under the pointer still wins for Forward and Back, so
         // dragging from Forward onto Back walks backward even though Back
         // sits above the joystick's lower threshold.
@@ -2081,8 +2086,7 @@ fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Act
             && under != gesture.origin
             && pad_opposes(gesture.origin, under)
         {
-            held.retain(|action| !matches!(action, Action::Forward | Action::Back));
-            held.push(under);
+            return (vec![under], 0.0);
         }
         let full = crate::agent::MoveInput {
             turn_left: true,
@@ -2109,10 +2113,14 @@ fn pad_joystick(origin: Action, delta: Vec2) -> (Vec<Action>, f32) {
     } else {
         -1.5 * PAD_BUTTON
     } - delta.y;
-    let amount = if delta.x == 0.0 {
+    // No turn while the pointer stays within half a button of the press
+    // sideways, so a small drift keeps walking or backing straight. Past
+    // it the turn grows from zero and still reaches full speed.
+    let sideways = delta.x.abs() - PAD_BUTTON / 2.0;
+    let amount = if sideways <= 0.0 {
         0.0
     } else {
-        -(delta.x / dy.abs()).clamp(-1.0, 1.0)
+        -(delta.x.signum() * sideways / dy.abs()).clamp(-1.0, 1.0)
     };
     let mut held = Vec::new();
     if dy > PAD_BUTTON {
@@ -2638,11 +2646,12 @@ mod tests {
     fn movement_joystick_turns_gradually_and_crosses_thresholds() {
         let forward = |x, y| pad_joystick(Action::Forward, Vec2::new(x, y));
         assert_eq!(forward(0.0, 0.0), (vec![Action::Forward], 0.0));
-        assert_eq!(forward(-15.0, 0.0), (vec![Action::Forward, Action::Left], 0.25));
-        assert_eq!(forward(-30.0, 0.0).1, 0.5);
-        assert_eq!(forward(-60.0, 0.0).1, 1.0);
+        assert_eq!(forward(-15.0, 0.0), (vec![Action::Forward], 0.0), "inside the dead zone");
+        assert_eq!(forward(-30.0, 0.0), (vec![Action::Forward, Action::Left], 1.0 / 6.0));
+        assert!((forward(-60.0, 0.0).1 - 2.0 / 3.0).abs() < 1e-6);
+        assert_eq!(forward(-80.0, 0.0).1, 1.0);
         assert_eq!(forward(-600.0, 0.0).1, 1.0);
-        assert_eq!(forward(30.0, 0.0).1, -0.5);
+        assert!((forward(30.0, 0.0).1 + 1.0 / 6.0).abs() < 1e-6);
         assert!(forward(0.0, 20.0).0.is_empty());
         assert!(!forward(0.0, 44.0).0.contains(&Action::Forward), "Forward is unlit over Back");
         assert_eq!(forward(0.0, 101.0).0, vec![Action::Back]);
@@ -2650,6 +2659,91 @@ mod tests {
         assert_eq!(pad_joystick(Action::Back, Vec2::ZERO).0, vec![Action::Back]);
         assert!(pad_joystick(Action::Back, Vec2::new(0.0, -20.0)).0.is_empty());
         assert_eq!(pad_joystick(Action::Back, Vec2::new(0.0, -101.0)).0, vec![Action::Forward]);
+    }
+
+    #[test]
+    fn a_small_sideways_drift_does_not_turn() {
+        for x in [-20.0, -8.0, -1.0, 1.0, 8.0, 20.0] {
+            assert_eq!(
+                pad_joystick(Action::Forward, Vec2::new(x, 0.0)),
+                (vec![Action::Forward], 0.0),
+                "drift of {x} from Forward"
+            );
+            assert_eq!(
+                pad_joystick(Action::Back, Vec2::new(x, 0.0)),
+                (vec![Action::Back], 0.0),
+                "drift of {x} from Back"
+            );
+        }
+        let (_, yaw) = pad_joystick(Action::Forward, Vec2::new(-21.0, 0.0));
+        assert!(yaw > 0.0 && yaw < 0.05, "just past the dead zone the turn starts slowly, was {yaw}");
+    }
+
+    #[test]
+    fn a_held_movement_drag_lasts_over_the_world_outside_its_window() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut time = 0.0;
+        let mut frame = |events| {
+            time += 1.0 / 60.0;
+            let mut rect = Rect::NOTHING;
+            let mut held = Vec::new();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0))),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // The world behind the windows, as the central panel draws it.
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, p.raised);
+                    widgets::Floater::new(
+                        "movement-pad-world-test",
+                        "Movement",
+                        Pos2::new(40.0, 40.0),
+                        Vec2::new(160.0, 120.0),
+                    )
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let drag_id = ui.scope_id().with("movement-pad-world-test");
+                        let (_, resp) = ui.allocate_exact_size(Vec2::splat(PAD_BUTTON), Sense::click_and_drag());
+                        rect = resp.rect;
+                        held = pad_gesture(ui, drag_id, &[(resp, Action::Forward)]).0;
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            (rect, held)
+        };
+        let moved = |pos| vec![egui::Event::PointerMoved(pos)];
+        let primary = |pos, pressed| {
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        frame(vec![]);
+        let (rect, _) = frame(vec![]);
+        let start = rect.center();
+        frame(moved(start));
+        frame(primary(start, true));
+        let (_, held) = frame(moved(start + Vec2::new(0.0, -5.0)));
+        assert_eq!(held, vec![Action::Forward], "held inside the window");
+        for outside in [Pos2::new(300.0, 60.0), Pos2::new(80.0, 300.0), Pos2::new(500.0, 350.0)] {
+            let (_, held) = frame(moved(outside));
+            assert!(
+                outside.x > rect.right() + 60.0 || outside.y > rect.bottom() + 80.0,
+                "{outside:?} is outside the window around {rect:?}"
+            );
+            assert_eq!(held, vec![Action::Forward], "dragging onto the world at {outside:?} keeps Forward");
+        }
+        frame(primary(Pos2::new(500.0, 350.0), false));
+        let (_, held) = frame(vec![]);
+        assert!(held.is_empty(), "releasing over the world stops Forward");
     }
 
     #[test]
