@@ -999,11 +999,21 @@ mod tests {
         assert!(!gpu[root].shelter.note(p, r, now));
         assert!(gpu[root].shelter.note(p, r * Quat::from_rotation_z(0.26), now));
         assert!(moving(&f, &gpu, child, now + Duration::from_secs(1)));
+        // (moved a while ago and still: a map picture waits for it, where
+        // it leaves out what is physical or drawn moving)
+        let still = |f: &Fixture, gpu: &[ObjGpu], idx: usize, at: Instant| Scene::moved_and_still(&f.world, gpu, idx, at);
+        assert!(still(&f, &gpu, root, now + Duration::from_secs(1)) && still(&f, &gpu, child, now + Duration::from_secs(1)));
+        assert!(!still(&f, &gpu, other, now + Duration::from_secs(1)), "never moved");
+        f.update(root, |u| u.angular_velocity = Vec3::Z * 0.005);
+        assert!(!still(&f, &gpu, child, now + Duration::from_secs(1)), "drawn turning");
+        f.update(root, |u| u.angular_velocity = Vec3::ZERO);
         let end = gpu[root].shelter.end().expect("held");
         assert!(!moving(&f, &gpu, child, end));
+        assert!(!still(&f, &gpu, child, end), "its hold over");
         // physical
         f.update(other, |u| u.update_flags |= 1);
         assert!(moving(&f, &gpu, other, now));
+        assert!(!still(&f, &gpu, other, now));
     }
 
     #[test]

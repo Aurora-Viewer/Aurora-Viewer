@@ -28,8 +28,12 @@ pub struct Saved {
 /// What is kept for `grid` in the store `dir`, the latest seen first.
 pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
     let key = heights::grid_key(grid);
+    // (not a file forgotten whose deletion has not run yet: the window
+    // opened again at once would list it, and keep the row)
+    let size = |file: PathBuf| crate::cache::size(&file).filter(|_| !heights::gone(&file));
     let mut out: Vec<Saved> = crate::cache::files(dir, "terrain", EXTENSIONS[0])
         .into_iter()
+        .filter(|(file, _)| !heights::gone(file))
         .filter_map(|(file, len)| {
             let data = crate::cache::read(&file).ok()?;
             let (mark, cell, seen) = heights::heights_header(&data)?;
@@ -39,7 +43,7 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
             }
             let others: Vec<Option<u64>> = EXTENSIONS[1..]
                 .iter()
-                .map(|ext| crate::cache::size(heights::path(dir, grid, cell, ext)))
+                .map(|ext| size(heights::path(dir, grid, cell, ext)))
                 .collect();
             Some(Saved {
                 cell,
@@ -55,14 +59,14 @@ pub fn read(dir: &Path, grid: &str) -> Vec<Saved> {
     out.extend(
         crate::cache::files(dir, "terrain", EXTENSIONS[2])
             .into_iter()
-            .filter(|(file, _)| !listed.contains(file))
+            .filter(|(file, _)| !listed.contains(file) && !heights::gone(file))
             .filter_map(|(file, len)| {
                 let data = crate::cache::read(&file).ok()?;
                 let (mark, cell, seen) = super::survey::survey_header(&data)?;
                 if mark != key || heights::path(dir, grid, cell, EXTENSIONS[2]) != file {
                     return None;
                 }
-                let objects = crate::cache::size(heights::path(dir, grid, cell, EXTENSIONS[1]));
+                let objects = size(heights::path(dir, grid, cell, EXTENSIONS[1]));
                 Some(Saved {
                     cell,
                     seen,
@@ -211,6 +215,13 @@ mod tests {
         assert_eq!(read(&dir, "agni").len(), 1);
         assert_eq!(read(&dir, "aditi").len(), 1, "another grid's stays");
         assert!(forget(&dir, "agni", (5, 5)), "nothing there is no error");
+        // a region forgotten whose deletion has not run yet is not listed
+        let listed = |cell| read(&dir, "agni").iter().any(|r| r.cell == cell);
+        put("agni", (1008, 1001), 50);
+        assert!(listed((1008, 1001)));
+        let at = forgotten(&dir, "agni", (1008, 1001));
+        assert!(!listed((1008, 1001)), "its files still there");
+        assert!(delete(&dir, "agni", (1008, 1001), at));
         // a picture queued before a Forget is not written after it, one
         // queued after it is
         let file = heights::path(&dir, "agni", (1006, 1001), "survey");

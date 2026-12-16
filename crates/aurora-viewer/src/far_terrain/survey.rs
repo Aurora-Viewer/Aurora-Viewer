@@ -708,6 +708,9 @@ pub struct Rounds {
     in_range: HashMap<Place, [Option<Instant>; 16]>,
     /// When each was last surveyed this session, and its parts surveyed.
     done: HashMap<Place, (Instant, u16)>,
+    /// When each was last asked for whole and came back: `done`'s parts add
+    /// up over captures of some parts each, which is not a whole capture.
+    whole_at: HashMap<Place, Instant>,
     last: Option<Instant>,
     /// The one asked for: its number, its place, its parts, when.
     asked: Option<(u64, Place, u16, Instant)>,
@@ -765,6 +768,7 @@ impl Rounds {
     pub fn forget(&mut self, cell: Cell) {
         self.in_range.retain(|place, _| place.0 != cell);
         self.done.retain(|place, _| place.0 != cell);
+        self.whole_at.retain(|place, _| place.0 != cell);
         self.tries.retain(|place, _| place.0 != cell);
         if self.asked.is_some_and(|(_, place, ..)| place.0 == cell) {
             self.asked = None;
@@ -844,10 +848,7 @@ impl Rounds {
     /// Whether a square all settled is due whole, for the far land: never
     /// taken whole, or `AGAIN` ago.
     fn whole(&self, a: &Around, place: Place, settled: u16) -> bool {
-        let again = self
-            .done
-            .get(&place)
-            .is_none_or(|(t, parts)| *parts != ALL || a.now.duration_since(*t) >= AGAIN);
+        let again = self.whole_at.get(&place).is_none_or(|t| a.now.duration_since(*t) >= AGAIN);
         settled == ALL && again
     }
 
@@ -905,6 +906,7 @@ impl Rounds {
     pub fn put_off(&mut self, place: Place, parts: u16, now: Instant) {
         let tries = self.tries.entry(place).or_default();
         *tries = tries.saturating_add(1);
+        self.whole_at.remove(&place);
         if let Some((_, done)) = self.done.get_mut(&place) {
             *done &= !parts;
             if *done == 0 {
@@ -947,6 +949,9 @@ impl Rounds {
     /// `MAPS_AGAIN`.
     pub fn kept(&mut self, place: Place, has: u16) {
         self.tries.remove(&place);
+        if has != ALL {
+            self.whole_at.remove(&place);
+        }
         if let Some((_, done)) = self.done.get_mut(&place) {
             *done &= has;
             if *done == 0 {
@@ -959,6 +964,7 @@ impl Rounds {
     /// again as soon as it is in range, as one never surveyed this session.
     pub fn changed(&mut self, place: Place) {
         self.done.remove(&place);
+        self.whole_at.remove(&place);
         self.tries.remove(&place);
     }
 
@@ -973,6 +979,9 @@ impl Rounds {
             .filter(|(t, _)| now.duration_since(*t) < MAPS_AGAIN)
             .map_or(0, |d| d.1);
         self.done.insert(place, (now, lately | parts));
+        if parts == ALL {
+            self.whole_at.insert(place, now);
+        }
         Some((place, parts, self.tries.get(&place).is_some_and(|t| *t >= PATIENCE)))
     }
 }
@@ -1782,7 +1791,12 @@ mod tests {
         rounds.in_range.insert(place, [Some(start); 16]);
         rounds.done.insert(place, (start, 0b11));
         assert_eq!(rounds.wanted(&a, place), Some(ALL), "some parts only: the whole square now");
+        // (two captures of a half each add up to all its parts, and are
+        // still no whole capture)
         rounds.done.insert(place, (start, ALL));
+        assert_eq!(rounds.wanted(&a, place), Some(ALL), "its parts all taken, never whole");
+        rounds.asked = Some((1, place, ALL, start));
+        assert_eq!(rounds.back(1, start), Some((place, ALL, false)));
         assert_eq!(rounds.wanted(&a, place), None, "the whole square lately: not again yet");
     }
 }
