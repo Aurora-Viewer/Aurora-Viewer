@@ -8492,13 +8492,10 @@ fn fg_made_after<S: Copy>(code: Option<i32>, shape: S, before: Option<S>) -> Opt
     }
 }
 
-/// `AURORA_DLSS_FG_FAIL`'s generations to fail: `<from>` every one from
-/// that one on, `<from>-<to>` those two and what is between.
-#[cfg_attr(
-    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
-    allow(dead_code, reason = "builds with DLSS only")
-)]
-fn fg_fail_range(value: &str) -> Option<std::ops::RangeInclusive<u64>> {
+/// `AURORA_DLSS_FG_FAIL`'s generations to fail (and the configurations of
+/// `AURORA_SURFACE_REFUSE`, present.rs): `<from>` every one from that one
+/// on, `<from>-<to>` those two and what is between.
+pub(crate) fn fg_fail_range(value: &str) -> Option<std::ops::RangeInclusive<u64>> {
     let (from, to) = match value.split_once('-') {
         Some((from, to)) => (from, to.trim().parse().ok()?),
         None => (value, u64::MAX),

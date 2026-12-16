@@ -15951,6 +15951,15 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // the window's surface refused again and again (its reason is in the
+        // log): nothing more can be shown either
+        if stats.window_refused && !gfx.renderer.device_lost() {
+            log::error!("the window can no longer be drawn: ending the session");
+            crate::crash::failure("The graphics driver refused to show the window again.");
+            self.gfx = Some(gfx);
+            self.shutdown(event_loop);
+            return;
+        }
         // a background thread the session cannot go on without panicked
         // (crash/threads.rs): leave cleanly, the crash window says which
         if let Some(thread) = crate::crash::thread_died() {

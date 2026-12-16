@@ -3257,6 +3257,10 @@ pub struct RenderStats {
     /// The render targets could not be made: video memory is full, the
     /// frame shows the interface alone, and they are tried again.
     pub video_memory_full: bool,
+    /// wgpu refused to show the window again after DLSS frame generation,
+    /// try after try (renderer.rs `configure_first`): nothing more can be
+    /// drawn to it, the viewer closes.
+    pub window_refused: bool,
     /// Main thread: the sleep the frame pacing asks before the next frame
     /// reads its input (pacing.rs, ms).
     pub pace_ms: f32,

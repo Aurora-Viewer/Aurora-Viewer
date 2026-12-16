@@ -3250,6 +3250,9 @@ pub(crate) struct Backend {
     /// before it left (GPU recovery)
     fg_gave_up: crate::dlss_fg::GaveUp,
     fg_gave_up_shown: Option<Option<bool>>,
+    /// Whether the window's surface took its first configuration since it
+    /// was last made: no image is asked of it before (`configure_first`)
+    first_configuration: crate::present::FirstConfiguration,
     /// Linux: sl-ngx's presenter on the window's surface while frame
     /// generation runs (dlss.rs `Presenter`), and why it last could not
     /// run or stopped: frame generation then presents the prototype's way
@@ -6439,6 +6442,8 @@ impl Backend {
             log::error!("presentation: the window's surface: {why}");
             return Err(RenderError::Surface(why));
         }
+        let mut first_configuration = crate::present::FirstConfiguration::default();
+        first_configuration.taken();
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
         // the memory refused (egui-wgpu's `Renderer::new`, #3867), and the
@@ -7543,6 +7548,7 @@ impl Backend {
             fg_presenter_left: None,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             fg_stalls: (0, None),
+            first_configuration,
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             reflex_alone_failed: false,
             reflex_alone_shown: None,
@@ -12406,8 +12412,9 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
-        log::info!("presentation: the window's surface made again for DLSS frame generation");
+        if self.configure_first() {
+            log::info!("presentation: the window's surface made again for DLSS frame generation");
+        }
         true
     }
 
@@ -12445,6 +12452,7 @@ impl Backend {
             }
         }
         let unwind = AbortOnUnwind;
+        self.first_configuration.made_again();
         // SAFETY: the surface is taken out once and `self.surface` is
         // written again below, on every path that does not abort (a panic
         // meanwhile aborts: `unwind`), before anything reads it or `Drop`
@@ -12474,7 +12482,7 @@ impl Backend {
     /// running, its swapchain sized: the window is the presenter's then,
     /// and no swapchain of wgpu's may be made on it (nor while one that
     /// could not be stopped is left).
-    fn configure_window(&self) {
+    fn configure_window(&mut self) {
         #[cfg(all(feature = "dlss", target_os = "linux"))]
         if let Some(presenter) = &self.fg_presenter {
             presenter.resize(self.config.width, self.config.height);
@@ -12487,7 +12495,53 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        if self.first_configuration.configured() {
+            crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        } else {
+            self.configure_first();
+        }
+    }
+
+    /// The first configuration of a surface made again (`remake_surface`),
+    /// checked: whether wgpu took it. Refused, the surface is never asked
+    /// for an image (wgpu would panic), and the frames are skipped until a
+    /// later try passes (`retry_window`). A device lost meanwhile is left
+    /// to the recovery.
+    fn configure_first(&mut self) -> bool {
+        let mut config = self.config.clone();
+        crate::present::refuse_for_test(&mut config);
+        let taken = crate::present::try_configure_main(&self.surface, &self.device, &self.lost, &config);
+        if self.lost.get() {
+            return false;
+        }
+        match taken {
+            Ok(()) => {
+                let refused = self.first_configuration.taken();
+                if refused > 0 {
+                    log::info!("presentation: the window's surface configured after {refused} refusals");
+                }
+                true
+            }
+            Err(why) => {
+                let given_up = self.first_configuration.given_up();
+                let tries = self.first_configuration.refused(Instant::now());
+                if tries == 1 {
+                    log::error!("presentation: the window's surface, made again: {why}; no frame is drawn to it until a later try passes");
+                } else if !given_up && self.first_configuration.given_up() {
+                    log::error!("presentation: the window's surface refused {tries} times in a row, given up: {why}");
+                }
+                false
+            }
+        }
+    }
+
+    /// A refused first configuration tried again, when it is due
+    /// (`FirstConfiguration`); not while minimised, where the window has no
+    /// size to give a swapchain.
+    fn retry_window(&mut self, minimised: bool) {
+        if !minimised && self.first_configuration.retry_due(Instant::now()) {
+            self.configure_window();
+        }
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -12569,13 +12623,15 @@ impl Backend {
                     log::info!("DLSS: sl-ngx's presenter started for Reflex alone, real frames only, under Fifo");
                 }
                 self.fg_presenter = Some(presenter);
+                // (the window shows again, through it: refusals forgotten)
+                self.first_configuration = Default::default();
                 // (the ring made at the next frame)
                 self.fg = None;
             }
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+                self.configure_first();
             }
         }
     }
@@ -12596,7 +12652,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+                self.configure_first();
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is kept with it (`Presenter::end`), and
@@ -12619,7 +12675,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
+        self.configure_first();
         true
     }
 
@@ -13451,11 +13507,11 @@ impl Backend {
             }
             // (the mirror presents to the window: sl-ngx's presenter gives
             // it back before a session is made, or the start waits for a
-            // frame that stops it)
+            // frame that stops it, and for wgpu to take the window)
             #[cfg(all(feature = "dlss", target_os = "linux"))]
             if self.xr_seed.as_ref().is_some_and(|seed| seed.xr.is_some()) {
                 self.stop_fg_presenter(None);
-                if !self.fg_presenter_left_ended() {
+                if !self.fg_presenter_left_ended() || !self.first_configuration.configured() {
                     return Err(Box::new(packet));
                 }
             }
@@ -14051,10 +14107,9 @@ impl Backend {
             // swapchain refused, `try_configure_main`: this one stays and a
             // later try configures it again. The surface was configured
             // before, so wgpu reports a refusal to the device's handler, never
-            // the panic of a first configuration; except a surface DLSS frame
-            // generation made again on Wayland, `remake_surface`, which
-            // `stop_fg_presenter` configures unchecked: not guarded yet,
-            // TASKS.md)
+            // the panic of a first configuration; one DLSS frame generation
+            // made again on Wayland and never configured is drawn to only
+            // once wgpu takes it, `configure_first`)
             Err(e) => {
                 log::warn!("renderer: could not be made again: {e}");
                 self.oom.targets_failed(Instant::now());
@@ -14339,6 +14394,7 @@ impl Backend {
             // from the last present; the window's alone, not a second
             // camera's or an outside frame's renderer)
             if !self.external {
+                self.retry_window(surface.minimised);
                 // (before it: failures in a row forgotten, or its one try
                 // again, so that the presenter and Reflex follow; that try
                 // waits for a frame that can run it)
@@ -14460,6 +14516,10 @@ impl Backend {
             // (sl-ngx's presenter could not be stopped: its swapchain may
             // still hold the window, which is not the viewer's to draw to)
             None
+        } else if !self.external && !self.first_configuration.configured() {
+            // (its surface made again, and refused by wgpu: an image asked
+            // of it would panic; tried again by `retry_window`)
+            None
         } else if let Some(target) = {
             // FSR frame generation with the setting: while TAA or FSR writes
             // the motion vectors, in the window's own frames (not a photo,
@@ -14577,6 +14637,7 @@ impl Backend {
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
+        stats.window_refused = self.first_configuration.given_up();
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
