@@ -315,19 +315,20 @@ pub fn poll() -> Vec<Done> {
     WORKER.get().map(|worker| worker.done.try_iter().collect()).unwrap_or_default()
 }
 
-/// Waits (at most `limit`) for the queued writes and removals before the
-/// process ends, so that a password the user asked to forget is not left
-/// in the store. A store waiting on its unlock dialog is not waited for.
-/// The removals not done by then (still queued, or in the store's hands)
-/// go to the file for the next start within the same limit: its last
-/// quarter is kept for that, and the file's lock, which another viewer may
-/// hold, is waited for no longer.
+/// Waits (at most `limit`, counted from the first call: the exit calls it
+/// twice) for the queued writes and removals before the process ends, so
+/// that a password the user asked to forget is not left in the store. A
+/// store waiting on its unlock dialog is not waited for. The removals not
+/// started by then go to the file for the next start within the same
+/// limit (its last quarter is kept for that): the file's lock, which
+/// another viewer may hold, is waited for no longer.
 pub fn finish_for_exit(limit: std::time::Duration) -> bool {
+    static END: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     let Some(worker) = WORKER.get() else {
         return true;
     };
-    let start = std::time::Instant::now();
-    let (wait_end, end) = (start + limit.mul_f32(0.75), start + limit);
+    let end = *END.get_or_init(|| std::time::Instant::now() + limit);
+    let wait_end = end.checked_sub(limit / 4).unwrap_or(end);
     let mut done = true;
     while worker.queued.load(std::sync::atomic::Ordering::Acquire) > 0 {
         if std::time::Instant::now() >= wait_end {
@@ -337,17 +338,19 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    let left = unsaved_removals();
-    if !left.is_empty() {
-        let count = left.len();
-        let ids: Vec<u64> = left.iter().map(|(id, _)| *id).collect();
-        match change_journal(&journal_path(), Some(end), |journal| {
-            for (_, removal) in left {
-                journal.merge(removal);
+    if pending().iter().any(|pending| !pending.saved) {
+        // read under the file's lock, which the worker holds while it
+        // settles a removal: one done meanwhile is not written back
+        let mut written = Vec::new();
+        let saved = change_journal(&journal_path(), Some(end), |journal| {
+            for pending in pending().iter().filter(|pending| !pending.saved) {
+                journal.merge(pending.removal.clone());
+                written.push(pending.id);
             }
-        }) {
-            Ok(()) => mark_saved(&ids),
-            Err(err) => log::warn!("{count} credential removals not kept for the next start: {err}"),
+        });
+        match saved {
+            Ok(()) => mark_saved(&written),
+            Err(err) => log::warn!("credential removals not kept for the next start: {err}"),
         }
     }
     done
@@ -435,11 +438,13 @@ struct Journal {
 }
 
 impl Journal {
-    /// A save of the removal's entry was asked after it.
+    /// A save of the removal's entry was asked after it, or at the same
+    /// time in another viewer (requests of one viewer never share a time,
+    /// `stamp`): the save wins a tie.
     fn cancels(&self, removal: &Removal) -> bool {
         self.kept
             .iter()
-            .any(|kept| kept.at > removal.asked && removal.is_for(&kept.service, &kept.account))
+            .any(|kept| kept.at >= removal.asked && removal.is_for(&kept.service, &kept.account))
     }
 
     /// A removal not done, unless a later save cancels it: one per entry,
@@ -460,7 +465,7 @@ impl Journal {
     /// at `at`: the removals of the entry asked before it go.
     fn kept(&mut self, service: &str, written: &str, at: u64) {
         self.removals
-            .retain(|removal| removal.asked >= at || !removal.is_for(service, written));
+            .retain(|removal| removal.asked > at || !removal.is_for(service, written));
         match self.kept.iter_mut().find(|kept| kept.service == service && kept.account == written) {
             Some(kept) => kept.at = kept.at.max(at),
             None => self.kept.push(Kept {
@@ -471,14 +476,15 @@ impl Journal {
         }
     }
 
-    /// The store did the removal `done`: it leaves, with the older ones of
-    /// its entry, and so do the saves its deletion came after.
+    /// The store did the removal `done` (or a save cancelled it): it
+    /// leaves, with the older ones of its entry, and so do the saves asked
+    /// before it, which its deletion came after.
     fn removed(&mut self, done: &Removal) {
         let (service, written) = done.entry();
         self.removals
             .retain(|removal| removal.asked > done.asked || !removal.is_for(&service, &written));
         self.kept
-            .retain(|kept| kept.at > done.asked || kept.service != service || kept.account != written);
+            .retain(|kept| kept.at >= done.asked || kept.service != service || kept.account != written);
     }
 }
 
@@ -496,7 +502,7 @@ fn pending() -> std::sync::MutexGuard<'static, Vec<Pending>> {
     REMOVALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// A save on its way to the store, as the worker records it once kept.
+/// A save on its way to the store, recorded in the file once kept.
 struct Written {
     id: u64,
     service: &'static str,
@@ -505,11 +511,14 @@ struct Written {
 }
 
 /// The store kept `written`: the removals of its entry asked before it
-/// leave this session's and the file. An error means the file still holds
-/// such a removal, which the next start would do.
+/// leave this session's and the file, under the file's lock. An error
+/// means the file may still hold such a removal, which the next start
+/// would do.
 fn record_kept(path: &std::path::Path, written: &Written) -> std::io::Result<()> {
-    supersede(&mut pending(), written.id, written.service, &written.account);
-    change_journal(path, None, |journal| journal.kept(written.service, &written.account, written.at))
+    change_journal(path, None, |journal| {
+        journal.kept(written.service, &written.account, written.at);
+        supersede(&mut pending(), written.id, written.service, &written.account);
+    })
 }
 
 /// The removals queued before the write `write` of `written` (its service
@@ -518,39 +527,9 @@ fn supersede(removals: &mut Vec<Pending>, write: u64, service: &str, written: &s
     removals.retain(|pending| pending.id > write || !pending.removal.is_for(service, written));
 }
 
-/// The removal `id` is done (or a later save cancelled it): it leaves the
-/// pending ones, and the file.
-fn acknowledged(path: &std::path::Path, id: u64) {
-    let done = {
-        let mut removals = pending();
-        removals
-            .iter()
-            .position(|pending| pending.id == id)
-            .map(|index| removals.remove(index).removal)
-    };
-    if let Some(done) = done
-        && path.exists()
-        && let Err(err) = change_journal(path, None, |journal| journal.removed(&done))
-    {
-        log::warn!("credential removals file not changed: {err}");
-    }
-}
-
-/// The store refused the removal `id`: it goes to the file at once, on the
-/// worker, so that the exit has nothing to write for it.
-fn refused_removal(path: &std::path::Path, id: u64) {
-    let removal = pending()
-        .iter()
-        .find(|pending| pending.id == id && !pending.saved)
-        .map(|pending| pending.removal.clone());
-    let Some(removal) = removal else {
-        return;
-    };
-    match change_journal(path, None, |journal| journal.merge(removal)) {
-        Ok(()) => mark_saved(&[id]),
-        // the exit tries again
-        Err(err) => log::warn!("credential removals file not changed: {err}"),
-    }
+/// The removal `id` no longer waits, in this session.
+fn forget_pending(id: u64) {
+    pending().retain(|pending| pending.id != id);
 }
 
 fn mark_saved(ids: &[u64]) {
@@ -559,12 +538,28 @@ fn mark_saved(ids: &[u64]) {
     }
 }
 
-fn unsaved_removals() -> Vec<(u64, Removal)> {
-    pending()
-        .iter()
-        .filter(|pending| !pending.saved)
-        .map(|pending| (pending.id, pending.removal.clone()))
-        .collect()
+/// Every viewer's writes and removals of the store's entries take this OS
+/// lock, beside the file's own (which the exit takes alone): a removal
+/// looks for a newer save and deletes, a save writes and is recorded, each
+/// as one step that another viewer's cannot split. It is held while the
+/// store waits on its unlock dialog: another viewer's write or removal
+/// waits for it on its own worker, as it would for that store. None when
+/// it cannot be taken: the order is then left to chance.
+fn store_order(path: &std::path::Path) -> Option<std::fs::File> {
+    let taken = (|| -> std::io::Result<std::fs::File> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path.with_extension("store.lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    })();
+    taken.map_err(|err| log::warn!("credential store order not kept: {err}")).ok()
 }
 
 /// Changes the file under the OS lock every viewer of this computer takes
@@ -619,6 +614,19 @@ fn change_journal(path: &std::path::Path, deadline: Option<std::time::Instant>, 
 /// login's reads, and they stay in it until done.
 pub fn resume_removals() {
     queue(Job::Resume);
+}
+
+/// The file's removals to do, read under its lock (a removal another
+/// viewer is settling is not taken half done).
+fn resume(path: &std::path::Path) -> Vec<Job> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    let mut jobs = Vec::new();
+    if let Err(err) = change_journal(path, None, |journal| jobs = resumed(journal, &mut pending())) {
+        log::warn!("credential removals file not read: {err}");
+    }
+    jobs
 }
 
 /// The file's removals to do, once each, as jobs: not those a later save
@@ -834,86 +842,120 @@ fn refused(job: Job) -> Option<Done> {
 /// One job on the worker, with the bookkeeping of its removals and saves
 /// in the file at `path`; the app's answers go to `done`.
 fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>) {
-    let written = match &job {
-        Job::Store {
-            id, grid, username, asked, ..
-        } => Some(Written {
-            id: *id,
-            service: SERVICE,
-            account: account(grid, username),
-            at: *asked,
-        }),
-        Job::Write {
-            id,
-            service,
-            grid,
-            username,
-            asked,
-            ..
-        } => Some(Written {
-            id: *id,
-            service,
-            account: account(grid, username),
-            at: *asked,
-        }),
-        Job::Read { .. } | Job::Remove { .. } | Job::Resume => None,
-    };
-    match &job {
+    match job {
         Job::Resume => {
-            let journal = read_journal(path);
-            let jobs = resumed(&journal, &mut pending());
-            for job in jobs {
+            for job in resume(path) {
                 settle(backend, path, job, done);
             }
-            return;
         }
-        // a save asked after it, by any viewer: the removal no longer applies
         Job::Remove {
             id,
             service,
             grid,
             username,
             asked,
-        } if read_journal(path).cancels(&Removal {
-            service: (*service).to_owned(),
-            grid: grid.clone(),
-            username: username.clone(),
-            asked: *asked,
-        }) =>
-        {
-            acknowledged(path, *id);
-            return;
-        }
-        _ => {}
-    }
-    match run(backend, job, now()) {
-        Some(Done::Removed { id, removed: true }) => acknowledged(path, id),
-        // a refused removal stays listed, for the next start
-        Some(Done::Removed { id, removed: false }) => refused_removal(path, id),
-        Some(Done::Written { written: true }) => {
-            if let Some(written) = &written
-                && let Err(err) = record_kept(path, written)
-            {
-                log::warn!(
-                    "{}: an older removal may delete this credential at the next start: {err}",
-                    written.service
-                );
+        } => remove(
+            backend,
+            path,
+            id,
+            Removal {
+                service: service.to_owned(),
+                grid,
+                username,
+                asked,
+            },
+        ),
+        Job::Read { .. } => {
+            if let Some(answer) = run(backend, job, now()) {
+                let _ = done.send(answer);
             }
         }
-        Some(Done::Stored { id, kept: true }) => {
-            // not recorded, an older removal in the file would delete it at
-            // the next start: said as not kept
-            let kept = written.as_ref().is_none_or(|written| {
-                record_kept(path, written)
-                    .map_err(|err| log::warn!("credential removals file not changed: {err}"))
-                    .is_ok()
-            });
-            let _ = done.send(Done::Stored { id, kept });
+        Job::Store { .. } | Job::Write { .. } => {
+            let written = match &job {
+                Job::Store {
+                    id, grid, username, asked, ..
+                } => Written {
+                    id: *id,
+                    service: SERVICE,
+                    account: account(grid, username),
+                    at: *asked,
+                },
+                Job::Write {
+                    id,
+                    service,
+                    grid,
+                    username,
+                    asked,
+                    ..
+                } => Written {
+                    id: *id,
+                    service,
+                    account: account(grid, username),
+                    at: *asked,
+                },
+                Job::Read { .. } | Job::Remove { .. } | Job::Resume => return,
+            };
+            let _order = store_order(path);
+            match run(backend, job, now()) {
+                Some(Done::Stored { id, kept: true }) => {
+                    // not recorded, an older removal in the file would
+                    // delete it at the next start: said as not kept
+                    let kept = record_kept(path, &written)
+                        .map_err(|err| log::warn!("credential removals file not changed: {err}"))
+                        .is_ok();
+                    let _ = done.send(Done::Stored { id, kept });
+                }
+                Some(Done::Written { written: true }) => {
+                    if let Err(err) = record_kept(path, &written) {
+                        log::warn!(
+                            "{}: an older removal may delete this credential at the next start: {err}",
+                            written.service
+                        );
+                    }
+                }
+                Some(answer @ Done::Stored { .. }) => {
+                    let _ = done.send(answer);
+                }
+                _ => {}
+            }
         }
-        Some(Done::Written { written: false }) | None => {}
-        Some(answer) => {
-            let _ = done.send(answer);
+    }
+}
+
+/// The removal `removal` (the job `id`), in the store's order: first in
+/// the file, so that one still waiting on the unlock dialog when the
+/// process ends is done at the next start, or dropped when a save of its
+/// entry was asked since, by any viewer; then in the store. Done, it
+/// leaves the file; refused, it stays there for the next start.
+fn remove(backend: &impl Backend, path: &std::path::Path, id: u64, removal: Removal) {
+    let _order = store_order(path);
+    let mut cancelled = false;
+    let listed = change_journal(path, None, |journal| {
+        if journal.cancels(&removal) {
+            cancelled = true;
+            journal.removed(&removal);
+        } else {
+            journal.merge(removal.clone());
         }
+    });
+    match listed {
+        Ok(()) if cancelled => {
+            forget_pending(id);
+            return;
+        }
+        Ok(()) => mark_saved(&[id]),
+        // done all the same, as asked; the exit lists it if it is refused
+        Err(err) => log::warn!("credential removals file not changed: {err}"),
+    }
+    if !backend.delete(&removal.service, &removal.grid, &removal.username) {
+        return;
+    }
+    if let Err(err) = change_journal(path, None, |journal| {
+        journal.removed(&removal);
+        forget_pending(id);
+    }) {
+        log::warn!("credential removals file not changed: {err}");
+        forget_pending(id);
     }
 }
 
@@ -1436,10 +1478,9 @@ mod tests {
             let asked: Vec<u64> = journal.removals.iter().map(|removal| removal.asked).collect();
             assert_eq!(asked, [2, 3, 5], "{service}");
             assert!(journal.cancels(&removal(service, "synthetic.resident", 3)));
-            assert!(
-                !journal.cancels(&removal(service, "synthetic.resident", 4)),
-                "asked at the same time"
-            );
+            // asked at the same time in two viewers: the save wins
+            assert!(journal.cancels(&removal(service, "synthetic.resident", 4)));
+            assert!(!journal.cancels(&removal(service, "synthetic.resident", 5)));
             // a later removal done: the save it came after is forgotten
             journal.removed(&removal(service, "synthetic.resident", 5));
             assert!(journal.kept.is_empty());
@@ -1488,7 +1529,7 @@ mod tests {
         });
         settle(&locked, &path, forget, &done);
         assert_eq!(read_journal(&path).removals, [removal(SERVICE, user, 100)]);
-        assert!(unsaved_removals().iter().all(|(id, _)| *id != first));
+        assert!(pending().iter().any(|pending| pending.id == first && pending.saved));
         // viewer two keeps a save of it, asked later
         let save = Job::Store {
             id: next_id(),
