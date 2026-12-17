@@ -812,17 +812,19 @@ impl LoginForm {
 
     /// The store answered the 2FA write `id`: true when it is the old
     /// settings value's (`migrate_legacy_mfa`) and the store settled it, so
-    /// that value goes now. A write not done keeps it, and the next read the
-    /// store answers for its account writes it again.
+    /// that value goes now. A write not done keeps it, still waiting for
+    /// its account (a login keeping 2FA does not drop it), and the next
+    /// read the store answers for that account writes it again.
     pub fn legacy_mfa_written(&mut self, id: u64, settled: bool) -> bool {
         if self.mfa_migration.as_ref().is_none_or(|(write, _)| *write != id) {
             return false;
         }
-        self.mfa_migration = None;
         if !settled {
             log::info!("credential store: the old 2FA value was not written, kept in the settings for the next answered read");
+            return false;
         }
-        settled
+        self.mfa_migration = None;
+        true
     }
 
     /// A login of `key` succeeded: true when the old settings value goes
@@ -3266,9 +3268,13 @@ mod tests {
         assert_eq!(written.as_deref(), Some("synthetic-legacy"));
         assert!(form.mfa_authorization.is_some(), "the login can send it meanwhile");
         assert!(!form.legacy_mfa_written(40, true), "another write");
-        // not written: kept, for the next answered read
+        // not written: kept, for the next answered read, and through a
+        // login that keeps 2FA
         assert!(!form.legacy_mfa_written(41, false));
-        assert!(form.mfa_migration.is_none());
+        assert_eq!(form.mfa_migration, Some((41, alpha.clone())));
+        form.remember_mfa = true;
+        assert!(!form.legacy_mfa_done_at_login(&alpha));
+        form.remember_mfa = false;
         form.mfa_authorization = None;
         assert!(!form.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |_| Some(42)));
         // a login keeping it while the write waits keeps the old value too
