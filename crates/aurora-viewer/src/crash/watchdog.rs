@@ -573,33 +573,15 @@ pub fn freeze_number(text: &str) -> Option<u64> {
     text.lines().next()?.strip_prefix(FREEZE_NUMBER)?.trim().parse().ok()
 }
 
-/// The empty file whose name says that freeze number `n` began
-/// ([`freeze_began`]).
-const FREEZE_BEGUN: &str = "freeze-begun-";
-
-/// Freeze number `begun` began: a file of its own says so first
-/// ([`FREEZE_BEGUN`], created new and never written again, so no later
-/// attempt can take that word back), then the last freeze's stacks go, and
-/// the sign of life says it too (`freezes`). The report reads all of them
-/// ([`freezes_begun`]) and leaves the last freeze's stacks out even when
-/// they could not be removed and this freeze saves none of its own. Only a
-/// folder that refuses every one of these keeps them shown. Returns whether
+/// Freeze number `begun` began: the last freeze's stacks go, and the sign
+/// of life says at once that a later freeze began (`freezes`), in
+/// `alive.txt` or at least in one of its copies on the way, which the
+/// report reads too ([`freezes_begun`]): it leaves the last freeze's stacks
+/// out even when they could not be removed and this freeze saves none of
+/// its own. Only a folder that refuses the removal and every copy of the
+/// sign of life until the viewer ends keeps them shown. Returns whether
 /// `alive.txt` was written.
 fn freeze_began(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
-    let marked = std::fs::File::create_new(dir.join(format!("{FREEZE_BEGUN}{begun}")))
-        .map(drop)
-        .or_else(|e| {
-            if e.kind() == std::io::ErrorKind::AlreadyExists {
-                Ok(())
-            } else {
-                Err(e)
-            }
-        })
-        .is_ok();
-    if marked && begun > 1 {
-        // the number before has nothing more to tell
-        let _ = std::fs::remove_file(dir.join(format!("{FREEZE_BEGUN}{}", begun - 1)));
-    }
     let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
     write_alive(dir, responsive, begun, answered)
 }
@@ -645,7 +627,7 @@ struct Answered {
 }
 
 /// Written apart then renamed, twice: a session stopped midway leaves the
-/// last complete one, in `alive.txt` or its pending copy. `begun`: the number of the last freeze begun (0: none
+/// last complete one, in `alive.txt` or one of its copies. `begun`: the number of the last freeze begun (0: none
 /// yet). Returns whether `alive.txt` now holds this one.
 fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
     use std::fmt::Write;
@@ -676,14 +658,55 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
     if let Some(state) = STATE.try_lock().ok().and_then(|s| s.clone()) {
         state.lines(&mut text);
     }
-    // written whole beside, then renamed to the pending copy, then into
-    // place: a write cut short or refused never empties the pending copy,
-    // which may hold the only word that a later freeze began
-    // ([`freezes_begun`]) while the rename into place is refused
-    let (written, pending) = (dir.join("alive.tmp"), dir.join("alive.pending"));
-    std::fs::write(&written, text).is_ok()
-        && std::fs::rename(written, &pending).is_ok()
-        && std::fs::rename(pending, dir.join("alive.txt")).is_ok()
+    // Each attempt writes a new copy beside (`alive-<n>.tmp`), never a file
+    // an earlier attempt left, then renames it to the pending copy, then
+    // into place: a complete copy is only ever replaced by a later complete
+    // one, so a write cut short or refused never takes back the word that
+    // a later freeze began ([`freezes_begun`]), wherever a refused rename
+    // left it.
+    let copy = dir.join(format!(
+        "{ALIVE_COPY}{}.tmp",
+        ALIVE_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let pending = dir.join("alive.pending");
+    if std::fs::write(&copy, text).is_err() {
+        // cut short: a number in it can only read lower than the truth
+        let _ = std::fs::remove_file(&copy);
+        return false;
+    }
+    if std::fs::rename(&copy, &pending).is_err() {
+        // the complete copy stays beside until a later one is pending
+        return false;
+    }
+    // the pending copy is newer than any a refused rename left (a look at
+    // the session's own folder, a few files)
+    for older in alive_copies(dir) {
+        let _ = std::fs::remove_file(older);
+    }
+    std::fs::rename(pending, dir.join("alive.txt")).is_ok()
+}
+
+/// The start of the name of a copy of `alive.txt` on its way ([`write_alive`]).
+const ALIVE_COPY: &str = "alive-";
+
+/// The number of the next copy of `alive.txt` ([`write_alive`]): never one
+/// an earlier attempt left.
+static ALIVE_COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The copies of `alive.txt` a refused rename left beside ([`write_alive`]).
+fn alive_copies(dir: &Path) -> Vec<std::path::PathBuf> {
+    std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(ALIVE_COPY) && name.ends_with(".tmp"))
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -809,29 +832,24 @@ pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
     read_values(&dir.join("alive.txt"))
 }
 
-/// The number of the last freeze begun: the largest of the
-/// [`FREEZE_BEGUN`] files' and of `freezes` in `alive.txt` and its copies
-/// on the way ([`write_alive`]). A viewer ended between a copy and its
-/// rename, a rename refused, or a later attempt cut short still leaves a
-/// word that a later freeze began. Any number found is a freeze that began
-/// (they only grow, and a number cut short reads lower), so the largest can
-/// only leave out stacks of a freeze another one followed.
+/// The number of the last freeze begun: the largest `freezes` of
+/// `alive.txt`, its pending copy and the copies a refused rename left
+/// beside ([`write_alive`]). A viewer ended between a copy and its rename,
+/// a rename refused, or a later attempt cut short still leaves the word
+/// that a later freeze began. Any number found is a freeze that began
+/// (they only grow, and a number cut short reads lower), so the largest
+/// can only leave out stacks of a freeze another one followed.
 pub fn freezes_begun(dir: &Path) -> Option<u64> {
-    let begun = |values: Vec<(String, String)>| {
-        values
+    let begun = |path: &Path| {
+        read_values(path)
             .into_iter()
             .find(|(k, _)| k == "freezes")
             .and_then(|(_, v)| v.parse::<u64>().ok())
     };
-    let marked = std::fs::read_dir(dir)
+    [dir.join("alive.txt"), dir.join("alive.pending")]
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.strip_prefix(FREEZE_BEGUN)?.parse::<u64>().ok());
-    ["alive.txt", "alive.pending", "alive.tmp"]
-        .iter()
-        .filter_map(|name| begun(read_values(&dir.join(name))))
-        .chain(marked)
+        .chain(alive_copies(dir))
+        .filter_map(|path| begun(&path))
         .max()
 }
 
@@ -858,9 +876,10 @@ fn read_values(path: &Path) -> Vec<(String, String)> {
 /// zeros, while its date, journaled with the rename, survives. The pending
 /// copies count too: a rename lost with the system leaves only them.
 pub fn alive_written(dir: &Path) -> Option<u64> {
-    ["alive.txt", "alive.pending", "alive.tmp"]
-        .iter()
-        .filter_map(|name| std::fs::metadata(dir.join(name)).and_then(|m| m.modified()).ok())
+    [dir.join("alive.txt"), dir.join("alive.pending")]
+        .into_iter()
+        .chain(alive_copies(dir))
+        .filter_map(|path| std::fs::metadata(path).and_then(|m| m.modified()).ok())
         .filter_map(|at| at.duration_since(UNIX_EPOCH).ok())
         .map(|at| at.as_secs())
         .max()
@@ -1003,62 +1022,50 @@ mod tests {
         // an older copy left by a refused rename tells nothing new
         std::fs::write(dir.join("alive.pending"), "tick=990\n").unwrap();
         assert_eq!(freezes_begun(&dir), Some(1));
-        // the copy written beside, the viewer ended before its first rename
-        std::fs::write(dir.join("alive.tmp"), "tick=1006\nfreezes=2\n").unwrap();
+        // a copy written beside, the viewer ended before its first rename
+        std::fs::write(dir.join("alive-7.tmp"), "tick=1006\nfreezes=2\n").unwrap();
         assert_eq!(freezes_begun(&dir), Some(2));
-        // cut short within the number: it reads lower, never higher
-        std::fs::write(dir.join("alive.tmp"), "tick=1006\nfreezes=1").unwrap();
+        // cut short within the number: it reads lower, never higher; a
+        // file of another name is no copy
+        std::fs::write(dir.join("alive-7.tmp"), "tick=1006\nfreezes=1").unwrap();
+        std::fs::write(dir.join("alive-8.txt"), "freezes=9\n").unwrap();
         assert_eq!(freezes_begun(&dir), Some(1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Codex on #6627: the sign of life whose rename into place is refused
-    /// keeps its pending copy whole while the next attempts are cut short
-    /// or refused, so the word that a later freeze began stays.
+    /// Codex on #6627: a retry after a refused rename emptied the only copy
+    /// telling that a later freeze began. Each attempt writes a new copy:
+    /// a complete one is only ever replaced by a later complete one.
     #[test]
-    fn a_later_attempt_cut_short_keeps_the_pending_copy_whole() {
+    fn a_complete_copy_of_the_sign_of_life_stays_until_a_later_one_replaces_it() {
         let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        write_alive(&dir, Some(1000), 1, None);
-        // `alive.txt` can no longer be replaced (a folder holding a file
-        // in its place): the new freeze's word stays in the pending copy
+        write_alive(&dir, Some(990), 1, None);
+        // the rename onto the pending copy refused (a folder holding a file
+        // in its place): the later freeze's copy stays beside
+        std::fs::create_dir_all(dir.join("alive.pending").join("held")).unwrap();
+        assert!(!freeze_began(&dir, Some(1000), 2, None));
+        assert_eq!(alive_copies(&dir).len(), 1);
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // the next attempts write copies of their own, refused too; one
+        // cut short (empty) takes nothing back
+        assert!(!write_alive(&dir, Some(1000), 2, None));
+        std::fs::write(dir.join("alive-999999.tmp"), "").unwrap();
+        assert_eq!(alive_copies(&dir).len(), 3);
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // the rename into place refused too: the pending copy keeps it
+        std::fs::remove_dir_all(dir.join("alive.pending")).unwrap();
         std::fs::remove_file(dir.join("alive.txt")).unwrap();
         std::fs::create_dir_all(dir.join("alive.txt").join("held")).unwrap();
-        assert!(!freeze_began(&dir, Some(1000), 2, None));
-        assert_eq!(freezes_begun(&dir), Some(2));
-        // the next attempt cannot even write its copy whole: the pending
-        // copy is untouched
-        std::fs::create_dir(dir.join("alive.tmp")).unwrap();
-        assert!(!write_alive(&dir, Some(1000), 2, None));
-        assert_eq!(freezes_begun(&dir), Some(2));
+        assert!(!write_alive(&dir, Some(1001), 2, None));
         assert!(std::fs::read_to_string(dir.join("alive.pending")).unwrap().contains("freezes=2"));
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// Codex on #6627: a later freeze's word in `alive.tmp` alone, its
-    /// rename refused, was emptied by the next attempt cut short. The file
-    /// of the freeze's own number stays whatever the sign of life does.
-    #[test]
-    fn a_freeze_begun_is_told_by_a_file_of_its_own() {
-        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        write_alive(&dir, Some(990), 0, None);
-        assert!(freeze_began(&dir, Some(990), 1, None));
-        assert!(dir.join("freeze-begun-1").exists());
-        // the sign of life can no longer be written at all (a folder in
-        // the way of its first copy), then an attempt left it empty
-        std::fs::create_dir(dir.join("alive.tmp")).unwrap();
-        assert!(!freeze_began(&dir, Some(1000), 2, None));
-        std::fs::remove_dir(dir.join("alive.tmp")).unwrap();
-        std::fs::write(dir.join("alive.tmp"), "").unwrap();
+        // once a copy is pending, those left beside go: it is newer
+        assert!(alive_copies(&dir).is_empty(), "{:?}", alive_copies(&dir));
         assert_eq!(freezes_begun(&dir), Some(2));
-        // only the last number is kept; a file of another name is not one
-        assert!(!dir.join("freeze-begun-1").exists());
-        std::fs::write(dir.join("freeze-begun-x"), "").unwrap();
-        assert_eq!(freezes_begun(&dir), Some(2));
-        // the same freeze told twice: still one file
-        freeze_began(&dir, Some(1000), 2, None);
-        assert!(dir.join("freeze-begun-2").exists());
+        // and once one is in place, nothing is left on the way
+        std::fs::remove_dir_all(dir.join("alive.txt")).unwrap();
+        assert!(write_alive(&dir, Some(1002), 2, None));
+        assert!(!dir.join("alive.pending").exists() && alive_copies(&dir).is_empty());
         assert_eq!(freezes_begun(&dir), Some(2));
         std::fs::remove_dir_all(dir).unwrap();
     }
