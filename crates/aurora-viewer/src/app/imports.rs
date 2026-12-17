@@ -4,6 +4,8 @@
 //   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Ansariel Hiller (FIRE-10628, upload
+//     cost toast option)
 //   newview/vjlocalmesh.cpp
 //     Copyright (C) 2022, Vaalith Jinn
 //     Authors: Vaalith Jinn

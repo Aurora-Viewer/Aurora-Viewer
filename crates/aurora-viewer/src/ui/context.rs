@@ -28,6 +28,8 @@
 //   llprimitive/object_flags.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, ban from all groups and group
+//     pinning) and Kitty Barnett (SL:KB, parcel and estate actions)
 //   newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life

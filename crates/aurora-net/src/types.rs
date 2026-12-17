@@ -61,6 +61,8 @@
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Ansariel Hiller (OpenSim service addresses), Beq Janus
+//     (hypergrid address) and Christopher Colosi (COLOSI, OpenSim currency)
 //   [Firestorm] newview/llfloaterscriptrecover.cpp,
 //   newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett

@@ -55,6 +55,11 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
@@ -74,6 +79,8 @@
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

@@ -115,6 +115,18 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, incoming IMs announced,
+//     stream fading, mouselook menu and combat options, nearby chat flash,
+//     no turn to a selected object, letter keys to chat, group snooze
+//     length), Ayamo Nozaki (Exodus Viewer, mouselook combat), Kitty
+//     Barnett (Catznip viewer, group chat snooze), Cinder Roxley (FS:CR,
+//     legacy search on teleport, IM window on offline messages), Kadah Coba
+//     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
+//     limit), PanteraPolnocy (FS:PP, group notices in IM logs, camera reset
+//     on movement, no object return notices, open IMs restored, only the
+//     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
+//     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
+//     a click on oneself)
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

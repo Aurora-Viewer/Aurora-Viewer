@@ -16,6 +16,8 @@
 //   newview/llwebprofile.cpp, newview/llwebprofile.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @showloc in photo names) and
+//     PanteraPolnocy (FS:PP, snapshot sound)
 //   newview/app_settings/commands.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.

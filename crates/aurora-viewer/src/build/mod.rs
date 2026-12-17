@@ -40,9 +40,17 @@
 //   newview/pipeline.h, llmath/xform.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, selection filters; grass
+//     and tree selection from Cinder Roxley, Alchemy viewer, after McCabe
+//     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
+//     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
+//     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
+//     shape in edit) and Alexie Birman (patch, rez under land group)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
+//     Firestorm port)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -50,9 +58,12 @@
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
+//     preferences of new objects)
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer

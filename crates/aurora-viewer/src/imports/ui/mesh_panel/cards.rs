@@ -3,9 +3,11 @@
 //   [Firestorm] newview/llfloatermodelpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, LOD suffix presets, My preset)
 //   [Firestorm] newview/llmodelpreview.cpp
 //     Copyright (C) 2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, physics shape presets)
 //   [Firestorm] newview/skins/default/xui/en/floater_model_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
