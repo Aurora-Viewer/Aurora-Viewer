@@ -622,9 +622,11 @@ struct PendingSelect {
     /// A command on the selection under way then (`editing`): one started
     /// since (F2's rename, Delete's confirmation or its move to the Trash,
     /// another command's dialog, the Aurora style's menu opened by Shift+F10)
-    /// is the user's choice of the selection. Set again to false once that
-    /// command ends (`drop_stale_pending`), so the next one counts too.
-    editing: bool,
+    /// is the user's choice of the selection, even one that follows
+    /// another without a frame between them (a menu's Rename). A command
+    /// that ends is forgotten (`drop_stale_pending`), so the next one of the
+    /// same kind counts too.
+    editing: Editing,
 }
 
 impl PendingSelect {
@@ -639,7 +641,7 @@ impl PendingSelect {
             view_changes: st.view_changes,
             browse: st.browse,
             search_field: st.search_field,
-            editing: editing(st),
+            editing: Editing::of(st),
         }
     }
 
@@ -654,14 +656,47 @@ impl PendingSelect {
             || self.view_changes != st.view_changes
             || self.browse != st.browse
             || self.search_field != st.search_field
-            || (!self.editing && editing(st))
+            || Editing::of(st).started_since(&self.editing)
     }
 }
 
-/// A command on the selection under way: a rename, a dialog, a Delete
-/// waiting for its answer, a row's menu (`PendingSelect::editing`).
-fn editing(st: &InventoryUi) -> bool {
-    st.rename.is_some() || st.dialog.is_some() || st.pending_delete.is_some() || st.row_menu.is_some()
+/// The commands on the selection under way (`PendingSelect::editing`): the
+/// row renamed, the kind of dialog open, a Delete waiting for its answer,
+/// the row whose menu is open.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Editing {
+    rename: Option<Uuid>,
+    dialog: Option<std::mem::Discriminant<EditDialog>>,
+    delete: bool,
+    menu: Option<Uuid>,
+}
+
+impl Editing {
+    fn of(st: &InventoryUi) -> Self {
+        Self {
+            rename: st.rename.as_ref().map(|edit| edit.id),
+            dialog: st.dialog.as_ref().map(std::mem::discriminant),
+            delete: st.pending_delete.is_some(),
+            menu: st.row_menu.map(|(id, _)| id),
+        }
+    }
+
+    /// One of them started since `then`: a command not under way then, or
+    /// another in place of the one that was. One that ended is not a start.
+    fn started_since(&self, then: &Self) -> bool {
+        (self.rename.is_some() && self.rename != then.rename)
+            || (self.dialog.is_some() && self.dialog != then.dialog)
+            || (self.delete && !then.delete)
+            || (self.menu.is_some() && self.menu != then.menu)
+    }
+
+    /// Forgets the commands that ended by `now`.
+    fn keep_under_way(&mut self, now: &Self) {
+        self.rename = self.rename.filter(|_| now.rename.is_some());
+        self.dialog = self.dialog.filter(|_| now.dialog.is_some());
+        self.delete &= now.delete;
+        self.menu = self.menu.filter(|_| now.menu.is_some());
+    }
 }
 
 /// "Copy to inventory"'s folder once selected (`take_visible`). Its items
@@ -1690,13 +1725,13 @@ impl InventoryUi {
     fn drop_stale_pending(&mut self) -> bool {
         // a command under way when the folder started waiting has ended:
         // the next one started is the user's choice again
-        let editing = editing(self);
+        let editing = Editing::of(self);
         for since in self
             .pending_select
             .iter_mut()
             .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
         {
-            since.editing &= editing;
+            since.editing.keep_under_way(&editing);
         }
         if let Some(pin) = self.copied_pin.take() {
             if !pin.since.changed(self) {
@@ -3936,6 +3971,8 @@ fn inventory_contents(
 /// clipboard command, or a mouse button pressed, held or released (a click
 /// lands on its release, after its press in an earlier frame). The copied
 /// folder waits for a frame without it (`InventoryUi::take_visible_after`).
+/// Read in the inventory window's own pass: a window outside the viewer
+/// has its own viewport, whose input the viewer's pass does not hold.
 fn selection_input(ctx: &egui::Context) -> bool {
     ctx.input(|i| {
         i.pointer.any_down()
@@ -4283,7 +4320,6 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
-    st.take_visible_after(selection_input(ctx));
     fetch_whole_inventory(inv, st);
     // Copied folders load their whole tree for the paste; once loaded, they
     // are not walked again every frame until the inventory changes.
@@ -4368,6 +4404,9 @@ pub fn show(
         }
     }
     floater.show(ctx, p, open, |ui| {
+        // in the window's own pass, which holds its input when it is
+        // outside the viewer (`selection_input`)
+        st.take_visible_after(selection_input(ui.ctx()));
         if let Some(dual) = dual.as_deref_mut() {
             let available = ui.available_size();
             let separator_width = 8.0;
@@ -4546,9 +4585,9 @@ pub fn show(
             fetch_whole_inventory(&mut world.inventory, &mut w.state);
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
-        if !w.hosted() {
-            w.state.take_visible_after(selection_input(ctx));
-        }
+        // the waiting copied folder is taken in the window's own pass, which
+        // holds its input when it is outside the viewer (`selection_input`)
+        let takes_visible = !w.hosted();
         w.state.clipboard.clone_from(&st.clipboard);
         w.state.cut = st.cut;
         clipboard::prepare(&mut w.state);
@@ -4602,6 +4641,9 @@ pub fn show(
         if classic {
             w.state.aurora = None;
             floater.show(ctx, p, &mut w.open, |ui| {
+                if takes_visible {
+                    w.state.take_visible_after(selection_input(ui.ctx()));
+                }
                 if w.additional || w.state.torn_off {
                     inventory_contents(ui, p, icons, &mut world.inventory, &mut w.state, prefs, &facts, &mut actions);
                 } else if w.state.single_folder.is_some() {
@@ -4646,6 +4688,9 @@ pub fn show(
             }
             let floater = title_width_action(floater, layout, &mut widen, &mut narrow);
             floater.show(ctx, p, &mut w.open, |ui| {
+                if takes_visible {
+                    w.state.take_visible_after(selection_input(ui.ctx()));
+                }
                 aurora::contents(
                     ui,
                     p,
@@ -6119,6 +6164,54 @@ mod tests {
             assert_eq!(st.reveal, None, "{case} {already}");
             assert_eq!(st.selection, HashSet::from([row]), "{case} {already}");
         }
+        // a menu open as the folder started waiting, whose Rename or Delete
+        // takes its place without a frame between them
+        for rename in [true, false] {
+            let mut st = InventoryUi {
+                selected: Some(row),
+                selection: HashSet::from([row]),
+                row_menu: Some((row, egui::Pos2::ZERO)),
+                ..Default::default()
+            };
+            st.show_copied_folder(&inv, &prefs, folder);
+            st.take_visible();
+            assert!(st.pending_select.is_some(), "the menu was already open");
+            st.row_menu = None;
+            if rename {
+                st.rename = Some(InlineRename {
+                    id: row,
+                    name: String::new(),
+                    focus: true,
+                });
+            } else {
+                st.dialog = Some(EditDialog::Delete {
+                    ids: vec![row],
+                    purge: false,
+                    from_places: false,
+                });
+            }
+            st.visible.push(folder);
+            st.take_visible();
+            assert!(st.pending_select.is_none(), "the menu's command, rename {rename}");
+            assert_eq!(st.selection, HashSet::from([row]));
+        }
+        // a command that ends is not a start
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            rename: Some(InlineRename {
+                id: row,
+                name: String::new(),
+                focus: true,
+            }),
+            row_menu: Some((row, egui::Pos2::ZERO)),
+            ..Default::default()
+        };
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.row_menu = None;
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder), "the menu closed, the rename still under way");
     }
 
     /// Review of PR #5711: input given on Recent Items as the copied folder
