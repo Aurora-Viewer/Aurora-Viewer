@@ -1308,8 +1308,9 @@ mod tests {
 
     /// A restore stamps every file it reads just before reading it, the
     /// map file chosen for a slot and applied over the load included: one
-    /// saved just before the restore is the version read, and its watch
-    /// does not take a later replacement for it.
+    /// saved just before the restore is the version read, and the next
+    /// watch check reloads once it is replaced, even by a file with an
+    /// older time.
     #[test]
     fn a_restore_stamps_the_chosen_files_it_reads_before_reading_them() {
         let files = Files::new();
@@ -1343,6 +1344,34 @@ mod tests {
                 .map(|watch| watch.stamp.iter().any(|(path, kept)| *path == custom && *kept == now)),
             Some(true)
         );
+        // the next watch checks, through the watch answer's own handler:
+        // nothing changed, nothing reloads; the map replaced by a file with
+        // an older time, it reloads
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = restored.id;
+        let paths = restored.watch.as_ref().expect("watched").paths.clone();
+        let mut imports = Imports {
+            entries: vec![restored],
+            ..Default::default()
+        };
+        imports.entries[0].local_live = true;
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(!imports.entries[0].reloading, "nothing changed");
+        image::RgbImage::from_pixel(4, 4, image::Rgb([10; 3]))
+            .save(&custom)
+            .expect("replaced");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&custom)
+            .and_then(|file| file.set_modified(old))
+            .expect("time");
+        imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(imports.entries[0].reloading, "the replacement, older in time, reloads");
     }
 
     #[test]
