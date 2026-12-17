@@ -5967,6 +5967,42 @@ mod tests {
         assert_eq!(st.selection, HashSet::from([row]));
     }
 
+    /// Review of PR #5711: Home, End and the page keys on an empty list
+    /// move nothing, but they are the user's keys: the waiting copied
+    /// folder is cancelled, and not selected when its items arrive.
+    #[test]
+    fn a_selection_key_on_an_empty_list_cancels_the_waiting_copied_folder() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folder = Uuid::from_u128(3);
+        let prefs = InventoryPreferences::default();
+        for key in [egui::Key::Home, egui::Key::End, egui::Key::PageUp, egui::Key::PageDown] {
+            let mut st = InventoryUi::default();
+            st.show_copied_folder(&inv, &prefs, folder);
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                events: vec![egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                assert!(!select_keys::handle(ui, &inv, &mut st, false), "{key:?}: no row to go to");
+            }));
+            assert!(st.pending_select.is_none(), "{key:?}");
+            assert_eq!(st.reveal, None, "{key:?}");
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, None, "{key:?}");
+        }
+    }
+
     #[test]
     fn creator_keys_follow_the_items_written() {
         let item = |id: u128, creator: u128, owner: u128| aurora_net::inventory::InvItem {

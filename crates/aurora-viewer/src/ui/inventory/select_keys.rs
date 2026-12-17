@@ -238,6 +238,12 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
             _ => true,
         });
     });
+    // the user's own keys, even those that move nothing (Home on an empty
+    // list, Ctrl+arrows that keep the selection): a copied folder still
+    // waiting is not selected or scrolled to over them (`PendingSelect`)
+    if !moves.is_empty() || !commands.is_empty() {
+        st.drop_copied();
+    }
     let order: Vec<Uuid> = keyboard::shown_order(st).to_vec();
     let mut changed = false;
     for command in commands {
@@ -280,10 +286,6 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
         };
         let target = order[to];
         if let Move::Focus(_) = step {
-            // the user's own move, though the selection stays: a copied
-            // folder still waiting is not selected or scrolled to over it
-            // (`PendingSelect`)
-            st.drop_copied();
             st.focus = Some(target);
             continue;
         }
