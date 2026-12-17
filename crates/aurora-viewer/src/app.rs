@@ -261,6 +261,8 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+#[path = "mcp_bridge.rs"]
+pub(crate) mod mcp_bridge;
 mod texture_picker;
 mod typing_pointer;
 mod window_drag_cursor;
@@ -299,6 +301,7 @@ mod graphics_start;
 mod grid_status;
 mod group_chat_moderation;
 mod group_titles;
+mod headless;
 mod hover_height;
 mod hover_tips;
 mod hud_drag;
@@ -392,6 +395,7 @@ mod worn_complete;
 mod worn_demo;
 mod worn_trace;
 
+#[derive(Debug)]
 enum Screen {
     Login,
     Loading { since: Instant },
@@ -426,10 +430,10 @@ struct SuitcaseAsk {
 struct Gfx {
     /// Before the window: the renderer's surface, made from the window's
     /// raw handles, goes first (the renderer also keeps the window until
-    /// then, `Renderer::new`).
+    /// then, `Renderer::new`). `None` in `--offscreen-gpu` headless mode.
     renderer: Renderer,
-    egui_state: egui_winit::State,
-    window: Arc<Window>,
+    egui_state: Option<egui_winit::State>,
+    window: Option<Arc<Window>>,
     /// Revealed only once the renderer has presented its first image.
     shown: bool,
     maximize_on_show: bool,
@@ -1546,6 +1550,7 @@ pub struct App {
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
     blender_live: crate::blender_live::Live,
+    mcp_bridge: mcp_bridge::McpBridge,
     /// The external script editor sync's server (editor_sync.rs).
     editor_sync: crate::editor_sync::EditorSync,
     task_transfer: std::collections::VecDeque<ui::inventory::task_drop::PendingTransfer>,
@@ -2389,7 +2394,7 @@ impl App {
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
         let rlva_switch = crate::world::rlva::switch::Switch::new(settings.rlva_enabled);
-        Ok(Box::new(App {
+        let mut app = Box::new(App {
             area_search_ui: ui::area_search::AreaSearchUi::from_saved(&settings.area_search),
             settings,
             disk_cache,
@@ -2806,19 +2811,24 @@ impl App {
             music_status: Default::default(),
             music_error_said: Default::default(),
             music_certificate_said: Default::default(),
-            audio_engine: match aurora_audio::AudioEngine::new_with_device(out_device) {
-                Ok(e) => {
-                    let o = e.output_info();
-                    log::info!("audio: {} ({} Hz, {} canaux)", o.device_name, o.sample_rate, o.channels);
-                    match voice_output {
-                        aurora_audio::VoiceStream::Same => e.set_voice_output_device(None),
-                        aurora_audio::VoiceStream::Separate(name) => e.set_voice_output_device(Some(name)),
+            audio_engine: if crate::cli::get().headless {
+                log::info!("audio: disabled in headless mode");
+                None
+            } else {
+                match aurora_audio::AudioEngine::new_with_device(out_device) {
+                    Ok(e) => {
+                        let o = e.output_info();
+                        log::info!("audio: {} ({} Hz, {} canaux)", o.device_name, o.sample_rate, o.channels);
+                        match voice_output {
+                            aurora_audio::VoiceStream::Same => e.set_voice_output_device(None),
+                            aurora_audio::VoiceStream::Separate(name) => e.set_voice_output_device(Some(name)),
+                        }
+                        Some(e)
                     }
-                    Some(e)
-                }
-                Err(e) => {
-                    log::warn!("audio disabled: {e}");
-                    None
+                    Err(e) => {
+                        log::warn!("audio disabled: {e}");
+                        None
+                    }
                 }
             },
             applied_audio: None,
@@ -2941,6 +2951,7 @@ impl App {
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
+            mcp_bridge: Default::default(),
             editor_sync: Default::default(),
             task_transfer: Default::default(),
             contents_copies: Default::default(),
@@ -2995,7 +3006,9 @@ impl App {
                 )
             }),
             demo_sky_view: None,
-        }))
+        });
+        app.init_mcp_bridge();
+        Ok(app)
     }
 
     /// What the experience demo's simulator answers or does on its own.
@@ -3066,6 +3079,10 @@ impl App {
             }
         }
         let outcome = self.world.rlva_send_boundary(&mut cmd, actor);
+        // `mcp_send` reports the first (outer) command's fate to its tool
+        if self.mcp_bridge.recording_boundary && self.mcp_bridge.last_boundary.is_none() {
+            self.mcp_bridge.last_boundary = Some(outcome);
+        }
         // (the self-test reads the answer to the command it just sent)
         self.rlva_selftest.runner.boundary(outcome, &cmd);
         match outcome {
@@ -4497,6 +4514,7 @@ impl App {
     }
 
     fn on_app_event(&mut self, ev: NetEvent) {
+        self.mcp_observe_event(&ev);
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -5105,6 +5123,7 @@ impl App {
             }
             NetEvent::HoverParcel { handle, parcel } => self.on_hover_parcel(handle, parcel),
             NetEvent::LoginProgress { message, fraction } => {
+                log::info!("NetEvent::LoginProgress: '{message}' ({fraction})");
                 self.loading_stage = message.clone();
                 self.login_progress = Some((message, fraction));
             }
@@ -5118,6 +5137,9 @@ impl App {
                 next_server,
                 unencrypted_server,
             } => {
+                log::warn!(
+                    "NetEvent::LoginFailed: error='{error}', mfa={mfa_required}, tos={tos_required}, crit={critical_required}, bad_cred={bad_credentials}, prev={previous_session}, next={next_server:?}"
+                );
                 // A refused login spends its code, whatever the reason: the next
                 // attempt sends none, so the server can ask for a new one
                 // (LLLoginInstance::constructAuthParams starts with an empty
@@ -5183,6 +5205,7 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                log::info!("NetEvent::LoggedIn: agent_id={}, session_id={}", l.agent_id, l.session_id);
                 // a new session starts at the default angle: a relog with the
                 // camera zoomed sends its angle again (LLViewerCamera::setView
                 // sends each change, the login's setDefaultFOV included)
@@ -6283,7 +6306,7 @@ impl App {
     /// conversations' cards. Demo captures stay silent unless
     /// AURORA_DEMO_SOUND is set.
     fn media_volume(&self) -> f32 {
-        if self.demo && std::env::var_os("AURORA_DEMO_SOUND").is_none() {
+        if crate::cli::get().headless || (self.demo && std::env::var_os("AURORA_DEMO_SOUND").is_none()) {
             return 0.0;
         }
         audio_mute::media_volume(&self.settings.audio, self.minimized_mute.active)
@@ -6305,17 +6328,22 @@ impl App {
     fn toggle_mic(&mut self) {
         if self.speak_denied().is_none() {
             self.mic_on = !self.mic_on;
+            if !self.mic_on {
+                self.mcp_bridge.voice_transmit = false;
+            }
         }
     }
 
     /// Voice transmission wanted (microphone button / push-to-talk).
     fn talking(&self) -> bool {
-        if self.minimized_mute.active || self.speak_denied().is_some() {
+        if crate::cli::get().headless || self.minimized_mute.active || self.speak_denied().is_some() {
             false
         } else if self.settings.audio.mic_hold {
-            self.mic_button_held || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
+            self.mic_button_held
+                || self.mcp_bridge.voice_transmit
+                || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
-            self.mic_on
+            self.mic_on || self.mcp_bridge.voice_transmit
         }
     }
 
@@ -8263,7 +8291,7 @@ impl App {
         let minimized = self
             .gfx
             .as_ref()
-            .and_then(|g| self.window_hidden.minimized_for_mute(&g.window))
+            .and_then(|g| g.window.as_ref().and_then(|w| self.window_hidden.minimized_for_mute(w)))
             .map(|minimized| effective_window_state(self.focused, minimized, self.vr_camera.is_some()).1);
         if !self.minimized_mute.update(self.settings.audio.mute_when_minimized, minimized) {
             return;
@@ -8417,6 +8445,29 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.shutdown_inner(Some(event_loop));
+    }
+
+    pub(crate) fn shutdown_headless(&mut self) {
+        if self.mcp_bridge.shutdown_completed {
+            return;
+        }
+        self.mcp_bridge.shutdown_completed = true;
+        self.shutdown_inner(None);
+        self.gfx = None;
+        self.outside.exit();
+        // Mirror ApplicationHandler::exiting: drop renderer/threads cleanly and
+        // drain voice sessions before process exit to avoid TLS destructor aborts.
+        if !self.voice.close_for_exit().wait(Duration::from_secs(3)) {
+            log::warn!("a voice session was still closing at exit");
+        }
+    }
+
+    pub(crate) fn mcp_shutdown_requested(&self) -> bool {
+        self.mcp_bridge.shutdown_requested
+    }
+
+    fn shutdown_inner(&mut self, event_loop: Option<&ActiveEventLoop>) {
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -8460,6 +8511,7 @@ impl App {
         if !self.net.wait_viewer_stats(Duration::from_secs(2)) {
             log::debug!("the last viewer statistics report was still being posted at exit");
         }
+
         if self.capture.is_none() {
             ui::layout::save(&self.egui_ctx);
         }
@@ -8499,7 +8551,9 @@ impl App {
         crate::world::region_tracker::save_before_exit();
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
-        event_loop.exit();
+        if let Some(el) = event_loop {
+            el.exit();
+        }
     }
 
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
@@ -8672,21 +8726,20 @@ impl App {
             return;
         }
         self.geom_changed = None;
-        let Some(g) = &self.gfx else {
+        let Some(win) = self.gfx.as_ref().and_then(|g| g.window.as_ref()) else {
             return;
         };
-        if g.window.fullscreen().is_some() || g.window.is_maximized() || g.window.is_minimized().unwrap_or(false) {
+        if win.fullscreen().is_some() || win.is_maximized() || win.is_minimized().unwrap_or(false) {
             return;
         }
-        let s = g.window.inner_size();
+        let s = win.inner_size();
         if s.width == 0 || s.height == 0 {
             return;
         }
-        let sf = g.window.scale_factor();
+        let sf = win.scale_factor();
         let logical_size = ((s.width as f64 / sf) as u32, (s.height as f64 / sf) as u32);
-        let mut position = g.window.outer_position().ok().map(|p| (p.x, p.y));
-        let mut display = g
-            .window
+        let mut position = win.outer_position().ok().map(|p| (p.x, p.y));
+        let mut display = win
             .current_monitor()
             .as_ref()
             .and_then(crate::window_display::SavedDisplay::from_monitor);
@@ -8698,7 +8751,7 @@ impl App {
                 .iter()
                 .any(|d| crate::window_display::titlebar_reachable(d, current.0, current.1))
             {
-                let home_monitor = g.window.current_monitor().or_else(|| event_loop.primary_monitor());
+                let home_monitor = win.current_monitor().or_else(|| event_loop.primary_monitor());
                 let home = crate::window_display::monitor_index(home_monitor.as_ref(), &displays).unwrap_or(0);
                 if let Some(placement) = crate::window_display::restore_placement(
                     self.settings.window_display.as_ref(),
@@ -8709,7 +8762,7 @@ impl App {
                     home,
                 ) {
                     if (placement.position.x, placement.position.y) != current {
-                        g.window.set_outer_position(placement.position);
+                        win.set_outer_position(placement.position);
                         position = Some((placement.position.x, placement.position.y));
                     }
                     display = displays.get(placement.monitor_index).map(crate::window_display::Display::saved);
@@ -8735,7 +8788,7 @@ impl App {
         if self.capture.is_some() || forced_window_size().is_some() {
             return;
         }
-        let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else {
+        let Some(window) = self.gfx.as_ref().and_then(|g| g.window.clone()) else {
             return;
         };
         let entering = self.settings.window_fullscreen;
@@ -9326,11 +9379,15 @@ impl App {
             && !self.settings.audio.mic_hold
         {
             self.mic_on = on;
+            if !on {
+                self.mcp_bridge.voice_transmit = false;
+            }
         }
-        // the land forbids voice: the microphone goes off, without the
-        // toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
-        if self.mic_on && self.speak_denied().is_some() {
+        // the land forbids voice (or session ended): the microphone goes off,
+        // without the toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
+        if (self.mic_on || self.mcp_bridge.voice_transmit) && (!self.in_world() || self.speak_denied().is_some()) {
             self.mic_on = false;
+            self.mcp_bridge.voice_transmit = false;
             self.mic_was = false;
         }
         let world = &self.world;
@@ -9445,7 +9502,11 @@ impl App {
             Request::Profile(id) => self.profile_ui.open(&mut self.world, id),
             Request::GroupProfile(id) => self.group_profile_ui.open(&mut self.world, id),
             Request::PasteVector(which) => {
-                let text = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()).unwrap_or_default();
+                let text = self
+                    .gfx
+                    .as_mut()
+                    .and_then(|g| g.egui_state.as_mut()?.clipboard_text())
+                    .unwrap_or_default();
                 self.build.paste_vector(&mut self.world, &self.settings.build, which, &text);
             }
             Request::CopyKeys { feedback, anchor } => {
@@ -12080,17 +12141,154 @@ impl App {
         self.world.map.overlays.retain(|h, _| regions.contains_key(h));
     }
 
+    pub(crate) fn init_offscreen_gfx(&mut self) -> anyhow::Result<()> {
+        if self.gfx.is_some() {
+            return Ok(());
+        }
+        let w = self.settings.window_width.max(1280);
+        let h = self.settings.window_height.max(720);
+        let gpu = std::env::var("AURORA_GPU").unwrap_or_else(|_| self.settings.gpu_adapter.clone());
+        aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
+        let mut renderer = Renderer::new_offscreen(w, h, false, &gpu)?;
+        renderer.apply_settings(self.settings.render_settings());
+        self.note_gpus(&renderer);
+        self.gfx = Some(Gfx {
+            window: None,
+            shown: true,
+            maximize_on_show: false,
+            fullscreen_on_show: None,
+            unpresented: None,
+            renderer,
+            egui_state: None,
+            layout_watch: None,
+        });
+        log::info!("offscreen GPU renderer ready ({w}x{h}, windowless)");
+        Ok(())
+    }
+
+    pub(super) fn compose_agent_controls(&mut self) -> aurora_net::AgentControls {
+        let mut c = self.studio_agent_controls();
+        if joystick::vr_sends_digital_turns(
+            self.vr_mode.is_some(),
+            self.world.agent.is_sitting(),
+            self.world.agent.rotate_grabbed,
+        ) {
+            // Vehicle scripts, and a script that took left and right
+            // while standing, need the original digital turn controls,
+            // rather than desktop mouselook's turn-to-strafe conversion.
+            c.control_flags = self.world.agent.control_flags(&self.input, false) | (c.control_flags & control::MOUSELOOK);
+        }
+        // the walk to a double-clicked point (src/autopilot.rs)
+        c.control_flags = self.autopilot_controls(c.control_flags);
+        if let Some(flags) = self.vr_follow_flags {
+            let linear = control::AT_POS
+                | control::AT_NEG
+                | control::LEFT_POS
+                | control::LEFT_NEG
+                | control::UP_POS
+                | control::UP_NEG
+                | control::FAST_AT
+                | control::FAST_LEFT
+                | control::FAST_UP
+                | control::NUDGE_AT_POS
+                | control::NUDGE_AT_NEG
+                | control::NUDGE_LEFT_POS
+                | control::NUDGE_LEFT_NEG
+                | control::NUDGE_UP_POS
+                | control::NUDGE_UP_NEG;
+            c.control_flags = (c.control_flags & !linear) | flags;
+        }
+        c.control_flags = crate::movement::controls(
+            c.control_flags,
+            self.movement_runtime.state,
+            self.bridge_runtime.captures_motion(Instant::now()),
+        );
+        if self.autopilot.is_some() {
+            c.flags |= crate::autopilot::AU_FLAGS_CLIENT_AUTOPILOT;
+        }
+        // RenderHideGroupTitle (send_agent_update)
+        if self.settings.group_titles == crate::world::names::GroupTitles::AllExceptMine {
+            c.flags |= crate::autopilot::AU_FLAGS_HIDETITLE;
+        }
+        let moving = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
+        if self.world.status.away && c.control_flags & moving != 0 {
+            self.world.set_away(false);
+            self.auto_away = false;
+        }
+        if self.world.status.away {
+            c.control_flags |= control::AWAY;
+        }
+        c.control_flags = crate::agent::AgentState::quickjump_flags(c.control_flags, self.settings.quickjump);
+        // send_agent_update: Alt or Ctrl turns script clicks into releases
+        c.alt_or_ctrl = self.alt || self.ctrl;
+        if self.chat_ui.local_typing() && self.world.rlva.can_send_typing_start() {
+            c.state |= aurora_net::AGENT_STATE_TYPING;
+        }
+        // diagnostic: vertical controls sent to the simulator
+        let vertical = c.control_flags & (control::UP_POS | control::UP_NEG | control::FLY);
+        self.crouch_sent = vertical & control::UP_NEG != 0 && vertical & control::FLY == 0;
+        if vertical != self.last_vertical_flags {
+            log::info!(
+                "controls: up {} down {} fly {} (z {:.2})",
+                vertical & control::UP_POS != 0,
+                vertical & control::UP_NEG != 0,
+                vertical & control::FLY != 0,
+                self.world.agent.server_pos.z
+            );
+            self.last_vertical_flags = vertical;
+        }
+        if self.world.rlva.has("unsit") {
+            c.control_flags &= !control::STAND_UP;
+        }
+        if self.world.rlva.has("sit") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit")) {
+            c.control_flags &= !control::SIT_ON_GROUND;
+        }
+        if !self.world.agent.flying && self.world.rlva.has("jump") {
+            c.control_flags &= !control::UP_POS;
+        }
+        c
+    }
+
+    pub(super) fn flush_agent_camera_commands(&mut self) {
+        // a turn made on purpose leaves with the controls just handed over
+        if std::mem::take(&mut self.force_agent_update) {
+            self.net.send(NetCommand::ForceAgentUpdate);
+        }
+        // every change of the viewing angle goes to the simulator, as
+        // LLViewerCamera::setView (the end of a zoom's easing excepted)
+        if self.studio_photo_session.is_none()
+            && let Some(cmd) = headless::fov_command_if_changed(self.camera.fov_y, &mut self.sent_fov)
+        {
+            self.net.send(cmd);
+        }
+    }
+
+    pub(crate) fn tick_headless(&mut self) -> bool {
+        if !self.frame_inner(None) {
+            return false;
+        }
+        !self.mcp_bridge.shutdown_requested
+    }
+
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let _ = self.frame_inner(Some(event_loop));
+    }
+
+    fn frame_inner(&mut self, event_loop: Option<&ActiveEventLoop>) -> bool {
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
         {
             // Pump native events without advancing the demo or its capture
             // clock before the initial levels are ready for presentation.
             if !crate::scene::animesh::DemoShirts::poll(&mut self.demo_shirts, &mut self.scene, &mut g.renderer) {
-                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
-                return;
+                if let Some(event_loop) = event_loop {
+                    event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(Instant::now() + Duration::from_millis(4)));
+                }
+                return true;
             }
-            event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+            if let Some(event_loop) = event_loop {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+            }
         }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
@@ -12105,11 +12303,17 @@ impl App {
             self.vr_focused = g.renderer.vr_focused();
             // the compositor's answers, on Wayland (window_hidden.rs); the
             // focus in a window outside is the viewer's too
-            self.window_hidden.frame(event_loop, &g.window, wanted, in_front, locked);
+            if let (Some(el), Some(win)) = (event_loop, &g.window) {
+                self.window_hidden.frame(el, win, wanted, in_front, locked);
+            }
         }
         self.sync_minimized_mute();
         // a window behind gives its textures back (texture_budget::Background)
-        let minimized = self.gfx.as_ref().and_then(|g| g.window.is_minimized()).unwrap_or(false);
+        let minimized = self
+            .gfx
+            .as_ref()
+            .and_then(|g| g.window.as_ref().and_then(|w| w.is_minimized()))
+            .unwrap_or(false);
         let presenting = self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged());
         let (focused, minimized) = effective_window_state(self.in_front(), minimized, presenting);
         self.scene.textures.set_window_state(focused, minimized);
@@ -12164,8 +12368,8 @@ impl App {
         }
         if self.demo && crate::demo::projector_bench_done() {
             log::info!("projector benchmark end");
-            self.shutdown(event_loop);
-            return;
+            self.shutdown_inner(event_loop);
+            return false;
         }
         if self.demo && self.frame_count == 650 && std::env::var_os("AURORA_DEMO_EXIT").is_some() {
             self.request_exit();
@@ -12342,8 +12546,8 @@ impl App {
             }
         }
         if self.updater.poll(&mut self.settings, &mut self.login_info, self.net.runtime()) {
-            self.shutdown(event_loop);
-            return;
+            self.shutdown_inner(event_loop);
+            return false;
         }
         self.update_notice();
         self.update_render_info();
@@ -12380,8 +12584,8 @@ impl App {
         if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
             match action {
                 ui::exit::Action::Quit => {
-                    self.shutdown(event_loop);
-                    return;
+                    self.shutdown_inner(event_loop);
+                    return false;
                 }
                 ui::exit::Action::Logout => self.back_to_login(None),
                 ui::exit::Action::Cancel => {}
@@ -12424,8 +12628,10 @@ impl App {
         if let Some(t) = self.quit_at
             && now >= t
         {
-            event_loop.exit();
-            return;
+            if let Some(el) = event_loop {
+                el.exit();
+            }
+            return false;
         }
 
         // logo / icons
@@ -12436,8 +12642,10 @@ impl App {
             if let Some((rgba, w, h)) = l.icon
                 && let Ok(icon) = winit::window::Icon::from_rgba(rgba, w, h)
             {
-                if let Some(g) = &self.gfx {
-                    g.window.set_window_icon(Some(icon.clone()));
+                if let Some(g) = &self.gfx
+                    && let Some(win) = &g.window
+                {
+                    win.set_window_icon(Some(icon.clone()));
                 }
                 self.window_icon = Some(icon);
             }
@@ -12541,6 +12749,7 @@ impl App {
             if let Some(ap) = &mut self.autopilot {
                 ap.shift(shift);
             }
+            self.mcp_bridge.shift_walk_target(shift);
             self.scene.tumbleweeds.shift(shift);
             // the weather's memory of the ground (snow, wet, footprints)
             if let Some(gfx) = &mut self.gfx {
@@ -12868,7 +13077,11 @@ impl App {
         // AURORA_DEMO_LINK's lost link, before the frame takes the window
         self.demo_link_lost();
         let Some(mut gfx) = self.gfx.take() else {
-            return;
+            if event_loop.is_none() {
+                return self.step_headless_frame(dt, still, frozen, world_now);
+            }
+            self.update_mcp_bridge(None);
+            return true;
         };
         self.options_ui.vr_default_resolution = gfx.renderer.vr_default_resolution();
         if let Some(pose) = gfx.renderer.vr_head_pose() {
@@ -12907,6 +13120,25 @@ impl App {
         self.local_bakes.apply(&mut self.scene, &mut gfx.renderer);
         self.update_blender_live(&mut gfx.renderer);
         self.update_fit_clip();
+        self.update_mcp_bridge(Some(&mut gfx.renderer));
+        if event_loop.is_none() {
+            let capture_active = gfx.renderer.capture_request
+                || gfx.renderer.capture_scene
+                || gfx.renderer.captured.is_some()
+                || self.mcp_bridge.has_pending_capture()
+                || self.snapshots.capturing.is_some();
+            if !capture_active
+                && self.in_world()
+                && self
+                    .mcp_bridge
+                    .last_offscreen_render
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(250))
+            {
+                self.gfx = Some(gfx);
+                return self.step_headless_world(dt, still, frozen, world_now);
+            }
+            self.mcp_bridge.last_offscreen_render = Some(Instant::now());
+        }
         let t_up = Instant::now();
         let (w, h) = gfx.renderer.size();
         // a photo drawn at its own size this frame: its proportions, the
@@ -12923,7 +13155,9 @@ impl App {
         self.studio_photo_frame(&mut gfx.renderer);
         self.viewfinder_frame(&mut gfx.renderer);
         self.director_frame(dt);
-        self.director_pointer(&gfx.window);
+        if let Some(win) = &gfx.window {
+            self.director_pointer(win);
+        }
         self.photo_isolate_frame(&mut gfx.renderer);
         self.studio_frame(&mut gfx.renderer, dt);
         let photo = self.photo_frame(&mut gfx.renderer);
@@ -13132,85 +13366,7 @@ impl App {
             self.trace_own_motion();
             self.update_pointing();
             self.update_look_at(w as f32, h as f32);
-            let mut c = self.studio_agent_controls();
-            if joystick::vr_sends_digital_turns(
-                self.vr_mode.is_some(),
-                self.world.agent.is_sitting(),
-                self.world.agent.rotate_grabbed,
-            ) {
-                // Vehicle scripts, and a script that took left and right
-                // while standing, need the original digital turn controls,
-                // rather than desktop mouselook's turn-to-strafe conversion.
-                c.control_flags = self.world.agent.control_flags(&self.input, false) | (c.control_flags & control::MOUSELOOK);
-            }
-            // the walk to a double-clicked point (src/autopilot.rs)
-            c.control_flags = self.autopilot_controls(c.control_flags);
-            if let Some(flags) = self.vr_follow_flags {
-                let linear = control::AT_POS
-                    | control::AT_NEG
-                    | control::LEFT_POS
-                    | control::LEFT_NEG
-                    | control::UP_POS
-                    | control::UP_NEG
-                    | control::FAST_AT
-                    | control::FAST_LEFT
-                    | control::FAST_UP
-                    | control::NUDGE_AT_POS
-                    | control::NUDGE_AT_NEG
-                    | control::NUDGE_LEFT_POS
-                    | control::NUDGE_LEFT_NEG
-                    | control::NUDGE_UP_POS
-                    | control::NUDGE_UP_NEG;
-                c.control_flags = (c.control_flags & !linear) | flags;
-            }
-            c.control_flags = crate::movement::controls(
-                c.control_flags,
-                self.movement_runtime.state,
-                self.bridge_runtime.captures_motion(Instant::now()),
-            );
-            if self.autopilot.is_some() {
-                c.flags |= crate::autopilot::AU_FLAGS_CLIENT_AUTOPILOT;
-            }
-            // RenderHideGroupTitle (send_agent_update)
-            if self.settings.group_titles == crate::world::names::GroupTitles::AllExceptMine {
-                c.flags |= crate::autopilot::AU_FLAGS_HIDETITLE;
-            }
-            let moving = control::AT_POS | control::AT_NEG | control::LEFT_POS | control::LEFT_NEG | control::UP_POS | control::UP_NEG;
-            if self.world.status.away && c.control_flags & moving != 0 {
-                self.world.set_away(false);
-                self.auto_away = false;
-            }
-            if self.world.status.away {
-                c.control_flags |= control::AWAY;
-            }
-            c.control_flags = crate::agent::AgentState::quickjump_flags(c.control_flags, self.settings.quickjump);
-            // send_agent_update: Alt or Ctrl turns script clicks into releases
-            c.alt_or_ctrl = self.alt || self.ctrl;
-            if self.chat_ui.local_typing() && self.world.rlva.can_send_typing_start() {
-                c.state |= aurora_net::AGENT_STATE_TYPING;
-            }
-            // diagnostic: vertical controls sent to the simulator
-            let vertical = c.control_flags & (control::UP_POS | control::UP_NEG | control::FLY);
-            self.crouch_sent = vertical & control::UP_NEG != 0 && vertical & control::FLY == 0;
-            if vertical != self.last_vertical_flags {
-                log::info!(
-                    "controls: up {} down {} fly {} (z {:.2})",
-                    vertical & control::UP_POS != 0,
-                    vertical & control::UP_NEG != 0,
-                    vertical & control::FLY != 0,
-                    self.world.agent.server_pos.z
-                );
-                self.last_vertical_flags = vertical;
-            }
-            if self.world.rlva.has("unsit") {
-                c.control_flags &= !control::STAND_UP;
-            }
-            if self.world.rlva.has("sit") || (self.world.agent.is_sitting() && self.world.rlva.has("unsit")) {
-                c.control_flags &= !control::SIT_ON_GROUND;
-            }
-            if !self.world.agent.flying && self.world.rlva.has("jump") {
-                c.control_flags &= !control::UP_POS;
-            }
+            let c = self.compose_agent_controls();
             if late_camera_frame.is_some() && poser_auto_moves && self.camera.needs_animated_eyes(&self.world.agent, &camera_settings) {
                 late_controls = Some(c);
             } else {
@@ -13288,7 +13444,11 @@ impl App {
             log::info!("demo: window size {w}x{h} at frame {}", self.frame_count);
             // (applied at once, as on Wayland, winit sends no Resized event:
             // the renderer is told here)
-            if let Some(size) = gfx.window.request_inner_size(winit::dpi::LogicalSize::new(w, h)) {
+            if let Some(size) = gfx
+                .window
+                .as_ref()
+                .and_then(|win| win.request_inner_size(winit::dpi::LogicalSize::new(w, h)))
+            {
                 gfx.renderer.resize(size.width, size.height);
             }
         }
@@ -13549,6 +13709,7 @@ impl App {
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
             self.outfit_portrait_pose();
+            self.mcp_bridge.apply_poses(&mut self.scene.poser);
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
                 self.scene.ik_edit = Default::default();
@@ -13604,13 +13765,13 @@ impl App {
                 },
             );
             self.frame_profile.lap(Lap::Complexity);
-            let hud_size = gfx.window.inner_size();
-            self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
+            let (hud_w, hud_h) = gfx.renderer.size();
+            self.world.hud_area = self.hud_area([hud_w, hud_h]);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
                 (Some(spec), _) => spec.width as f32 / spec.height.max(1) as f32,
                 (None, Some([left, top, right, bottom])) => (right - left) / (bottom - top).max(1.0),
-                (None, None) => hud_size.width as f32 / hud_size.height.max(1) as f32,
+                (None, None) => hud_w as f32 / hud_h.max(1) as f32,
             };
             if self.build.hud_selected(&self.world) && !self.huds_shown() {
                 self.build.deselect_all(&self.world);
@@ -13621,7 +13782,7 @@ impl App {
                 .scene
                 .lists
                 .hud_view
-                .map(|view| self.world.hud_view([hud_size.width, hud_size.height], view.min_x, view.max_x));
+                .map(|view| self.world.hud_view([hud_w, hud_h], view.min_x, view.max_x));
             self.update_hud_drag(drag_view);
             if let Some(view) = drag_view {
                 self.keep_scaled_huds_accessible(view);
@@ -13788,16 +13949,7 @@ impl App {
                     });
                 }
             }
-            // a turn made on purpose leaves with the controls just handed over
-            if std::mem::take(&mut self.force_agent_update) {
-                self.net.send(NetCommand::ForceAgentUpdate);
-            }
-            // every change of the viewing angle goes to the simulator, as
-            // LLViewerCamera::setView (the end of a zoom's easing excepted)
-            if self.studio_photo_session.is_none() && (self.camera.fov_y - self.sent_fov).abs() > FOV_SEND_EPSILON {
-                self.sent_fov = self.camera.fov_y;
-                self.net.send(NetCommand::SetFov(self.sent_fov));
-            }
+            self.flush_agent_camera_commands();
             if camera_changed && (studio_view.is_none() || self.studio_photo_session.is_some()) {
                 view = if gfx.renderer.vr_engaged() {
                     self.camera.vr_view(self.vr_rig_yaw)
@@ -14102,10 +14254,9 @@ impl App {
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
-            self.scene
-                .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
-                    gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
-                });
+            self.scene.build_huds(&self.world, [hud_w, hud_h], huds_shown, |id| {
+                gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
+            });
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
@@ -15062,8 +15213,20 @@ impl App {
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
         }
         ui::fonts::preview::release_unused(&self.egui_ctx);
-        let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
-        let mut raw = gfx.egui_state.take_egui_input(&gfx.window);
+        let tearoff_release = if let (Some(el), Some(win)) = (event_loop, &gfx.window) {
+            self.outside_frame_start(el, win, &mut gfx.renderer)
+        } else {
+            None
+        };
+        let mut raw = if let (Some(egui_state), Some(win)) = (&mut gfx.egui_state, &gfx.window) {
+            egui_state.take_egui_input(win)
+        } else {
+            let (rw, rh) = gfx.renderer.size();
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(rw as f32, rh as f32))),
+                ..Default::default()
+            }
+        };
         if let Some(release) = tearoff_release {
             // End the old press before processing any new pointer input.
             raw.events.splice(..0, [release, egui::Event::PointerGone]);
@@ -15412,7 +15575,7 @@ impl App {
         let egui_state = &mut gfx.egui_state;
         // (and what the windows outside read at their last pass)
         let outside_events = self.outside.begin_frame(self.palette, || {
-            let text = egui_state.clipboard_text();
+            let text = egui_state.as_mut().and_then(|s| s.clipboard_text());
             self.inventory_ui.clipboard_changed(text.as_deref());
             text
         });
@@ -15422,9 +15585,11 @@ impl App {
             && (self.inventory_ui.native_clipboard_changed()
                 || raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(true))))
         {
-            self.inventory_ui.clipboard_changed(egui_state.clipboard_text().as_deref());
+            self.inventory_ui
+                .clipboard_changed(egui_state.as_mut().and_then(|s| s.clipboard_text()).as_deref());
         }
-        self.text_menu.prepare_clipboard(|| egui_state.clipboard_text());
+        self.text_menu
+            .prepare_clipboard(|| egui_state.as_mut().and_then(|s| s.clipboard_text()));
         self.text_menu.before(&ctx, &mut raw.events, self.demo.then_some(self.frame_count));
         let mut inventory_drop = Vec::new();
         let mut library_drop = None;
@@ -15483,7 +15648,9 @@ impl App {
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
         ui::chat::previews::clipboard_update(&ctx, &mut full.platform_output);
         self.inventory_ui.clipboard_output(&full.platform_output.commands);
-        self.thumbnail_clipboard_output(&full.platform_output.commands, || gfx.egui_state.clipboard_text());
+        self.thumbnail_clipboard_output(&full.platform_output.commands, || {
+            gfx.egui_state.as_mut().and_then(|s| s.clipboard_text())
+        });
         // AURORA_DEMO_INVENTORY=ime, AURORA_DEMO_CHAT_INPUT=os-ime: what the
         // viewer asks of the system's input method (scripts/test-ime-linux.py).
         // A drop of the composition lasts one frame: every one is counted, and
@@ -15519,7 +15686,7 @@ impl App {
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
-                if gfx.window.set_cursor_position(position).is_ok() {
+                if gfx.window.as_ref().is_some_and(|w| w.set_cursor_position(position).is_ok()) {
                     self.cursor_pos = (position.x, position.y);
                 } else {
                     self.numeric_drag.cancel();
@@ -15742,21 +15909,24 @@ impl App {
             .platform_output
             .cursor_image
             .take()
-            .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
+            .and_then(|image| event_loop.and_then(|el| self.cursor_shown.cursor(el, &image)));
         let icon = full.platform_output.cursor_icon;
         // no input method in a masked password field (#4383)
         crate::ui::password_ime::apply(&mut full.platform_output);
-        gfx.egui_state
-            .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);
-        match (self.cursor_shown.step(picture.as_ref().map(|(number, _)| *number), icon), picture) {
-            (crate::cursors::Change::Picture, Some((_, cursor))) => {
-                gfx.window.set_cursor_visible(true);
-                gfx.window.set_cursor(cursor);
+        if let (Some(egui_state), Some(win), Some(el)) = (&mut gfx.egui_state, &gfx.window, event_loop) {
+            egui_state.handle_platform_output_with_event_loop(win, el, full.platform_output);
+            match (self.cursor_shown.step(picture.as_ref().map(|(number, _)| *number), icon), picture) {
+                (crate::cursors::Change::Picture, Some((_, cursor))) => {
+                    win.set_cursor_visible(true);
+                    win.set_cursor(cursor);
+                }
+                (crate::cursors::Change::System, _) => crate::cursors::set_system(win, icon),
+                _ => {}
             }
-            (crate::cursors::Change::System, _) => crate::cursors::set_system(&gfx.window, icon),
-            _ => {}
         }
-        self.outside.platform(event_loop);
+        if let Some(el) = event_loop {
+            self.outside.platform(el);
+        }
         self.perf.ui_ms = t_ui.elapsed().as_secs_f32() * 1000.0;
         self.frame_profile.lap(Lap::Hover);
         self.evict_ui_images(&full.shapes);
@@ -15834,7 +16004,9 @@ impl App {
             crate::autoreplace::set_enabled(self.settings.auto_replace);
             crate::link_trust::configure(&self.settings.trusted_sites);
             crate::link_preview::configure_sites(&self.settings.link_previews.picture_sites, crate::demo::picture_sites());
-            sync_auto_render_scale(&mut self.settings, gfx.window.scale_factor());
+            if let Some(win) = &gfx.window {
+                sync_auto_render_scale(&mut self.settings, win.scale_factor());
+            }
             gfx.renderer.apply_settings(self.photo_render_settings());
             // (a parcel's saved preset is not in the settings: it stays shown)
             if !self.world.eep.parcel_held() {
@@ -15844,7 +16016,9 @@ impl App {
             self.disk_cache.set_limit_mb(self.settings.cache_size_mb);
             self.net.set_bandwidth(bandwidth_kbps(&self.settings));
         }
-        self.handle_actions(actions, event_loop);
+        if let Some(el) = event_loop {
+            self.handle_actions(actions, el);
+        }
         if self.vr_at_start && self.in_world() {
             // the scene around has a moment to arrive before the headset
             let since = *self.vr_world_since.get_or_insert_with(Instant::now);
@@ -16045,11 +16219,13 @@ impl App {
         self.gaming_mode_frame(gfx.renderer.vr_engaged());
         if stats.presented && !gfx.shown && !self.exit_windows_hidden {
             gfx.shown = true;
-            // On Windows, maximizing can show even a hidden window. Defer
-            // it until its client area already contains a rendered image;
-            // shown once, with the focus (window_show.rs)
-            crate::window_show::show(&gfx.window, gfx.maximize_on_show, gfx.fullscreen_on_show.take());
-            log::info!("startup window shown after the first presented frame");
+            if let Some(win) = &gfx.window {
+                // On Windows, maximizing can show even a hidden window. Defer
+                // it until its client area already contains a rendered image;
+                // shown once, with the focus (window_show.rs)
+                crate::window_show::show(win, gfx.maximize_on_show, gfx.fullscreen_on_show.take());
+                log::info!("startup window shown after the first presented frame");
+            }
             // a recovery's old window goes once its successor is on screen;
             // hidden first, as a render thread left behind in the driver
             // keeps it (`Renderer::new`)
@@ -16057,7 +16233,9 @@ impl App {
                 old.set_visible(false);
             }
             crate::splash::shown();
-            crate::crash::watch_window(&gfx.window);
+            if let Some(win) = &gfx.window {
+                crate::crash::watch_window(win);
+            }
             crate::crash::demo_freeze();
             crate::crash::demo_thread_death();
         }
@@ -16072,8 +16250,8 @@ impl App {
             // the render thread is gone (its panic is in the log): nothing
             // more can be shown, leave cleanly
             self.gfx = Some(gfx);
-            self.shutdown(event_loop);
-            return;
+            self.shutdown_inner(event_loop);
+            return false;
         }
         // the window's surface refused again and again (its reason is in the
         // log): nothing more can be shown either
@@ -16081,8 +16259,8 @@ impl App {
             log::error!("the window can no longer be drawn: ending the session");
             crate::crash::window_refused();
             self.gfx = Some(gfx);
-            self.shutdown(event_loop);
-            return;
+            self.shutdown_inner(event_loop);
+            return false;
         }
         // a background thread the session cannot go on without panicked
         // (crash/threads.rs): leave cleanly, the crash window says which
@@ -16090,14 +16268,16 @@ impl App {
             log::error!("the {thread} thread stopped after a panic: ending the session");
             crate::crash::failure(&format!("The {thread} thread stopped after a panic."));
             self.gfx = Some(gfx);
-            self.shutdown(event_loop);
-            return;
+            self.shutdown_inner(event_loop);
+            return false;
         }
         self.frame_profile.lap(Lap::Render);
         // frame limiter; vsync already paces at the rate of the screen the
         // window is on now (it may have moved, the screen may have changed
         // its mode)
-        self.screen_rate.poll(&gfx.window, Instant::now());
+        if let Some(win) = &gfx.window {
+            self.screen_rate.poll(win, Instant::now());
+        }
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
         gfx.renderer
@@ -16121,7 +16301,7 @@ impl App {
         );
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
-        let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
+        let hidden = self.occluded || gfx.window.as_ref().and_then(|w| self.window_hidden.minimized(w)).unwrap_or(false);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
@@ -16149,7 +16329,9 @@ impl App {
             // stale input; then the frame limiter
             gfx.renderer.wait_for_gpu();
             work = Some(self.frame_start.elapsed());
-            if let Some(target) = target {
+            if event_loop.is_some()
+                && let Some(target) = target
+            {
                 wait_until(self.frame_start + target);
             }
         }
@@ -16586,15 +16768,17 @@ impl App {
             if self.frame_count == crate::demo::attention::MINIMIZE_AT
                 && mode != "front"
                 && let Some(g) = &self.gfx
+                && let Some(w) = &g.window
             {
-                g.window.set_minimized(true);
+                w.set_minimized(true);
             }
             if self.frame_count == crate::demo::attention::RESTORE_AT
                 && mode == "capture"
                 && let Some(g) = &self.gfx
+                && let Some(w) = &g.window
             {
-                g.window.set_minimized(false);
-                g.window.focus_window();
+                w.set_minimized(false);
+                w.focus_window();
                 self.notif_ui.open = true;
             }
             let agent = self.world.agent_id;
@@ -16793,6 +16977,7 @@ impl App {
         // {
         //     self.bug_report.captured(w, h, pixels);
         // }
+        self.mcp_on_captured(&mut gfx.renderer);
         self.director_recorded(&mut gfx.renderer);
         self.report_abuse_captured(&mut gfx.renderer);
         if self.inventory_images.capturing.is_some()
@@ -16852,19 +17037,29 @@ impl App {
         self.crash_frame();
         self.end_deep_profile(&gfx.renderer);
         self.monitor_frame(&gfx.renderer);
-        self.crash_state(&gfx.renderer, &gfx.window);
+        if let Some(win) = &gfx.window {
+            self.crash_state(&gfx.renderer, win);
+        }
         self.gpu_stall_frame(&gfx.renderer);
         self.gfx = Some(gfx);
         if let Some(safe) = self.gpu_stall.recover.take() {
-            if !self.recover_from_gpu_loss(event_loop, safe) {
-                crate::crash::gpu_lost();
-                self.close_while_gpu_stalled(event_loop);
+            if let Some(el) = event_loop {
+                if !self.recover_from_gpu_loss(el, safe) {
+                    crate::crash::gpu_lost();
+                    self.close_while_gpu_stalled(el);
+                }
+            } else {
+                self.shutdown_headless();
             }
-            return;
+            return false;
         }
         if std::mem::take(&mut self.gpu_stall.close) {
-            self.close_while_gpu_stalled(event_loop);
-            return;
+            if let Some(el) = event_loop {
+                self.close_while_gpu_stalled(el);
+            } else {
+                self.shutdown_headless();
+            }
+            return false;
         }
         // the VR runtime is closing (SteamVR quit) and ends the process soon
         // if its device is still open: a new renderer without it, once the
@@ -16876,18 +17071,22 @@ impl App {
                 .as_ref()
                 .is_some_and(|g| g.renderer.vr_runtime_lost() && !g.renderer.vr_engaged())
         {
-            if !self.reopen_without_vr(event_loop) {
-                // its new device lost while it started (#4508): reported as
-                // the loss it is, as after a recovery from a loss; another
-                // failure (no window, no adapter) is not a loss
-                if aurora_render::loss_details().is_some() {
-                    // this loss never reaches gpu_stall_frame: its state is noted here
-                    self.note_state_at_loss(Instant::now());
-                    crate::crash::gpu_lost();
+            if let Some(el) = event_loop {
+                if !self.reopen_without_vr(el) {
+                    // its new device lost while it started (#4508): reported as
+                    // the loss it is, as after a recovery from a loss; another
+                    // failure (no window, no adapter) is not a loss
+                    if aurora_render::loss_details().is_some() {
+                        // this loss never reaches gpu_stall_frame: its state is noted here
+                        self.note_state_at_loss(Instant::now());
+                        crate::crash::gpu_lost();
+                    }
+                    self.close_while_gpu_stalled(el);
                 }
-                self.close_while_gpu_stalled(event_loop);
+            } else {
+                self.shutdown_headless();
             }
-            return;
+            return false;
         }
         self.release_postponed_cursor();
         self.update_window_drag_cursor();
@@ -18292,6 +18491,7 @@ impl App {
                 _ => {}
             }
         }
+        true
     }
 
     /// Demo keys reach the avatar: the text field the demo windows opened
@@ -20714,6 +20914,7 @@ impl App {
             ),
             &self.ui_images,
         );
+        self.draw_agent_control(&ctx, &p);
         ui::widgets::set_perceptual_volume(&ctx, self.settings.audio.perceptual_volume);
         let island = self.system_island();
         ui::bars::clock::set_chat_format(island.clock_format);
@@ -20782,6 +20983,18 @@ impl App {
                     && std::env::var("AURORA_DEMO_LOGIN_SUBMIT")
                         .is_ok_and(|frames| frames.split(',').any(|frame| frame.parse::<u64>().ok() == Some(self.frame_count)))
                 {
+                    self.login_form.editing = false;
+                    self.login_form.show_mfa = false;
+                    self.login_form.error = None;
+                    self.start_login();
+                }
+                if !self.demo && self.frame_count <= 2 && crate::cli::get().autologin {
+                    self.sync_remembered_password();
+                    let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    if self.login_form.stored.is_none() && self.login_form.password.is_empty() {
+                        self.login_form.stored = crate::credentials::load(&key.0, &key.1);
+                    }
+                    self.sync_remembered_mfa(&key);
                     self.login_form.editing = false;
                     self.login_form.show_mfa = false;
                     self.login_form.error = None;
@@ -24902,13 +25115,13 @@ impl ApplicationHandler for App {
         self.cursor_shown.forget();
         let layout_watch = crate::keybinds::LayoutWatch::new(&window);
         self.gfx = Some(Gfx {
-            window,
+            window: Some(window),
             shown: false,
             maximize_on_show: plan.maximized,
             fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
             unpresented: None,
             renderer,
-            egui_state,
+            egui_state: Some(egui_state),
             layout_watch,
         });
         if std::env::var_os("AURORA_DEMO").is_some() {
@@ -28482,8 +28695,8 @@ impl ApplicationHandler for App {
             // hidden over the field
             self.last_input = Instant::now();
             let held = self.cursor_hold.held() || self.clicks.scripted();
-            if let Some(graphics) = &mut self.gfx {
-                let events = &mut graphics.egui_state.egui_input_mut().events;
+            if let Some(egui_state) = self.gfx.as_mut().and_then(|g| g.egui_state.as_mut()) {
+                let events = &mut egui_state.egui_input_mut().events;
                 events.push(egui::Event::Text(text));
                 if !held {
                     self.typing_pointer.on_text(&self.egui_ctx, self.cursor_pos, events);
@@ -28499,7 +28712,9 @@ impl ApplicationHandler for App {
             && let Some(gfx) = &self.gfx
         {
             gfx.renderer.set_vr_enabled(false);
-            gfx.window.request_redraw();
+            if let Some(w) = &gfx.window {
+                w.request_redraw();
+            }
             return;
         }
 
@@ -28637,7 +28852,8 @@ impl ApplicationHandler for App {
             let full = self
                 .gfx
                 .as_ref()
-                .map_or(self.settings.window_fullscreen, |g| g.window.fullscreen().is_some());
+                .and_then(|g| g.window.as_ref())
+                .map_or(self.settings.window_fullscreen, |w| w.fullscreen().is_some());
             self.settings.window_fullscreen = !full;
             self.apply_fullscreen_setting();
             return;
@@ -28645,7 +28861,10 @@ impl ApplicationHandler for App {
         let Some(g) = self.gfx.as_mut() else {
             return;
         };
-        let first_event = g.egui_state.egui_input().events.len();
+        let (Some(win), Some(egui_state)) = (&g.window, &mut g.egui_state) else {
+            return;
+        };
+        let first_event = egui_state.egui_input().events.len();
         let resp = if from_outside
             || chat_pass
             || web_tab
@@ -28661,9 +28880,9 @@ impl ApplicationHandler for App {
             }
         } else {
             self.cursor_shown.event(&event);
-            g.egui_state.on_window_event(&g.window, &event)
+            egui_state.on_window_event(win, &event)
         };
-        let events = &mut g.egui_state.egui_input_mut().events;
+        let events = &mut egui_state.egui_input_mut().events;
         if (self.alt_text.len() != pending_alt_chars || events[first_event..].iter().any(typing_pointer::inserts_text))
             && !self.cursor_hold.held()
             && !self.clicks.scripted()
@@ -28676,7 +28895,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Resized(s) => {
                 ui::menu::window_geometry_changed(&self.egui_ctx);
-                if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
+                if sync_auto_render_scale(&mut self.settings, win.scale_factor()) {
                     g.renderer.apply_settings(crate::snapshot::light::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
@@ -28691,7 +28910,7 @@ impl ApplicationHandler for App {
                 // Moving the window to a display of another scale recomputes
                 // the automatic world resolution before the Resized event that
                 // winit sends next.
-                if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
+                if sync_auto_render_scale(&mut self.settings, win.scale_factor()) {
                     g.renderer.apply_settings(crate::snapshot::light::render_settings(
                         &self.settings,
                         &self.snapshots.ui.light,
@@ -29128,8 +29347,9 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(code), pressed);
                         if key_brought_windows_back(windows_drawn, self.windows_drawn())
                             && let Some(g) = self.gfx.as_mut()
+                            && let Some(egui_state) = &mut g.egui_state
                         {
-                            g.egui_state.egui_input_mut().events.truncate(first_event);
+                            egui_state.egui_input_mut().events.truncate(first_event);
                         }
                     }
                 }
@@ -29223,8 +29443,10 @@ impl ApplicationHandler for App {
                 return;
             }
             if self.numeric_drag.active() {
-                if let Some(g) = &mut self.gfx {
-                    g.egui_state.on_mouse_motion(delta);
+                if let Some(g) = &mut self.gfx
+                    && let Some(egui_state) = &mut g.egui_state
+                {
+                    egui_state.on_mouse_motion(delta);
                 }
                 return;
             }
@@ -29299,12 +29521,20 @@ impl ApplicationHandler for App {
             self.frame(event_loop);
             if let Some(g) = &mut self.gfx
                 && !g.shown
+                && let Some(w) = g.window.as_ref()
             {
                 let since = *g.unpresented.get_or_insert_with(Instant::now);
-                crate::window_show::still_unseen(&g.window, since);
+                crate::window_show::still_unseen(w, since);
             }
-        } else if let Some(g) = &self.gfx {
-            g.window.request_redraw();
+        } else {
+            if let Some(g) = &self.gfx
+                && let Some(w) = &g.window
+            {
+                w.request_redraw();
+            }
+            if self.gfx.is_none() || self.last_frame.elapsed() >= Duration::from_millis(50) {
+                self.update_mcp_bridge(None);
+            }
         }
     }
 }

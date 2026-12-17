@@ -345,7 +345,11 @@ impl App {
     }
     pub(super) fn poll_inventory_images(&mut self) {
         while let Some(request) = self.inventory_images.paste.pop_front() {
-            let text = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()).unwrap_or_default();
+            let text = self
+                .gfx
+                .as_mut()
+                .and_then(|g| g.egui_state.as_mut()?.clipboard_text())
+                .unwrap_or_default();
             match self.inventory_images.clipboard.paste(&text) {
                 Ok(PastedImage::Thumbnail(asset)) => self.fetch_thumbnail_asset(request, asset, false),
                 Ok(PastedImage::Text(asset)) => self.fetch_inventory_image(request, asset, false),
