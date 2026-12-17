@@ -6250,6 +6250,14 @@ both open states and the selection count. Capture at frame 620.
   turns (`AURORA_DEMO_CAMERA=drift,…`). Combine with
   `AURORA_DEMO_CAM="yaw,pitch,dist"` to look across the plaza. Capture from
   `AURORA_CAPTURE_FRAMES=700`.
+- **`AURORA_DEMO_CLOUDS_SUN=<azimuth>,<elevation>`** (with
+  `AURORA_DEMO_CLOUDS`): the sun of that scenario's sky in this direction,
+  in degrees, in the sky's own frame: azimuth 0 east, 90 north, 180 west,
+  270 south (counter-clockwise, unlike `AURORA_DEMO_HORIZON`'s compass
+  heading), elevation over the horizon (`demo_clouds.rs`). Only the sky's
+  sun moves (`AURORA_DEMO_SUN` moves the lighting's). For the thin air's
+  sunsets: `AURORA_DEMO_CLOUDS_SUN=270,3` with `AURORA_DEMO_HORIZON`'s
+  default heading (180, south) looks into a sun 3° up.
 - **`AURORA_THIN_AIR=1|0`** (also `on` / `off`): turns Preferences ›
   Graphics › Sky and environment › Planet curvature › Thin air on or off
   for this launch without touching the setting (never saved); anything
@@ -6261,11 +6269,12 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_HORIZON=<height>:167`: under 3 km the sky is the region's;
   from ~3.2 km the zenith deepens, and by 4 km it is black with stars by
   day, a bright band of air along the planet's edge and the sea below it
-  still lit; the far land and sea are less hazy from up there. A low sun
-  (`AURORA_DEMO_CLOUDS=fair`, `AURORA_DEMO_CLOUDS_SUN=270,2` and a heading
-  toward it) reddens the band and lights a warm glow over the sunset. With
-  planet curvature off, or Earth-like and below the build limit, the
-  picture is the same as with it off. `AURORA_PROFILE=1`: the physical sky
+  still lit; the far land and sea are a little less hazy from up there. A low sun
+  (`AURORA_DEMO_CLOUDS=fair`, `AURORA_DEMO_CLOUDS_SUN=270,3`, in the
+  south where the horizon camera looks) reddens the band and lights a warm glow over the sunset. With
+  planet curvature off the picture is the same as with it off; on the
+  Earth-like planet the base is ~3.6 km up, so only the last few hundred
+  metres under the build limit darken the sky a little. `AURORA_PROFILE=1`: the physical sky
   is in the sky's time (`g_terrain_sky`), only while the camera is over the
   base (about 0.95 ms at 2560 x 1390 on an RTX 3090).
 - **`AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]`**: far terrain on

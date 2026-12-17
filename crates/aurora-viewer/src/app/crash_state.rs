@@ -452,7 +452,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.sun_rays, "sun-rays-strength", Some(hundredths(s.sun_rays_strength)));
     word(s.planet_curvature, "curvature", None);
     word(s.planet_curvature, "planet-km", Some(whole(s.planet_radius_km)));
-    word(s.planet_curvature && s.thin_air, "thin-air", None);
+    word(s.planet_curvature && s.thin_air_drawn(), "thin-air", None);
     word(s.env_persist, "env-persist", None);
     // Ray tracing: the page blocks it without shadows, and its reflections
     // without SSR
