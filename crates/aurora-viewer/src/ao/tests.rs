@@ -1129,24 +1129,60 @@ fn ordinary_walk_and_run_overrides_leave_region_movement_running() {
 #[test]
 fn a_turn_ends_with_the_regions_stock_turn_even_without_a_new_stand() {
     // The stock turn stays on the region: when the region ends it, the AO
-    // turn ends too, with or without a STAND in the same list.
+    // turn ends too. The AO stopped the stock stand before the turn, and
+    // Second Life can end the turn without listing STAND again: the AO stand
+    // comes back either way.
     let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
     let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
     for state in [State::TurningLeft, State::TurningRight] {
-        let mut runtime = Runtime::default();
-        let raw = [signal(state, now)];
-        let (pose, commands) = runtime.update(Some(&set), frame(&raw), now, |_| true, |_| 0);
-        assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
-        assert!(
-            !pose.iter().any(|animation| animation.id == state.motion()),
-            "the local AO masks the stock turn"
-        );
-        assert!(!commands.contains(&(state.motion(), false)), "{state:?} stays on the region");
+        for relisted in [false, true] {
+            let mut runtime = Runtime::default();
+            let (pose, commands) = runtime.update(Some(&set), frame(&[signal(State::Standing, now)]), now, |_| true, |_| 0);
+            assert!(ao_stand(&pose));
+            assert!(commands.contains(&(State::Standing.motion(), false)), "the replaced stand stops");
+            runtime.update(Some(&set), frame(&[]), at(100), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "the stop's echo keeps the stand");
 
-        let (pose, commands) = runtime.update(Some(&set), frame(&[]), now + Duration::from_millis(500), |_| true, |_| 0);
-        assert_ne!(runtime.current, Some(state));
-        assert!(!pose.iter().any(|animation| animation.id == step(&set, state, 0)));
-        assert!(commands.contains(&(step(&set, state, 0), false)), "the AO turn stops");
+            let raw = [signal(state, at(200))];
+            let (pose, commands) = runtime.update(Some(&set), frame(&raw), at(200), |_| true, |_| 0);
+            assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(
+                !pose.iter().any(|animation| animation.id == state.motion()),
+                "the local AO masks the stock turn"
+            );
+            assert!(!commands.contains(&(state.motion(), false)), "{state:?} stays on the region");
+
+            let stand = PlayingAnimation::from_signal(State::Standing.motion(), 2, at(700), None);
+            let raw: &[PlayingAnimation] = if relisted { &[stand] } else { &[] };
+            let (pose, commands) = runtime.update(Some(&set), frame(raw), at(700), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing), "{state:?}, STAND listed again: {relisted}");
+            assert!(ao_stand(&pose), "{state:?}, STAND listed again: {relisted}");
+            assert!(!pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            assert!(commands.contains(&(step(&set, state, 0), false)), "the AO turn stops");
+            assert!(
+                !commands.contains(&(State::Standing.motion(), true)),
+                "the stock stand stays stopped"
+            );
+            assert_eq!(
+                commands.contains(&(State::Standing.motion(), false)),
+                relisted,
+                "a listed STAND is stopped again"
+            );
+
+            // The stand holds through the next empty list too.
+            let (pose, _) = runtime.update(Some(&set), frame(&[]), at(800), |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(State::Standing));
+            assert!(ao_stand(&pose));
+        }
     }
 }
 

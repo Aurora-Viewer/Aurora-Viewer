@@ -95,9 +95,10 @@ pub struct Runtime {
 /// OpenSimulator resetting a stopped movement default to STAND, and for the
 /// turns: once their stock turn was stopped, Second Life could end the turn
 /// without sending STAND, and the AO kept playing its turn until the avatar
-/// moved. Its own choices on top: a replaced stand is stopped (the stock sit
-/// is not, see `steady` in `update`), and so is the movement a special hold
-/// owns:
+/// moved. A turn that ends without STAND goes back to the stand the AO
+/// stopped (see `update`). Its own choices on top: a replaced stand is
+/// stopped (the stock sit is not, see `steady` in `update`), and so is the
+/// movement a special hold owns:
 /// - swimming, water walking, a water recovery and the anchored ground sit
 ///   own the whole pose, so their stock flight / walk is stopped;
 /// - the run hold bridges a brief loss of ground contact: only the stock fall
@@ -427,6 +428,14 @@ impl Runtime {
         }
     }
 
+    /// The stock stand the AO stopped on the region, if any.
+    fn stopped_stand(&self) -> Option<PlayingAnimation> {
+        self.suppressed
+            .values()
+            .find(|signal| State::from_motion(signal.id) == Some(State::Standing))
+            .copied()
+    }
+
     #[cfg(test)]
     pub fn update(
         &mut self,
@@ -503,6 +512,15 @@ impl Runtime {
                     self.restoring
                         .filter(|(_, _, sent)| now.saturating_duration_since(*sent) < Duration::from_secs(2))
                         .map(|(state, signal, _)| (state, signal))
+                })
+                // A turn stays on the region (`stop_region_signal`), and
+                // Second Life can end it without listing again the stand the
+                // AO stopped: go back to that stand.
+                .or_else(|| {
+                    self.raw_hold
+                        .filter(|(state, _)| matches!(state, State::TurningLeft | State::TurningRight) && !frame.on_object)
+                        .and_then(|_| self.stopped_stand())
+                        .map(|signal| (State::Standing, signal))
                 });
         }
         self.raw_hold = primary;
@@ -879,6 +897,15 @@ impl Runtime {
                 }
                 suppressed.insert(signal.id, *signal);
             }
+        }
+        // Remember the stand the AO stopped through a turn, for the turn's
+        // end above, while the region does not list it again.
+        if self
+            .raw_hold
+            .is_some_and(|(state, _)| matches!(state, State::TurningLeft | State::TurningRight))
+            && let Some(stand) = self.stopped_stand().filter(|stand| !frame.raw.iter().any(|a| a.id == stand.id))
+        {
+            suppressed.entry(stand.id).or_insert(stand);
         }
         self.suppressed = suppressed;
         if let Some((_, signal, _)) = self.restoring
