@@ -14,8 +14,9 @@
 //! last session ended with the GPU in trouble (stalled, lost, or the window
 //! frozen: `crash::take_gpu_trouble`), the login screen offers to start
 //! with the Potato level. Nothing changes without the user's click: the
-//! settings it replaces are kept aside (`graphics-before-safe.json`, the
-//! level's values only) and the same card then offers them back. The
+//! settings it replaces are kept aside (`graphics-before-safe.json`: the
+//! level's values, and the Weather quality and saved profile a level
+//! changes too) and the same card then offers them back. The
 //! Legacy Viewer's equivalent is its safe start (`--safe`:
 //! `LLFeatureManager::setSafe`, the "safe" feature mask applied in
 //! indra/newview/llfeaturemanager.cpp, and the DisplaySetToSafe notice of
@@ -32,10 +33,43 @@ fn backup_path() -> std::path::PathBuf {
     crate::settings::config_dir().join(FILE)
 }
 
-fn read_backup(path: &std::path::Path) -> Option<Values> {
+/// What the Potato level replaces: its values, and what `Preset::apply`
+/// changes beside them (the Weather quality, the saved profile selected), so
+/// that Restore puts back all of it. A file written before these two holds
+/// the values alone: they stay as they are then.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Backup {
+    #[serde(flatten)]
+    values: Values,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weather_quality: Option<crate::weather::WeatherQuality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_profile: Option<String>,
+}
+
+impl Backup {
+    fn read(s: &crate::settings::Settings) -> Backup {
+        Backup {
+            values: Values::read(s),
+            weather_quality: Some(s.weather.quality),
+            saved_profile: s.graphics_saved_active.clone(),
+        }
+    }
+
+    fn write(self, s: &mut crate::settings::Settings) {
+        self.values.write(s);
+        if let Some(quality) = self.weather_quality {
+            s.weather.quality = quality;
+        }
+        // a profile deleted since is not selected again
+        s.graphics_saved_active = self.saved_profile.filter(|name| s.graphics_saved.contains_key(name));
+    }
+}
+
+fn read_backup(path: &std::path::Path) -> Option<Backup> {
     let bytes = std::fs::read(path).ok()?;
     match serde_json::from_slice(&bytes) {
-        Ok(values) => Some(values),
+        Ok(backup) => Some(backup),
         Err(e) => {
             // a later version may have changed the level's values: the
             // safe graphics stay, nothing to restore
@@ -74,6 +108,16 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
     kept && level != Some(Preset::Potato)
 }
 
+/// Whether the safe graphics forced (after GPU losses, or by `--safe`) keep
+/// the current settings aside: always, unless they are the Potato level
+/// already. Settings kept aside earlier are then replaced, since a level
+/// other than Potato means they were left by hand ([`left_by_hand`]) and
+/// Restore would undo that choice; on Potato they stay (the user's own,
+/// from before the safe graphics).
+fn keeps_aside(level: Option<Preset>) -> bool {
+    level != Some(Preset::Potato)
+}
+
 impl App {
     pub(super) fn safe_graphics_at_start(&mut self) {
         let trouble = crate::crash::take_gpu_trouble();
@@ -96,7 +140,7 @@ impl App {
     /// A second GPU loss within a few minutes (gpu_recovery.rs): the Potato
     /// level, the settings before kept aside as the login card's choice does,
     /// so it offers them back. Settings already kept aside stay as they are
-    /// (the first ones are the user's).
+    /// while the level is still Potato (the first ones are the user's).
     pub(super) fn safe_graphics_after_losses(&mut self) {
         self.safe_graphics_forced("after GPU losses");
     }
@@ -110,13 +154,19 @@ impl App {
     }
 
     fn safe_graphics_forced(&mut self, why: &str) {
-        if backup_path().exists() || Preset::matching(&self.settings) == Some(Preset::Potato) {
+        if !keeps_aside(Preset::matching(&self.settings)) {
             Preset::Potato.apply(&mut self.settings);
             self.settings.save();
-            log::info!("safe graphics on {why} (settings kept aside already)");
+            log::info!("safe graphics on {why} (settings kept aside already, or none to keep)");
             return;
         }
-        log::info!("safe graphics {why}");
+        if backup_path().exists() {
+            // the level was set by hand since they were kept aside: they
+            // are stale, the level chosen since is what Restore gives back
+            log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
+        } else {
+            log::info!("safe graphics {why}");
+        }
         self.safe_graphics_choice(Choice::Use);
     }
 
@@ -124,7 +174,7 @@ impl App {
         let path = backup_path();
         match choice {
             Choice::Use => {
-                let before = Values::read(&self.settings);
+                let before = Backup::read(&self.settings);
                 match serde_json::to_vec_pretty(&before)
                     .map_err(std::io::Error::other)
                     .and_then(|b| std::fs::write(&path, b))
@@ -148,8 +198,8 @@ impl App {
                 return;
             }
             Choice::Restore => {
-                if let Some(values) = read_backup(&path) {
-                    values.write(&mut self.settings);
+                if let Some(backup) = read_backup(&path) {
+                    backup.write(&mut self.settings);
                     log::info!("graphics settings restored from {FILE}");
                 }
                 let _ = std::fs::remove_file(&path);
@@ -216,20 +266,66 @@ mod tests {
 
     #[test]
     fn the_settings_kept_aside_come_back_as_they_were() {
+        use crate::weather::WeatherQuality;
         let mut settings = crate::settings::Settings::default();
         Preset::Deluxe.apply(&mut settings);
-        let before = Values::read(&settings);
+        settings.weather.quality = WeatherQuality::Medium;
+        let profile = crate::graphics_presets::saved::Saved::capture(&settings);
+        settings.graphics_saved.insert("Jane Doe's quality".into(), profile);
+        settings.graphics_saved_active = Some("Jane Doe's quality".into());
+        let before = Backup::read(&settings);
         let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let path = dir.join(FILE);
         std::fs::write(&path, serde_json::to_vec(&before).unwrap()).unwrap();
         Preset::Potato.apply(&mut settings);
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato));
+        assert_eq!(settings.weather.quality, WeatherQuality::Low);
+        assert_eq!(settings.graphics_saved_active, None);
         read_backup(&path).expect("kept values").write(&mut settings);
-        assert_eq!(Values::read(&settings), before);
+        assert_eq!(Values::read(&settings), before.values);
+        // what Potato changes beside the level's values comes back too
+        assert_eq!(settings.weather.quality, WeatherQuality::Medium);
+        assert_eq!(settings.graphics_saved_active.as_deref(), Some("Jane Doe's quality"));
+        // a profile deleted since is not selected again
+        Preset::Potato.apply(&mut settings);
+        settings.graphics_saved.clear();
+        read_backup(&path).expect("kept values").write(&mut settings);
+        assert_eq!(settings.graphics_saved_active, None);
         // a file a later version cannot read restores nothing
         std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
         assert_eq!(read_backup(&path), None);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A backup written before the Weather quality and the saved profile
+    /// were kept (the level's values alone) still restores the level, and
+    /// leaves those two as they are.
+    #[test]
+    fn a_backup_of_the_values_alone_still_restores_them() {
+        use crate::weather::WeatherQuality;
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let values = Values::read(&settings);
+        let backup: Backup = serde_json::from_slice(&serde_json::to_vec(&values).unwrap()).expect("values alone");
+        assert_eq!(backup.values, values);
+        assert_eq!((backup.weather_quality, backup.saved_profile.as_deref()), (None, None));
+        Preset::Potato.apply(&mut settings);
+        backup.write(&mut settings);
+        assert_eq!(Preset::matching(&settings), Some(Preset::High));
+        assert_eq!(settings.weather.quality, WeatherQuality::Low, "not in the file: left as it is");
+    }
+
+    /// The safe graphics forced (GPU losses, `--safe`) keep the settings
+    /// aside unless they are on Potato: a level set by hand after an earlier
+    /// safe session replaces the settings kept then, so that Restore gives
+    /// back the level chosen since, not the older one.
+    #[test]
+    fn forced_safe_graphics_keep_a_level_set_by_hand_aside() {
+        assert!(!keeps_aside(Some(Preset::Potato)), "on Potato: what was kept aside stays");
+        for level in [Preset::Low, Preset::Medium, Preset::High, Preset::Deluxe] {
+            assert!(keeps_aside(Some(level)), "{level:?}");
+        }
+        assert!(keeps_aside(None), "a custom level is the user's own");
     }
 }
