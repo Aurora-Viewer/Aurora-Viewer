@@ -147,6 +147,7 @@ pub fn page(cx: &mut Cx) {
                             && action_button(ui, &p, "restore", tr!("ui-options-default-folder"), ActionKind::Flat, size).clicked()
                         {
                             s.cache_location.clear();
+                            crate::cache_location::picked("", true);
                             // onClickResetCache: the alert, unless the
                             // default folder is the one in use
                             st.cache_move_notice = crate::cache_location::pending("");

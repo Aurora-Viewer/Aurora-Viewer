@@ -10090,10 +10090,12 @@ failure. Grid validation and any paid upload are performed by the human.
   writes it in place of `<folder>`, even after Debug Settings, a backup
   restored or Reset everything replaced the settings
   (`cache_location::ScriptedHold`; Reset everything leaves the scripted
-  choice in place). A folder chosen by hand in the same run, other than
-  `<folder>` itself (which is held as the scripted choice is), or "Default
-  folder", is an ordinary Preferences change and is saved like
-  any other, in the demo's settings shared by every worktree, as before.
+  choice in place). The scripted choice is told apart by where it came
+  from, not by its path: a folder chosen by hand in the same run, `<folder>`
+  itself included, or "Default folder", is an ordinary Preferences change
+  and is saved like any other, in the demo's settings shared by every
+  worktree, as before. Once another folder is picked, `<folder>` coming back
+  without a pick (an undo, Debug Settings) is held again.
 - **`AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]`**: opens the preferences
   on a page by its name (`aurora`, `graphics`, `camera`, `avatars`, `chat`,
   `sound`, `media`, `privacy`, `layout`, `appearance`, `accessibility`,

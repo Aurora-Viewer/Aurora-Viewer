@@ -15315,7 +15315,7 @@ impl App {
             {
                 if self.frame_count == 600 {
                     ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                    self.set_folder(ui::options::Folder::Cache, folder);
+                    self.set_cache_folder(folder, false);
                 } else {
                     self.options_ui.cache_move_notice = None;
                 }

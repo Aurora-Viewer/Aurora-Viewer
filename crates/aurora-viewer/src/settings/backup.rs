@@ -357,10 +357,7 @@ mod tests {
     /// current folder over without anything of the demo.
     #[test]
     fn a_scripted_demo_cache_folder_is_never_saved_after_a_restore() {
-        let hold = crate::cache_location::ScriptedHold {
-            scripted: "/tmp/demo-chosen".into(),
-            stored: "/the/folder/of/the/file".into(),
-        };
+        let hold = crate::cache_location::ScriptedHold::new("/tmp/demo-chosen", "/the/folder/of/the/file");
         let current = Settings {
             cache_location: hold.scripted.clone(),
             ..Settings::default()
@@ -391,6 +388,14 @@ mod tests {
         assert_eq!(reset.cache_location, "");
         reset.to_saved_holding(Some(&hold)).write_saved(&path);
         assert_eq!(Settings::load_from(&path).cache_location, "");
+        // the scripted folder itself picked by hand is the user's choice:
+        // saved, and reset to the default one like any other
+        hold.picked(&hold.scripted, true);
+        reset.cache_location = hold.scripted.clone();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.scripted);
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
         let _ = std::fs::remove_dir_all(dir);
     }
 

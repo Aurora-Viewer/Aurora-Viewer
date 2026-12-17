@@ -4613,13 +4613,13 @@ impl Settings {
     }
 
     /// `reset_keeping_account`, with the demo's scripted cache folder `hold`
-    /// (`None`: none): that choice stays, so that a save still writes the
-    /// folder the file held at the launch (`ScriptedHold`) and not the
-    /// default one.
+    /// (`None`: none): the scenario's own choice stays, so that a save still
+    /// writes the folder the file held at the launch (`ScriptedHold`) and not
+    /// the default one; a folder picked by hand goes back to the default.
     pub(crate) fn reset_keeping_account_holding(&mut self, hold: Option<&crate::cache_location::ScriptedHold>) {
         let responses = self.autoresponse_binding();
         let mut old = std::mem::take(self);
-        let cache_location = if hold.is_some_and(|hold| hold.scripted == old.cache_location) {
+        let cache_location = if hold.is_some_and(|hold| hold.holds(&old.cache_location)) {
             std::mem::take(&mut old.cache_location)
         } else {
             String::new()
