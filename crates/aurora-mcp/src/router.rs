@@ -500,7 +500,17 @@ impl McpRouter {
                 if let Value::Object(map) = &mut payload {
                     map.insert(
                         "active_lease".into(),
-                        serde_json::to_value(self.leases.status()).unwrap_or(Value::Null),
+                        serde_json::to_value(self.leases.status().map(|s| {
+                            json!({
+                                "owner": s.owner,
+                                "purpose": s.purpose,
+                                "ttl_seconds": s.ttl_seconds,
+                                "remaining_seconds": s.remaining_seconds,
+                                "expires_at_unix_ms": s.expires_at_unix_ms,
+                                "rollback_count": s.rollback_count,
+                            })
+                        }))
+                        .unwrap_or(Value::Null),
                     );
                     map.insert(
                         "profile".into(),
@@ -8026,6 +8036,12 @@ mod tests {
         assert_eq!(caps["structuredContent"]["policy"]["upload_budget_remaining"], json!(900));
         assert_eq!(caps["structuredContent"]["active_lease_owner"], json!("phase4"));
         assert!(!caps.to_string().contains(&lease_id));
+
+        // connection_status must also redact lease_id so observers cannot hijack a turn
+        let status = router.call_tool_in_session("s2", "connection_status", json!({})).await;
+        assert_eq!(status["isError"], json!(false));
+        assert_eq!(status["structuredContent"]["active_lease"]["owner"], json!("phase4"));
+        assert!(!status.to_string().contains(&lease_id));
 
         // dry_run validates without mutating or burning teleport burst (burst=3)
         for _ in 0..5 {

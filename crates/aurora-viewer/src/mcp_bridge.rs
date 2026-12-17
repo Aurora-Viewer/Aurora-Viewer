@@ -8041,51 +8041,47 @@ impl App {
 
         let previous_time_of_day = self.panels.time_of_day;
 
-        if let Some(preset) = preset_str {
-            match preset.trim().to_ascii_lowercase().as_str() {
-                "shared" | "default" | "clear" | "reset" | "0" => {
-                    self.world.eep.clear_local();
-                    self.panels.time_of_day = 0;
-                    self.settings.time_of_day = 0;
-                }
-                "sunrise" | "dawn" | "1" => {
-                    self.world.eep.set_time_of_day(1);
-                    self.panels.time_of_day = 1;
-                    self.settings.time_of_day = 1;
-                }
-                "midday" | "noon" | "2" => {
-                    self.world.eep.set_time_of_day(2);
-                    self.panels.time_of_day = 2;
-                    self.settings.time_of_day = 2;
-                }
-                "sunset" | "dusk" | "3" => {
-                    self.world.eep.set_time_of_day(3);
-                    self.panels.time_of_day = 3;
-                    self.settings.time_of_day = 3;
-                }
-                "midnight" | "night" | "4" => {
-                    self.world.eep.set_time_of_day(4);
-                    self.panels.time_of_day = 4;
-                    self.settings.time_of_day = 4;
-                }
-                "midday_legacy" | "legacy_midday" | "5" => {
-                    self.world.eep.set_time_of_day(5);
-                    self.panels.time_of_day = 5;
-                    self.settings.time_of_day = 5;
-                }
+        // Validate all parameters before mutating environment state.
+        let parsed_preset: Option<u8> = match preset_str {
+            None => None,
+            Some(preset) => Some(match preset.trim().to_ascii_lowercase().as_str() {
+                "shared" | "default" | "clear" | "reset" | "0" => 0,
+                "sunrise" | "dawn" | "1" => 1,
+                "midday" | "noon" | "2" => 2,
+                "sunset" | "dusk" | "3" => 3,
+                "midnight" | "night" | "4" => 4,
+                "midday_legacy" | "legacy_midday" | "5" => 5,
                 other => {
                     return Err(McpError::InvalidParams(format!("unknown environment preset '{other}'")));
                 }
+            }),
+        };
+        let parsed_sky = match sky_uuid_str {
+            None => None,
+            Some(sky_uuid) => {
+                Some(Uuid::parse_str(sky_uuid.trim()).map_err(|e| McpError::InvalidParams(format!("invalid sky UUID: {e}")))?)
             }
-        }
+        };
+        let parsed_water = match water_uuid_str {
+            None => None,
+            Some(water_uuid) => {
+                Some(Uuid::parse_str(water_uuid.trim()).map_err(|e| McpError::InvalidParams(format!("invalid water UUID: {e}")))?)
+            }
+        };
 
-        if let Some(sky_uuid) = sky_uuid_str {
-            let sky_id = Uuid::parse_str(sky_uuid.trim()).map_err(|e| McpError::InvalidParams(format!("invalid sky UUID: {e}")))?;
+        if let Some(tod) = parsed_preset {
+            if tod == 0 {
+                self.world.eep.clear_local();
+            } else {
+                self.world.eep.set_time_of_day(tod);
+            }
+            self.panels.time_of_day = tod;
+            self.settings.time_of_day = tod;
+        }
+        if let Some(sky_id) = parsed_sky {
             self.world.eep.request_local(sky_id, SettingsKind::Sky);
         }
-
-        if let Some(water_uuid) = water_uuid_str {
-            let water_id = Uuid::parse_str(water_uuid.trim()).map_err(|e| McpError::InvalidParams(format!("invalid water UUID: {e}")))?;
+        if let Some(water_id) = parsed_water {
             self.world.eep.request_local(water_id, SettingsKind::Water);
         }
 
@@ -8199,12 +8195,25 @@ impl App {
     }
 
     fn handle_mcp_voice_transmit(&mut self, transmitting: bool) -> Result<ViewerResponse, McpError> {
-        self.voice.set_transmit(transmitting);
+        if transmitting {
+            if let Some(reason) = self.speak_denied() {
+                return Err(McpError::PermissionDenied(format!("Voice transmission is denied: {reason}")));
+            }
+            self.mic_on = true;
+            if self.settings.audio.mic_hold {
+                self.mic_button_held = true;
+            }
+        } else {
+            self.mic_on = false;
+            self.mic_button_held = false;
+        }
+        let active = self.talking();
+        self.voice.set_transmit(active);
 
         Ok(ViewerResponse::Json(json!({
             "ok": true,
-            "transmitting": transmitting,
-            "status": if transmitting { "transmitting_started" } else { "transmitting_stopped" },
+            "transmitting": active,
+            "status": if active { "transmitting_started" } else { "transmitting_stopped" },
         })))
     }
 }
