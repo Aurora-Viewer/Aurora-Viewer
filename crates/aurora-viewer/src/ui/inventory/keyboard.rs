@@ -27,7 +27,6 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     // in place, so Left and Right stay unused.
     let explorer = st.lists_flat();
     st.shown_order = order_kind(st, filtered);
-    let selected_after_delete = delete::reconcile_selection(inv, st);
     // A click starts a new prefix, as LLFolderView::handleMouseDown does for a
     // press on the folder view. Aurora also clears it when the click gives the
     // keyboard to another field (harmless: the prefix only counts while the
@@ -35,12 +34,15 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if ui.input(|i| i.pointer.any_pressed()) {
         st.type_ahead.clear();
     }
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
-        return selected_after_delete;
-    }
-    // in the frame a copied folder was selected in, the keys act on the
-    // selection it replaced (`InventoryUi::keys_before_copied`)
+    // in the frame a copied folder was selected in, a Delete's next row and
+    // the keys act on the selection it replaced, the one they were meant
+    // for (`InventoryUi::keys_before_copied`)
+    let mut selected_after_delete = false;
     let selected_by_key = st.keys_before_copied(|st| {
+        selected_after_delete = delete::reconcile_selection(inv, st);
+        if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+            return false;
+        }
         let selected_by_key = select_keys::handle(ui, inv, st, explorer);
         let mut keys = Vec::new();
         ui.input_mut(|input| {

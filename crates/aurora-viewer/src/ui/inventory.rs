@@ -1690,7 +1690,8 @@ impl InventoryUi {
     }
 
     /// Runs a list's selection keys (`keys`: true when they took a key that
-    /// moves or chooses, an arrow, Home, the letters of a row found). In the
+    /// moves or chooses, an arrow, Home, the letters of a row found), and the
+    /// next row of a Delete just done (`keyboard::navigate`). In the
     /// frame the copied folder was selected in (`CopiedPin::before`), they
     /// were pressed on the selection it replaced, the one drawn last frame:
     /// they act on that one, as they would have done if they had come
