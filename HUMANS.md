@@ -180,11 +180,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
   push and no thread is open; a PR opened before CodeRabbit came needs a
   comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. On
-  an outside contributor's PR, the reviewer talks with it: only the
-  organisation's members can. What they write in its threads teaches it
-  for the next PRs, and so does what you write there ("not here,
-  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  resume`. Outside
+  contributors talk with it on their own PRs too (answers in its threads,
+  commands); the reviewer reads those exchanges, answers where the author
+  does not, and tells you about a wrong learning. What anyone writes in
+  its threads teaches it for the next PRs, what you write there too ("not
+  here, because…"), but each learning taught in chat first waits 7 days
+  in **Pending approvals** of CodeRabbit's Learnings dashboard (it names
+  who taught it and on which PR): a CodeRabbit admin rejects the wrong
+  ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
   brings them back. It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
