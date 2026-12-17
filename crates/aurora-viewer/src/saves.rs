@@ -201,13 +201,15 @@ impl Saves {
                 // writes them)
                 self.done.notify_all();
             }
-            None => {
+            // (another start, refused meanwhile, keeps its pace and its log)
+            None if state.no_thread.is_empty() => {
                 if state.refused {
                     log::info!("saves: save threads start again");
                 }
                 state.refused = false;
                 state.retry_at = None;
             }
+            None => {}
         }
         state
     }
@@ -252,6 +254,14 @@ impl Saves {
         }
     }
 
+    /// The files with saves left: `path`, or every file.
+    fn left(state: &State, path: Option<&Path>) -> Vec<PathBuf> {
+        match path {
+            Some(path) => state.files.get_key_value(path).map(|(p, _)| p.clone()).into_iter().collect(),
+            None => state.files.keys().cloned().collect(),
+        }
+    }
+
     /// Until `path` (or every file) has no save left, `timeout` at most:
     /// the files still waiting. The threads refused before are tried again
     /// meanwhile; `at_exit`, a file still refused one is written here.
@@ -259,14 +269,14 @@ impl Saves {
         let deadline = Instant::now() + timeout;
         let mut state = self.lock();
         loop {
-            // first, as `start` lets the lock go: what is left and the time
-            // are read under the lock the sleep below lets go, so no save
-            // written meanwhile is missed
-            state = self.start(state, true);
-            let left: Vec<PathBuf> = match path {
-                Some(path) => state.files.get_key_value(path).map(|(p, _)| p.clone()).into_iter().collect(),
-                None => state.files.keys().cloned().collect(),
-            };
+            let mut left = Self::left(&state, path);
+            if !left.is_empty() && Instant::now() < deadline && !state.no_thread.is_empty() {
+                // read again after: `start` lets the lock go, and what is
+                // left must be read under the lock the sleep below lets go,
+                // so that no save written meanwhile is missed
+                state = self.start(state, true);
+                left = Self::left(&state, path);
+            }
             let time = deadline.saturating_duration_since(Instant::now());
             if left.is_empty() || time.is_zero() {
                 return left;
@@ -525,10 +535,15 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
         queue(&saves, file("a"), false, note(&written, 1));
+        // both begin together and wait 300 ms each: they wait side by side
+        let together = Arc::new(Barrier::new(2));
         let waits: Vec<_> = (0..2)
             .map(|_| {
-                let saves = Arc::clone(&saves);
-                std::thread::spawn(move || saves.wait(Some(&file("a")), Duration::from_millis(300), false))
+                let (saves, together) = (Arc::clone(&saves), Arc::clone(&together));
+                std::thread::spawn(move || {
+                    together.wait();
+                    saves.wait(Some(&file("a")), Duration::from_millis(300), false)
+                })
             })
             .collect();
         for wait in waits {
