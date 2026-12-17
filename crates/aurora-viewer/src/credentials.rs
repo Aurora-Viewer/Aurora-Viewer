@@ -414,25 +414,41 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
 /// as its store waits: the exit keeps its time limit. A save of another
 /// viewer that this exit's newer removal follows is answered as not kept
 /// when it is recorded (`record_kept`).
+///
+/// The withdrawals are written first, alone: they only make the file
+/// smaller, so removals too many for it (`JOURNAL_LIMIT`) do not keep them
+/// out.
 fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Result<()> {
-    loop {
-        let mut written = Vec::new();
-        let changed = change_journal(path, Some(end), |journal| {
+    retried_until(end, || {
+        change_journal(path, Some(end), |_| {
+            // under the file's lock, as their listing is (`begin_save`)
+            let given_up: Vec<u64> = saving().drain(..).map(|(_, op)| op).collect();
+            withdrawals().extend(given_up.into_iter().map(|op| (path.to_owned(), op)));
+        })
+    })?;
+    let mut written = Vec::new();
+    retried_until(end, || {
+        written.clear();
+        change_journal(path, Some(end), |journal| {
             for pending in pending().iter().filter(|pending| !pending.saved) {
                 let mut removal = pending.removal.clone();
                 removal.asked = rebased(removal.asked);
                 journal.merge(removal);
                 written.push(pending.id);
             }
-            // under the file's lock, as their listing is (`begin_save`)
-            let given_up: Vec<u64> = saving().drain(..).map(|(_, op)| op).collect();
-            withdrawals().extend(given_up.into_iter().map(|op| (path.to_owned(), op)));
-        });
-        match changed {
-            Ok(()) => {
-                mark_saved(&written);
-                return Ok(());
-            }
+        })
+    })?;
+    mark_saved(&written);
+    Ok(())
+}
+
+/// `change` tried again every 50 ms until `end`, unless the file is too
+/// full for it: that does not pass by waiting.
+fn retried_until(end: std::time::Instant, mut change: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    loop {
+        match change() {
+            Ok(()) => return Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::FileTooLarge => return Err(err),
             Err(err) if std::time::Instant::now() + std::time::Duration::from_millis(50) >= end => return Err(err),
             Err(err) => {
                 log::info!("credential removals file not written at exit, tried again: {err}");
@@ -847,11 +863,18 @@ fn saving() -> std::sync::MutexGuard<'static, Vec<(u64, u64)>> {
 }
 
 /// The save `id` is no longer waiting: false when the exit withdrew it.
-fn saving_ended(id: u64) -> bool {
+/// One the store did not take (`withdraw`: its file and listing) goes to
+/// the withdrawal queue in the same step, under `SAVING`'s lock: the exit
+/// finds it in one list or the other, never in neither.
+fn saving_ended(id: u64, withdraw: Option<(&std::path::Path, u64)>) -> bool {
     let mut saving = saving();
     let before = saving.len();
     saving.retain(|(job, _)| *job != id);
-    saving.len() < before
+    let ended = saving.len() < before;
+    if ended && let Some((path, op)) = withdraw {
+        withdrawals().push((path.to_owned(), op));
+    }
+    ended
 }
 
 /// How the file answered before a save reached the store (`begin_save`).
@@ -897,7 +920,7 @@ fn begin_save(path: &std::path::Path, written: &Written) -> Begun {
             Begun::Unlisted
         }
         (None, Err(err)) => {
-            saving_ended(written.id);
+            saving_ended(written.id, None);
             log::warn!(
                 "{}: not written, the credential removals file {}: {err}",
                 written.service,
@@ -941,10 +964,10 @@ fn record_kept(path: &std::path::Path, written: &Written) -> bool {
 
 /// The store did not keep `written`: its listing (its own, not another
 /// viewer's of the same entry and time) leaves the file, and the older
-/// removals of its entry apply again. Queued (`withdrawals`): a file that
-/// cannot be changed now takes it out at its next change, or the exit's.
+/// removals of its entry apply again. Queued already (`saving_ended`): a
+/// file that cannot be changed now takes it out at its next change, or the
+/// exit's.
 fn withdraw_save(path: &std::path::Path, written: &Written) {
-    withdrawals().push((path.to_owned(), written.op));
     if let Err(err) = change_journal(path, None, |_| {}) {
         log::warn!(
             "{}: a save not kept stays listed in the credential removals file until its next change: {err}",
@@ -1037,7 +1060,10 @@ fn publish_journal(path: &std::path::Path, before: &Journal, journal: &Journal) 
     // only removals and listed saves left, and too many to read back: the
     // file stays as it is (a save then is not written, `settle_with`)
     if bytes.len() as u64 > JOURNAL_LIMIT {
-        return Err(std::io::Error::other("the credential removals would not fit in the file"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            "the credential removals would not fit in the file",
+        ));
     }
     crate::atomic_file::write(path, &bytes)
 }
@@ -1542,8 +1568,9 @@ fn settle_with(backend: &impl Backend, path: &std::path::Path, job: Job, done: &
                 _ => false,
             };
             // the exit withdrew it while the store waited: the app took it
-            // as not kept, and the older removals apply at the next start
-            if !saving_ended(written.id) {
+            // as not kept, and the older removals apply at the next start;
+            // refused, it is queued for withdrawal in the same step
+            if !saving_ended(written.id, (!taken).then_some((path, written.op))) {
                 log::info!(
                     "credential store: request {}: answered after the exit gave it up, not recorded",
                     written.id
@@ -2446,6 +2473,46 @@ mod tests {
     /// after them would be pruned at once. The save is not written when it
     /// cannot be listed, and a save recorded when only its record does not
     /// fit stays listed, holding the older removals.
+    /// A file too full for one more removal still takes a withdrawal
+    /// alone: the exit writes its withdrawals first (`save_unsaved`), and
+    /// does not wait for room that waiting does not make.
+    #[test]
+    fn a_full_file_still_takes_a_withdrawal_written_alone() {
+        let size = |journal: &Journal| serde_json::to_vec(journal).expect("json").len() as u64;
+        let mut full = Journal::default();
+        full.begin_save(SERVICE, &account("test-grid", "synthetic.full-listed"), 5, 41);
+        let mut n = 0u64;
+        while size(&full) <= JOURNAL_LIMIT - 40 {
+            for _ in 0..64 {
+                full.removals.push(removal(SERVICE, &format!("synthetic.full-{n:05}"), 10 + n));
+                n += 1;
+            }
+        }
+        while size(&full) > JOURNAL_LIMIT - 40 {
+            full.removals.pop();
+        }
+        let dir = journal_dir("full-withdrawal");
+        let path = dir.join(REMOVALS_FILE);
+        drop(journal_lock(&path, None).expect("lock file made"));
+        std::fs::write(&path, serde_json::to_vec(&full).expect("json")).expect("write");
+        withdrawals().push((path.clone(), 41));
+        let more = removal(SERVICE, &format!("synthetic.one-more-{}", "x".repeat(200)), 90_000);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let started = std::time::Instant::now();
+        let refused = retried_until(end, || change_journal(&path, Some(end), |journal| journal.merge(more.clone())));
+        assert_eq!(refused.map_err(|err| err.kind()), Err(std::io::ErrorKind::FileTooLarge));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "not tried again until the deadline"
+        );
+        assert_eq!(read_journal(&path).expect("readable").saving.len(), 1, "nothing written with it");
+        // alone, it is written
+        retried_until(end, || change_journal(&path, Some(end), |_| {})).expect("written");
+        assert!(read_journal(&path).expect("readable").saving.is_empty());
+        assert!(!withdrawals().iter().any(|(file, _)| *file == path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_save_the_full_file_cannot_hold_is_not_written_and_its_record_is_never_pruned_away() {
         // a name longer than the room the removals leave
