@@ -284,6 +284,11 @@ fn nested_parent(name: &str) -> Option<&'static str> {
     NESTED_PHASES.iter().find(|&&(child, _)| child == name).map(|&(_, parent)| parent)
 }
 
+/// Network queue depth at which a frame earns a `net queue spike`
+/// marker: the crossing upward (a burst arriving faster than the
+/// pump drains it), once per crossing.
+const NET_SPIKE_QUEUE: usize = 1000;
+
 fn compile_tid(worker: u32) -> u32 {
     if worker == u32::MAX {
         17
@@ -1182,6 +1187,9 @@ impl Recorder {
         // (slice_spill_overlapping_complete_event).
         let mut main_end = 0u64;
         let mut steps_end = 0u64;
+        // the previous frame's network queue depth, for the spike
+        // marker's upward crossing (`NET_SPIKE_QUEUE`)
+        let mut prev_net_queue = 0usize;
         let mut agg_end = 0u64;
         for frame in &self.frames {
             let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
@@ -1264,6 +1272,18 @@ impl Recorder {
                     &format!("{:.3}", off_cpu_us as f64 / 1000.0),
                 );
             }
+            // a burst of network events arriving faster than the
+            // pump drains them: one marker per upward crossing of
+            // the queue-depth threshold, with what the frame applied
+            if prev_net_queue < NET_SPIKE_QUEUE && frame.counts.net_queue >= NET_SPIKE_QUEUE {
+                let c = &frame.counts;
+                let args = format!(
+                    "{{\"frame\":{},\"net_queue\":{},\"net_processed\":{},\"net_oldest_ms\":{}}}",
+                    frame.seq, c.net_queue, c.net_processed, c.net_oldest_ms
+                );
+                instant(out, &mut first, "net queue spike", frame.start_us, &args);
+            }
+            prev_net_queue = frame.counts.net_queue;
             if frame.seq % 4 == 0 {
                 let c = &frame.counts;
                 for (name, value) in [
@@ -2520,6 +2540,38 @@ mod tests {
             "{json}"
         );
         assert!(json.contains("\"detail\":\"frame 1, draws 0\""), "{json}");
+    }
+
+    #[test]
+    fn net_queue_spikes_are_marked_once_per_crossing() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        for (i, queue) in [0usize, 1500, 1600, 10, 1200, 1200].into_iter().enumerate() {
+            let counts = FrameCounts {
+                net_queue: queue,
+                net_processed: 42,
+                net_oldest_ms: 7,
+                ..FrameCounts::default()
+            };
+            rec.record_main(
+                t0 + Duration::from_millis(10 * i as u64),
+                &laps,
+                &cycles,
+                &Parts::default(),
+                counts,
+                Vec::new(),
+            );
+        }
+        let json = rec.to_json();
+        // the crossings at the second and fifth frames only
+        assert_eq!(json.matches("\"name\":\"net queue spike\"").count(), 2, "{json}");
+        assert!(
+            json.contains("\"net_queue\":1500,\"net_processed\":42,\"net_oldest_ms\":7"),
+            "{json}"
+        );
+        // the applied-events counter rides the every-fourth sampling
+        assert!(json.contains("\"name\":\"net_processed\",\"ph\":\"C\""), "{json}");
     }
 
     #[test]
