@@ -767,7 +767,7 @@ impl Editor {
                     // a joint kept in a selective load keeps its lock, unless
                     // the file now drives its chain (`Pose::forget_locks`)
                     current.forget_locks(&world.avatar_lib.rig, &released);
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base, &whole);
+                    current.keep_offsets(&world.avatar_lib.rig, &session.base, &whole, |bone| mode.covers(bone));
                     replaced = true;
                 }
             }

@@ -155,8 +155,13 @@ impl SubjectPose {
     /// (indra/newview/fsposeranimator.cpp) sets them. Solved too, a torso
     /// moved by a millimetre turned the upper body over (the spine folds back
     /// on itself: mSpine1 stands where mTorso does).
-    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool]) {
+    ///
+    /// `covers`: the joints a load brought. The others keep their place and
+    /// their turn, whatever the solve of a covered joint's chain would give
+    /// them: a part's load changes that part only.
+    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, whole: &[bool], covers: impl Fn(usize) -> bool) {
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
+        let kept = (self.rotations.clone(), self.positions.clone());
         let translated: Vec<_> = rig
             .order
             .iter()
@@ -168,6 +173,11 @@ impl SubjectPose {
         }
         for bone in translated {
             self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate());
+        }
+
+        for bone in (0..rig.len()).filter(|bone| !covers(*bone)) {
+            self.rotations[bone] = kept.0[bone];
+            self.positions[bone] = kept.1[bone];
         }
     }
 }
