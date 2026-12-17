@@ -577,8 +577,8 @@ pub fn freeze_number(text: &str) -> Option<u64> {
 /// of life says at once that a later freeze began (`freezes`, read from
 /// its pending copy too: [`freezes_begun`]), so that the report leaves them
 /// out even when they could not be removed and this freeze saves none of
-/// its own. Only a folder that refuses both the removal and every complete
-/// copy of the sign of life until the viewer ends keeps them shown. Returns whether `alive.txt` was written.
+/// its own. Only a folder that refuses both the removal and every copy of
+/// the sign of life until the viewer ends keeps them shown. Returns whether `alive.txt` was written.
 fn freeze_began(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
     let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
     write_alive(dir, responsive, begun, answered)
@@ -790,10 +790,13 @@ pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
 }
 
 /// The number of the last freeze begun (`freezes`) in `alive.txt`, or in
-/// its pending copy when that tells a later one: a viewer ended between the
-/// copy and its rename, or a rename refused, still says that a later freeze
-/// began. The pending copy is only ever replaced whole ([`write_alive`]),
-/// so a later attempt cut short does not take that word back.
+/// one of its copies on the way ([`write_alive`]) when that tells a later
+/// one: a viewer ended between a copy and its rename, or a rename refused,
+/// still says that a later freeze began. The pending copy is only ever
+/// replaced whole, so a later attempt cut short does not take that word
+/// back. Any number found is a freeze that began (they only grow, and a
+/// number cut short reads lower), so the largest can only leave out
+/// stacks of a freeze another one followed.
 pub fn freezes_begun(dir: &Path) -> Option<u64> {
     let begun = |values: Vec<(String, String)>| {
         values
@@ -801,7 +804,10 @@ pub fn freezes_begun(dir: &Path) -> Option<u64> {
             .find(|(k, _)| k == "freezes")
             .and_then(|(_, v)| v.parse::<u64>().ok())
     };
-    begun(read_alive(dir)).max(begun(read_values(&dir.join("alive.pending"))))
+    ["alive.txt", "alive.pending", "alive.tmp"]
+        .iter()
+        .filter_map(|name| begun(read_values(&dir.join(name))))
+        .max()
 }
 
 /// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
@@ -971,6 +977,12 @@ mod tests {
         assert_eq!(freezes_begun(&dir), Some(2));
         // an older copy left by a refused rename tells nothing new
         std::fs::write(dir.join("alive.pending"), "tick=990\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(1));
+        // the copy written beside, the viewer ended before its first rename
+        std::fs::write(dir.join("alive.tmp"), "tick=1006\nfreezes=2\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // cut short within the number: it reads lower, never higher
+        std::fs::write(dir.join("alive.tmp"), "tick=1006\nfreezes=1").unwrap();
         assert_eq!(freezes_begun(&dir), Some(1));
         std::fs::remove_dir_all(dir).unwrap();
     }
