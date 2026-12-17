@@ -14048,7 +14048,11 @@ impl App {
                     [w as f32, h as f32],
                     self.egui_ctx.pixels_per_point(),
                 )
-                .bent(aurora_render::curvature::Curvature::new(render_eye, self.settings.planet_radius()));
+                // (the bend around the camera as panned, the frame's to come)
+                .bent(aurora_render::curvature::Curvature::new(
+                    self.camera.position,
+                    self.settings.planet_radius(),
+                ));
             }
             let over_ui = self.ui_takes_pointer();
             let mods = crate::build::Mods {

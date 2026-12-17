@@ -123,7 +123,7 @@ impl Lines<'_> {
             pos - x + y + z,
             pos + x + y + z,
         ];
-        let clip = corners.map(|point| self.proj.view_proj * point.extend(1.0));
+        let clip = corners.map(|point| self.proj.clip(point));
         let stroke = Stroke::new(self.width, color);
         for (a, b) in [
             (0, 1),

@@ -584,12 +584,13 @@ pub fn view_planes(view_proj: Mat4) -> [Vec4; 6] {
     ]
 }
 
-/// How far below its place an object at `c` is drawn on a bent planet
-/// (cull.wgsl `bend_pad`: d² / 2R from the camera's column, 1 / 2R in
-/// `edge[2]`), by which the main view's tests grow its sphere.
-pub fn bend_pad(frame: &CullFrame, c: Vec3) -> f32 {
-    let d = c.truncate() - glam::Vec2::new(frame.eye[0], frame.eye[1]);
-    d.length_squared() * frame.edge[2]
+/// How far below its place any point of a sphere at `c` of radius `r` is
+/// drawn on a bent planet (cull.wgsl `bend_pad`: (d + r)² / 2R from the
+/// camera's column, 1 / 2R in `edge[2]`), by which the main view's tests
+/// grow the sphere.
+pub fn bend_pad(frame: &CullFrame, c: Vec3, r: f32) -> f32 {
+    let d = (c.truncate() - glam::Vec2::new(frame.eye[0], frame.eye[1])).length() + r;
+    d * d * frame.edge[2]
 }
 
 pub fn sphere_in(planes: &[[f32; 4]; 6], c: Vec3, r: f32) -> bool {
@@ -777,7 +778,7 @@ pub fn face_bins_from(
     }
     let fl = frame.sizes[3];
     let viewed = o.flags & object_flags::UNSEEN == 0
-        && sphere_in(&frame.planes, c, r + bend_pad(frame, c))
+        && sphere_in(&frame.planes, c, r + bend_pad(frame, c, r))
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
     // what has faded out, or not come in yet, is in no other view either
     let hidden = past || gone == EDGE_GONE;
@@ -2558,7 +2559,7 @@ mod tests {
         let spheres = world_spheres(&objects, &[], &[], &[]);
         let main = |f: &CullFrame| face_bins(f, &faces, &objects, &spheres, 0).0 & 0xf;
         assert_eq!(main(&frame), 0);
-        // on a 1 km planet it is drawn 0.8 m lower, into the view
+        // on a 1 km planet it is drawn ~0.8 m lower, into the view
         frame.edge[2] = 0.5 / 1000.0;
         assert_ne!(main(&frame), 0);
     }

@@ -99,6 +99,12 @@ impl Projector {
     }
 
     /// World -> egui points (None if behind the camera / off-screen).
+    /// The clip position of a point of the flat region, where the bent
+    /// world draws it (the guides, beacons and outlines painted over it).
+    pub fn clip(&self, p: Vec3) -> glam::Vec4 {
+        self.view_proj * self.curvature.bend(p).extend(1.0)
+    }
+
     pub fn project(&self, p: Vec3) -> Option<(Pos2, f32)> {
         let c = self.view_proj * self.curvature.bend(p).extend(1.0);
         if c.w <= 0.05 {

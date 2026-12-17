@@ -1625,14 +1625,14 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
 
 /// A world segment over everything.
 fn line(painter: &egui::Painter, proj: &Projector, a: Vec3, b: Vec3, stroke: Stroke) {
-    if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+    if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
         painter.line_segment(segment, stroke);
     }
 }
 
 /// A world segment that the scene in front of it hides.
 fn depth_line(ctx: &egui::Context, painter: &egui::Painter, proj: &Projector, a: Vec3, b: Vec3, stroke: Stroke) {
-    if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+    if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
         aurora_render::world_line_at(ctx, a, b);
         painter.line_segment(segment, stroke);
     }
