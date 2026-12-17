@@ -4320,9 +4320,10 @@ fn overlay_depth_desc(base: PipeDesc<'_>, format: wgpu::TextureFormat, write_mas
 #[path = "depth_commands.rs"]
 mod depth_commands;
 #[path = "pipeline_batch.rs"]
-mod pipeline_batch;
+pub(crate) mod pipeline_batch;
 use pipeline_batch::Resolve as _;
 pub use pipeline_batch::drain_compiles as drain_pipeline_compiles;
+pub use pipeline_batch::drain_markers as drain_render_markers;
 pub use pipeline_batch::set_compile_collect as set_pipeline_compile_collect;
 
 #[path = "pipeline_fold.rs"]
@@ -5746,6 +5747,10 @@ fn make_pipeline_folded(
     d: PipeDesc,
     fold: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
+    // a make outside the batch (a lazily made feature pipeline)
+    // is noted for the profile timeline at the end, so its stall
+    // is visible; batch jobs note themselves (pipeline_batch.rs)
+    let started = profile().then(Instant::now);
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
@@ -5862,6 +5867,9 @@ fn make_pipeline_folded(
     // folded set or a shader reload is refused for it, gpu_alloc.rs)
     if let Some(e) = internal.iter().chain(&invalid).next() {
         crate::gpu_alloc::note_caught_error(crate::main_thread::error_text(e));
+    }
+    if let Some(started) = started {
+        pipeline_batch::note_direct_compile(started, label);
     }
     pipeline
 }
@@ -23438,6 +23446,9 @@ impl Backend {
             rt.read_timers(&mut encoder);
         }
         // ---- egui: the rest of the interface, over the HUD attachments
+        // `egui_rest` ends here (the work since `post`); the draws
+        // themselves are `egui_draw`, closed at the `egui` mark
+        prof.mark("egui_rest");
         if let Some(ui) = &mut ui {
             if window_glass && let Some(glass) = &self.ui_glass {
                 let scene = self.ui_blur.as_ref().map_or(surface_tex.texture(), |blur| &blur.source);
@@ -23474,6 +23485,7 @@ impl Backend {
             }
         }
 
+        prof.mark("egui_draw");
         prof.mark("egui");
         // after every pass that read this frame's matrices; without a
         // reader of the motion (GTAO off or from the depth, no TAA) no copy runs
@@ -23711,7 +23723,12 @@ impl Backend {
             markers.mark(&mut encoder, const { crate::gpu_diagnostics::pass("post") });
         }
         let enc_post = FrameCommands::of(encoder, pass_markers.as_ref());
-        let (pre, post, scene) = self.finishers.pair(enc_pre, enc_post, move || enc_scene.finish());
+        // `finish_own` ends when this thread's own encoder finish
+        // is done, before the wait for the helpers (`finish_wait`,
+        // closed below): the two parts of `finish`
+        let (pre, post, scene) = self
+            .finishers
+            .pair(enc_pre, enc_post, move || enc_scene.finish(), || prof.mark("finish_own"));
         match (pre, post) {
             (Some(pre), Some(post)) => {
                 pre.append_to(&mut extra_cmds);
@@ -23750,6 +23767,10 @@ impl Backend {
                 return self.skip(index, generation, stats, upload_cmds, frame_uploads, spent);
             }
         }
+        // the helpers are collected and the buffers assembled:
+        // `finish_wait` ends here, and `finish` (their parent,
+        // filled as their sum below) right after
+        prof.mark("finish_wait");
         prof.mark("finish");
         // External XR images must return in the attachment layout even when
         // a requested capture temporarily used COPY_SRC. Track this through wgpu.
@@ -23796,6 +23817,12 @@ impl Backend {
             let frames = self.gpu_frames.clone();
             self.queue.on_submitted_work_done(move || frames.finished_through(index));
         }
+        // the one submit (all of the frame's buffers in it) is
+        // handed over: `submit_call` ends here, and the bookkeeping
+        // after it (the staging remaps, the readback mappings, the
+        // after-submit callbacks, some of which submit again) is
+        // `submit_after`, closed at the `submit` mark below
+        prof.mark("submit_call");
         self.motion_cut = false;
         self.motion_kept = self.motion_now;
         // staging chunks whose copies are now submitted are mapped again
@@ -23868,6 +23895,7 @@ impl Backend {
         }
         self.drawn_pick.after_submit();
         self.part_pick.after_submit();
+        prof.mark("submit_after");
         prof.mark("submit");
         let encode_ms = t0.elapsed().as_secs_f32() * 1000.0;
         if fg_presented {
@@ -24000,6 +24028,44 @@ impl Backend {
             if let Some(i) = phase(step) {
                 stats.cpu_phases[i] += ms;
                 stats.cpu_waits[i] += waited;
+            }
+        }
+        // the replay's own split (the staging sink's timing,
+        // write_staging.rs): buffer and texture writes as the sink
+        // made them, the rest of the writes time (the staging
+        // prepare and pool, the journal's submits, the staged
+        // copies finished) as the remainder, so the parts sum to
+        // `resources`
+        if let (Some(parent), Some(buffer), Some(texture), Some(rest)) = (
+            phase("resources"),
+            phase("resources_buffer"),
+            phase("resources_texture"),
+            phase("resources_rest"),
+        ) {
+            stats.cpu_phases[buffer] = staged.buffer_ms;
+            stats.cpu_phases[texture] = staged.texture_ms;
+            // the remainder against the parent as filled above
+            // (the writes time plus the step's own work), so the
+            // parts sum to `resources` exactly
+            stats.cpu_phases[rest] = (stats.cpu_phases[parent] - staged.buffer_ms - staged.texture_ms).max(0.0);
+        }
+        // the parents whose own step is only the closing mark
+        // carry their parts' sum: `finish`, `egui` and `submit`
+        for (parent_name, children) in [
+            ("finish", ["finish_own", "finish_wait"] as [&str; 2]),
+            ("egui", ["egui_rest", "egui_draw"] as [&str; 2]),
+            ("submit", ["submit_call", "submit_after"] as [&str; 2]),
+        ] {
+            if let Some(parent) = phase(parent_name) {
+                let (mut ms, mut waited) = (0.0f32, 0.0f32);
+                for child in children {
+                    if let Some(i) = phase(child) {
+                        ms += stats.cpu_phases[i];
+                        waited += stats.cpu_waits[i];
+                    }
+                }
+                stats.cpu_phases[parent] = ms;
+                stats.cpu_waits[parent] = waited;
             }
         }
         stats.draw_calls = calls.get();

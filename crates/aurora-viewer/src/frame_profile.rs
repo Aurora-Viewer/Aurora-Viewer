@@ -2176,12 +2176,18 @@ impl FrameProfile {
         // pipelines compiled since the last frame (drained even
         // while not recording, so a later recording starts clean)
         let compiles = aurora_render::drain_pipeline_compiles();
+        // render-thread events noted since the last frame (a
+        // texture page given back, the staging pool growing)
+        let render_marks = aurora_render::drain_render_markers();
         // finished packets since the last frame, in finish order:
         // both results of a two-result call keep their samples
         let ready = aurora_render::drain_ready_packets();
         if let Some(rec) = &mut self.trace {
             if !compiles.is_empty() {
                 rec.record_compiles(compiles);
+            }
+            for (at, label) in render_marks {
+                rec.record_mark_at(at, &label, "");
             }
             rec.record_extras(marks);
             rec.record_main(

@@ -20618,7 +20618,16 @@ parts, against the scene without weather. `--scenes` picks some,
   background tasks allocate, for example), or a core taken by another
   thread when the machine is loaded. The steps that hand work to the pool
   (`sync`, `lists`, `poses`, `r_finish`) wait there for their threads by
-  construction; those that wait by nature (`render`, `limiter`,
+  construction (`r_finish` splits into `r_finish_own`, the render
+  thread's own encoder finish, and `r_finish_wait`, the wait for the
+  helper threads that finish the other two; so do `r_submit` into
+  `r_submit_call` (the one submit, with all the frame's buffers) and
+  `r_submit_after` (the bookkeeping after it), `r_resources` into
+  `r_resources_buffer`, `r_resources_texture` and `r_resources_rest`
+  (the journal replay's parts), and `r_egui` into `r_egui_rest` and
+  `r_egui_draw`; a pipeline made outside the startup batch is noted
+  on the compile lanes, and a texture page given back or the
+  staging pool growing is an instant mark). Those that wait by nature (`render`, `limiter`,
   `r_acquire`, `r_present`) are not listed there. `r_poll`, the device's
   poll after the present, is: it waits when wgpu cleans up a finished
   frame slowly, the memory of the texture pages emptied meanwhile given

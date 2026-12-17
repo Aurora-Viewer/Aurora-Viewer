@@ -3436,10 +3436,21 @@ impl MemoryWork {
 /// (AURORA_PROFILE). `poll` is the device's poll after the present, where
 /// wgpu cleans up the frames the GPU finished: the texture pages emptied
 /// meanwhile give their memory back to the driver there (dedicated.rs).
-pub const RENDER_PHASES: [&str; 18] = [
+/// `finish` is the parent of `finish_own` (the calling thread's own
+/// encoder finish) and `finish_wait` (the wait for the helper threads
+/// and the assembly after them): its time is their sum. So are the
+/// other parents with `_` parts after them: `resources` (the journal
+/// replay's buffer writes, texture writes and the rest of the
+/// replay), `egui` (the work before the interface draws, and the
+/// draws) and `submit` (the submit call, and the bookkeeping after
+/// it).
+pub const RENDER_PHASES: [&str; 27] = [
     "acquire",
     "tessellate",
     "resources",
+    "resources_buffer",
+    "resources_texture",
+    "resources_rest",
     "lists",
     "setup",
     "shadows",
@@ -3451,8 +3462,14 @@ pub const RENDER_PHASES: [&str; 18] = [
     "scene_b",
     "post",
     "egui",
+    "egui_rest",
+    "egui_draw",
     "finish",
+    "finish_own",
+    "finish_wait",
     "submit",
+    "submit_call",
+    "submit_after",
     "present",
     "poll",
 ];

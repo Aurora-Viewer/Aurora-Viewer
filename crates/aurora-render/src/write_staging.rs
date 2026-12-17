@@ -387,7 +387,7 @@ fn is_ready(s: &Slot) -> bool {
 }
 
 /// What a frame's replay staged (diagnostics).
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct Staged {
     /// Buffer writes copied from the frame's staging buffer.
     pub buffers: usize,
@@ -405,6 +405,11 @@ pub struct Staged {
     /// met (writes that named none left out): their textures are to be
     /// sent again.
     pub lost: Vec<u32>,
+    /// Time in the sink's buffer writes (the profile timeline's
+    /// `resources_buffer`): measured only while profiling.
+    pub buffer_ms: f32,
+    /// Time in the sink's texture writes (`resources_texture`).
+    pub texture_ms: f32,
 }
 
 /// The staging buffers of the render thread.
@@ -541,6 +546,7 @@ impl WriteStaging {
             Ok(_) => {
                 self.making = Some(rx);
                 self.asked = size;
+                crate::renderer::pipeline_batch::note_marker(format!("staging pool grows {} KB", size >> 10));
             }
             Err(e) => log::warn!("journal staging: no thread to make a staging buffer ({e})"),
         }
@@ -663,6 +669,8 @@ impl WriteStaging {
             own: Vec::new(),
             refused: None,
             staged: Staged::default(),
+            buffer_ms: 0.0,
+            texture_ms: 0.0,
         }
     }
 
@@ -766,6 +774,9 @@ pub struct StagedSink<'a, S> {
     /// asking.
     refused: Option<(u64, String)>,
     staged: Staged,
+    /// Sink time accumulated while profiling (`Staged`'s fields).
+    buffer_ms: f32,
+    texture_ms: f32,
 }
 
 impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> StagedSink<'_, S> {
@@ -867,6 +878,8 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> StagedSink
                 len.div_ceil(1 << 10)
             ));
         }
+        self.staged.buffer_ms = self.buffer_ms;
+        self.staged.texture_ms = self.texture_ms;
         self.staged
     }
 
@@ -980,6 +993,7 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
     for StagedSink<'_, S>
 {
     fn write_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
+        let t = crate::renderer::profile().then(std::time::Instant::now);
         let len = data.len() as u64;
         self.buffer_left = self.buffer_left.saturating_sub(len);
         let aligned = len.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) && offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
@@ -992,6 +1006,9 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
             push_copy(&mut self.copies, buffer, offset, open.cursor, len);
             open.cursor += len;
             self.staged.buffers += 1;
+            if let Some(t) = t {
+                self.buffer_ms += t.elapsed().as_secs_f32() * 1000.0;
+            }
             return;
         }
         // (what was staged goes first: the queue's write lands at the next
@@ -1001,6 +1018,9 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
             self.close(Vec::new());
         }
         self.inner.write_buffer(buffer, offset, data);
+        if let Some(t) = t {
+            self.buffer_ms += t.elapsed().as_secs_f32() * 1000.0;
+        }
     }
 
     fn write_texture(&mut self, texture: &wgpu::Texture, dst: TexelDst, data: &[u8]) {
@@ -1008,16 +1028,26 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
     }
 
     fn write_slot_texture(&mut self, texture: &wgpu::Texture, dst: TexelDst, data: &[u8], slot: u32) {
+        let t = crate::renderer::profile().then(std::time::Instant::now);
         if !self.on {
             self.inner.write_slot_texture(texture, dst, data, slot);
+            if let Some(t) = t {
+                self.texture_ms += t.elapsed().as_secs_f32() * 1000.0;
+            }
             return;
         }
         if dst.width == 0 || dst.height == 0 || data.len() < dst.bytes() {
+            if let Some(t) = t {
+                self.texture_ms += t.elapsed().as_secs_f32() * 1000.0;
+            }
             return;
         }
         if self.refused.is_some() {
             // (the memory is short: not asked again this frame)
             self.lose(slot);
+            if let Some(t) = t {
+                self.texture_ms += t.elapsed().as_secs_f32() * 1000.0;
+            }
             return;
         }
         let len = staged_len(dst.width, dst.height);
@@ -1040,12 +1070,18 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
             // (the next write starts 4-aligned: `len` is whole texels)
             open.cursor += len;
             self.staged.textures += 1;
+            if let Some(t) = t {
+                self.texture_ms += t.elapsed().as_secs_f32() * 1000.0;
+            }
             return;
         }
         if self.stage_own(texture, dst, data, slot) {
             self.staged.own += 1;
         } else {
             self.lose(slot);
+        }
+        if let Some(t) = t {
+            self.texture_ms += t.elapsed().as_secs_f32() * 1000.0;
         }
     }
 
