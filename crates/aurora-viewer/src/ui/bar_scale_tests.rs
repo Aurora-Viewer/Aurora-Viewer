@@ -319,3 +319,118 @@ fn the_root_layer_is_never_scaled() {
 fn ui_layer(ctx: &Context) -> Option<TSTransform> {
     ctx.layer_transform_to_global(LayerId::background())
 }
+
+/// A frame of a menu of `rows` sub-menus opened from the bars at `ratio`:
+/// each row (its id, where it is on the screen), and the sub-menus shown.
+fn menu_frame(ctx: &Context, ratio: f32, rows: usize, events: Vec<Event>) -> (Vec<(Id, Rect)>, Vec<usize>) {
+    let p = crate::theme::Theme::default().palette();
+    set_ratio(ctx, ratio);
+    let mut placed = Vec::new();
+    let mut shown = Vec::new();
+    let _ = test_output(ctx.run_ui(input(events), |ui| {
+        placed.clear();
+        shown.clear();
+        scope(ui.ctx(), || {
+            let mut open = true;
+            crate::ui::menu::popup_at(
+                ui.ctx(),
+                Id::unique("test_menu"),
+                local_pos(ctx, pos2(100.0, 60.0)),
+                &mut open,
+                &p,
+                |ui| {
+                    for i in 0..rows {
+                        let row = crate::ui::menu::submenu_heading(ui, &p, "copy", &format!("Menu {i}"), true, |ui| {
+                            for entry in 0..6 {
+                                crate::ui::menu::item(ui, &p, "copy", &format!("Entry {i}.{entry}"));
+                            }
+                            shown.push(i);
+                        });
+                        placed.push((row.id, layer_rect_on_screen(ui.ctx(), row.layer_id, row.rect)));
+                    }
+                },
+            );
+        });
+        end_frame(ui.ctx());
+    }));
+    (placed, shown)
+}
+
+/// A menu of sub-menus opened from the bars: the sub-menu that opens is the
+/// one of the row under the pointer, as shown on the screen, at every scale
+/// (#6015).
+#[test]
+fn the_sub_menu_of_the_row_under_the_pointer_opens() {
+    const ROWS: usize = 10;
+    for ratio in [0.75, 1.0, 1.5, 2.0] {
+        let ctx = Context::default();
+        let draw = |events: Vec<Event>| menu_frame(&ctx, ratio, ROWS, events);
+        // the pointer away from the menu, so that it grows from its corner
+        for _ in 0..4 {
+            draw(vec![Event::PointerMoved(pos2(90.0, 50.0))]);
+        }
+        for i in [1, 4, ROWS - 1, 6, 0] {
+            let (rows, _) = draw(Vec::new());
+            let row = rows[i].1;
+            // along the left of the menu: not towards the open sub-menu
+            let at = pos2(row.left() + 12.0, row.center().y);
+            draw(vec![Event::PointerMoved(at)]);
+            let mut shown = Vec::new();
+            for _ in 0..20 {
+                shown = draw(Vec::new()).1;
+            }
+            assert_eq!(shown, vec![i], "the pointer on row {i} at {ratio}");
+        }
+    }
+}
+
+/// A sub-menu entered with the keyboard stays open while the pointer rests
+/// on another row, even when the pointer moved before the key; it closes
+/// once the pointer moves again.
+#[test]
+fn a_sub_menu_entered_with_the_keyboard_ignores_a_resting_pointer() {
+    const ROWS: usize = 10;
+    for ratio in [0.75, 1.0, 1.5, 2.0] {
+        for key in [egui::Key::Enter, egui::Key::ArrowRight] {
+            let ctx = Context::default();
+            let draw = |events: Vec<Event>| menu_frame(&ctx, ratio, ROWS, events);
+            for _ in 0..4 {
+                draw(vec![Event::PointerMoved(pos2(90.0, 50.0))]);
+            }
+            let (rows, _) = draw(Vec::new());
+            let (id, row) = rows[1];
+            let next = rows[2].1;
+            let start = pos2(row.left() + 12.0, row.center().y);
+            draw(vec![Event::PointerMoved(start)]);
+            for _ in 0..20 {
+                draw(Vec::new());
+            }
+            ctx.memory_mut(|mem| mem.request_focus(id));
+            // on its way to the sub-menu, the pointer comes to the next row
+            let end = pos2(next.right() - 12.0, next.top() + 4.0);
+            let mut shown = Vec::new();
+            for step in 1..=6 {
+                shown = draw(vec![Event::PointerMoved(start.lerp(end, step as f32 / 6.0))]).1;
+            }
+            assert_eq!(shown, vec![1], "on the way to the sub-menu at {ratio}");
+            // and rests there as the key enters the sub-menu
+            draw(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            for _ in 0..20 {
+                shown = draw(Vec::new()).1;
+            }
+            assert_eq!(shown, vec![1], "entered with {key:?} at {ratio}");
+            // along the row, away from the sub-menu
+            draw(vec![Event::PointerMoved(pos2(next.left() + 12.0, next.center().y))]);
+            for _ in 0..20 {
+                shown = draw(Vec::new()).1;
+            }
+            assert_eq!(shown, vec![2], "the pointer moved after {key:?} at {ratio}");
+        }
+    }
+}

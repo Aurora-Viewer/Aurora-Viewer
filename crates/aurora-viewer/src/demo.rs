@@ -155,6 +155,9 @@ pub mod coplanar_decal;
 pub mod coplanar_layers;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
+/// AURORA_DEMO_DECK: a wide pale deck over a white floor.
+#[path = "demo_deck.rs"]
+pub mod deck;
 /// A deformed avatar to reset (AURORA_DEMO_DEFORM).
 #[path = "demo_deform.rs"]
 pub mod deform;
@@ -7156,6 +7159,7 @@ pub fn events() -> Vec<NetEvent> {
                 || mode == "track"
                 || (mode == "worn" && wind)
                 || mode == "aura"
+                || mode == "crowd"
             {
                 continue;
             }
@@ -7216,9 +7220,10 @@ pub fn events() -> Vec<NetEvent> {
             add(collar);
             id += 1;
         }
-        if mode == "aura" {
+        if mode == "aura" || mode == "crowd" {
             // an aura worn on our avatar's chest, its particles against the
-            // body and the ground (no soft fade, as in the Legacy Viewer)
+            // body and the ground (no soft fade, as in the Legacy Viewer);
+            // `crowd`: amid more fountains than the particle limit allows
             let mut o = prim(
                 id,
                 Vec3::ZERO,
@@ -7280,10 +7285,17 @@ pub fn events() -> Vec<NetEvent> {
         id += 1;
     }
     // AURORA_DEMO_PARTICLES=load: a ring of 32 more fountains around the
-    // plaza, about 4 000 particles alive (the particle steps of the profile)
-    if particles_mode == "load" {
-        for i in 0..32 {
-            let a = i as f32 / 32.0 * std::f32::consts::TAU;
+    // plaza, about 4 000 particles alive (the particle steps of the profile).
+    // `crowd`: 96, about 12 000 wanted, more than any particle limit, with
+    // the aura worn above: a busy club where the limit is shared (#4558)
+    let fountains = match particles_mode.as_str() {
+        "load" => 32,
+        "crowd" => 96,
+        _ => 0,
+    };
+    if fountains > 0 {
+        for i in 0..fountains {
+            let a = i as f32 / fountains as f32 * std::f32::consts::TAU;
             let (x, y) = (cx + 14.0 * a.cos(), cy + 14.0 * a.sin());
             let mut o = prim(
                 id,
@@ -11407,6 +11419,8 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
             } else if *id == TEX_ORM_DISC {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 [if dx * dx + dy * dy < 256.0 { 255 } else { 0 }, 26, 255, 255]
+            } else if *id == deck::TEX_NO_GLOW {
+                [0, 0, 0, 255]
             } else if *id == TEX_PROJECTED {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 if dx * dx + dy * dy < 100.0 {
@@ -11549,6 +11563,8 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(deck::materials());
+    list.extend(dome::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

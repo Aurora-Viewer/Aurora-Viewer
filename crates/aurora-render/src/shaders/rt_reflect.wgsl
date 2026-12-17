@@ -275,7 +275,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let bare = base_color(s.record, s.uv, lod).rgb;
     let base = mix(bare, snow_hit_albedo(params.lit), snow);
-    let glow = emissive_color(s.record) * (1.0 - snow);
+    let glow = emissive_color(s.record, s.uv, lod, params.lit.ground_color.w > 0.5) * (1.0 - snow);
     let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         var shown = (bare + glow) * (1.0 - snow);

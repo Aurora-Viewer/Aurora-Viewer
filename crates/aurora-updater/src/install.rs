@@ -6,10 +6,11 @@
 //! the swap is the same on every system, and the helper also waits for the
 //! old viewer to close.
 
+use crate::media_pack::Locked;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     path::{Path, PathBuf},
     process::{Child, Command},
     time::{Duration, Instant},
@@ -134,7 +135,7 @@ pub struct Workspace {
     pub root: PathBuf,
     install: PathBuf,
     token: String,
-    _lock: File,
+    _lock: Locked,
     handed_off: bool,
 }
 
@@ -145,7 +146,7 @@ fn lock_path(install: &Path) -> Result<PathBuf> {
     )))
 }
 
-fn lock(install: &Path) -> Result<File> {
+fn lock(install: &Path) -> Result<Locked> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -153,7 +154,7 @@ fn lock(install: &Path) -> Result<File> {
         .truncate(false)
         .open(lock_path(install)?)?;
     file.try_lock().context("another updater owns this installation")?;
-    Ok(file)
+    Ok(Locked(file))
 }
 
 pub(crate) fn plain_dir(path: &Path) -> Result<()> {
@@ -1063,6 +1064,24 @@ mod tests {
         assert!(!failed.exists() && !committed.exists());
         assert!(unrestored.join("backup").exists(), "the previous installation stays");
         assert!(running.exists(), "a transaction in progress stays");
+        fs::remove_dir_all(&root).expect("cleanup");
+    }
+
+    /// A program another thread is starting holds a copy of this viewer's
+    /// open files until it runs. A second handle on the lock file stands for
+    /// that copy.
+    #[cfg(unix)]
+    #[test]
+    fn an_installation_let_go_is_free_while_a_copy_of_its_lock_is_open() {
+        let root = std::env::temp_dir().join(format!("aurora-lock-test-{}", uuid::Uuid::new_v4()));
+        let install = root.join("Aurora Viewer");
+        fs::create_dir_all(&install).expect("install");
+        let held = lock(&install).expect("free");
+        let copy = held.0.try_clone().expect("copy");
+        assert!(lock(&install).is_err(), "held: no other updater gets it");
+        drop(held);
+        assert!(lock(&install).is_ok(), "let go: free at once, though a copy is open");
+        drop(copy);
         fs::remove_dir_all(&root).expect("cleanup");
     }
 

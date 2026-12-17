@@ -132,7 +132,7 @@ impl App {
             self.far_terrain = None;
         }
         let objects_lead = self.far_objects_lead(renderer.gpu_culling());
-        let photo_job = self.photo_job_open();
+        let photo_job = self.photo_job_open().is_some();
         let far = self.far_terrain.get_or_insert_with(|| {
             match distance {
                 Some(distance) => log::info!("far terrain on: {distance:.0} m"),
