@@ -58,50 +58,49 @@ const LOCK: &str = "graphics-before-safe.lock";
 
 /// How long a step waits for another viewer's lock ([`locked`]): a write
 /// holds it for a flush, and up to 2 s on Windows while another program
-/// holds the file (atomic_file.rs).
-const LOCK_WAIT: Duration = Duration::from_secs(3);
+/// holds the file (atomic_file.rs). Shorter in the tests, which wait for it
+/// to pass.
+const LOCK_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(500)
+} else {
+    Duration::from_secs(3)
+};
 
 /// `step` run under the lock of [`LOCK`] beside the file at `path`, from a
 /// save thread, never the frame: the lock is tried again every few
 /// milliseconds, [`LOCK_WAIT`] at most, so a viewer that holds it longer (or
-/// a folder that refuses the lock file) never stops the save queue; the
-/// step then runs without it, as before the lock, and the log says so.
-fn locked<T>(path: &std::path::Path, step: impl FnOnce() -> T) -> T {
-    let _lock = lock_between_viewers(path, LOCK_WAIT);
-    step()
+/// a folder that refuses the lock file) never stops the save queue. Without
+/// the lock, the step does not run, and the error says why: never a write
+/// or a removal of the file or its mark without it (CodeRabbit on #6669).
+/// The caller takes it as the step failing, through its own failure path:
+/// a write refused, a removal that leaves the file for the next start.
+fn locked<T>(path: &std::path::Path, step: impl FnOnce() -> T) -> std::io::Result<T> {
+    let _lock = lock_between_viewers(path, LOCK_WAIT)?;
+    Ok(step())
 }
 
 /// The lock of [`LOCK`] beside `path`, held until the file returned is
-/// dropped; `None` once `wait` has passed, or when it cannot be taken.
-fn lock_between_viewers(path: &std::path::Path, wait: Duration) -> Option<std::fs::File> {
-    let lock_path = path.with_file_name(LOCK);
-    let file = match std::fs::OpenOptions::new()
+/// dropped; an error once `wait` has passed, or when it cannot be taken.
+fn lock_between_viewers(path: &std::path::Path, wait: Duration) -> std::io::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&lock_path)
-    {
-        Ok(file) => file,
-        Err(e) => {
-            log::warn!("{LOCK} not opened ({e}): {FILE} changed without it");
-            return None;
-        }
-    };
+        .open(path.with_file_name(LOCK))?;
     let start = Instant::now();
     loop {
         match file.try_lock() {
-            Ok(()) => return Some(file),
+            Ok(()) => return Ok(file),
             Err(std::fs::TryLockError::WouldBlock) => {}
-            Err(std::fs::TryLockError::Error(e)) => {
-                log::warn!("{LOCK} not locked ({e}): {FILE} changed without it");
-                return None;
-            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(e),
         }
         let left = wait.saturating_sub(start.elapsed());
         if left.is_zero() {
-            log::warn!("{LOCK} held by another viewer for over {wait:?}: {FILE} changed without it");
-            return None;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("{LOCK} held by another viewer for over {wait:?}"),
+            ));
         }
         std::thread::sleep(left.min(Duration::from_millis(20)));
     }
@@ -537,7 +536,23 @@ fn queue_keep_aside(
     let (tx, rx) = std::sync::mpsc::channel();
     let job_path = path.to_owned();
     crate::saves::in_turn(queue, move || {
-        let forced = locked(&job_path, || check_and_keep_aside(&job_path, on_potato, &backup));
+        let forced = if on_potato {
+            // the Potato level changes nothing: nothing is written, the
+            // check alone needs no lock
+            check_and_keep_aside(&job_path, on_potato, &backup)
+        } else {
+            locked(&job_path, || check_and_keep_aside(&job_path, on_potato, &backup)).unwrap_or_else(|error| {
+                // nothing written without the lock: a write refused, the
+                // settings kept before (if any) stay, older ones; their
+                // mark needs the lock too, so the card says so for this
+                // session only
+                let kept = job_path.exists();
+                if kept {
+                    log::warn!("{OLDER} not written ({error}): the card says the settings kept aside are older for this session only");
+                }
+                Forced::Failed { error, kept }
+            })
+        };
         log_forced(why, &forced);
         let _ = tx.send(forced);
         done();
@@ -616,7 +631,9 @@ fn remove_backup(queue: &std::path::Path, path: std::path::PathBuf) {
 /// of [`OLDER`] with it, under the lock between the viewers ([`locked`]);
 /// a file that stays keeps its mark.
 fn remove_now(path: &std::path::Path) {
-    locked(path, || remove_unlocked(path));
+    if let Err(e) = locked(path, || remove_unlocked(path)) {
+        log::warn!("{FILE} not removed ({e}): kept, the next start offers it again or lets it go");
+    }
 }
 
 /// [`remove_now`] within a step that holds the lock.
@@ -637,7 +654,9 @@ fn remove_unlocked(path: &std::path::Path) {
 /// ([`left_by_hand`]). The check and the removal hold the lock between the
 /// viewers ([`locked`]): another viewer's write waits for both.
 fn remove_restored(path: &std::path::Path, restored: &Backup) {
-    locked(path, || remove_if_restored(path, restored));
+    if let Err(e) = locked(path, || remove_if_restored(path, restored)) {
+        log::warn!("{FILE} not removed after Restore ({e}): kept, the next start lets it go once the level is not Potato");
+    }
 }
 
 /// [`remove_restored`]'s check and removal, under the lock.
@@ -674,7 +693,8 @@ fn queue_backup(
 ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
     let (tx, rx) = std::sync::mpsc::channel();
     crate::saves::in_turn(queue, move || {
-        let _ = tx.send(locked(&path, || write_backup(&path, &backup)));
+        // without the lock, a write refused: the Use applies nothing
+        let _ = tx.send(locked(&path, || write_backup(&path, &backup)).unwrap_or_else(Err));
         done();
     });
     rx
@@ -2039,8 +2059,7 @@ mod tests {
     /// Restore's check of it and its removal could fall either side of the
     /// other viewer's write. Every write and removal takes the lock between
     /// the viewers: the check waits for the other's write, sees its
-    /// settings, and keeps them; a lock held too long lets the step go on
-    /// without it.
+    /// settings, and keeps them.
     #[test]
     fn restore_never_removes_a_backup_another_viewer_writes() {
         use std::time::Duration;
@@ -2049,11 +2068,12 @@ mod tests {
         Preset::High.apply(&mut settings);
         let high = Backup::read(&settings);
         write_backup(&path, &high).expect("written");
-        // the other viewer holds the lock: the removal waits for it
+        // the other viewer holds the lock: the removal waits for it (or,
+        // on a test machine slow enough to pass the wait, gives up: the
+        // file stays either way, so nothing here hangs on timing)
         let other = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
         let (removed, restored) = (path.clone(), high.clone());
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
-        assert!(!crate::saves::wait_for(&queue, Duration::from_millis(200)), "waits for the lock");
         assert!(path.exists());
         // it keeps its own settings aside, then lets the lock go
         let mut low = crate::settings::Settings::default();
@@ -2067,12 +2087,53 @@ mod tests {
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
-        // a lock held longer than the wait: given up, so nothing waits on
-        // it for ever
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: a lock another viewer held past the wait let the
+    /// step go on without it. Now nothing touches the file or its mark
+    /// without the lock: the step fails as it would on the disk's refusal (a
+    /// write refused, a removal that leaves the file for the next start),
+    /// and the save queue goes on.
+    #[test]
+    fn without_the_lock_between_viewers_nothing_is_touched() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let high = Backup::read(&settings);
+        write_backup(&path, &high).expect("written");
         let held = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
-        assert!(lock_between_viewers(&path, Duration::from_millis(50)).is_none());
+        assert!(
+            lock_between_viewers(&path, Duration::from_millis(50)).is_err(),
+            "given up after the wait"
+        );
+        let mut medium = crate::settings::Settings::default();
+        Preset::Medium.apply(&mut medium);
+        let medium = Backup::read(&medium);
+        // a Use: its write refused, nothing applied
+        let written = queue_backup(&queue, path.clone(), medium.clone(), || {})
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the save thread answers");
+        assert!(written.is_err());
+        // forced safe graphics: a write refused over the settings kept
+        // before, which stay, older (no mark without the lock)
+        let forced = keep_aside_now(&queue, &path, false, medium.clone());
+        assert!(matches!(forced, Forced::Failed { kept: true, .. }), "{forced:?}");
+        assert!(!older_mark(&path).exists());
+        // Stay's removal, and Restore's: the file stays
+        remove_backup(&queue, path.clone());
+        let (removed, restored) = (path.clone(), high.clone());
+        crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(read_backup(&path), Some(high.clone()), "untouched");
+        // nothing kept before: a write refused with none kept
+        std::fs::remove_file(&path).unwrap();
+        let forced = keep_aside_now(&queue, &path, false, medium);
+        assert!(matches!(forced, Forced::Failed { kept: false, .. }), "{forced:?}");
+        assert!(!path.exists());
         drop(held);
-        assert!(lock_between_viewers(&path, Duration::ZERO).is_some(), "free again");
+        assert!(lock_between_viewers(&path, Duration::ZERO).is_ok(), "free again");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
