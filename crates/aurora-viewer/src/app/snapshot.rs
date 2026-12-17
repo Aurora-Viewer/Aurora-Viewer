@@ -2355,12 +2355,18 @@ impl App {
                 held.texture = Some(self.egui_ctx.load_texture("photo_held", image, egui::TextureOptions::LINEAR));
             }
         }
-        // a file dialog's answer: (Save as, the path)
-        if let Some(rx) = &s.dialog
-            && let Ok((save_as, path)) = rx.try_recv()
+        // a file dialog's answer: (Save as, the path). A thread that ended
+        // without one (a panic) ends the dialog too, as the 360° Save as
+        // does, or every photo file dialog would stay refused
+        let answer = s.dialog.as_ref().map(|rx| rx.try_recv());
+        if let Some(answer) = answer
+            && !matches!(answer, Err(crossbeam_channel::TryRecvError::Empty))
         {
             s.dialog = None;
-            if let Some(path) = path {
+            if answer.is_err() {
+                log::warn!("photo: the file dialog's thread ended without an answer");
+            }
+            if let Ok((save_as, Some(path))) = answer {
                 if save_as {
                     if let Some(folder) = path.parent() {
                         self.settings.snapshot.folder = Some(folder.to_path_buf());
