@@ -960,6 +960,8 @@ mod tests {
             driver: String::new(),
             bindless: true,
             timestamps: true,
+            timestamp_granularity: "marks between passes",
+            metal_working_set: None,
             max_textures: 4096,
             vram_mb: Some(8192),
             dedicated_mb: Some(8192),

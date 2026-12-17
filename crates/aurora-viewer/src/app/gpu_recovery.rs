@@ -87,12 +87,13 @@ impl App {
             self.photo_render_settings()
         })?;
         log::info!(
-            "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
+            "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {} ({}))",
             renderer.info.name,
             renderer.info.backend,
             renderer.textures.capacity(),
             renderer.info.max_textures,
-            renderer.info.timestamps
+            renderer.info.timestamps,
+            renderer.info.timestamp_granularity
         );
         Ok(renderer)
     }

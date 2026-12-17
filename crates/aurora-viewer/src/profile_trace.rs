@@ -96,6 +96,8 @@ struct RenderSample {
     input_ms: f32,
     /// Frame generation did work for this packet.
     fg: bool,
+    /// A swapchain image was presented for this packet.
+    presented: bool,
 }
 
 /// Main-side measurements of one submitted packet, by its explicit
@@ -138,12 +140,22 @@ struct WorkerSample {
     /// (working set, private, peak working set) in MB and page faults
     /// per second over the interval, when known.
     memory_mb: Option<(f64, f64, f64, f64)>,
+    /// (thermal level, low power mode as 1 or 0), when the system
+    /// reports a power state (macOS, or a launch variable sets one).
+    power: Option<(f64, f64)>,
 }
 
 /// What the probe thread sends: when the interval ended, how long it
 /// was, each group's CPU time in it (ms) when the thread snapshot
-/// succeeded, and the process's memory.
-type WorkerReading = (Instant, Duration, Option<Vec<GroupTime>>, Option<ProcessMemory>);
+/// succeeded, the process's memory, and the system's power state when
+/// it reports one.
+type WorkerReading = (
+    Instant,
+    Duration,
+    Option<Vec<GroupTime>>,
+    Option<ProcessMemory>,
+    Option<crate::power_state::State>,
+);
 
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
 pub struct Recorder {
@@ -342,6 +354,13 @@ fn gpu_events(sample: &GpuSample) -> u64 {
     1 + sample.spans.len() as u64
 }
 
+/// Events one worker sample exports (the memory counters, and the
+/// power-state counters when the system reports one), as counted for
+/// the event cap.
+fn worker_events(sample: &WorkerSample) -> u64 {
+    8 + if sample.power.is_some() { 2 } else { 0 }
+}
+
 fn us(ms: f32) -> u64 {
     if ms.is_finite() && ms > 0.0 {
         // clamp to an hour: a huge finite value would saturate the
@@ -405,12 +424,15 @@ impl Recorder {
                 }
                 let groups = crate::sys_probe::sample_group_times(main_id, &mut before);
                 let memory = crate::sys_probe::process_memory();
+                // the real system state, not the limiter's timed-run
+                // view: a recording that heats up must say so
+                let power = crate::power_state::reported().then(crate::power_state::trace_state);
                 let now = Instant::now();
                 let elapsed = now.duration_since(at);
                 at = now;
                 // full (nobody drains) or gone (recorder dropped):
                 // the sample is dropped, never waited on
-                let _ = tx.try_send((now, elapsed, groups, memory));
+                let _ = tx.try_send((now, elapsed, groups, memory, power));
             }
         });
         match spawned {
@@ -440,7 +462,7 @@ impl Recorder {
         let Some(rx) = &self.worker_rx else {
             return;
         };
-        while let Ok((at, interval, groups, memory)) = rx.try_recv() {
+        while let Ok((at, interval, groups, memory, power)) = rx.try_recv() {
             // a failed thread snapshot reads as no groups: not an
             // exit wave, just no group reading this sample (the
             // memory counters below still ride it)
@@ -474,15 +496,18 @@ impl Recorder {
                     faults_per_sec,
                 )
             });
-            if !groups.is_empty() || memory_mb.is_some() {
+            let power = power.map(crate::power_state::State::counters);
+            if !groups.is_empty() || memory_mb.is_some() || power.is_some() {
                 let at_us = self.at(at);
-                self.event_estimate += 8;
-                self.workers.push_back(WorkerSample {
+                let sample = WorkerSample {
                     at_us,
                     groups,
                     groups_valid,
                     memory_mb,
-                });
+                    power,
+                };
+                self.event_estimate += worker_events(&sample);
+                self.workers.push_back(sample);
             }
         }
     }
@@ -622,6 +647,7 @@ impl Recorder {
             // can be a just-finished FG packet's and must not set
             // this packet's flag)
             fg: stats.fg_timed,
+            presented: stats.presented,
         };
         self.event_estimate += render_events(&sample);
         self.renders.push_back(sample);
@@ -778,8 +804,8 @@ impl Recorder {
             self.event_estimate -= gpu_events(&dropped);
         }
         while self.workers.front().is_some_and(|w| w.at_us < cutoff) {
-            self.workers.pop_front();
-            self.event_estimate -= 8;
+            let dropped = self.workers.pop_front().expect("checked");
+            self.event_estimate -= worker_events(&dropped);
         }
         self.expire_compiles(cutoff);
         self.expire_scalars(cutoff);
@@ -812,8 +838,8 @@ impl Recorder {
                 self.event_estimate -= gpu_events(&dropped);
             }
             while self.workers.front().is_some_and(|w| w.at_us < start) {
-                self.workers.pop_front();
-                self.event_estimate -= 8;
+                let dropped = self.workers.pop_front().expect("checked");
+                self.event_estimate -= worker_events(&dropped);
             }
             // the scalars and compiles that aged out with the
             // dropped frame leave the estimate too, before the cap
@@ -1290,6 +1316,11 @@ impl Recorder {
         // a flat zero track says nothing pacing_ms does not
         let pace_live = self.scalars.values().any(|&(_, s)| s.pace_ms > 0.0);
         let mut render_end = 0u64;
+        // when the current stretch of packets presented nothing last
+        // got its marker: an occluded window or a sleeping display
+        // keeps the frames ticking with no draws, and one marker per
+        // second (plus the first) says so without spamming the lane
+        let mut not_presenting_since: Option<u64> = None;
         for sample in &self.renders {
             // this packet's main-side scalars, by its explicit key
             let scalars = self
@@ -1355,6 +1386,13 @@ impl Recorder {
                 }
             }
             render_end = cursor;
+            if sample.presented {
+                not_presenting_since = None;
+            } else if not_presenting_since.is_none_or(|since| sample.start_us.saturating_sub(since) >= 1_000_000) {
+                not_presenting_since = Some(sample.start_us);
+                let args = format!("{{\"frame\":{},\"draws\":{}}}", sample.index, sample.draws);
+                instant(out, &mut first, "not presenting", sample.start_us, &args);
+            }
             // packet totals, every packet: the phases' sum here
             // (nested parts counted once, through their parent),
             // the GPU spans' sum at the submit offset
@@ -1487,6 +1525,10 @@ impl Recorder {
                 counter(out, &mut first, "memory private", sample.at_us, &format!("{private:.1}"));
                 counter(out, &mut first, "memory peak", sample.at_us, &format!("{peak:.1}"));
                 counter(out, &mut first, "page faults/s", sample.at_us, &format!("{faults:.1}"));
+            }
+            if let Some((thermal, low_power)) = sample.power {
+                counter(out, &mut first, "thermal state", sample.at_us, &format!("{thermal:.0}"));
+                counter(out, &mut first, "low power mode", sample.at_us, &format!("{low_power:.0}"));
             }
         }
         out.push_str("]}");
@@ -1866,6 +1908,7 @@ mod tests {
         spans.len = 1;
         let stats = RenderStats {
             frame_index: 7,
+            presented: true,
             render_started: Some(t0 + Duration::from_millis(1)),
             cpu_phases: phases,
             draws: 701,
@@ -1886,6 +1929,7 @@ mod tests {
         phases[phase("acquire")] = 1.0;
         let again = RenderStats {
             frame_index: 0,
+            presented: true,
             render_started: Some(t0 + Duration::from_millis(20)),
             cpu_phases: phases,
             ..Default::default()
@@ -2277,12 +2321,14 @@ mod tests {
             Duration::from_millis(250),
             Some(vec![group(125.0)]),
             None,
+            None,
         ))
         .expect("send busy");
         tx.send((
             t0 + Duration::from_millis(10),
             Duration::from_millis(250),
             Some(vec![group(0.0)]),
+            None,
             None,
         ))
         .expect("send idle");
@@ -2304,6 +2350,7 @@ mod tests {
             groups: vec![("aurora-jobs".to_string(), 42.5, 80.0, 3)],
             groups_valid: true,
             memory_mb: Some((123.4, 56.7, 200.0, 12.5)),
+            power: Some((2.0, 1.0)),
         });
         let json = rec.to_json();
         assert!(json.contains("\"ph\":\"C\""), "{json}");
@@ -2314,6 +2361,8 @@ mod tests {
         assert!(json.contains("\"memory private\":56.7"), "{json}");
         assert!(json.contains("\"memory peak\":200.0"), "{json}");
         assert!(json.contains("\"page faults/s\":12.5"), "{json}");
+        assert!(json.contains("\"thermal state\":2"), "{json}");
+        assert!(json.contains("\"low power mode\":1"), "{json}");
     }
 
     #[test]
@@ -2357,6 +2406,38 @@ mod tests {
     }
 
     #[test]
+    fn packets_that_present_nothing_are_marked_once_a_second() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase")] = 1.0;
+        let packet = |index: u64, at_ms: u64, presented: bool| RenderStats {
+            frame_index: index,
+            render_started: Some(t0 + Duration::from_millis(at_ms)),
+            cpu_phases: phases,
+            presented,
+            ..Default::default()
+        };
+        // occluded: frames tick, nothing presents (draws stay 0)
+        for (index, at_ms) in [(1, 1), (2, 3), (3, 900), (4, 1100)] {
+            rec.record_render(&packet(index, at_ms, false));
+        }
+        // presenting again ends the stretch; a new one marks afresh
+        rec.record_render(&packet(5, 1200, true));
+        rec.record_render(&packet(6, 1250, false));
+        let json = rec.to_json();
+        // the first packet, one a second later, and the new stretch
+        assert_eq!(json.matches("\"name\":\"not presenting\"").count(), 3, "{json}");
+        assert!(
+            json.contains("\"name\":\"not presenting\",\"cat\":\"main\",\"ph\":\"i\",\"s\":\"t\",\"ts\":1000"),
+            "{json}"
+        );
+        assert!(json.contains("\"frame\":1,\"draws\":0"), "{json}");
+    }
+
+    #[test]
     fn worker_groups_that_never_woke_leave_no_track() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
@@ -2367,6 +2448,7 @@ mod tests {
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1), ("aurora-jobs".to_string(), 10.0, 5.0, 2)],
             groups_valid: true,
             memory_mb: None,
+            power: None,
         });
         // a failed thread snapshot in between reads empty: no exit
         // is reported from it (the threads may still be running)
@@ -2375,6 +2457,7 @@ mod tests {
             groups: Vec::new(),
             groups_valid: false,
             memory_mb: None,
+            power: None,
         });
         // the group is gone from the next good sample (its threads
         // exited): its counters fall to zero there, once
@@ -2383,6 +2466,7 @@ mod tests {
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1)],
             groups_valid: true,
             memory_mb: None,
+            power: None,
         });
         let json = rec.to_json();
         assert!(!json.contains("aurora-never"), "{json}");
@@ -2410,6 +2494,10 @@ mod tests {
             Duration::from_millis(250),
             Some(vec![group("aurora-jobs", 125.0), group("main", 250.0)]),
             None,
+            Some(crate::power_state::State {
+                low_power: true,
+                thermal: crate::power_state::Thermal::Fair,
+            }),
         ))
         .expect("send");
         let (laps, cycles) = frame(1.0, 0.0);
@@ -2420,6 +2508,9 @@ mod tests {
         assert!(json.contains("\"aurora-jobs busiest\":40.0"), "{json}");
         assert!(json.contains("\"aurora-jobs threads\":2"), "{json}");
         assert!(!json.contains("\"main\":100"), "{json}");
+        // the power state rides the same sample as counters
+        assert!(json.contains("\"thermal state\":1"), "{json}");
+        assert!(json.contains("\"low power mode\":1"), "{json}");
     }
 
     #[test]
@@ -2448,6 +2539,7 @@ mod tests {
         let stats = RenderStats {
             frame_index: 8,
             packet_index: 8,
+            presented: true,
             render_started: Some(t0 + Duration::from_millis(1)),
             cpu_phases: phases,
             draws: 702,

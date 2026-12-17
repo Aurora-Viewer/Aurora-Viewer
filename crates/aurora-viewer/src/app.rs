@@ -16534,6 +16534,23 @@ impl App {
         self.frame_profile
             .set_trace_header(&gfx.renderer.info.name, self.last_render.fg_timed);
         self.frame_profile.set_trace_context("region", &self.world.region_name());
+        // the header also names what the timers give, how frames are
+        // presented and at what screen rate, and (on macOS) the Metal
+        // working set: a shared trace explains its own baseline
+        if self.frame_profile.trace_on() {
+            self.frame_profile
+                .set_trace_context("gpu_timestamps", gfx.renderer.info.timestamp_granularity);
+            self.frame_profile
+                .set_trace_context("present_mode", present_mode_name(gfx.renderer.present_mode()));
+            let screen_hz = self.screen_rate.hz();
+            self.frame_profile.set_trace_context("screen_hz", &format!("{screen_hz:.0}"));
+            if let Some((recommended, allocated)) = gfx.renderer.info.metal_working_set {
+                self.frame_profile
+                    .set_trace_context("metal_recommended_mb", &(recommended >> 20).to_string());
+                self.frame_profile
+                    .set_trace_context("metal_allocated_mb", &(allocated >> 20).to_string());
+            }
+        }
         if self.demo
             && self.frame_count == 1500
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| matches!(v.as_str(), "image-photo" | "image-photo-save"))
