@@ -882,6 +882,22 @@ impl VideoMemoryProbe {
     }
 }
 
+/// The Metal device's working set (bytes): the size the system recommends
+/// for this device before performance suffers, and what this process's
+/// device has allocated; None off macOS (the profile timeline's header
+/// names them there, where a run's memory pressure is part of its story).
+pub fn metal_working_set(adapter: &wgpu::Adapter) -> Option<(u64, u64)> {
+    #[cfg(target_os = "macos")]
+    {
+        VideoMemoryProbe::query(adapter).map(|(recommended, allocated, _, _)| (recommended, allocated))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = adapter;
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

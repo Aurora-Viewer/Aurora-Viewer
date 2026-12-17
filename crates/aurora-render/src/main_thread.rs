@@ -111,6 +111,13 @@ pub struct GpuInfo {
     pub driver: String,
     pub bindless: bool,
     pub timestamps: bool,
+    /// What the GPU timers give: "none", "frame total only", "marks
+    /// between passes" or "marks inside passes" (the same bits the
+    /// frame timer reads: `GpuTimer::marks`/`pass_marks`).
+    pub timestamp_granularity: &'static str,
+    /// The Metal device's working set (bytes): the recommended size and
+    /// this process's allocated size; None off macOS.
+    pub metal_working_set: Option<(u64, u64)>,
     /// Elements a shader can bind in the array of texture pages: the pages
     /// the texture table can hold (its textures: `TextureTable::capacity`).
     pub max_textures: u32,
@@ -949,6 +956,7 @@ impl Renderer {
             alim,
             bindless,
             timestamps,
+            timestamp_granularity,
             adapter_specific,
             max_textures,
             ray_tracing,
@@ -1023,6 +1031,8 @@ impl Renderer {
             driver: format!("{} {}", ainfo.driver, ainfo.driver_info),
             bindless,
             timestamps,
+            timestamp_granularity,
+            metal_working_set: crate::vram::metal_working_set(&adapter),
             max_textures,
             vram_mb,
             dedicated_mb,
@@ -2994,11 +3004,30 @@ struct OpenedDevice {
     alim: wgpu::Limits,
     bindless: bool,
     timestamps: bool,
+    timestamp_granularity: &'static str,
     adapter_specific: bool,
     max_textures: u32,
     ray_tracing: crate::RayTracingSupport,
     /// Reads the driver's fault report at a loss (gpu_diagnostics).
     fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
+}
+
+/// What the GPU timers give for these features, as the start log and the
+/// profile timeline's header say it: no timestamp queries at all, the
+/// frame's total only, marks between passes (the timer's `marks`), or
+/// marks inside passes too (its `pass_marks`, which needs both bits).
+fn timestamp_granularity(features: wgpu::Features) -> &'static str {
+    use wgpu::Features as F;
+    let inside_encoders = features.contains(F::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+    if !features.contains(F::TIMESTAMP_QUERY) {
+        "none"
+    } else if inside_encoders && features.contains(F::TIMESTAMP_QUERY_INSIDE_PASSES) {
+        "marks inside passes"
+    } else if inside_encoders {
+        "marks between passes"
+    } else {
+        "frame total only"
+    }
 }
 
 /// Whether a device ray-traces: `card` has ray queries, the device was
@@ -3250,6 +3279,7 @@ fn open_device(
         alim,
         bindless,
         timestamps,
+        timestamp_granularity: timestamp_granularity(features),
         adapter_specific,
         max_textures,
         ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
@@ -3467,6 +3497,26 @@ pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_timestamp_granularity_names_what_the_timer_can_write() {
+        use wgpu::Features as F;
+        assert_eq!(timestamp_granularity(F::empty()), "none");
+        assert_eq!(timestamp_granularity(F::TIMESTAMP_QUERY), "frame total only");
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS),
+            "marks between passes"
+        );
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_ENCODERS | F::TIMESTAMP_QUERY_INSIDE_PASSES),
+            "marks inside passes"
+        );
+        // inside passes without inside encoders is not the timer's pass marks
+        assert_eq!(
+            timestamp_granularity(F::TIMESTAMP_QUERY | F::TIMESTAMP_QUERY_INSIDE_PASSES),
+            "frame total only"
+        );
+    }
 
     /// Minimised (0 x 0), the window keeps its last real size and is marked
     /// minimised, so frames stop asking for a swapchain image; restored, it

@@ -20970,7 +20970,13 @@ thread count as counters (`<group> busiest`, `<group> threads`): a
 group average hides one hot thread, and the count explains sudden
 share jumps. The probe sample also carries the process's memory
 (working set, private and peak working set bytes, in MB, and page
-faults per second over the interval) as further counter tracks.
+faults per second over the interval) as further counter tracks. Where
+the system reports a power state (macOS; on other systems only when a
+launch variable below sets one, otherwise the tracks are absent), the
+same sample also carries `thermal state` (0 nominal to 3 critical)
+and `low power mode` (1 or 0) counters, so a baseline that drifts as
+the computer heats up, or drops in Low Power Mode, is visible in the
+trace itself.
 Scene counts
 (objects, visible, synced, jobs in flight, geometry pending, sync
 backlog, list candidates visited and draws emitted, network events
@@ -20987,7 +20993,15 @@ gets a `slow frame` instant marker naming its slowest lap, and the
 first frame carries a `frame_ms summary` marker (median, p95, p99 and
 max over the window) and a `trace header` marker (build version, GPU
 name, ring window and frame generation on or off), so a shared trace
-describes its own machine and settings. Teleports (the destination
+describes its own machine and settings. The header also carries what
+the GPU timers give (`gpu_timestamps`: frame total only, marks
+between passes, or marks inside passes; the `renderer ready` log line
+says the same), the presentation mode and screen rate, and, on macOS
+only, the Metal device's recommended and allocated working set in MB.
+A stretch of packets that presented nothing (an occluded window, a
+sleeping display: the frames tick on with no draws) gets a
+`not presenting` marker at its first packet and one a second while it
+lasts. Teleports (the destination
 in the detail) and settings changes are instant marks on the main
 lane, and the header carries the region at dump time. A failed write
 keeps its recording whole, so the next dump retries it instead of
