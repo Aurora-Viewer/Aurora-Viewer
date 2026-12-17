@@ -255,6 +255,10 @@ pub enum Part {
     /// Water dripping off the wet avatars (`Params`, inside
     /// `Scene::update_water_effects`).
     ParamsWaterDrip,
+    /// The effects' own update after the drips: the sea resampled,
+    /// the ground and candidates processed, a sea grid baked when
+    /// one comes (`Params`, inside `Scene::update_water_effects`).
+    ParamsWaterUpdate,
     /// The linksets held for the water and the wetness settings
     /// (`Params`).
     ParamsWaterHeld,
@@ -349,7 +353,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 77] = [
+    pub const ALL: [Part; 78] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -383,14 +387,17 @@ impl Part {
         Part::ParamsScreen,
         Part::ParamsEnv,
         Part::ParamsMirror,
+        // (the effects run before the ride: execution order, so the
+        // trace lays the slices where the work happens)
         Part::ParamsWater,
-        Part::ParamsWaterScan,
-        Part::ParamsWaterRide,
         Part::ParamsWaterFollow,
         Part::ParamsWaterAdvance,
         Part::ParamsWaterCrash,
         Part::ParamsWaterDrip,
+        Part::ParamsWaterUpdate,
         Part::ParamsWaterHeld,
+        Part::ParamsWaterScan,
+        Part::ParamsWaterRide,
         Part::ParamsPartSources,
         Part::ParamsPartSim,
         Part::ParamsPartList,
@@ -407,8 +414,10 @@ impl Part {
         Part::ListsBuild,
         Part::ListsPreview,
         Part::ListsWeeds,
-        Part::ListsHuds,
+        // (paused before the HUDs, as measured: the paused path laps
+        // the cleared lists first, then the HUDs are rebuilt anyway)
         Part::ListsPaused,
+        Part::ListsHuds,
         Part::AgentSetup,
         Part::AgentMove,
         Part::AgentMatrices,
@@ -483,6 +492,7 @@ impl Part {
             Part::ParamsWaterAdvance => "water_advance",
             Part::ParamsWaterCrash => "water_crash",
             Part::ParamsWaterDrip => "water_drip",
+            Part::ParamsWaterUpdate => "water_update",
             Part::ParamsWaterHeld => "water_held",
             Part::ParamsPartSources => "part_sources",
             Part::ParamsPartSim => "part_sim",
@@ -569,6 +579,7 @@ impl Part {
             Part::ParamsWaterAdvance => "p_water_advance",
             Part::ParamsWaterCrash => "p_water_crash",
             Part::ParamsWaterDrip => "p_water_drip",
+            Part::ParamsWaterUpdate => "p_water_update",
             Part::ParamsWaterHeld => "p_water_held",
             Part::ParamsPartSources => "p_part_sources",
             Part::ParamsPartSim => "p_part_sim",
@@ -650,6 +661,7 @@ impl Part {
             | Part::ParamsWaterAdvance
             | Part::ParamsWaterCrash
             | Part::ParamsWaterDrip
+            | Part::ParamsWaterUpdate
             | Part::ParamsWaterHeld
             | Part::ParamsPartSources
             | Part::ParamsPartSim
@@ -680,6 +692,18 @@ impl Part {
             | Part::UiOptions
             | Part::UiRest
             | Part::UiPass => Lap::Ui,
+        }
+    }
+
+    /// The part whose slice this one is spent inside, if any: its
+    /// measured time is already in that part's, so the trace lays it
+    /// inside the parent's slice instead of after it (the summary
+    /// keeps the inclusive values).
+    pub(crate) fn nested_in(self) -> Option<Part> {
+        match self {
+            // avatar full syncs are part of the full syncs' time
+            Part::SyncAvatars => Some(Part::SyncFulls),
+            _ => None,
         }
     }
 }
@@ -2760,10 +2784,10 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_scan=0.00 p_water_ride=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_held=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=0.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_huds=0.00 l_paused=0.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=0.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"

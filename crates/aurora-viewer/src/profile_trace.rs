@@ -709,8 +709,22 @@ impl Recorder {
                 // and rounded apart): clamp to the lap so they nest
                 let lap_end = lap_start + dur;
                 let mut part_cursor = lap_start;
+                // slices laid in this lap, for the parts nested in one
+                let mut laid: Vec<(Part, u64, u64)> = Vec::new();
                 for &(part, pms) in &frame.parts {
                     if part.parent_lap() != lap {
+                        continue;
+                    }
+                    if let Some(parent) = part.nested_in() {
+                        // its time is already its parent's: laid inside
+                        // the parent's slice, the cursor does not move
+                        if let Some(&(_, start, pdur)) = laid.iter().find(|&&(p, _, _)| p == parent) {
+                            let ndur = us(pms).min(pdur);
+                            if ndur > 0 {
+                                let args = format!("{{\"frame\":{}}}", frame.seq);
+                                event(&mut out, &mut first, part.trace_name(), "main", 1, start, ndur, &args);
+                            }
+                        }
                         continue;
                     }
                     let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
@@ -718,6 +732,7 @@ impl Recorder {
                         let args = format!("{{\"frame\":{}}}", frame.seq);
                         event(&mut out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
                     }
+                    laid.push((part, part_cursor, pdur));
                     part_cursor += pdur;
                 }
                 cursor += dur;
@@ -992,7 +1007,10 @@ mod tests {
             (Part::SyncTables, 0.5),
             (Part::SyncGeomGc, 0.5),
         ];
-        laps[Lap::Sync as usize] = sync_parts.iter().map(|&(_, ms)| ms).sum();
+        // the lap as measured apart, not the parts re-summed: the
+        // sequential parts tile 10.0 ms and the avatars' 0.5 ms is
+        // already inside the full syncs' 1.5 ms
+        laps[Lap::Sync as usize] = 10.0;
         let tex_parts = [
             (Part::TexBump, 0.5),
             (Part::TexVerify, 0.5),
@@ -1028,7 +1046,9 @@ mod tests {
                 let name = event["name"].as_str().expect("name");
                 if name == lap {
                     total += event["dur"].as_u64().expect("lap dur");
-                } else if name.starts_with(prefix) {
+                } else if name.starts_with(prefix) && name != "s_sync_avatars" {
+                    // (the avatars are nested in the full syncs: their
+                    // time is already counted there)
                     covered += event["dur"].as_u64().expect("part dur");
                 }
             }
@@ -1038,6 +1058,17 @@ mod tests {
         assert!((0.99..=1.0).contains(&sync_cov), "sync coverage {sync_cov}");
         let tex_cov = coverage("stream", "s_tex_");
         assert!((0.99..=1.0).contains(&tex_cov), "stream coverage {tex_cov}");
+        // the avatars nest inside the full syncs' slice (6 ms in,
+        // 1.5 ms long; the avatars' 0.5 ms at its start), so later
+        // parts are neither shifted nor truncated by them
+        assert!(
+            json.contains("\"name\":\"s_sync_avatars\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":6000,\"dur\":500"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"s_sync_arrivals\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":7500,\"dur\":500"),
+            "{json}"
+        );
     }
 
     #[test]

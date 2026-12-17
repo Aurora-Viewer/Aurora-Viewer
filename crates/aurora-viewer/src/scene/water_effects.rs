@@ -1351,7 +1351,7 @@ impl Scene {
         } else {
             effects.drip.clear();
         }
-        parts.lap(Part::ParamsWaterDrip, t);
+        let t = parts.lap(Part::ParamsWaterDrip, t);
         // how far the sea grid's crossfade has gone (read alike by the
         // shaders and the CPU's samplers)
         self.lists.water_sea.shore[0] = effects.sea_grid.as_ref().map_or(1.0, |g| g.blend(time));
@@ -1444,6 +1444,9 @@ impl Scene {
             self.lists.water_events.clear();
             self.lists.water_contacts.clear();
         }
+        // the rest of the update (the shore maps taken, the effects'
+        // own update above) is its own part, through the end
+        parts.lap(Part::ParamsWaterUpdate, t);
     }
 }
 
