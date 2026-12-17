@@ -3809,7 +3809,7 @@ impl TextureStreamer {
         for (key, priority) in self.moved.drain(..) {
             fetcher.reprioritise(key, priority);
         }
-        let t = parts.lap(Part::TexBump, t);
+        let mut t = parts.lap(Part::TexBump, t);
         let now = Instant::now();
         let mode = todo_mode();
         if mode == TodoMode::Check {
@@ -3819,6 +3819,9 @@ impl TextureStreamer {
                 let started = Instant::now();
                 self.verify();
                 parts.add(Part::TexVerify, started.elapsed().as_secs_f32() * 1000.0);
+                // the walk's timer restarts here, so the verification
+                // is not counted in it a second time
+                t = Instant::now();
             }
         }
         let TextureStreamer {
