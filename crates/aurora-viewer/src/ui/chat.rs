@@ -20,10 +20,13 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix) and Kitty Barnett (Catznip viewer, group chat snooze)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -33,6 +36,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (typing animation during emotes)
 //   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller

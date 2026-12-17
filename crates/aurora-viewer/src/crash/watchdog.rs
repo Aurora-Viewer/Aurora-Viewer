@@ -22,6 +22,9 @@
 //! freeze's number, its length and the time the window answered again go
 //! into `alive.txt`, written at once, so a session ended seconds later
 //! still tells it, with the stacks of what held the window.
+//! Until the window first answers, the sign of life also tells how far the
+//! renderer's start went, and a start that shows no window for
+//! `START_STACKS_AFTER` saves the same stacks in `start.txt`.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
 //! a frozen viewer itself; this one only observes, the user decides.
 
@@ -48,6 +51,21 @@ const RECAPTURE: Duration = Duration::from_secs(15);
 pub const HUNG_AFTER: u64 = 5;
 /// The threads whose stacks a freeze report shows, after the main one.
 const THREADS: &[&str] = &["aurora-render"];
+/// A start that has shown no window for this long has its stacks saved
+/// (`START_STACKS`), then again every `RECAPTURE` while it stays: the
+/// reports of starts that never showed a window (#3351, #5177, #5529,
+/// #5923) said nothing of where they stood. As long as an update's helper
+/// waits for a sign of the start (aurora-updater's `START_STALL`). A slow
+/// first start can still be making its pipelines then: the stacks are only
+/// published when the window never showed, and the last ones, read again
+/// while it waits, say where it stayed. The file is no record of the
+/// viewer's own (`super::own_record`): a start the helper ended stays
+/// unreported (`super::ended_by_update`).
+#[cfg(any(windows, target_os = "linux"))]
+const START_STACKS_AFTER: Duration = Duration::from_secs(90);
+/// The stacks of a start that showed no window, removed once it shows one:
+/// the report gives them only when the window was never shown.
+pub const START_STACKS: &str = "start.txt";
 
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Linux: the main loop's last pass, in milliseconds since [`EPOCH`].
@@ -56,6 +74,11 @@ static PUMPED: AtomicU64 = AtomicU64::new(0);
 #[cfg(target_os = "linux")]
 static EPOCH: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static STATE: Mutex<Option<State>> = Mutex::new(None);
+/// The session's `START_STACKS`, removed by `watch_window` itself: the
+/// watchdog only sees the window at its next tick, and a viewer ended in
+/// between would leave stacks of a start that went through.
+#[cfg(any(windows, target_os = "linux"))]
+static START_FILE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
 /// What the viewer was doing, noted by the app every few seconds. Only
 /// numbers and names fixed in the code: the report publishes it.
@@ -305,6 +328,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "reflex",
     "fsr-sharpness",
     "fsr-fg",
+    "metalfx-fg",
     "hdr",
     "tonemapper",
     "tonemap-mix",
@@ -433,14 +457,20 @@ pub fn watch_window(window: &winit::window::Window) {
         if let Ok(handle) = window.window_handle()
             && let RawWindowHandle::Win32(handle) = handle.as_raw()
         {
-            WINDOW.store(handle.hwnd.get() as usize, Ordering::Relaxed);
+            WINDOW.store(handle.hwnd.get() as usize, Ordering::SeqCst);
         }
     }
     #[cfg(target_os = "linux")]
     {
         let _ = window;
         pumped();
-        WINDOW.store(1, Ordering::Relaxed);
+        WINDOW.store(1, Ordering::SeqCst);
+    }
+    // after the window is told (`save_start` asks it after writing): the
+    // start's stacks go whichever of the two comes last
+    #[cfg(any(windows, target_os = "linux"))]
+    if let Some(path) = START_FILE.get() {
+        let _ = std::fs::remove_file(path);
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     let _ = window;
@@ -476,6 +506,7 @@ pub fn start(dir: &Path) {
     #[cfg(any(windows, target_os = "linux"))]
     {
         let main = super::native::Thread::current();
+        let _ = START_FILE.set(dir.join(START_STACKS));
         let dir = dir.to_owned();
         if let Err(error) = std::thread::Builder::new()
             .name("aurora-watchdog".into())
@@ -504,6 +535,16 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     // whether this freeze's stacks were saved once: a `freeze.txt` left
     // by an earlier one (its removal failed) is not this freeze's
     let mut freeze_saved = false;
+    let started = Instant::now();
+    let mut start_captured: Option<Instant> = None;
+    let mut shown = false;
+    // the demo's start that never shows its window waits less
+    // (`AURORA_DEMO_CRASH=start-hang`, `super::demo_start_hang`)
+    let start_stacks_after = if super::demo_mode() == Some("start-hang") {
+        Duration::from_secs(10)
+    } else {
+        START_STACKS_AFTER
+    };
     loop {
         std::thread::sleep(TICK);
         // A graphics driver gives a fatal signal its own handler when it
@@ -511,7 +552,22 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
         #[cfg(target_os = "linux")]
         super::native::reclaim_lasting();
         let window = WINDOW.load(Ordering::Relaxed);
-        if window != 0 {
+        if window == 0 {
+            if started.elapsed() >= start_stacks_after && start_captured.is_none_or(|at| at.elapsed() >= RECAPTURE) {
+                start_captured = Some(Instant::now());
+                let stacks = stacks(&format!("Start: no window after {} s", started.elapsed().as_secs()), main);
+                save_start(dir, stacks, || WINDOW.load(Ordering::SeqCst) != 0);
+            }
+        } else {
+            if !shown {
+                shown = true;
+                // the start went through: its stacks no longer say anything,
+                // and the sign of life tells the window at once, not at its
+                // next 5 s note (a session ended in between would read
+                // "never shown" with no stacks, as before them)
+                let _ = std::fs::remove_file(dir.join(START_STACKS));
+                written = None;
+            }
             if window_hung(window) {
                 let since = match hung_since {
                     Some(since) => since,
@@ -658,6 +714,9 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
     if let Some(state) = STATE.try_lock().ok().and_then(|s| s.clone()) {
         state.lines(&mut text);
     }
+    if responsive.is_none() {
+        start_lines(&mut text, aurora_render::start_progress::snapshot());
+    }
     // Each attempt writes a new copy beside (`alive-<n>.tmp`), never a file
     // an earlier attempt left, then renames it to the pending copy, then
     // into place: a complete copy is only ever replaced by a later complete
@@ -707,6 +766,34 @@ fn alive_copies(dir: &Path) -> Vec<std::path::PathBuf> {
         })
         .map(|entry| entry.path())
         .collect()
+}
+
+/// Until the window first answers: the renderer's step and its pipelines
+/// made, of those expected (`aurora_render::start_progress`), so a start
+/// ended before it showed anything says where it stood. Fixed words and
+/// numbers only: the report publishes them (the Startup step row).
+fn start_lines(out: &mut String, progress: aurora_render::start_progress::Snapshot) {
+    use aurora_render::start_progress::Phase;
+    use std::fmt::Write;
+    let step = match progress.phase {
+        Phase::Starting => "starting",
+        Phase::GpuDevice => "gpu-device",
+        Phase::Pipelines => "pipelines",
+        Phase::Ready => "ready",
+    };
+    let _ = writeln!(out, "start_step={step}");
+    let _ = writeln!(out, "start_pipelines={}/{}", progress.pipelines, progress.expected);
+}
+
+/// A start's stacks (`START_STACKS`), unless its window showed while they
+/// were read (`shown`, asked after): they would then tell a start that went
+/// through as one that never showed its window.
+#[cfg(any(windows, target_os = "linux"))]
+fn save_start(dir: &Path, stacks: Vec<u8>, shown: impl FnOnce() -> bool) {
+    write_stacks(dir, START_STACKS.trim_end_matches(".txt"), stacks);
+    if shown() {
+        let _ = std::fs::remove_file(dir.join(START_STACKS));
+    }
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -1098,6 +1185,50 @@ mod tests {
         assert_eq!(freeze_number("Freeze number: soon\n"), None);
         assert_eq!(freeze_number("Answered at: 1092\n"), None);
         assert_eq!(freeze_number(""), None);
+    }
+
+    #[test]
+    fn the_sign_of_life_tells_the_start_until_the_window_answers() {
+        use aurora_render::start_progress::{Phase, Snapshot};
+        let mut out = String::new();
+        start_lines(
+            &mut out,
+            Snapshot {
+                phase: Phase::Pipelines,
+                pipelines: 37,
+                expected: 140,
+            },
+        );
+        assert_eq!(out, "start_step=pipelines\nstart_pipelines=37/140\n");
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        write_alive(&dir, None, 0, None);
+        assert!(value("start_step").is_some());
+        assert!(value("start_pipelines").is_some());
+        // once the window answered, the start is over
+        write_alive(&dir, Some(1099), 0, None);
+        assert_eq!(value("start_step"), None);
+        assert_eq!(value("start_pipelines"), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_start_s_stacks_are_kept_only_while_its_window_never_showed() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        save_start(&dir, b"Start: no window after 90 s\n".to_vec(), || false);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(START_STACKS)).unwrap(),
+            "Start: no window after 90 s\n"
+        );
+        // the window showed while the stacks were read: none kept, not
+        // even the earlier ones
+        save_start(&dir, b"Start: no window after 105 s\n".to_vec(), || true);
+        assert!(!dir.join(START_STACKS).exists());
+        assert!(!dir.join("start.pending").exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

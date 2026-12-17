@@ -72,7 +72,11 @@ fn water_ocean_weights(chop: f32) -> vec2<f32> {
 // `lake`: how much of the main wave is the wind sea's own where the swell
 // does not reach (water_lake_share); past a half, `phase` and `wave` are
 // that wave's (water_lake_wave), not the swell's.
-struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32 };
+// `along`: the swell's ray label's offset from the open sea's plane across
+// its way (m: which of the open sea's rays reaches here, water_shelter.rs
+// `refract`); `seam`: 0 to 1 where its two arms cross in an island's lee.
+// (0, open water, is what a point read without the grid takes.)
+struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase: f32, wave: vec2<f32>, shadow: f32, chop: f32, bed: f32, lake: f32, runup: f32, turn: f32, fade: f32, along: f32, seam: f32 };
 // `breaking` and `crest`: the main swell's as it breaks; `surf`: the
 // beach's surf similarity (water_surf_similarity: spilling, plunging, crashing).
 // The spectrum's wind sea at a point (water_fft.rs `OceanAt`, read by
@@ -204,12 +208,22 @@ fn water_swash_rise(theta: f32) -> vec2<f32> {
 // (One swell of one height broke on the same line every period, as a
 // metronome.) Their phase is the swell's over many waves (`sea.foam.w`);
 // none on the wind sea's own wave where the swell does not reach.
+// Along the crests they lie along the swell's rays: its ray label (the
+// open sea's distance across its way from the sea's home, plus the sea
+// grid's offset where the rays turn to a shore or round an island), so
+// they follow the refracted crests and peel along a beach the swell wraps
+// round. (By the distance from the home across the swell's local way,
+// kilometres away a few degrees of its turn (round a rock, over a shoal)
+// moved them by whole groups within metres, and a storm's swell stood up
+// and folded in jagged sheets there: the human, 2026-12-14 and 16.) Where
+// the two arms cross in an island's lee the label jumps from one's rays to
+// the other's: the sets fade out over that seam.
 fn water_sets(sea: WaterSea, at: WaterSeaAt, p: vec2<f32>, time: f32, shift: f32) -> f32 {
     if(clamp(at.lake,0.0,1.0)>0.5){return 1.0;}
     let theta=at.phase-(sea.foam.w+sea.omega.x*(time-sea.frame.z))+shift;
-    let dir=at.wave/max(length(at.wave),1e-4);
-    let along=dot(p-sea.home.xy,vec2<f32>(-dir.y,dir.x))*(6.2831853/190.0);
-    return 1.0+0.35*(0.62*sin(theta/7.0+along)+0.38*sin(theta/11.0+0.6*along+2.1));
+    let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);
+    let along=(dot(p-sea.home.xy,vec2<f32>(-dir.y,dir.x))+at.along)*(6.2831853/190.0);
+    return 1.0+(1.0-clamp(at.seam,0.0,1.0))*0.35*(0.62*sin(theta/7.0+along)+0.38*sin(theta/11.0+0.6*along+2.1));
 }
 // How far up the beach the swash runs above the still water (m), where the
 // sea is read as `at` (Sea::local's `reach`): higher for the bigger swell,
@@ -375,7 +389,12 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // shallows, `take`)
     let left=min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*smoothstep(0.1,2.0,b)*(1.0-m.take);
     let chop=at.chop*left;
-    let slide=smoothstep(-0.2,1.5,b);
+    // (and none where the swell's two arms cross in an island's lee: each
+    // swayed the water its own way, and along their seam the mesh tore
+    // into a crease, the human, 2026-12-16; not on the wind sea's own
+    // wave, as water_sets)
+    let seam=select(clamp(at.seam,0.0,1.0),0.0,clamp(at.lake,0.0,1.0)>0.5);
+    let slide=smoothstep(-0.2,1.5,b)*(1.0-seam);
     let lean=0.75*breaking*(0.4+0.6*plunge);
     // the main wave
     let k=max(length(at.wave),1e-4);let dir=at.wave/k;

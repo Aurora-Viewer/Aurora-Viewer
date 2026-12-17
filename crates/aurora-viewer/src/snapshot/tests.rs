@@ -952,3 +952,15 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
     );
     assert_eq!(w.next(at(700) + quality::DETAIL_WAIT, false, 5, 9), PausedPart::Draw);
 }
+
+#[test]
+fn a_pass_without_a_frame_is_drawn_again_unless_it_holds_overlays() {
+    let black = [0, 0, 0, 255, 0, 0, 0, 255];
+    let drawn = [0, 0, 0, 255, 9, 0, 0, 255];
+    assert!(draw_again(None, false, false));
+    assert!(draw_again(None, true, false));
+    assert!(!draw_again(None, false, true));
+    assert!(draw_again(Some(&black), false, false));
+    assert!(!draw_again(Some(&black), true, false));
+    assert!(!draw_again(Some(&drawn), false, false));
+}

@@ -1735,9 +1735,21 @@ mod sl {
         // SAFETY: the library passes a nul-ended message
         let text = unsafe { CStr::from_ptr(msg) }.to_string_lossy();
         let text = text.trim_end();
+        // (NVIDIA's Streamline writes a failure at every frame it repeats;
+        // sl-ngx counts its own)
+        let mut again = String::new();
+        if cfg!(windows) && matches!(kind, LOG_ERROR | LOG_WARN) {
+            static REPEATS: std::sync::Mutex<super::LogRepeats> = std::sync::Mutex::new(super::LogRepeats::new());
+            let mut repeats = REPEATS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match repeats.seen(text, std::time::Instant::now()) {
+                None => return,
+                Some(1) => {}
+                Some(n) => again = format!(" ({n} times)"),
+            }
+        }
         match kind {
-            LOG_ERROR => log::error!("DLSS (Streamline): {text}"),
-            LOG_WARN => log::warn!("DLSS (Streamline): {text}"),
+            LOG_ERROR => log::error!("DLSS (Streamline): {text}{again}"),
+            LOG_WARN => log::warn!("DLSS (Streamline): {text}{again}"),
             _ => log::info!("DLSS (Streamline): {text}"),
         }
     }
@@ -2036,7 +2048,8 @@ mod imp {
         });
     }
 
-    /// Whether NGX may make frame generation's feature for `shape` now,
+    /// Whether NGX may make frame generation's feature for a window of
+    /// `size` now (Windows: whether Streamline may be asked for it),
     /// with `room` ([`super::fg_room`]): a reading begun after the last
     /// targets, DLSS feature or images made, whose room holds what it
     /// takes ([`super::fg_fits`]). NVIDIA's library crashed making it with
@@ -2044,7 +2057,7 @@ mod imp {
     /// that reading is said nowhere; a hold is logged once, and once more
     /// as it is made again, after the evaluate that made it
     /// ([`fg_made_again`]).
-    fn fg_room_for(shape: FgShape, room: super::FgRoom) -> bool {
+    fn fg_room_for(size: (u32, u32), room: super::FgRoom) -> bool {
         // (the wait in the debug log alone: each creation has one)
         if room == super::FgRoom::Waiting {
             if !FG_WAITING.swap(true, Ordering::Relaxed) {
@@ -2058,7 +2071,7 @@ mod imp {
         let super::FgRoom::Free(free) = room else {
             return true;
         };
-        let need = super::fg_need(shape.size);
+        let need = super::fg_need(size);
         if super::fg_fits(Some(free), need) {
             return true;
         }
@@ -2066,8 +2079,8 @@ mod imp {
             log::warn!(
                 "DLSS frame generation: not made for {}x{}: {} MB of video memory free, about {} MB needed; \
                  the frames as drawn alone until there is room",
-                shape.size.0,
-                shape.size.1,
+                size.0,
+                size.1,
                 free >> 20,
                 need >> 20
             );
@@ -2698,19 +2711,26 @@ mod imp {
     }
 
     /// The folder the viewer looks in for the user's two files.
-    /// `AURORA_DLSS_DIR`, else `$XDG_DATA_HOME/aurora-dlss` (Linux) or
-    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    /// `AURORA_DLSS_DIR`, else [`default_folder`].
     pub(crate) fn folder_named() -> Option<String> {
-        std::env::var("AURORA_DLSS_DIR").ok().filter(|d| !d.is_empty()).or_else(|| {
-            #[cfg(target_os = "linux")]
-            let data = std::env::var("XDG_DATA_HOME")
-                .ok()
-                .filter(|d| !d.is_empty())
-                .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
-            #[cfg(windows)]
-            let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
-            Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
-        })
+        std::env::var("AURORA_DLSS_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(default_folder)
+    }
+
+    /// The folder the viewer creates for them when `AURORA_DLSS_DIR` names
+    /// none: `$XDG_DATA_HOME/aurora-dlss` (Linux) or
+    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    pub(crate) fn default_folder() -> Option<String> {
+        #[cfg(target_os = "linux")]
+        let data = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
+        #[cfg(windows)]
+        let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
+        Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
     }
 
     /// The jitter's sign given to DLSS: where the image moved, as FSR takes
@@ -6041,8 +6061,17 @@ mod imp {
         presents: u64,
         /// the feature (viewport) presented once with frame generation
         /// asked: Streamline makes frame generation's at that present
-        /// ([`Dlss::fg_presenting`])
+        /// ([`Dlss::fg_presenting`]), and the room for it is asked only
+        /// before ([`Dlss::fg_present`]). None once it was asked off
+        /// without its memory kept: it is made again
         presented: Option<u32>,
+        /// the room read before frame generation's feature is made, until
+        /// the present that makes it ended ([`Dlss::fg_end`])
+        making: Option<super::FgRoom>,
+        /// what this frame's calls gave with frame generation asked on:
+        /// the first that failed, or Ok once its state was read after the
+        /// present ([`Dlss::fg_outcome`])
+        outcome: Option<Result<(), String>>,
         /// the feature (viewport) of the last present without a DLSS
         /// frame that was counted ([`Dlss::fg_presenting`]): such a
         /// present (frame generation asked off, which failed) is counted
@@ -6096,6 +6125,16 @@ mod imp {
         slept: bool,
         /// a failure was logged (one line, not one a frame)
         failed: bool,
+    }
+
+    #[cfg(windows)]
+    impl FgWin {
+        /// The feature was made again, on a viewport of its own: frame
+        /// generation went off on the old one ([`Dlss::retire`]) and was
+        /// not yet asked here.
+        fn another(&mut self) {
+            (self.asked, self.used, self.bad) = (0, false, None);
+        }
     }
 
     /// `view` as the library takes it, in the layout wgpu-hal leaves it
@@ -6820,6 +6859,8 @@ mod imp {
                 Some(made) => {
                     active(&self.shape, &made);
                     (self.viewport, self.start, self.made, self.reset) = (made.viewport, made.start, true, true);
+                    #[cfg(windows)]
+                    self.fg_win.another();
                 }
                 None => self.failed = true,
             }
@@ -6933,6 +6974,11 @@ mod imp {
             let commands = self.evaluate(encoder, f);
             #[cfg(windows)]
             if commands.is_ok() {
+                // (its memory taken just now, not at `create`: the next
+                // reading of the video memory must begin after it)
+                if self.evaluated != Some(self.viewport) {
+                    super::fg_allocated();
+                }
                 self.evaluated = Some(self.viewport);
             }
             match commands {
@@ -6990,12 +7036,8 @@ mod imp {
                     match create(self.lib, &self.device, &self.lost, &self.queue, &self.shape, self.report) {
                         Some(made) => {
                             (self.viewport, self.start, self.made, self.reset) = (made.viewport, made.start, true, true);
-                            // (a new viewport: frame generation off on the
-                            // old one, `retire`, and not yet asked here)
                             #[cfg(windows)]
-                            {
-                                (self.fg_win.asked, self.fg_win.used, self.fg_win.bad) = (0, false, None);
-                            }
+                            self.fg_win.another();
                         }
                         None => self.failed = true,
                     }
@@ -7396,6 +7438,8 @@ mod imp {
             ui: Option<&wgpu::TextureView>,
             keep: bool,
         ) -> Option<wgpu::CommandBuffer> {
+            // (one left by a present whose outcome was not taken)
+            self.fg_win.outcome = None;
             let token = self.fg_win.token.filter(|_| fg_ready())?;
             // a frame DLSS drew, its inputs copied: `evaluate` set its
             // constants with the token
@@ -7434,6 +7478,19 @@ mod imp {
             let small = size.is_some_and(|(w, h)| w.min(h) < self.fg_win.min);
             self.fg_win.small = small;
             let hudless = hudless.filter(|_| !small && self.fg_win.bad.is_none());
+            // (Streamline makes its feature at the first present asked on,
+            // each DLSS's own: only with room for it, as Linux's. Asked no
+            // more once made; asked off until there is room)
+            let hudless = hudless.filter(|view| {
+                if self.fg_win.presented == Some(self.viewport) {
+                    return true;
+                }
+                let size = view.texture().size();
+                let room = super::fg_room(&self.device);
+                let fits = fg_room_for((size.width, size.height), room);
+                self.fg_win.making = fits.then_some(room);
+                fits
+            });
             let mut tagged = match (hudless, &self.fg_win.inputs) {
                 (Some(hudless), Some([depth, motion])) => (|| {
                     Some([
@@ -7505,6 +7562,9 @@ mod imp {
                 }
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
+                    if on && fg_fails() {
+                        return Err(String::from("AURORA_DLSS_FG_FAIL"));
+                    }
                     let f = lib.dlssg()?;
                     if let (Some([hudless, depth, motion]), Some(display)) = (&mut tagged, display) {
                         let mut tags = vec![
@@ -7547,6 +7607,9 @@ mod imp {
                     }
                     self.fg_win.asked = if on { frames } else { 0 };
                     self.fg_win.used |= on;
+                    if !on && !keep {
+                        self.fg_win.presented = None;
+                    }
                     // (its own inputs are drawn for the next frame,
                     // `fg_inputs`)
                     self.fg_ran = on;
@@ -7557,10 +7620,36 @@ mod imp {
                 }
                 Some(Err(e)) => {
                     self.fg_failed(&e);
+                    // (asked off too while it is still on from a frame
+                    // before: its state read after the present would count
+                    // as a generation, `fg_end`. Once off, a refused off
+                    // changes nothing and is no failure)
+                    if on || self.fg_win.asked != 0 {
+                        self.fg_win.outcome.get_or_insert(Err(e));
+                    }
+                    if on {
+                        // (the room was there: no longer held for it)
+                        FG_HELD.store(false, Ordering::Relaxed);
+                        // (still on from the frame before, this present
+                        // would generate from images not tagged for it)
+                        self.fg_off();
+                    }
                     None
                 }
                 None => None,
             }
+        }
+
+        /// What this frame's calls for Windows' frame generation gave, once
+        /// a frame, after its present ([`Dlss::fg_end`]): the first failure
+        /// (asked off, only while it was still on), else Ok where it was
+        /// on, None where it was off.
+        /// The renderer turns it off after failures in a row
+        /// (dlss_fg.rs `GaveUp`); a status other than OK is no failed call
+        /// and has its own rule (`bad`).
+        #[cfg(windows)]
+        pub fn fg_outcome(&mut self) -> Option<Result<(), String>> {
+            self.fg_win.outcome.take()
         }
 
         /// Windows' frame generation asked off now, its memory kept: before
@@ -7624,6 +7713,7 @@ mod imp {
                 Some(Ok(())) => Some(state),
                 Some(Err(e)) => {
                     self.fg_failed(&e);
+                    self.fg_win.outcome.get_or_insert(Err(e));
                     None
                 }
                 None => None,
@@ -7632,7 +7722,8 @@ mod imp {
 
         /// Windows' frame generation for Preferences: Streamline's status
         /// when it turned it off at this window size, or why the viewer
-        /// asks it off (its copies not had, a window too small).
+        /// asks it off (its copies not had, a window too small, no room in
+        /// the video memory).
         #[cfg(windows)]
         pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
             use crate::dlss_fg::{FgHeld, FgShown};
@@ -7645,6 +7736,9 @@ mod imp {
             }
             if self.fg_win.small {
                 return FgShown::StreamlineHeld(FgHeld::Small(self.fg_win.min));
+            }
+            if fg_held_for_memory() {
+                return FgShown::HeldForMemory;
             }
             FgShown::Streamline(None)
         }
@@ -7737,9 +7831,18 @@ mod imp {
                 return;
             }
             self.fg_win.presents += 1;
+            // (the present that made its feature: the next reading of the
+            // video memory must begin after it, `fg_allocated`)
+            if self.fg_win.presented == Some(self.viewport)
+                && let Some(room) = self.fg_win.making.take()
+            {
+                super::fg_allocated();
+                fg_made_again(room);
+            }
             let Some(state) = self.fg_state() else {
                 return;
             };
+            self.fg_win.outcome.get_or_insert(Ok(()));
             (self.fg_win.max, self.fg_win.min) = (state.num_frames_to_generate_max, state.min_width_or_height);
             self.fg_win.presented_total += u64::from(state.num_frames_actually_presented);
             self.fg_win.drawn_total += 1;
@@ -8022,7 +8125,7 @@ mod imp {
                 } else {
                     super::FgRoom::Unknown
                 };
-                if making && !fg_room_for(shape, room) {
+                if making && !fg_room_for(shape.size, room) {
                     // the feature of another shape freed, not kept while
                     // this one waits: it takes the room this one needs,
                     // and sl-ngx frees it only at an evaluate. The next
@@ -8348,6 +8451,10 @@ mod imp {
         None
     }
 
+    pub(crate) fn default_folder() -> Option<String> {
+        None
+    }
+
     pub(crate) fn instance(_: &wgpu::InstanceDescriptor) -> Option<wgpu::Instance> {
         None
     }
@@ -8543,6 +8650,11 @@ mod imp {
         }
 
         #[cfg(windows)]
+        pub fn fg_outcome(&mut self) -> Option<Result<(), String>> {
+            match self.0 {}
+        }
+
+        #[cfg(windows)]
         pub fn fg_shown(&self) -> crate::dlss_fg::FgShown {
             match self.0 {}
         }
@@ -8580,13 +8692,40 @@ struct FgReading {
     then: u64,
 }
 
-/// The last reading ([`fg_memory`]); None without one.
-static FG_READING: std::sync::Mutex<Option<FgReading>> = std::sync::Mutex::new(None);
+/// What the main thread last published for the gate ([`fg_memory`]).
+#[derive(Clone, Copy, Debug)]
+struct FgMemory {
+    /// the last reading; None without one
+    reading: Option<FgReading>,
+    /// since when there has been no reading: the sampler's first query,
+    /// begun with the device, has not answered yet. None once a reading
+    /// came, and in a build that sends none
+    no_reading_since: Option<std::time::Instant>,
+}
 
-/// Since when the main thread has had no reading ([`fg_memory`]): the
-/// sampler's first query, begun with the device, has not answered yet.
-/// None once a reading came, and in a build that sends none.
-static FG_NO_READING_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+impl FgMemory {
+    /// Nothing published yet.
+    const NONE: Self = Self {
+        reading: None,
+        no_reading_since: None,
+    };
+
+    /// The reading of a frame at `now`, or none: waited for from the first
+    /// frame without one, never moved by what is made, so a sampler that
+    /// never answers holds frame generation only that long.
+    fn publish(&mut self, reading: Option<FgReading>, now: std::time::Instant) {
+        self.no_reading_since = match reading {
+            None => self.no_reading_since.or(Some(now)),
+            Some(_) => None,
+        };
+        self.reading = reading;
+    }
+}
+
+/// The reading and its wait under one lock: the render thread never sees
+/// the wait ended without the reading that ended it, which would be no
+/// reading to wait for ([`FgRoom::Unknown`]).
+static FG_MEMORY: std::sync::Mutex<FgMemory> = std::sync::Mutex::new(FgMemory::NONE);
 
 /// When render targets, a DLSS feature or frame generation's images were
 /// last made ([`fg_allocated`]): the driver's usage counts them only from
@@ -8598,35 +8737,29 @@ static FG_MADE_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mut
 /// second; a driver query blocked past this, the older reading decides,
 /// less what wgpu allocated since.
 #[cfg_attr(
-    not(all(feature = "dlss", target_os = "linux")),
-    allow(dead_code, reason = "Linux builds with DLSS only")
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
 )]
 const FG_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The main thread's reading of the video memory, at each frame of a Linux
-/// build with DLSS: the sampler's budget and usage, when its query began,
+/// The main thread's reading of the video memory, at each frame of a build
+/// with DLSS: the sampler's budget and usage, when its query began,
 /// and wgpu's bytes allocated as it ran (None: no reading, nothing held).
 #[cfg_attr(
-    not(all(feature = "dlss", target_os = "linux")),
-    allow(dead_code, reason = "Linux builds with DLSS only")
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
 )]
 pub(crate) fn fg_memory(reading: Option<(u64, u64, std::time::Instant, u64)>) {
-    // (from the first frame without one, never moved by what is made, so
-    // a sampler that never answers holds frame generation only that long)
-    let mut since = FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match reading {
-        None => {
-            since.get_or_insert_with(std::time::Instant::now);
-        }
-        Some(_) => *since = None,
-    }
-    drop(since);
-    *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reading.map(|(budget, usage, began, then)| FgReading {
+    let reading = reading.map(|(budget, usage, began, then)| FgReading {
         began,
         budget,
         usage,
         then,
     });
+    FG_MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .publish(reading, std::time::Instant::now());
 }
 
 /// Render targets, a DLSS feature or frame generation's images were made
@@ -8643,6 +8776,184 @@ pub(crate) struct FgAllocating;
 impl Drop for FgAllocating {
     fn drop(&mut self) {
         fg_allocated();
+    }
+}
+
+/// Streamline's warnings and errors already logged: the first of each is,
+/// then one in [`LOG_REPEATS_EVERY`], with how many came. Two that come by
+/// turns at each frame are counted apart.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+struct LogRepeats(Vec<LogRepeat>);
+
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+struct LogRepeat {
+    line: String,
+    times: u64,
+    last: std::time::Instant,
+}
+
+/// About ten seconds of frames.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_EVERY: u64 = 600;
+/// A line that stopped for this long is logged again as a first.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_FORGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// Lines followed at once, the one longest unseen forgotten for another.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+const LOG_REPEATS_KEPT: usize = 32;
+
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+impl LogRepeats {
+    const fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    /// `text` came at `now`: how many times it did in a row, when it is to
+    /// be logged.
+    fn seen(&mut self, text: &str, now: std::time::Instant) -> Option<u64> {
+        let line = log_line_kind(text);
+        if let Some(of) = self.0.iter_mut().find(|of| of.line == line) {
+            let stopped = now.saturating_duration_since(of.last) >= LOG_REPEATS_FORGET;
+            of.times = if stopped { 1 } else { of.times + 1 };
+            of.last = now;
+            return (of.times == 1 || of.times.is_multiple_of(LOG_REPEATS_EVERY)).then_some(of.times);
+        }
+        if self.0.len() >= LOG_REPEATS_KEPT
+            && let Some(oldest) = (0..self.0.len()).min_by_key(|&i| self.0[i].last)
+        {
+            self.0.swap_remove(oldest);
+        }
+        self.0.push(LogRepeat { line, times: 1, last: now });
+        Some(1)
+    }
+}
+
+/// A Streamline log line without what changes each time it comes: its
+/// header's clock, thread and timestamp, sizes, a frame's number, an
+/// address (more than eight hexadecimal digits). A result code (`0x` and up
+/// to eight) stays: another code is another line.
+#[cfg_attr(not(all(feature = "dlss", windows)), allow(dead_code, reason = "Windows' Streamline only"))]
+fn log_line_kind(text: &str) -> String {
+    let mut kind = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(rest.len());
+        if end == 0 {
+            kind.push(first);
+            rest = &rest[first.len_utf8()..];
+            continue;
+        }
+        let (word, after) = rest.split_at(end);
+        rest = after;
+        let code = word.strip_prefix("0x").or_else(|| word.strip_prefix("0X"));
+        let digits = code.unwrap_or(word);
+        let hex = digits.bytes().all(|b| b.is_ascii_hexdigit());
+        if hex && digits.len() > 8 {
+            kind.push('#');
+        } else if hex && code.is_some() {
+            kind.push_str(word);
+        } else {
+            let mut number = false;
+            for c in word.chars() {
+                if !c.is_ascii_digit() {
+                    kind.push(c);
+                } else if !number {
+                    kind.push('#');
+                }
+                number = c.is_ascii_digit();
+            }
+        }
+    }
+    kind
+}
+
+#[cfg(test)]
+mod log_repeats_tests {
+    use super::{LOG_REPEATS_EVERY, LOG_REPEATS_FORGET, LOG_REPEATS_KEPT, LogRepeats, log_line_kind};
+    use std::time::{Duration, Instant};
+
+    /// Streamline's line (its `log.cpp`): the clock, the thread, its own
+    /// timestamp, the file and line, the function, the message.
+    fn line(n: u64, message: &str) -> String {
+        format!(
+            "[14-{:02}-{:02}][streamline][error][tid:{}][{}s:{:03}ms:{:03}us]commonEntry.cpp:301[getConstants] {message}",
+            n / 60 % 60,
+            n % 60,
+            1000 + n % 3,
+            n,
+            n % 1000,
+            n * 7 % 1000
+        )
+    }
+
+    /// The same failure at every frame: the first, then one in 600 with
+    /// their count, whatever its clock, thread, frame and addresses say.
+    #[test]
+    fn a_line_repeated_each_frame_is_logged_once_in_600() {
+        let start = Instant::now();
+        let mut repeats = LogRepeats::new();
+        let logged: Vec<_> = (0..LOG_REPEATS_EVERY * 2)
+            .filter_map(|n| {
+                let text = line(
+                    n,
+                    &format!("no constants for frame {n} at 0x{:016x} (00000{:011X})", n * 64, n * 31),
+                );
+                repeats.seen(&text, start + Duration::from_millis(16) * n as u32)
+            })
+            .collect();
+        assert_eq!(logged, [1, LOG_REPEATS_EVERY, LOG_REPEATS_EVERY * 2]);
+    }
+
+    /// Two failures by turns at each frame are counted apart, and another
+    /// one is logged at once.
+    #[test]
+    fn lines_by_turns_are_counted_apart() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        let mut logged = 0;
+        for n in 0..100 {
+            logged += usize::from(repeats.seen(&line(n, "no depth"), now).is_some());
+            logged += usize::from(repeats.seen(&line(n, "no motion"), now).is_some());
+        }
+        assert_eq!(logged, 2);
+        assert_eq!(repeats.seen(&line(100, "evaluate failed 0xbad00005"), now), Some(1));
+        assert_eq!(repeats.seen(&line(101, "evaluate failed 0xbad00005"), now), None);
+        assert_eq!(repeats.seen(&line(102, "evaluate failed 0xbad00002"), now), Some(1));
+    }
+
+    /// A failure that stopped and comes back later is logged again.
+    #[test]
+    fn a_line_back_after_a_pause_is_logged() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        assert_eq!(repeats.seen("no depth", now), Some(1));
+        let soon = now + LOG_REPEATS_FORGET - Duration::from_millis(1);
+        assert_eq!(repeats.seen("no depth", soon), None);
+        assert_eq!(repeats.seen("no depth", soon + LOG_REPEATS_FORGET), Some(1));
+        assert_eq!(repeats.seen("no depth", soon + LOG_REPEATS_FORGET), None);
+    }
+
+    /// Lines without end, each another: only the newest are followed.
+    #[test]
+    fn the_lines_followed_are_bounded() {
+        let now = Instant::now();
+        let mut repeats = LogRepeats::new();
+        for n in 0..LOG_REPEATS_KEPT + 8 {
+            let text = "x".repeat(n + 1);
+            assert_eq!(repeats.seen(&text, now + Duration::from_millis(n as u64)), Some(1));
+        }
+        assert_eq!(repeats.0.len(), LOG_REPEATS_KEPT);
+        let last = "x".repeat(LOG_REPEATS_KEPT + 8);
+        assert_eq!(repeats.seen(&last, now + Duration::from_secs(1)), None);
+        assert_eq!(repeats.seen("x", now + Duration::from_secs(1)), Some(1));
+    }
+
+    #[test]
+    fn a_line_without_what_changes() {
+        assert_eq!(log_line_kind("[14-02-33][tid:9128] 3840x2160 é"), "[#-#-#][tid:#] #x# é");
+        assert_eq!(log_line_kind("eErrorNGXFailed 0xbad00005"), "eErrorNGXFailed 0xbad00005");
+        assert_eq!(log_line_kind("at 0x7ff6a1b2c3d4, 000001F2A3B4C5D6"), "at #, #");
+        assert_eq!(log_line_kind(""), "");
     }
 }
 
@@ -8781,10 +9092,15 @@ fn fg_room_now(budget: u64, usage: u64, allocated: u64, then: u64) -> i64 {
     allow(dead_code, reason = "builds with DLSS only")
 )]
 fn fg_room(device: &wgpu::Device) -> FgRoom {
-    let reading = *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memory = *FG_MEMORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let made_at = *FG_MADE_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let since = *FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    fg_room_at(reading, made_at, since, std::time::Instant::now(), crate::vram::allocated(device))
+    fg_room_at(
+        memory.reading,
+        made_at,
+        memory.no_reading_since,
+        std::time::Instant::now(),
+        crate::vram::allocated(device),
+    )
 }
 
 /// The video memory frame generation's feature takes at a display size,
@@ -9147,11 +9463,12 @@ fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
 }
 
 pub(crate) use imp::{
-    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
-    folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
-    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_draws, snapshot_ends,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
+    Dlss, closing, default_folder, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory,
+    fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted,
+    refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on,
+    rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins,
+    snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support,
+    support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
@@ -9786,7 +10103,7 @@ mod snapshot_rr_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgMemory, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
         fg_fail_range, fg_fits, fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused,
         render_size, unavailable_of,
     };
@@ -9924,6 +10241,44 @@ mod tests {
             fg_room_at(reading(at(0)), None, None, at(1), 2_000 * MB),
             FgRoom::Free(800 * MB as i64)
         );
+    }
+
+    /// What the main thread publishes always holds a reading or since when
+    /// one is waited for, so the gate never takes it for a build without a
+    /// sampler: at the first reading, and at the first after they stopped
+    /// (a new device, whose sampler has not answered yet).
+    #[test]
+    fn a_published_reading_ends_its_wait_and_none_starts_it() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let room = |m: &FgMemory, now| fg_room_at(m.reading, None, m.no_reading_since, now, 2_000 * MB);
+        let reading = |began| FgReading {
+            began,
+            budget: 10_000 * MB,
+            usage: 9_200 * MB,
+            then: 2_000 * MB,
+        };
+        let free = FgRoom::Free(800 * MB as i64);
+        let mut memory = FgMemory::NONE;
+        // nothing published: no sampler to wait for
+        assert_eq!(room(&memory, at(0)), FgRoom::Unknown);
+        // waited for from the first frame without one, not from the last
+        memory.publish(None, at(0));
+        memory.publish(None, at(16));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(0))));
+        assert_eq!(room(&memory, at(16)), FgRoom::Waiting);
+        assert_eq!(room(&memory, at(0) + FG_SAMPLE_WAIT), FgRoom::Unknown);
+        // the first reading ends the wait and decides
+        memory.publish(Some(reading(at(20))), at(32));
+        assert_eq!((memory.reading, memory.no_reading_since), (Some(reading(at(20))), None));
+        assert_eq!(room(&memory, at(32)), free);
+        // readings stopped: a wait of its own, then the next one decides
+        memory.publish(None, at(5_000));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(5_000))));
+        assert_eq!(room(&memory, at(5_016)), FgRoom::Waiting);
+        memory.publish(Some(reading(at(5_020))), at(5_032));
+        assert_eq!(room(&memory, at(5_032)), free);
     }
 
     #[test]

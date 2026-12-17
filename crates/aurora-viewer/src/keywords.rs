@@ -6,6 +6,9 @@
 //   newview/fskeywords.cpp, newview/fskeywords.h
 //     Copyright (C) 2011, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (keyword alerts), Ansariel Hiller (whole
+//     words), PanteraPolnocy (case and speaker's name options) and
+//     Testicular Slingshot (patch provided, trimmed keywords)
 //   newview/llviewerchat.cpp, newview/llviewerchat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

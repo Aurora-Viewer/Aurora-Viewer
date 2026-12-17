@@ -2106,6 +2106,12 @@ pub struct Settings {
     /// experimental and off by default; it follows the motion vectors TAA
     /// and FSR write, and needs Vulkan.
     pub fsr_fg: bool,
+    /// On a Mac: Apple MetalFX's frame interpolator makes a frame between
+    /// each two drawn (aurora-render metalfx_fg.rs, macOS 26 and later), with
+    /// any anti-aliasing. An Aurora addition, experimental and off by
+    /// default; `AURORA_METALFX_FG` overrides it for a run. Like `metalfx`,
+    /// this computer's.
+    pub metalfx_fg: bool,
     /// World resolution as a percentage of the window; HUDs and UI stay native.
     pub render_scale_percent: u32,
     /// "Match the display": the world follows the display's logical
@@ -3387,6 +3393,7 @@ impl Default for Settings {
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
+            metalfx_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
             specular_aa: true,
@@ -4934,6 +4941,7 @@ impl Settings {
                 _ => aurora_render::DlssRrModel::Default,
             },
             fsr_fg: self.fsr_fg,
+            metalfx_fg: self.metalfx_fg,
             tonemapper: if self.tonemapper == 1 {
                 Tonemapper::Aces
             } else {
