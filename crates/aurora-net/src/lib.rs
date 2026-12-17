@@ -28,6 +28,7 @@ mod chat_reply;
 pub mod chat_service;
 pub mod circuit;
 mod circuit_socket;
+pub mod connectivity;
 mod curl_url;
 pub mod currency;
 pub mod estate;
