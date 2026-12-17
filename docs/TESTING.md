@@ -4601,7 +4601,9 @@ That ignored test creates and removes its own isolated profile.
   move alone (about 0.06, 0 and 0.08 m).
   `drag` drags the trackball with the head selected from 600 to 660
   (button held): capture 630 shows the joint markers and shafts faded out
-  while the head turns, the gizmo still there; at 680 they are back.
+  while the head turns, the gizmo still there; at 680 they are back. Run
+  it with `AURORA_FPS_LIMIT=60`: the fade takes a tenth of a second, and
+  uncapped the two captures can fall inside it.
   `scale` shows the head's local
   scale handles; `physics` shows the collision volume scale handles. All
   body-part scenarios display only the selected tab's joints and shafts.
