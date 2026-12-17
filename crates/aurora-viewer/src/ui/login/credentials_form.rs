@@ -305,6 +305,8 @@ pub fn dialog(
     if !form.busy && (cancelled || response.should_close()) {
         form.editing = false;
         form.adding = false;
+        // a cancelled form does not log in once the store answers
+        form.auto_login = None;
         form.error = None;
         form.reconnect = false;
         form.show_mfa = false;
