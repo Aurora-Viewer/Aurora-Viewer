@@ -4,6 +4,9 @@
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_edit_wearable.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -146,14 +149,23 @@ pub fn show(
         let picking = st.picker.open;
         let modify = draft.can_modify(world);
         let local = editor::has_local_textures(world, draft);
-        let copy = draft.can_copy(world) && (modify || !draft.dirty()) && !picking;
-        (import, export) = super::shape::name_row(
+        let unsaved = editor::unsaved(world, draft, st.name.as_deref());
+        let copy = draft.can_copy(world) && (modify || !unsaved) && !picking;
+        let import_enabled = modify && !busy && !picking && !st.xml.busy();
+        let export_enabled = draft.can_export_xml(world) && !picking && !st.xml_export.busy();
+        // the item's name, a title that a click turns into a field when the
+        // item may be renamed (panel_edit_wearable.xml `description`)
+        (import, export) = super::shape::editable_name_row(
             ui,
             p,
             None,
-            RichText::new(&draft.item.name).strong().size(16.0),
-            modify && !busy && !picking && !st.xml.busy(),
-            draft.can_export_xml(world) && !picking && !st.xml_export.busy(),
+            16.0,
+            &mut st.name_edit,
+            &mut st.name,
+            editor::current_name(world, draft),
+            editor::can_rename(world, draft) && !busy && !picking,
+            import_enabled,
+            export_enabled,
         );
         actions.extend(
             super::shape::appearance_controls(ui, p, controls)
@@ -185,29 +197,32 @@ pub fn show(
         footer.add_enabled_ui(!busy, |ui| {
             ui.horizontal(|ui| {
                 let size = Vec2::new((ui.available_width() - ui.spacing().item_spacing.x * 2.0) / 3.0, 30.0);
-                let save = widgets::action_button_if(
-                    ui,
-                    p,
-                    "copy-filled",
-                    aurora_i18n::tr!("common-save-as"),
-                    ActionKind::Flat,
-                    size,
-                    copy,
-                );
-                if save.clicked() {
-                    st.copy_name = Some(draft.item.name.clone());
-                }
+                // Cancel apart on the left, the two saves together with Save,
+                // the window's primary action, on the right
                 if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true).clicked() {
                     cancel = true;
                 }
                 let save = widgets::action_button_if(
                     ui,
                     p,
-                    "device-floppy",
+                    "device-floppy-filled",
+                    aurora_i18n::tr!("common-save-as"),
+                    ActionKind::Flat,
+                    size,
+                    copy,
+                );
+                if save.clicked() {
+                    // onSaveAsButtonClicked: the prompt starts from the name field
+                    st.copy_name = Some(st.name.clone().unwrap_or_else(|| editor::current_name(world, draft).to_owned()));
+                }
+                let save = widgets::action_button_if(
+                    ui,
+                    p,
+                    "device-floppy-filled",
                     aurora_i18n::tr!("common-save"),
                     ActionKind::Primary,
                     size,
-                    modify && draft.dirty() && !picking,
+                    modify && editor::unsaved(world, draft, st.name.as_deref()) && !picking,
                 );
                 if cfg!(test) {
                     ui.ctx()
@@ -403,7 +418,7 @@ pub fn show(
         if st.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) {
             return actions;
         }
-        if st.draft.as_ref().is_some_and(|draft| draft.dirty()) {
+        if st.unsaved(world) {
             st.close_confirmation = true;
         } else {
             st.close(world);
@@ -847,6 +862,114 @@ mod tests {
                 assert!(frame(&ctx, &mut world, &mut state, click(false)).is_empty());
             }
         }
+    }
+
+    /// The item's name (panel_edit_wearable.xml `description`): on an item
+    /// the agent may rename, a title that a click turns into a field with
+    /// the name selected. Enter keeps what was typed as an unsaved change,
+    /// Escape gives that edit up without closing the window, and Save sends
+    /// the name even while the field is still open, also when the closed
+    /// name wraps the title row. A no-modify item keeps a plain title that
+    /// takes no click.
+    #[test]
+    fn the_name_title_renames_through_save_and_a_no_modify_item_keeps_a_plain_title() {
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }]
+        };
+        let (mut world, mut state, id) = crate::wearable_editor::tests::fixture(4);
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut world, &mut state, Vec::new());
+        }
+        let probe = |ctx: &egui::Context| -> (egui::Rect, bool) {
+            ctx.data(|data| data.get_temp(egui::Id::unique("appearance_item_name")))
+                .expect("item name")
+        };
+        let (title, editable) = probe(&ctx);
+        assert!(editable);
+        let open = |world: &mut World, state: &mut State| {
+            click(&ctx, world, state, title.center());
+            frame(&ctx, world, state, Vec::new());
+            assert!(state.name_edit.editing(), "the click opened the field");
+        };
+        open(&mut world, &mut state);
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("Blue shirt".into())]);
+        assert_eq!(state.name.as_deref(), Some("Blue shirt"), "the click selected the whole name");
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("|".into())]);
+        assert_eq!(state.name.as_deref(), Some("Blue shirt"), "the inventory's characters only");
+        frame(&ctx, &mut world, &mut state, key(egui::Key::Enter));
+        frame(&ctx, &mut world, &mut state, Vec::new());
+        assert!(!state.name_edit.editing(), "Enter shows the title again");
+        assert!(state.unsaved(&world), "the typed name is an unsaved change");
+        label(&ctx, &mut world, &mut state, "Blue shirt");
+
+        open(&mut world, &mut state);
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text("Other".into())]);
+        frame(&ctx, &mut world, &mut state, key(egui::Key::Escape));
+        frame(&ctx, &mut world, &mut state, Vec::new());
+        assert!(!state.name_edit.editing());
+        assert_eq!(state.name.as_deref(), Some("Blue shirt"), "Escape gave this edit up");
+        assert!(state.open && !state.close_confirmation, "Escape left the window alone");
+
+        // Save pressed while the field is still open, with a name long enough
+        // that the closed title, in any language, sends Import and Export to
+        // a row of their own: the press closes the field and the release must
+        // still reach Save.
+        const LONG: &str = "Green shirt with long sleeves and a collar";
+        let import = aurora_i18n::tr!("appearance-xml-import-button");
+        open(&mut world, &mut state);
+        frame(&ctx, &mut world, &mut state, vec![egui::Event::Text(LONG.into())]);
+        let one_row = label(&ctx, &mut world, &mut state, import).y;
+        let save: egui::Rect = ctx
+            .data(|data| data.get_temp(egui::Id::unique("wearable_save_button")))
+            .expect("save button");
+        let press = |pressed| {
+            vec![
+                egui::Event::PointerMoved(save.center()),
+                egui::Event::PointerButton {
+                    pos: save.center(),
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+        assert!(frame(&ctx, &mut world, &mut state, press(true)).is_empty());
+        assert!(matches!(
+            &frame(&ctx, &mut world, &mut state, press(false))[..],
+            [Action::Save(None)]
+        ));
+        assert!(!state.name_edit.editing());
+        assert!(
+            label(&ctx, &mut world, &mut state, import).y > one_row,
+            "the closed title took the buttons' room"
+        );
+        let Some(aurora_net::NetCommand::SaveWearable { rename, .. }) = state.save(&world, None) else {
+            panic!("save")
+        };
+        assert_eq!(rename.as_deref(), Some(LONG));
+
+        let (mut world, mut state, _) = crate::wearable_editor::tests::fixture(4);
+        world.inventory.items.get_mut(&id).expect("shirt").owner_mask &= !crate::world::inventory::actions::MODIFY;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            frame(&ctx, &mut world, &mut state, Vec::new());
+        }
+        let (title, editable) = probe(&ctx);
+        assert!(!editable, "no field without the right to rename");
+        click(&ctx, &mut world, &mut state, title.center());
+        frame(&ctx, &mut world, &mut state, Vec::new());
+        assert!(!state.name_edit.editing(), "a plain title takes no click");
+        label(&ctx, &mut world, &mut state, "Wearable 4");
+        assert!(state.name.is_none());
     }
 
     #[test]
