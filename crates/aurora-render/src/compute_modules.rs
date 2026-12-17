@@ -829,6 +829,12 @@ mod tests {
             "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
         ),
         (
+            "shaders/object.wgsl",
+            "for (var left = n; left > 0u; left--)",
+            1,
+            "blend_cut_deep visits at most 42 slots, decreasing left to zero",
+        ),
+        (
             "shaders/fog.wgsl",
             "loop",
             2,

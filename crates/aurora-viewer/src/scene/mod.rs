@@ -21,8 +21,9 @@
 //   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h,
 //   newview/llvlcomposition.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
-//   newview/llvovolume.cpp, newview/llvovolume.h, newview/llworld.cpp,
-//   newview/llworld.h, newview/pipeline.cpp
+//   newview/llvosurfacepatch.cpp, newview/llvovolume.cpp,
+//   newview/llvovolume.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/pipeline.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/character/avatar_lad.xml
@@ -1458,6 +1459,9 @@ pub struct Scene {
     pub landmark_results: Vec<aurora_net::FetchResult>,
     palette_slots: FastMap<Uuid, u32>,
     palette_free: Vec<u32>,
+    /// Once after a skeleton leaves, clear its weather marks if the
+    /// slot has not already been taken by a new owner or mover.
+    palette_retired: bool,
     /// Seed history on allocation and on the first animated pose. Movers
     /// wait until `palettes` holds them (anchors.rs).
     palette_fresh: Vec<usize>,
@@ -2493,6 +2497,7 @@ impl Scene {
             object_signals: Default::default(),
             palette_slots: Default::default(),
             palette_free: Vec::new(),
+            palette_retired: false,
             palette_fresh: Vec::new(),
             palette_count: lips.slots,
             palettes: lips.matrices.clone(),
@@ -3252,6 +3257,12 @@ impl Scene {
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.attachment_poses.clear();
+        self.palette_free.extend(self.palette_slots.values().copied());
+        self.palette_retired = true;
+        let headers = self.retire_weather(renderer);
+        if !headers.is_empty() && !renderer.device_lost() {
+            renderer.clear_palette_headers(&self.palettes, &headers);
+        }
         self.palette_slots.clear();
         self.motions.clear();
         self.palette_free.clear();
@@ -6153,6 +6164,12 @@ impl Scene {
         self.water.void_height = height;
     }
 
+    /// The void water's own height, when it is not the agent region's
+    /// (`set_void_water`).
+    pub fn void_water_height(&self) -> Option<f32> {
+        self.water.void_height
+    }
+
     /// Where the void water lies at its own height, and that height
     /// (`water::WaterGpu::void_water`).
     pub fn void_water(&self) -> Option<([f32; 4], f32)> {
@@ -6322,11 +6339,13 @@ impl Scene {
         // not drawn, casting no shadow, in no reflection)
         let terrain_regions = if self.hidden_types.terrain { None } else { Some(&self.regions) };
         for (&handle, r) in terrain_regions.into_iter().flatten() {
+            // all of the land there is, whatever the draw distance, as the
+            // Second Life viewer, Firestorm and Alchemy (`mInfiniteFarClip`
+            // of LLTerrainPartition, llvosurfacepatch.cpp): it stopped at 1.5
+            // times that, and a region seen from afar lost its ground in
+            // steps of 32 m. Each pass keeps the chunks in its own frustum.
             for c in r.chunks.values() {
                 let center = c.world_center(r.offset);
-                if (center - view.eye).length() - c.radius > dd * 1.5 {
-                    continue;
-                }
                 let cmd = DrawCmd {
                     index_count: c.alloc.index_count,
                     first_index: c.alloc.index_offset,
@@ -7483,6 +7502,9 @@ impl Scene {
                     self.palette_free.push(slot);
                 }
             }
+            // Revisit headers kept for faces that were still being drawn
+            // during the last sweep, even if no new skeleton left.
+            self.palette_retired = !self.palette_free.is_empty();
         }
         self.stats.posed = 0;
         self.foot_scope.support_frames = 0;

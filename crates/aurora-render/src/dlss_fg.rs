@@ -28,7 +28,10 @@
 //! [`RING`] slots, each a real frame and the generated one as shown (the
 //! window's format), handed over at the frame's end and kept until the
 //! presenter has read them. It presents both, half a frame apart, on a
-//! queue of its own, with Reflex on its swapchain.
+//! queue of its own, with Reflex on its swapchain. While the compositor
+//! gives it no window image (the window not on screen, at times), it keeps
+//! each frame for up to a second: the viewer then skips its own frames and
+//! goes on ([`Backlog`]).
 //!
 //! Windows' frame generation (Streamline's DLSS-G, at the present) uses
 //! only [`Interface`]: the image before the interface and the interface
@@ -41,12 +44,21 @@
 use crate::pipeline_cache::CachedPipelines;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// Frame generation ran on the last frame drawn for the window.
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
 pub(crate) fn set_running(on: bool) {
     RUNNING.store(on, Ordering::Relaxed);
+}
+
+/// Whether the window frame counts frame generation running: on it
+/// (`on`), and neither held for video memory or waiting for a reading of
+/// it (`no_feature`: none made) nor owed a release (its evaluate
+/// skipped, the frame as drawn).
+pub(crate) fn runs_on_frame(on: bool, no_feature: bool, resize_owed: bool) -> bool {
+    on && !no_feature && !resize_owed
 }
 
 /// DLSS frame generation runs in the window, under Fifo (the crash
@@ -71,6 +83,13 @@ pub enum FgShown {
     Streamline(Option<String>),
     /// Windows: frame generation asked off by the viewer, for this reason
     StreamlineHeld(FgHeld),
+    /// Linux: frame generation's feature not made for want of video
+    /// memory, the frames as drawn shown alone until there is room
+    HeldForMemory,
+    /// Linux: turned off by the viewer after failures in a row
+    /// ([`GaveUp`]), the frames as drawn shown alone; whether it will be
+    /// tried again by itself
+    GaveUp { retries: bool },
 }
 
 /// Why the viewer asks Streamline's frame generation off (Windows) while
@@ -100,7 +119,8 @@ pub enum FgRefusal {
     /// the second camera holds the window's surface (tried again once
     /// it lets go)
     SecondCamera,
-    /// a frame handed over was not released within 1 s
+    /// no frame handed over was released for [`STALLED_AFTER`], or not in
+    /// time for the images to be made again at another size
     Stalled,
     /// `AURORA_PRESENT_MODE` forces another presentation mode than the
     /// presenter's Fifo: the viewer presents, in that mode
@@ -424,15 +444,33 @@ impl FrameGen {
         self.size
     }
 
-    /// The next slot becomes this frame's: the presenter's `released`
-    /// value to wait for before its images are written, 0 if none.
+    /// The presenter's `released` value to wait for before
+    /// [`FrameGen::advance`], 0 if none.
     #[cfg_attr(
         not(all(feature = "dlss", target_os = "linux")),
         allow(dead_code, reason = "sl-ngx's presenter only")
     )]
-    pub fn advance(&mut self) -> u64 {
-        self.slot = (self.slot + 1) % self.slots.len();
-        std::mem::take(&mut self.slots[self.slot].released)
+    pub fn waits_for(&self) -> u64 {
+        self.slots[self.next()].released
+    }
+
+    /// The next slot becomes this frame's, its images free to be written
+    /// (`waits_for` reached).
+    #[cfg_attr(
+        not(all(feature = "dlss", target_os = "linux")),
+        allow(dead_code, reason = "sl-ngx's presenter only")
+    )]
+    pub fn advance(&mut self) {
+        self.slot = self.next();
+        self.slots[self.slot].released = 0;
+    }
+
+    #[cfg_attr(
+        not(all(feature = "dlss", target_os = "linux")),
+        allow(dead_code, reason = "sl-ngx's presenter only")
+    )]
+    fn next(&self) -> usize {
+        next_slot(self.slot, self.slots[self.slot].released, self.slots.len())
     }
 
     /// This frame's images were taken by the presenter, until `released`
@@ -935,9 +973,730 @@ impl Failures {
 /// seconds of frames.
 const FAILURES_LOGGED_EVERY: u64 = 600;
 
+/// Frame generation turned off after failures in a row (Linux; the
+/// renderer's, as [`FrameGen`] is made again at each size). A failure that
+/// does not clear (#6254) kept the presenter, Fifo and the window-size
+/// images running with nothing generated, and tried again at every frame.
+///
+/// [`GIVE_UP_AFTER`] failures in a row turn it off: the window presents as
+/// with the setting off. As Windows' (dlss.rs `FG_RETRY`) and a stalled
+/// presenter, it is tried again once, [`GIVE_UP_RETRY`] later (counted from
+/// the first frame with it off, which lets go of the presenter and of the
+/// feature that failed, and not before the window can run it), so that a
+/// short trouble does not keep it off; failing again, it stays off until
+/// the setting is off or the window takes another size.
+/// [`GIVE_UP_OK_RUN`] generations without a failure give it that try anew.
+#[derive(Default)]
+pub(crate) struct GaveUp {
+    /// failures in a row, and generations since the last one
+    failures: u32,
+    ran: u32,
+    /// turned off
+    off: bool,
+    /// the first frame that started with it off
+    since: Option<Instant>,
+    /// its one try again is used
+    retried: bool,
+    /// the window's size all this is for
+    size: (u32, u32),
+}
+
+/// Failures in a row that turn frame generation off.
+const GIVE_UP_AFTER: u32 = 10;
+/// How long after that it is tried again, once.
+const GIVE_UP_RETRY: Duration = Duration::from_secs(5);
+/// Generations without a failure that give that try anew: about ten
+/// seconds of frames.
+const GIVE_UP_OK_RUN: u32 = 600;
+
+impl GaveUp {
+    /// A window frame starts, `size` the window's and `wanted` the setting:
+    /// forgotten when it is off or the window took another size. True when
+    /// frame generation is tried again from this frame, one that `can_run`
+    /// it (the window in front, not minimised).
+    pub fn frame(&mut self, wanted: bool, size: (u32, u32), can_run: bool, now: Instant) -> bool {
+        if !wanted || size != self.size {
+            *self = Self { size, ..Self::default() };
+            return false;
+        }
+        if !self.off {
+            return false;
+        }
+        // (never due on the first one: a stall of 5 seconds after the
+        // failures would try again with the feature that failed)
+        let since = *self.since.get_or_insert(now);
+        let due = !self.retried && can_run && now.saturating_duration_since(since) >= GIVE_UP_RETRY;
+        if due {
+            (self.off, self.since, self.failures, self.retried) = (false, None, 0, true);
+        }
+        due
+    }
+
+    /// Turned off: the window's frames are presented as drawn.
+    pub fn is_off(&self) -> bool {
+        self.off
+    }
+
+    /// A generation ran.
+    pub fn ran(&mut self) {
+        self.failures = 0;
+        self.ran = self.ran.saturating_add(1);
+        if self.ran >= GIVE_UP_OK_RUN {
+            self.retried = false;
+        }
+    }
+
+    /// A generation failed: true when this one turns frame generation off.
+    pub fn failed(&mut self) -> bool {
+        self.ran = 0;
+        self.failures = self.failures.saturating_add(1);
+        let gives_up = !self.off && self.failures >= GIVE_UP_AFTER;
+        self.off |= gives_up;
+        gives_up
+    }
+
+    /// It will be tried again by itself (the log's line as it turns off, and
+    /// Preferences').
+    pub fn will_retry(&self) -> bool {
+        self.off && !self.retried
+    }
+}
+
+/// The slot of the next frame after `slot`'s, which waits for `released`
+/// (0: none) in a ring of `len`: the same one when the presenter did not
+/// take its frame. The presenter holds two at most (one it presents, one
+/// waiting): the viewer always has one to draw into, where moving on from a
+/// frame not taken came to one the presenter still held.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+fn next_slot(slot: usize, released: u64, len: usize) -> usize {
+    if released == 0 { slot } else { (slot + 1) % len }
+}
+
+/// How long a frame waits for the presenter to have room for it. Under
+/// Fifo it takes one every two refreshes (33 ms at 60 Hz).
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) const KEEPS_UP: Duration = Duration::from_millis(100);
+
+/// The same where a wait ran out, or the window took no frames, less than
+/// [`WARY_FOR`] ago: past the two refreshes, and a window that takes
+/// frames now and then costs no hitch each time it stops.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+const WARY_WAIT: Duration = Duration::from_millis(40);
+
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+const WARY_FOR: Duration = Duration::from_secs(5);
+
+/// How often, in that wait, the presenter is asked whether its window
+/// still takes frames.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) const WINDOW_ASKED_EVERY: Duration = Duration::from_millis(8);
+
+/// How long the presenter may go without releasing a frame, while it has
+/// no room, before it counts as behind ([`Backlog`]): past the hitches of a
+/// compositor that shows the window (up to 0.2 s seen), where a frame that
+/// waits is better than some skipped. Only for an sl-ngx that does not say
+/// itself whether its window takes frames.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) const BEHIND_AFTER: Duration = Duration::from_millis(300);
+
+/// How long a frame waits for a presenter that is behind, before it is
+/// skipped: the pace of the frames meanwhile, of which the windows outside
+/// the viewer's are still drawn.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) const BEHIND_WAIT: Duration = Duration::from_millis(16);
+
+/// How long without a frame released before the presenter counts as
+/// stopped ([`FgRefusal::Stalled`]). One without window images releases each
+/// frame after its waits of 1 s each (the frame ready, its slot's last copy,
+/// the two images): about 4 s at most.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) const STALLED_AFTER: Duration = Duration::from_secs(10);
+
+/// What a frame does with sl-ngx's presenter ([`Backlog::turn`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) enum Turn {
+    /// drawn, and handed over at its end
+    Draw,
+    /// skipped: the presenter has no room for it
+    Skip,
+    /// the presenter releases nothing any more
+    Stalled,
+}
+
+/// Whether sl-ngx's presenter takes the frames as they come. It presents
+/// them one by one and waits up to a second for each window image, which a
+/// compositor may not give while the window is not on screen: the viewer
+/// waited with it, then took it for stopped. Behind, it is asked for room
+/// before each frame, and a frame it has none for is skipped, as a
+/// minimised window's. The presenter says when it is behind
+/// (slngxPresenterGetWindow); for an sl-ngx built before that, the time
+/// between its releases does.
+#[derive(Default)]
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+pub(crate) struct Backlog {
+    /// since when it is behind, and the frames skipped
+    behind: Option<(Instant, u64)>,
+    /// its last `released` value, and when it last got on: released a
+    /// frame, or took one
+    released: u64,
+    since: Option<Instant>,
+    /// the last frame that asked, and the times since it got on that none
+    /// did for a second or more
+    asked: Option<Instant>,
+    gaps: u32,
+    /// when it last took a frame, and whether none asked for room since
+    handed: Option<Instant>,
+    first: bool,
+    /// a frame was not taken, or had no room, and the presenter has not
+    /// got on since
+    refused: bool,
+    /// the presenter says itself whether it is behind
+    told: bool,
+    /// when a wait last ran out or the window took no frames, and whether
+    /// nothing was released since
+    late: Option<(Instant, bool)>,
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "sl-ngx's presenter only")
+)]
+impl Backlog {
+    pub fn is_behind(&self) -> bool {
+        self.behind.is_some()
+    }
+
+    /// How long a frame waits for room, or to be taken: less once one
+    /// waited in vain. Where the presenter does not say whether it is
+    /// behind, the time of these waits does, and they stay whole.
+    pub fn patience(&self, now: Instant) -> Duration {
+        match self.late.filter(|_| self.told) {
+            Some((_, true)) => BEHIND_WAIT,
+            Some((at, false)) if now.saturating_duration_since(at) < WARY_FOR => WARY_WAIT,
+            _ => KEEPS_UP,
+        }
+    }
+
+    /// Whether the presenter's pace before the input is left out: a frame
+    /// waited in vain a moment ago, or the presenter is behind, and the
+    /// pace would only wait its bound for a frame that was skipped.
+    pub fn holds_pace(&self, now: Instant) -> bool {
+        self.is_behind() || self.patience(now) < KEEPS_UP
+    }
+
+    /// A frame was taken.
+    pub fn handed(&mut self, now: Instant) {
+        self.handed = Some(now);
+        self.since = Some(now);
+        self.gaps = 0;
+        self.refused = false;
+        self.first = true;
+    }
+
+    /// How long the presenter has not got on, `released` its value now.
+    fn held(&mut self, released: u64, now: Instant) -> Duration {
+        // (nothing asked for a second, as minimised: not the presenter's
+        // time)
+        let idle = self
+            .asked
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1));
+        if released != self.released {
+            self.gaps = 0;
+            self.refused = false;
+            if let Some((_, waits)) = &mut self.late {
+                *waits = false;
+            }
+        } else if idle && self.asked.is_some() {
+            self.gaps += 1;
+        }
+        self.asked = Some(now);
+        if idle || released != self.released || self.since.is_none() {
+            (self.released, self.since) = (released, Some(now));
+        }
+        self.since.map_or(Duration::ZERO, |at| now.saturating_duration_since(at))
+    }
+
+    /// Whether the presenter, not getting on for `held`, counts as stopped.
+    /// One gap between the frames is a window minimised; more are a viewer
+    /// held to a frame a second (a background limit), and count.
+    fn stopped(&self, held: Duration) -> bool {
+        held + Duration::from_secs(u64::from(self.gaps.saturating_sub(1))) >= STALLED_AFTER
+    }
+
+    /// No room for a frame, or it was drawn and not taken: `released` is
+    /// the presenter's value. How long it has not got on.
+    pub fn not_taken(&mut self, released: u64, now: Instant) -> Duration {
+        let held = self.held(released, now);
+        self.late = Some((now, true));
+        self.refused = true;
+        if !self.told && held >= BEHIND_AFTER {
+            self.fall_behind(now);
+        }
+        held
+    }
+
+    fn fall_behind(&mut self, now: Instant) {
+        if self.behind.is_none() {
+            self.behind = Some((now, 0));
+            log::info!("DLSS: sl-ngx's presenter is behind: frames skipped while it has no room");
+        }
+    }
+
+    fn keep_up(&mut self, now: Instant) {
+        if let Some((from, skipped)) = self.behind.take() {
+            log::info!(
+                "DLSS: sl-ngx's presenter keeps up again after {:.1} s, {skipped} frames skipped",
+                now.saturating_duration_since(from).as_secs_f32()
+            );
+        }
+    }
+
+    /// The frame that starts: `room`, the presenter has some for it
+    /// (waited for); `blocked`, whether it says its window takes no
+    /// frames (None: it does not say); `released`, its value now.
+    pub fn turn(&mut self, room: bool, blocked: Option<bool>, released: u64, now: Instant) -> Turn {
+        let first = std::mem::take(&mut self.first);
+        self.told = blocked.is_some();
+        match blocked {
+            Some(true) => {
+                self.late = Some((now, false));
+                self.fall_behind(now);
+            }
+            Some(false) => self.keep_up(now),
+            None => {}
+        }
+        if !room {
+            let held = self.not_taken(released, now);
+            if let Some((_, skipped)) = &mut self.behind {
+                *skipped += 1;
+            }
+            return if self.stopped(held) { Turn::Stalled } else { Turn::Skip };
+        }
+        // (a frame not taken leaves its slot free: there is room, and the
+        // presenter may have stopped all the same)
+        let held = self.held(released, now);
+        if self.refused && self.stopped(held) {
+            return Turn::Stalled;
+        }
+        // (room soon after the last frame it took: it keeps up again)
+        if !self.told && self.handed.is_some_and(|at| first || now.saturating_duration_since(at) < KEEPS_UP) {
+            self.keep_up(now);
+        }
+        Turn::Draw
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{FAILURES_LOGGED_EVERY, Failures};
+    use super::{
+        BEHIND_WAIT, Backlog, FAILURES_LOGGED_EVERY, Failures, GIVE_UP_AFTER, GIVE_UP_OK_RUN, GIVE_UP_RETRY, GaveUp, KEEPS_UP, RING,
+        STALLED_AFTER, Turn, WARY_WAIT, next_slot, runs_on_frame,
+    };
+    use std::time::{Duration, Instant};
+
+    /// A frame the presenter did not take is drawn again in its slot; one
+    /// it took leaves it for the next.
+    #[test]
+    fn a_frame_not_taken_keeps_its_slot() {
+        assert_eq!(next_slot(1, 0, RING), 1);
+        assert_eq!(next_slot(1, 7, RING), 2);
+        assert_eq!(next_slot(2, 8, RING), 0);
+    }
+
+    /// The compositor gives no image: each frame is kept a second. One is
+    /// drawn a second, the others are skipped, the presenter never counts
+    /// as stopped, and it keeps up again once the images come.
+    #[test]
+    fn a_presenter_without_images_is_waited_for_not_stopped() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut b = Backlog::default();
+        assert_eq!(b.turn(true, None, 0, at(0)), Turn::Draw);
+        b.handed(at(0));
+        // drawn and not taken, a wait each, until it counts as behind
+        for ms in [100, 200, 300] {
+            assert!(!b.is_behind(), "at {ms}");
+            assert_eq!(b.turn(true, None, 0, at(ms - 99)), Turn::Draw);
+            b.not_taken(0, at(ms));
+        }
+        assert!(b.is_behind());
+        let (mut drawn, mut skipped) = (0, 0);
+        // a minute, a frame each 20 ms, a release each second
+        for i in 1..3000_u64 {
+            let now = at(300 + i * 20);
+            match b.turn(i % 50 == 0, None, i / 50, now) {
+                Turn::Draw => {
+                    b.handed(now);
+                    drawn += 1;
+                }
+                Turn::Skip => skipped += 1,
+                Turn::Stalled => panic!("stopped at frame {i}"),
+            }
+            assert!(b.is_behind(), "frame {i}");
+        }
+        assert_eq!((drawn, skipped), (59, 2940));
+        let now = at(61_000);
+        assert_eq!(b.turn(true, None, 61, now), Turn::Draw);
+        b.handed(now);
+        assert_eq!(b.turn(false, None, 61, now + Duration::from_millis(16)), Turn::Skip);
+        assert_eq!(b.turn(true, None, 62, now + Duration::from_millis(33)), Turn::Draw);
+        assert!(!b.is_behind());
+    }
+
+    /// A compositor that shows the window may hold a frame for 0.2 s, again
+    /// and again: the frames wait, as they did, and none is skipped.
+    #[test]
+    fn a_hitch_is_waited_for() {
+        let start = Instant::now();
+        let mut b = Backlog::default();
+        for i in 0..50_u64 {
+            let now = start + Duration::from_millis(i * 220);
+            assert_eq!(b.turn(true, None, i, now), Turn::Draw);
+            b.not_taken(i, now + Duration::from_millis(100));
+            assert_eq!(b.turn(true, None, i, now + Duration::from_millis(101)), Turn::Draw);
+            b.not_taken(i, now + Duration::from_millis(201));
+            assert!(!b.is_behind(), "hitch {i}");
+            b.handed(now + Duration::from_millis(210));
+        }
+    }
+
+    /// Where the presenter says whether its window takes frames, its word
+    /// counts and not the time: behind at once, for as long as it says so
+    /// (a frame taken now and then does not end it), and not behind for a
+    /// frame that waits without it. Without a word any more, the time
+    /// counts again.
+    #[test]
+    fn the_presenters_word_goes_before_the_time() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut b = Backlog::default();
+        assert_eq!(b.turn(true, Some(false), 0, at(0)), Turn::Draw);
+        b.handed(at(0));
+        // the GPU is late, not the window
+        for i in 1..20 {
+            assert_eq!(b.turn(false, Some(false), 0, at(i * 100)), Turn::Skip);
+            assert!(!b.is_behind(), "at {i}");
+        }
+        assert_eq!(b.turn(false, Some(true), 0, at(2000)), Turn::Skip);
+        assert!(b.is_behind());
+        // frames taken and released soon after one another
+        for i in 1..5 {
+            assert_eq!(b.turn(true, Some(true), i, at(2000 + i * 16)), Turn::Draw);
+            b.handed(at(2000 + i * 16));
+            assert!(b.is_behind(), "frame {i}");
+        }
+        assert_eq!(b.turn(true, Some(false), 5, at(2100)), Turn::Draw);
+        assert!(!b.is_behind());
+        b.handed(at(2100));
+        b.turn(false, None, 5, at(2200));
+        b.turn(false, None, 5, at(2500));
+        assert!(b.is_behind());
+    }
+
+    /// Where the presenter says whether it is behind, only the first wait
+    /// in vain is a whole one, and those of the next seconds are short: a
+    /// window that stops again and again costs one hitch.
+    #[test]
+    fn a_window_that_stops_again_is_waited_for_less() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut b = Backlog::default();
+        assert_eq!(b.turn(true, Some(false), 1, at(0)), Turn::Draw);
+        assert_eq!(b.patience(at(0)), KEEPS_UP);
+        assert_eq!(b.turn(false, Some(false), 1, at(100)), Turn::Skip);
+        assert_eq!(b.patience(at(100)), BEHIND_WAIT);
+        assert_eq!(b.turn(false, Some(true), 1, at(250)), Turn::Skip);
+        assert_eq!(b.patience(at(250)), BEHIND_WAIT);
+        // released and taken again, then kept up with for long
+        assert_eq!(b.turn(true, Some(false), 2, at(1000)), Turn::Draw);
+        assert_eq!(b.patience(at(1000)), WARY_WAIT);
+        assert_eq!(b.turn(true, Some(false), 3, at(5000)), Turn::Draw);
+        assert_eq!(b.patience(at(5000)), WARY_WAIT);
+        assert_eq!(b.patience(at(6000)), KEEPS_UP);
+        // a frame drawn and not taken counts too
+        b.not_taken(3, at(7000));
+        assert_eq!(b.patience(at(7000)), BEHIND_WAIT);
+        // an sl-ngx that does not say: whole waits
+        assert_eq!(b.turn(false, None, 3, at(7100)), Turn::Skip);
+        assert_eq!(b.patience(at(7100)), KEEPS_UP);
+    }
+
+    /// A presenter that says its window takes no frames and releases
+    /// nothing at all is stopped too.
+    #[test]
+    fn a_blocked_window_does_not_hide_a_stopped_presenter() {
+        let start = Instant::now();
+        let mut b = Backlog::default();
+        for i in 0..500 {
+            assert_eq!(b.turn(false, Some(true), 3, start + Duration::from_millis(i * 20)), Turn::Skip);
+        }
+        assert_eq!(b.turn(false, Some(true), 3, start + STALLED_AFTER), Turn::Stalled);
+    }
+
+    /// A presenter that takes no frame, with a slot free for each (its
+    /// thread held up elsewhere than at its window), is stopped too,
+    /// whatever it says of the window; not while it takes one now and then.
+    #[test]
+    fn frames_refused_with_room_for_them_are_a_stopped_presenter() {
+        for blocked in [Some(false), Some(true), None] {
+            let start = Instant::now();
+            let at = |ms: u64| start + Duration::from_millis(ms);
+            let mut b = Backlog::default();
+            let mut last = 0;
+            for i in 0..1000_u64 {
+                let now = at(i * 20);
+                assert_eq!(b.turn(true, blocked, 5, now), Turn::Draw, "frame {i}");
+                if i % 400 == 0 {
+                    b.handed(now);
+                    last = i * 20;
+                } else {
+                    b.not_taken(5, now + Duration::from_millis(10));
+                }
+            }
+            let stall = last + u64::try_from(STALLED_AFTER.as_millis()).unwrap();
+            for ms in (20_000..stall).step_by(20) {
+                assert_eq!(b.turn(true, blocked, 5, at(ms)), Turn::Draw, "at {ms}");
+                b.not_taken(5, at(ms + 10));
+            }
+            assert_eq!(b.turn(true, blocked, 5, at(stall)), Turn::Stalled);
+        }
+    }
+
+    /// Held to a frame a second (a background limit), a presenter that
+    /// releases nothing is stopped too, and one that goes on is not.
+    #[test]
+    fn a_frame_a_second_does_not_hide_a_stopped_presenter() {
+        let start = Instant::now();
+        let at = |s: u64| start + Duration::from_secs(s);
+        let mut b = Backlog::default();
+        for s in 0..60 {
+            assert_eq!(b.turn(false, Some(true), s / 3, at(s)), Turn::Skip, "at {s}");
+        }
+        // (the last release was seen at 57 s)
+        for s in 60..68 {
+            assert_eq!(b.turn(false, Some(true), 19, at(s)), Turn::Skip, "at {s}");
+        }
+        assert_eq!(b.turn(false, Some(true), 19, at(68)), Turn::Stalled);
+    }
+
+    /// The pace before the input is left out while the presenter is behind,
+    /// also for an sl-ngx that does not say so, whose waits stay whole.
+    #[test]
+    fn no_pace_for_a_presenter_behind() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        for blocked in [Some(true), None] {
+            let mut b = Backlog::default();
+            assert_eq!(b.turn(true, blocked.map(|_| false), 1, at(0)), Turn::Draw);
+            b.handed(at(0));
+            assert!(!b.holds_pace(at(0)));
+            assert_eq!(b.turn(false, blocked, 1, at(400)), Turn::Skip);
+            assert!(b.holds_pace(at(400)));
+        }
+    }
+
+    /// Idle for long (minimised, or a slow viewer), the presenter's first
+    /// frame not taken is not a presenter behind.
+    #[test]
+    fn idle_time_is_not_the_presenters() {
+        let now = Instant::now();
+        let mut b = Backlog::default();
+        assert_eq!(b.turn(true, None, 1, now), Turn::Draw);
+        b.handed(now);
+        b.not_taken(1, now + Duration::from_secs(60));
+        assert!(!b.is_behind());
+    }
+
+    /// A presenter that releases nothing is stopped, after
+    /// [`STALLED_AFTER`] of frames that asked: a minimised window's time
+    /// does not count.
+    #[test]
+    fn a_presenter_that_releases_nothing_is_stalled() {
+        let start = Instant::now();
+        let mut b = Backlog::default();
+        assert_eq!(b.turn(false, None, 3, start), Turn::Skip);
+        let back = start + STALLED_AFTER * 6;
+        assert_eq!(b.turn(false, None, 3, back), Turn::Skip);
+        let step = Duration::from_millis(20);
+        let mut now = back;
+        while now + step < back + STALLED_AFTER {
+            now += step;
+            assert_eq!(b.turn(false, None, 3, now), Turn::Skip);
+        }
+        assert_eq!(b.turn(false, None, 3, back + STALLED_AFTER), Turn::Stalled);
+    }
+
+    const SIZE: (u32, u32) = (1920, 1080);
+
+    /// At [`SIZE`] with the setting on, failed until it turned off, and a
+    /// first frame with it off at `now`.
+    fn gave_up(now: Instant) -> GaveUp {
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, true, now);
+        fail_until_off(&mut state);
+        assert!(!state.frame(true, SIZE, true, now));
+        state
+    }
+
+    /// Only the last of [`GIVE_UP_AFTER`] failures in a row turns it off.
+    fn fail_until_off(state: &mut GaveUp) {
+        for _ in 1..GIVE_UP_AFTER {
+            assert!(!state.failed());
+            assert!(!state.is_off());
+        }
+        assert!(state.failed());
+        assert!(state.is_off());
+    }
+
+    /// Failures with a generation between them never turn it off, however
+    /// many there are.
+    #[test]
+    fn gives_up_only_on_failures_in_a_row() {
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, true, Instant::now());
+        for _ in 0..100 {
+            for _ in 1..GIVE_UP_AFTER {
+                assert!(!state.failed());
+            }
+            state.ran();
+        }
+        assert!(!state.is_off());
+        fail_until_off(&mut state);
+    }
+
+    /// Off, it is tried again once, 5 seconds later; failing again, it
+    /// stays off however long it waits.
+    #[test]
+    fn gave_up_tried_again_once() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        assert!(state.will_retry());
+        assert!(!state.frame(true, SIZE, true, now + GIVE_UP_RETRY - Duration::from_millis(1)));
+        assert!(state.is_off());
+        let again = now + GIVE_UP_RETRY;
+        assert!(state.frame(true, SIZE, true, again));
+        assert!(!state.is_off());
+        // (the whole run of failures again, not the first)
+        fail_until_off(&mut state);
+        assert!(!state.will_retry());
+        for later in [1, 100] {
+            assert!(!state.frame(true, SIZE, true, again + GIVE_UP_RETRY * later));
+            assert!(state.is_off());
+        }
+    }
+
+    /// However late the first frame after the failures comes, it runs with
+    /// it off (the presenter and the feature go there); the 5 seconds count
+    /// from it.
+    #[test]
+    fn gave_up_is_off_for_a_frame_before_its_try_again() {
+        let now = Instant::now();
+        let mut state = GaveUp::default();
+        state.frame(true, SIZE, true, now);
+        fail_until_off(&mut state);
+        let late = now + GIVE_UP_RETRY * 10;
+        assert!(!state.frame(true, SIZE, true, late));
+        assert!(state.is_off());
+        assert!(state.frame(true, SIZE, true, late + GIVE_UP_RETRY));
+    }
+
+    /// The window behind or minimised when the 5 seconds end, it stays
+    /// off, its try again kept for the first frame that can run it.
+    #[test]
+    fn gave_up_waits_for_the_window_to_try_again() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        for later in [1, 2, 100] {
+            assert!(!state.frame(true, SIZE, false, now + GIVE_UP_RETRY * later));
+            assert!(state.is_off());
+            assert!(state.will_retry());
+        }
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY * 100));
+        assert!(!state.is_off());
+    }
+
+    /// The setting off, or another window size, forgets it all: on again,
+    /// with its try again.
+    #[test]
+    fn gave_up_forgotten_with_the_setting_off_or_at_another_size() {
+        let now = Instant::now();
+        for (wanted, size) in [(false, SIZE), (true, (1920, 1081))] {
+            let mut state = gave_up(now);
+            assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
+            fail_until_off(&mut state);
+            // (nothing is "tried again": it starts afresh)
+            assert!(!state.frame(wanted, size, true, now));
+            assert!(!state.is_off());
+            state.frame(true, size, true, now);
+            fail_until_off(&mut state);
+            assert!(state.will_retry());
+        }
+    }
+
+    /// A run of 600 generations after the try again gives it anew; a
+    /// failure among them starts the run over.
+    #[test]
+    fn gave_up_try_given_anew_by_a_run_without_failure() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
+        for _ in 1..GIVE_UP_OK_RUN {
+            state.ran();
+        }
+        state.failed();
+        state.ran();
+        fail_until_off(&mut state);
+        assert!(!state.will_retry());
+
+        let mut state = gave_up(now);
+        assert!(state.frame(true, SIZE, true, now + GIVE_UP_RETRY));
+        for _ in 0..GIVE_UP_OK_RUN {
+            state.ran();
+        }
+        fail_until_off(&mut state);
+        assert!(state.will_retry());
+    }
+
+    /// A frame held for video memory, or owed a release, does not
+    /// count frame generation running (the crash report's `dlss-fg`).
+    #[test]
+    fn running_not_while_held_or_owed() {
+        assert!(runs_on_frame(true, false, false));
+        assert!(!runs_on_frame(false, false, false));
+        assert!(!runs_on_frame(true, true, false));
+        assert!(!runs_on_frame(true, false, true));
+    }
 
     /// The first failure of a run is logged, then one in 600, never the
     /// frames between: 3 lines for 1,476 failures in a row, not 1,476.

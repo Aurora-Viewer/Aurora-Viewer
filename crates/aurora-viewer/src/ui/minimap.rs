@@ -313,12 +313,20 @@ fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
         }
     }
     let loaded = out.len();
+    // AURORA_UI_STEADY=0|alt: the list walked for each coarse place, to compare
+    let old = crate::ui_steady::old();
+    let mut listed: std::collections::HashSet<Uuid> = if old {
+        Default::default()
+    } else {
+        out.iter().map(|e| e.0).collect()
+    };
     for (h, list) in &world.coarse {
         let Some(off) = world.region_offset(*h) else {
             continue;
         };
         for (id, p) in list {
-            if *id == world.agent_id || out.iter().any(|e| e.0 == *id) {
+            let twice = if old { out.iter().any(|e| e.0 == *id) } else { !listed.insert(*id) };
+            if *id == world.agent_id || twice {
                 continue;
             }
             let known = p.z > 0.0 && p.z < COARSE_MAX_Z;
@@ -326,6 +334,30 @@ fn avatars(world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
         }
     }
     (out, loaded)
+}
+
+/// The avatars of this pass (`avatars`) as the mini-map and People's map
+/// both draw them: the second map drawn takes those of the first. The pass
+/// is the main window's; a map in a window drawn outside gathers its own.
+type PassAvatars = (egui::ViewportId, u64, std::sync::Arc<Vec<(Uuid, Vec3, bool)>>, usize);
+
+/// `avatars`, gathered once a pass for every map that draws them.
+fn avatars_of_pass(ctx: &egui::Context, world: &World) -> (Vec<(Uuid, Vec3, bool)>, usize) {
+    // AURORA_UI_STEADY=0|alt: each map gathers them for itself, to compare
+    if crate::ui_steady::old() {
+        return avatars(world);
+    }
+    let id = egui::Id::unique("minimap_avatars_of_pass");
+    let (viewport, pass) = (ctx.viewport_id(), ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    if let Some((v, p, dots, loaded)) = ctx.data(|d| d.get_temp::<PassAvatars>(id))
+        && (v, p) == (viewport, pass)
+    {
+        return (dots.to_vec(), loaded);
+    }
+    let (dots, loaded) = avatars(world);
+    let shared: PassAvatars = (viewport, pass, std::sync::Arc::new(dots.clone()), loaded);
+    ctx.data_mut(|d| d.insert_temp(id, shared));
+    (dots, loaded)
 }
 
 /// Where the dots of the avatars known only by their coarse location are
@@ -419,7 +451,11 @@ fn fallback_name(world: &World, id: &Uuid) -> Option<String> {
 /// does (stricter there: the Legacy Viewer's hitbox does not ask RLVa).
 pub(crate) fn avatar_color(world: &World, id: &Uuid) -> Color32 {
     if names_allowed(world, id) {
-        super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default())
+        // AURORA_UI_STEADY=0|alt: the name made for every dot, to compare
+        if crate::ui_steady::old() {
+            return super::colors::map_color(world, id, &fallback_name(world, id).unwrap_or_default());
+        }
+        super::colors::map_color_by(world, id, || fallback_name(world, id).unwrap_or_default())
     } else {
         super::colors::c(super::colors::get().map_other)
     }
@@ -774,10 +810,11 @@ mod name_format_tests {
 /// LLWorldMapView::drawAvatar: a dot, or a chevron pointing up / down when
 /// the avatar is more than 7 m higher / lower than the camera (the Second
 /// Life viewer's map_avatar_above_32 / map_avatar_below_32 images, the same
-/// in Firestorm and Alchemy). Aurora draws the chevron as the V of drawDot,
-/// without a dot under it: at the smallest dot size the former dot with a
-/// cap read as a blob. Every mark has a light ring and a dark rim
-/// (`MARK_RING`).
+/// in Firestorm and Alchemy), drawn in the dot's own square. Aurora draws
+/// the chevron as the V of drawDot, without a dot under it: at the smallest
+/// dot size the former dot with a cap read as a blob. It spans a little more
+/// than the dot's width (`CHEVRON_SCALE`). Every mark has a light ring and a
+/// dark rim (`MARK_RING`).
 pub fn draw_avatar(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
     match dz {
         Some(d) if d > HEIGHT_THRESHOLD => draw_chevron(painter, c, r, color, true),
@@ -795,12 +832,26 @@ fn draw_dot(painter: &egui::Painter, c: Pos2, r: f32, fill: Color32, ring: Color
     painter.circle(c, r + RING_WIDTH * 0.5, fill, Stroke::new(RING_WIDTH, ring));
 }
 
+/// The ring and the rim of a chevron, thinner than a dot's: the V is a thin
+/// stroke, and inside the dot's outlines too little of its colour would
+/// show. The human chose it between two mock-ups on 2026-12-15.
+const CHEVRON_RING: f32 = 1.0;
+const CHEVRON_RIM: f32 = 0.7;
+
+/// How much wider than a dot a chevron is, outlines included. Deliberate
+/// difference: the reference viewers' above / below images fill the dot's
+/// square with a thick arrowhead. A thin V of the dot's own width read
+/// smaller than the dot beside it, a thick one as a diamond, and the former
+/// 1.7 times as too large: the human chose this size with a real-size
+/// mock-up on 2026-12-15.
+const CHEVRON_SCALE: f32 = 1.3;
+
 /// The V of an avatar above (`up`) or below the camera, in three strokes:
 /// the rim, the ring and the colour. The two under it run past its ends, so
 /// that they outline them too.
 fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bool) {
-    let width = (r * 0.8).max(2.6);
-    for (extra, col) in [(RING_WIDTH + RIM_WIDTH, MARK_RIM), (RING_WIDTH, MARK_RING), (0.0, color)] {
+    let width = chevron_width(r);
+    for (extra, col) in [(CHEVRON_RING + CHEVRON_RIM, MARK_RIM), (CHEVRON_RING, MARK_RING), (0.0, color)] {
         painter.add(egui::Shape::line(
             chevron(c, r, up, extra).to_vec(),
             Stroke::new(width + extra * 2.0, col),
@@ -808,13 +859,33 @@ fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bo
     }
 }
 
-/// The points of the V around `c` for a dot of radius `r`: its tip towards
-/// the top of the map when `up`, its arms `extend` longer.
+/// The width of a chevron's coloured stroke for a dot of radius `r`.
+fn chevron_width(r: f32) -> f32 {
+    (r * 0.6).max(2.2)
+}
+
+/// How far a chevron's outlines reach on either side of its centre, for a
+/// dot of radius `r`.
+fn chevron_reach(r: f32) -> f32 {
+    (r + RING_WIDTH + RIM_WIDTH) * CHEVRON_SCALE
+}
+
+/// The points of the V around `c` for a dot of radius `r`: a right angle
+/// whose outlines reach `chevron_reach` to either side, centred on `c` from
+/// the tip of its rim to the end of its arms; its tip towards the top of the
+/// map when `up`, its arms `extend` longer.
 fn chevron(c: Pos2, r: f32, up: bool, extend: f32) -> [Pos2; 3] {
+    let reach = chevron_reach(r);
+    let outline = CHEVRON_RING + CHEVRON_RIM;
+    // half the width of the rim's stroke, and how far the arms spread
+    let half = chevron_width(r) * 0.5 + outline;
+    let spread = reach - (outline + half) / std::f32::consts::SQRT_2;
+    // the rim's miter rises half · √2 over the tip
+    let rise = (reach - half * std::f32::consts::SQRT_2) * 0.5;
     let s = if up { -1.0 } else { 1.0 };
-    let tip = pos2(c.x, c.y + s * r * 0.95);
+    let tip = pos2(c.x, c.y + s * rise);
     let arm = |side: f32| {
-        let end = pos2(c.x + side * r * 1.6, c.y - s * r * 0.75);
+        let end = pos2(c.x + side * spread, tip.y - s * spread);
         end + (end - tip).normalized() * extend
     };
     [arm(-1.0), tip, arm(1.0)]
@@ -918,14 +989,21 @@ fn avatar_mark(frame: Rect, at: Pos2, r: f32, selected: bool) -> Option<Mark> {
 
 /// The halo of a selected avatar (LLWorldMapView::drawTrackingDot at
 /// relative z 0), in its own colour, drawn under its dot or its above /
-/// below chevron (`draw_avatar`). It grows with the dot: the Legacy Viewer's
-/// fixed-size ring vanishes into a dot of the same colour when the map is
-/// zoomed in.
+/// below chevron (`draw_avatar`). It grows with the dot: the Legacy
+/// Viewer's fixed-size ring vanishes into a dot of the same colour when the
+/// map is zoomed in.
 fn draw_selected(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
-    let chevron = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
-    let radius = if chevron { r * 2.0 } else { r + RING_WIDTH + RIM_WIDTH } + 3.5;
+    let radius = selection_radius(r, dz);
     painter.circle_stroke(c, radius, Stroke::new(3.5, MARK_RIM));
     painter.circle(c, radius, color.gamma_multiply(0.22), Stroke::new(1.5, color));
+}
+
+/// The radius of the selection halo around the mark of a dot of radius `r`,
+/// `dz` metres over the camera: clear of the chevron, which is wider.
+fn selection_radius(r: f32, dz: Option<f32>) -> f32 {
+    let chevron = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
+    let reach = if chevron { chevron_reach(r) } else { r + RING_WIDTH + RIM_WIDTH };
+    reach + 3.5
 }
 
 /// The ring of an avatar that speaks in voice, around its mark of radius
@@ -1568,7 +1646,7 @@ impl MiniMap {
         let pointer = resp.hover_pos();
         let mut closest: Option<(f32, Uuid, Vec3, bool)> = None;
         let mut under: Vec<Uuid> = Vec::new();
-        let (mut dots, loaded) = avatars(world);
+        let (mut dots, loaded) = avatars_of_pass(ui.ctx(), world);
         self.glide.step(&mut dots[loaded..], now);
         for (id, pos, known) in dots {
             let g = to_global(world, pos);
@@ -2863,6 +2941,44 @@ mod mark_tests {
         let [long_left, long_tip, _] = chevron(c, 3.5, true, 2.0);
         assert_eq!(long_tip, tip);
         assert!((long_left.distance(tip) - left.distance(tip) - 2.0).abs() < 1e-3);
+    }
+
+    /// A chevron, outlines included, is `CHEVRON_SCALE` times as wide as a
+    /// dot and no taller, centred, at any zoom; the selection halo clears it.
+    #[test]
+    fn a_chevron_is_a_little_wider_than_a_dot() {
+        let c = pos2(50.0, 50.0);
+        let outline = CHEVRON_RING + CHEVRON_RIM;
+        for r in [MIN_DOT_RADIUS, 6.0, 12.0] {
+            let reach = (r + RING_WIDTH + RIM_WIDTH) * CHEVRON_SCALE;
+            for up in [true, false] {
+                // the rim, the widest stroke: its four corners on each arm
+                // and its miter over the tip
+                let [left, tip, right] = chevron(c, r, up, outline);
+                let half = chevron_width(r) * 0.5 + outline;
+                let mut corners = vec![tip + (tip - pos2(c.x, left.y)).normalized() * half * std::f32::consts::SQRT_2];
+                for end in [left, right] {
+                    let along = (end - tip).normalized();
+                    let across = vec2(-along.y, along.x) * half;
+                    corners.extend([tip + across, tip - across, end + across, end - across]);
+                }
+                let (lo, hi) = corners.iter().fold((c, c), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+                assert!((hi.x - lo.x - 2.0 * reach).abs() < 0.05, "r {r}: {lo:?} {hi:?}");
+                assert!(hi.y - lo.y <= 2.0 * reach, "r {r}: {lo:?} {hi:?}");
+                assert!(((hi.y + lo.y) * 0.5 - c.y).abs() < 0.05, "r {r}: centred");
+                // the halo's dark stroke (3.5 wide) passes outside every corner
+                let dz = Some(if up { 10.0 } else { -10.0 });
+                let far = corners.iter().map(|p| p.distance(c)).fold(0.0, f32::max);
+                assert!(far < selection_radius(r, dz) - 1.75, "r {r}: the halo crosses the chevron");
+                // the colour stays a V: the inner corner of its left arm's
+                // end stops short of the middle
+                let [end, tip, _] = chevron(c, r, up, 0.0);
+                let along = (end - tip).normalized();
+                let across = vec2(-along.y, along.x) * chevron_width(r) * 0.5;
+                let inner = (end + across).x.max((end - across).x);
+                assert!(inner < c.x - 0.5, "r {r}: the notch closed at {inner}");
+            }
+        }
     }
 
     /// The nose of our mark turns with the map like the points drawn on it.

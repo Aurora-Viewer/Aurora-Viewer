@@ -79,10 +79,11 @@ def wire_snapshot(snapshot, features):
     if "meshes" not in snapshot:
         return snapshot
     meshes = snapshot["meshes"]
-    if "source-ids" not in features or any("_slots" in mesh for mesh in meshes):
-        # v1 peers without this optional capability reject unknown mesh fields.
-        meshes = [{key: value for key, value in mesh.items() if key != "_slots" and (key != "source_id" or "source-ids" in features)}
-                  for mesh in meshes]
+    # v1 peers without these optional capabilities reject unknown mesh fields.
+    dropped = {"_slots"} | ({"source_id"} if "source-ids" not in features else set()) | (
+        {"lod_inputs"} if "lod-inputs" not in features else set())
+    if any(dropped.intersection(mesh) for mesh in meshes):
+        meshes = [{key: value for key, value in mesh.items() if key not in dropped} for mesh in meshes]
     packed_geometry = "packed-geometry" in features
     buffered = any("_buffers" in face for mesh in meshes for face in mesh.get("faces", []))
     if packed_geometry or buffered:
@@ -130,6 +131,9 @@ def lods_frame(prepared, hello):
     text can pass 64 MiB for a mesh whose single-LOD COLLADA export is small;
     a viewer that offers "compressed-lods" receives "ZLIB" and the deflated
     JSON instead, bounded like compressed snapshots."""
+    if "revision" in prepared and "import-revision" not in hello.get("features", []):
+        # v1 viewers reject unknown reply fields
+        prepared = {key: value for key, value in prepared.items() if key != "revision"}
     raw = json.dumps(prepared, separators=(",", ":"), allow_nan=False).encode("utf-8")
     limit = min(MAX_BYTES, hello.get("max_bytes", MAX_BYTES)) - 4
     compressed = "compressed-lods" in hello.get("features", [])
@@ -365,7 +369,7 @@ class Client:
                             self._rest_axes = hello.get("rest_axes", {})
                             self._features = frozenset(hello.get("features", []))
                         self._set_status("Connected to Aurora", hello["joints"])
-                        features = [name for name in ("shape-transfer", "shape-apply", "import-lods") if name in hello.get("features", [])
+                        features = [name for name in ("shape-transfer", "shape-apply", "import-lods", "import-revision") if name in hello.get("features", [])
                                     and (self._capabilities is None or name in self._capabilities)]
                         if "shape-transfer" in hello.get("features", []) and features:
                             payload = json.dumps({"type": "features", "features": features}).encode("utf-8")
