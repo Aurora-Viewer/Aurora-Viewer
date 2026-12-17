@@ -21001,8 +21001,9 @@ cost the stall. `AURORA_PROFILE_EXTRA=objects,avatars` (either, both
 or `all`) adds instant marks on the `main` lane for the three costliest
 object syncs (`sync_obj <local id>`) and avatar poses
 (`pose <avatar id, first 8>`) of each frame, with the measured ms in
-their arguments; each named target times every item it covers, so it
-costs while it runs and is meant for short recordings.
+their arguments; each named target times every item it covers, but
+only while a recording is active (P7 or the env trace), and is meant
+for short recordings.
 
 ### Network
 
