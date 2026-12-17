@@ -241,34 +241,8 @@ impl Asset {
             files::loose_material_slots(&self.loose_maps, options, wanted)?
         };
         match (&self.parameters, &mut entry.source) {
-            (Some(Parameters::Material { asset, maps }), Some(Source::Material { value, images })) => {
-                *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
-                for (slot, map) in maps.iter().enumerate() {
-                    match map {
-                        // a loose material's own map, built again above with
-                        // its packing and conversion
-                        Map::Source => {}
-                        // a file chosen for the slot, even the group's own
-                        // file: read as chosen
-                        Map::File(path) => {
-                            let pixels = files::read(path)
-                                .and_then(|bytes| import_texture::decode_map(&bytes))
-                                .map_err(|error| error.to_string())?;
-                            let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                            image.path = Some(path.clone());
-                            images[slot] = Some(image);
-                            maps::set(value, slot, None);
-                        }
-                        Map::Asset(id) => {
-                            images[slot] = None;
-                            maps::set(value, slot, Some(*id));
-                        }
-                        Map::Empty => {
-                            images[slot] = None;
-                            maps::set(value, slot, None);
-                        }
-                    }
-                }
+            (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
+                apply_material(parameters, &mut entry)?;
             }
             (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
                 apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
@@ -367,6 +341,69 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
     draft.preview_lod = (*lod).min(3);
     draft.explode = *explode;
     Ok(())
+}
+
+/// A material's value and its map choices put over a material just loaded:
+/// a local preview restored or reloaded, a loose material of the queue
+/// reloaded. A slot built from its loose group (`Map::Source`) keeps what
+/// was built; a file chosen for a slot is read as chosen; an asset id or
+/// an emptied slot stays as it was set.
+fn apply_material(parameters: &Parameters, entry: &mut Entry) -> Result<(), String> {
+    let (Parameters::Material { asset, maps }, Some(Source::Material { value, images })) = (parameters, &mut entry.source) else {
+        return Ok(());
+    };
+    *value = aurora_assets::parse_material_asset(asset).map_err(|error| error.to_string())?;
+    for (slot, map) in maps.iter().enumerate() {
+        match map {
+            // a loose material's own map, built again above with
+            // its packing and conversion
+            Map::Source => {}
+            // a file chosen for the slot, even the group's own
+            // file: read as chosen
+            Map::File(path) => {
+                let pixels = files::read(path)
+                    .and_then(|bytes| import_texture::decode_map(&bytes))
+                    .map_err(|error| error.to_string())?;
+                let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+                image.path = Some(path.clone());
+                images[slot] = Some(image);
+                maps::set(value, slot, None);
+            }
+            Map::Asset(id) => {
+                images[slot] = None;
+                maps::set(value, slot, Some(*id));
+            }
+            Map::Empty => {
+                images[slot] = None;
+                maps::set(value, slot, None);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// What a loose material of the queue keeps across a reload (Reload, or
+/// Refresh noticing a save): only the slots its group still fills are built
+/// again; a map cleared, replaced by a file or by an asset stays so, and a
+/// group file it no longer uses is not read (`files::loose_material_slots`).
+pub(super) struct LooseChoices(Parameters);
+impl LooseChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        if entry.loose_maps.is_empty() || !matches!(entry.source, Some(Source::Material { .. })) {
+            return None;
+        }
+        Asset::capture(entry).parameters.map(Self)
+    }
+    /// The slots built again from the group.
+    pub(super) fn wanted(&self) -> [bool; 4] {
+        match &self.0 {
+            Parameters::Material { maps, .. } => maps.each_ref().map(|map| matches!(map, Map::Source)),
+            _ => [true; 4],
+        }
+    }
+    pub(super) fn apply(&self, entry: &mut Entry) -> Result<(), String> {
+        apply_material(&self.0, entry)
+    }
 }
 
 /// What a mesh of the queue keeps across a reload (Reload, or Refresh

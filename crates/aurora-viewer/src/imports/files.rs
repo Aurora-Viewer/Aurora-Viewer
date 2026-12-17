@@ -677,11 +677,15 @@ pub fn rewatch(entry: &mut Entry, read: &local::Stamp) {
 
 /// Every file a row's preview is made from: its own, the files its source
 /// reads (`Entry::dependencies`), its meshes' textures, its level and
-/// collision files, its material's map files. What a refresh watches, for
+/// collision files, its material's map files and a loose material's group
+/// files. What a refresh watches, for
 /// a local preview and for a row of the queue alike.
 pub fn watch_paths(entry: &Entry) -> Vec<PathBuf> {
     let mut paths = vec![entry.path.clone()];
     paths.extend(entry.dependencies.iter().cloned());
+    // a loose material's group: the files its packed maps are made from
+    // (a packed map has no file of its own)
+    paths.extend(entry.loose_maps.iter().cloned());
     if let Some(Source::Mesh(draft)) = &entry.source {
         paths.extend(mesh_dependencies(&entry.path, &draft.scene));
         for lod in &draft.lods {
@@ -898,6 +902,7 @@ impl Imports {
         // a mesh of the queue keeps its chosen level and collision files and
         // its settings, as a local preview does (persistence::Asset)
         let chosen = (!entry.local).then(|| persistence::MeshChoices::capture(entry)).flatten();
+        let loose_chosen = (!entry.local).then(|| persistence::LooseChoices::capture(entry)).flatten();
         let options = entry.options;
         let sound_limit = self.sound_limit;
         let prefs = self.load_preferences.clone();
@@ -920,7 +925,14 @@ impl Imports {
             }
             // its path is only the base colour: the whole group again
             if !loose.is_empty() {
-                let _ = tx.send(Worker::Reloaded(id, loose_material_again(&loose, options).map(|entry| vec![entry])));
+                let again = match &loose_chosen {
+                    Some(chosen) => loose_material_slots(&loose, options, chosen.wanted()).and_then(|mut entry| {
+                        chosen.apply(&mut entry)?;
+                        Ok(entry)
+                    }),
+                    None => loose_material_again(&loose, options),
+                };
+                let _ = tx.send(Worker::Reloaded(id, again.map(|entry| vec![entry])));
                 wake.request_repaint();
                 return;
             }
@@ -1757,6 +1769,70 @@ mod tests {
         assert_eq!(stamp_of(&imports, &map), Some(None), "loaded again at the next check");
         assert_eq!(stamp_of(&imports, &high), Some(before), "kept");
     }
+    /// A loose material of the queue: Refresh watches the files its packed
+    /// maps are made from, and a reload builds again only the slots its
+    /// group still fills: a map cleared or set to an asset stays so.
+    #[test]
+    fn a_reloaded_loose_material_keeps_the_maps_chosen_for_it() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let base = files.0.join("Chair_BaseColor.png");
+        std::fs::copy(files.0.join("texture-demo.png"), &base).expect("base colour");
+        let normal = files.0.join("Chair_Normal.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([128, 128, 255]))
+            .save(&normal)
+            .expect("normal");
+        let roughness = files.0.join("Chair_Roughness.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90; 3]))
+            .save(&roughness)
+            .expect("roughness");
+        let mut entry =
+            loose_material_again(&[base.clone(), normal.clone(), roughness.clone()], Default::default()).expect("loose material");
+        assert!(!entry.loose_maps.is_empty(), "a loose material");
+        let watched = watch_paths(&entry);
+        assert!(watched.contains(&roughness), "the files its packed maps are made from");
+        let asset = Uuid::from_u128(7);
+        let Some(Source::Material { value, images }) = &mut entry.source else {
+            panic!("material")
+        };
+        assert!(images[1].is_some() && images[2].is_some(), "normal and packed maps from the group");
+        // the normal map cleared, the packed map set to an asset
+        images[1] = None;
+        maps::set(value, 1, None);
+        images[2] = None;
+        maps::set(value, 2, Some(asset));
+        // a group file no slot uses any more is not read: gone, the reload
+        // still succeeds
+        std::fs::remove_file(&normal).expect("normal removed");
+        let id = entry.id;
+        let mut imports = Imports {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        assert!(imports.reload(id, &jobs, &ctx), "reload starts");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        for _ in 0..1000 {
+            if !imports.entries[0].reloading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+        }
+        assert!(matches!(imports.entries[0].status, Status::Ready), "reloaded");
+        let Some(Source::Material { value, images }) = &imports.entries[0].source else {
+            panic!("material")
+        };
+        assert!(images[0].is_some(), "the base colour built again");
+        assert!(
+            images[1].is_none() && maps::ids(value)[1].is_none(),
+            "the cleared normal map stays cleared"
+        );
+        assert!(images[2].is_none(), "no packed map over the asset");
+        assert_eq!(maps::ids(value)[2], Some(asset), "the asset stays");
+    }
+
     #[test]
     fn long_wav_sources_enable_bounded_splitting_instead_of_uploading_an_oversized_asset() {
         let files = Files::new();

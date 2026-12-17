@@ -137,8 +137,7 @@ impl Imports {
                     twin.staged = false;
                     // the file's watch went with the row: a new one, its
                     // refresh off until turned on again
-                    let paths = std::iter::once(twin.path.clone()).chain(twin.loose_maps.iter().cloned()).collect();
-                    twin.watch = Some(super::local::Watch::new(paths));
+                    twin.watch = Some(super::local::Watch::new(super::files::watch_paths(twin)));
                     twin.local_live = false;
                 } else {
                     orphans.push(twin.id);

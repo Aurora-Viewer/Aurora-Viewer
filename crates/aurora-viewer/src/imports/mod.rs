@@ -1613,6 +1613,8 @@ impl Imports {
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
         }
+        // animations bound with a timing changed meanwhile, bound again below
+        let mut rebind = Vec::new();
         while let Ok(worker) = self.rx.try_recv() {
             match worker {
                 Worker::Loaded(request, mut entries) if self.pending_files == Some(request) => {
@@ -2045,6 +2047,19 @@ impl Imports {
                         entry.sound.preparing = false;
                     }
                 }
+                // bound with a timing the row no longer has (a loop end or a
+                // ramp dragged while the bind ran): bound again with the
+                // timing it has now, never played with the old one
+                Worker::Animation(request, id, animation)
+                    if self.play_request == Some(request)
+                        && self.entries.iter().any(|e| {
+                            e.id == id
+                                && matches!(&e.source, Some(Source::Animation { animation: now, .. })
+                                    if animation::metadata(now) != animation::metadata(&animation.anim))
+                        }) =>
+                {
+                    rebind.push(id);
+                }
                 Worker::Animation(request, id, animation) if self.play_request == Some(request) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.player.request = Some(request);
@@ -2059,6 +2074,9 @@ impl Imports {
                 Worker::Loaded(_, entries) => jobs.discard(entries),
                 _ => {}
             }
+        }
+        for id in rebind {
+            self.play(id, jobs, ctx, world.avatar_lib.rig.clone());
         }
         self.restore_animation_model(jobs, ctx, world.avatar_lib.clone());
         self.sync_animation_models();

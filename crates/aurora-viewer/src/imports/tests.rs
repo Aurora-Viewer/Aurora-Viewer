@@ -2789,6 +2789,51 @@ fn a_rebound_animation_goes_on_from_where_it_stood() {
     assert!(player.resume_at.is_none());
 }
 
+/// Play pressed, then a loop end dragged before the bind came back: the
+/// reply bound with the old timing never plays; the animation is bound
+/// again with the timing it has now, and plays that one.
+#[test]
+fn a_bind_with_a_timing_changed_meanwhile_plays_the_new_timing() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let animation = demo::tail_animation();
+    let old = Arc::new(crate::scene::anim::BoundAnim::bind(animation.clone(), &world.avatar_lib.rig));
+    let mut edited = animation.clone();
+    edited.loop_out = (edited.loop_out * 0.5).max(edited.loop_in);
+    edited.ease_in += 0.1;
+    let entry = Entry::new(
+        "tail.anim".into(),
+        Ok(Source::Animation {
+            bytes: Arc::new(Vec::new()),
+            animation: Arc::new(edited.clone()),
+            bvh: None,
+        }),
+        Default::default(),
+    );
+    let id = entry.id;
+    let request = Uuid::new_v4();
+    let mut imports = Imports {
+        entries: vec![entry],
+        play_request: Some(request),
+        ..Default::default()
+    };
+    imports.tx.send(Worker::Animation(request, id, old)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_ne!(imports.play_request, Some(request), "the old request is replaced");
+    // the new bind ran inline: its reply comes at the next poll
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let player = &imports.entries[0].player;
+    assert!(player.playing, "it plays");
+    let bound = player.bound.as_ref().expect("bound");
+    assert_eq!(
+        animation::metadata(&bound.anim),
+        animation::metadata(&edited),
+        "with the timing it has now"
+    );
+}
+
 /// Refresh turned on for an ordinary queued texture stays on after the
 /// reload its first save started: the next save is seen too.
 #[test]
