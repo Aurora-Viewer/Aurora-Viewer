@@ -1,11 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, llwindow/llkeyboardwin32.cpp,
-//   llwindow/llkeyboardwin32.h, newview/llpanelobjectinventory.cpp,
-//   newview/llpanelobjectinventory.h
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfolderview.cpp, llui/llfolderview.h,
+//   llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/menu_viewer.xml
+//   [Firestorm] newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -106,9 +108,11 @@ pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildT
         ctx.memory_mut(|m| m.request_focus(focus_id(object)));
         return;
     }
-    let visible = tool.open
-        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
-        && tool.section_visible(4)
+    // Same visibility as the keyboard. Focus, Grab, Create and Land keep
+    // the list on screen in the Aurora style, and the single legacy window
+    // does too except for Land. A rename started there must survive until
+    // the row is drawn.
+    let visible = contents_list_shown(tool)
         && tool
             .contents_target(world)
             .and_then(|idx| world.objects.get(idx))
@@ -193,23 +197,97 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     tool.ui.contents_selection.items.clear();
 }
 
-/// The list owns Delete even when empty/read-only. Dispatch before global
-/// object shortcuts, and consume repeated presses so none reaches ObjectDelete.
-pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World) -> bool {
-    finish_if_hidden_or_blurred(ctx, tool, world);
-    if !tool.open
-        || (tool.tool != Tool::Edit && !(tool.ui.legacy_window && tool.tool != Tool::Land))
-        // The build window's section, its second section or a detached
-        // Contents window (#4506): section_visible covers all three.
-        || !tool.section_visible(4)
-        || ctx.text_edit_focused()
-    {
+/// What the Contents list did with this frame's keys.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ListKeys {
+    /// Delete, F2 or Ctrl+A was taken, so it must not reach the object.
+    Taken,
+    /// Ctrl+1 to Ctrl+5 or Ctrl+B. The caller runs the chord. Focus stays
+    /// while the list remains on screen.
+    ToolChord,
+    /// The list is not handling the keyboard.
+    Idle,
+}
+
+/// The Contents list is drawn this frame: the build tools are open, the
+/// section is the one on screen, and Land has not replaced the single
+/// legacy window. In the Aurora style the main window keeps Contents up
+/// while Camera, Move, Create or Land has its own window.
+fn contents_list_shown(tool: &BuildTool) -> bool {
+    if !tool.open || !tool.section_visible(4) {
         return false;
     }
-    let selection = &tool.ui.contents_selection;
-    let Some(object) = selection.object else { return false };
-    if !ctx.memory(|m| m.has_focus(focus_id(object))) {
+    if tool.ui.legacy_window {
+        return tool.tool != Tool::Land;
+    }
+    tool.main_open
+}
+
+/// Ctrl+1 to Ctrl+5 follow the key position (LLKeyboardWin32 constructor,
+/// llkeyboardwin32.cpp; menu_viewer.xml control|1 to control|5). AZERTY
+/// Digit4 arrives as logical Quote. Ctrl+B stays the typed letter.
+fn tool_chord(event: &egui::Event) -> bool {
+    let egui::Event::Key {
+        key,
+        physical_key,
+        pressed: true,
+        modifiers,
+        ..
+    } = event
+    else {
         return false;
+    };
+    if !(modifiers.command || modifiers.ctrl) || modifiers.shift || modifiers.alt {
+        return false;
+    }
+    matches!(
+        super::keyboard::position_key(*key, *physical_key),
+        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::B
+    )
+}
+
+/// After a tool chord: keep the keyboard when the list is still on screen,
+/// and give it up when the chord hid the list (Ctrl+3 while Edit is already
+/// the tool of the main window, Ctrl+B while Build is open, Land on the
+/// single legacy window). A hidden list that kept focus would swallow the
+/// next Delete.
+pub(super) fn restore_focus_after_tool_shortcut(ctx: &egui::Context, tool: &BuildTool, world: &World) {
+    let Some(object) = tool.ui.contents_selection.object else {
+        return;
+    };
+    let id = focus_id(object);
+    let still = contents_list_shown(tool)
+        && tool
+            .contents_target(world)
+            .and_then(|idx| world.objects.get(idx))
+            .is_some_and(|object_ref| object_ref.full_id == object);
+    ctx.memory_mut(|memory| {
+        if still {
+            memory.request_focus(id);
+        } else {
+            memory.surrender_focus(id);
+        }
+    });
+}
+
+/// The list owns Delete even when empty/read-only. Dispatch before global
+/// object shortcuts, and consume repeated presses so none reaches ObjectDelete.
+///
+/// Firestorm's LLToolsSelectTool (indra/newview/llviewermenu.cpp) only
+/// selects the tool. Those chords do not take the keyboard from the
+/// contents list, so the next Delete still removes the highlighted item
+/// while the list stays on screen.
+pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World) -> ListKeys {
+    finish_if_hidden_or_blurred(ctx, tool, world);
+    if !contents_list_shown(tool) || ctx.text_edit_focused() {
+        return ListKeys::Idle;
+    }
+    let selection = &tool.ui.contents_selection;
+    let Some(object) = selection.object else {
+        return ListKeys::Idle;
+    };
+    if !ctx.memory(|m| m.has_focus(focus_id(object))) {
+        return ListKeys::Idle;
     }
     let allowed = !egui::Popup::is_any_open(ctx)
         && selection.layer.is_some_and(|layer| ctx.memory(|m| m.allows_interaction(layer)))
@@ -217,31 +295,7 @@ pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World
             .contents_target(world)
             .and_then(|idx| world.objects.get(idx))
             .is_some_and(|o| o.full_id == object);
-    // Ctrl+1–5 follow the key position (LLKeyboardWin32 constructor,
-    // llkeyboardwin32.cpp; menu_viewer.xml control|1…5). AZERTY Digit4
-    // arrives as logical Quote. Ctrl+B stays the typed letter.
-    if allowed
-        && ctx.input(|i| {
-            i.events.iter().any(|event| match event {
-                egui::Event::Key {
-                    key,
-                    physical_key,
-                    pressed: true,
-                    modifiers,
-                    ..
-                } if (modifiers.command || modifiers.ctrl) && !modifiers.shift && !modifiers.alt => {
-                    matches!(
-                        super::keyboard::position_key(*key, *physical_key),
-                        Key::Num1 | Key::Num2 | Key::Num3 | Key::Num4 | Key::Num5 | Key::B
-                    )
-                }
-                _ => false,
-            })
-        })
-    {
-        ctx.memory_mut(|m| m.surrender_focus(focus_id(object)));
-        return false;
-    }
+    let tool_chord = allowed && ctx.input(|i| i.events.iter().any(tool_chord));
     let mut keys = Vec::new();
     let mut handled = false;
     ctx.input_mut(|input| {
@@ -286,5 +340,11 @@ pub(super) fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &World
             }
         }
     }
-    handled
+    if tool_chord {
+        ListKeys::ToolChord
+    } else if handled {
+        ListKeys::Taken
+    } else {
+        ListKeys::Idle
+    }
 }
