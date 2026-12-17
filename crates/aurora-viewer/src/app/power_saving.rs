@@ -31,6 +31,8 @@ pub(super) struct PowerSaving {
     /// The reasons the user was told of in this session.
     told_low_power: bool,
     told_heat: bool,
+    /// The limit lowers the frame rate now (`Held::limit`).
+    lowers: bool,
 }
 
 impl PowerSaving {
@@ -39,6 +41,12 @@ impl PowerSaving {
     pub(super) fn session_ended(&mut self) {
         self.told_low_power = false;
         self.told_heat = false;
+    }
+
+    /// Power saving lowers the frame rate now: frame generation rests
+    /// meanwhile (app.rs `frame_generation_allowed`).
+    pub(super) fn lowers(&self) -> bool {
+        self.lowers
     }
 }
 
@@ -115,6 +123,17 @@ impl PowerSaving {
         // user's it would name a rate the viewer does not draw at, and use
         // up the notification of the day that cap is raised
         let limit = lowering(f.shown, asked);
+        if self.lowers != limit.is_some() {
+            self.lowers = limit.is_some();
+            log::info!(
+                "power saving: frame generation {}",
+                if self.lowers {
+                    "rests while the frame rate is held"
+                } else {
+                    "is no longer held back"
+                }
+            );
+        }
         // once a session for each reason: a computer that cools down and
         // heats up again would repeat it
         let tell = limit.filter(|_| f.in_world).filter(|limit| {
@@ -235,6 +254,25 @@ mod tests {
         assert_eq!(said(saving.frame(frame(60.0, 60.0))), (LOW_POWER, None));
         saving.session_ended();
         assert_eq!(said(saving.frame(frame(60.0, 60.0))), (LOW_POWER, LOW_POWER));
+    }
+
+    /// Frame generation rests while the limit lowers the rate, and no
+    /// longer: under a cap of the user's no higher the limit lowers nothing
+    /// and holds nothing back, and Low Power Mode turned off frees it.
+    #[test]
+    fn the_limit_lowers_the_rate_only_while_it_is_the_lower_one() {
+        let mut saving = PowerSaving::default();
+        assert!(!saving.lowers());
+        saving.frame(frame(60.0, 60.0));
+        assert!(saving.lowers(), "30 under a cap of 60");
+        saving.frame(frame(20.0, 20.0));
+        assert!(!saving.lowers(), "the user's 20 is the lower");
+        saving.frame(frame(0.0, 0.0));
+        assert!(saving.lowers(), "no cap at all");
+        let mut off = frame(60.0, 60.0);
+        off.state.low_power = false;
+        saving.frame(off);
+        assert!(!saving.lowers(), "Low Power Mode off");
     }
 
     #[test]

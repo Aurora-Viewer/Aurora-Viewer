@@ -10,6 +10,8 @@
 //   llui/lluictrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, Transparent texture button) and
+//     Chaser Zaks (patch provided, texture UUID field)
 //   llui/llfolderview.cpp, newview/llinventorypanel.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only

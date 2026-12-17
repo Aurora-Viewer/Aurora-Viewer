@@ -20,14 +20,35 @@ use crate::ui::{
 };
 use egui::{Id, RichText, Vec2};
 
-pub(super) fn connection_progress(ui: &mut egui::Ui, p: &Palette, progress: Option<(&str, f32)>) {
+/// The side of the Cancel beside the login progress.
+pub(super) const CANCEL_SIDE: f32 = 16.0;
+
+/// The Cancel of a login under way (#5035): asks the app through
+/// `LoginForm::cancel_login`, greyed while a cancel waits for its end.
+pub(super) fn cancel_button(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm) {
+    let enabled = !form.cancelling && !form.cancel_login;
+    if widgets::icon_button_sized(ui, p, "x", aurora_i18n::tr!("common-cancel"), enabled, CANCEL_SIDE) {
+        form.cancel_login = true;
+    }
+}
+
+pub(super) fn connection_progress(ui: &mut egui::Ui, p: &Palette, progress: Option<(&str, f32)>, form: &mut LoginForm) {
     let (message, fraction) = progress.unwrap_or((aurora_i18n::tr!("app-connecting"), 0.05));
     let width = ui.available_width();
-    ui.add(widgets::elided_label(
-        ui,
-        RichText::new(message).size(11.5).color(p.violet_pale),
-        width,
-    ));
+    // a row no taller than its button: the progress keeps the height of the
+    // login button it replaces (derez.rs)
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = CANCEL_SIDE;
+        ui.horizontal(|ui| {
+            let label = width - CANCEL_SIDE - ui.spacing().item_spacing.x;
+            ui.add(widgets::elided_label(
+                ui,
+                RichText::new(message).size(11.5).color(p.violet_pale),
+                label,
+            ));
+            cancel_button(ui, p, form);
+        });
+    });
     widgets::progress(ui, p, "account_connection_progress", fraction, width, "", None);
 }
 
@@ -233,7 +254,7 @@ pub fn content(
         && !grids_open;
     ui.add_space(10.0);
     if form.busy {
-        connection_progress(ui, p, progress);
+        connection_progress(ui, p, progress, form);
         return false;
     }
     // after a region restart cut the session: "Reconnect"

@@ -4,6 +4,8 @@
 //   newview/app_settings/settings_per_account.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (autoresponse modes and texts) and
+//     PanteraPolnocy (refusal modes, conferences ignored, away response)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

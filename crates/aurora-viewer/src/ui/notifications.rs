@@ -10,6 +10,8 @@
 //   newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, script dialogs in mouselook) and
+//     Ansariel Hiller (FS:Ansariel, no Block for own objects)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -586,36 +588,40 @@ pub(super) fn card(
                     // between two layouts frame after frame (#5768, as
                     // the preview in #4633).
                     let text_w = super::widgets::scrolled_width(ui).max(1.0);
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        ui.set_width(text_w);
-                        let scope = world.notifications.text_of(n);
-                        if shown.chars().any(|c| emoji.has(c)) {
-                            // Preserve the script's hard line breaks, including empty lines,
-                            // while the inline emoji and links wrap within each paragraph.
-                            ui.scope(|ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
-                                for line in shown.split('\n') {
-                                    if line.is_empty() {
-                                        ui.add_space(row);
-                                    } else {
-                                        super::chat::text_with_links_emoji(
-                                            ui,
-                                            p,
-                                            world,
-                                            scope,
-                                            line,
-                                            &n.name_links,
-                                            12.0,
-                                            p.ink,
-                                            Some(&mut *emoji),
-                                        );
+                    // Firestorm's rule for a script's dialog: the symbols
+                    // its text fonts have stay text (#6686, `Emoji::has`)
+                    emoji.script_dialog(|emoji| {
+                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                            ui.set_width(text_w);
+                            let scope = world.notifications.text_of(n);
+                            if shown.chars().any(|c| emoji.has(c)) {
+                                // Preserve the script's hard line breaks, including empty lines,
+                                // while the inline emoji and links wrap within each paragraph.
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                    for line in shown.split('\n') {
+                                        if line.is_empty() {
+                                            ui.add_space(row);
+                                        } else {
+                                            super::chat::text_with_links_emoji(
+                                                ui,
+                                                p,
+                                                world,
+                                                scope,
+                                                line,
+                                                &n.name_links,
+                                                12.0,
+                                                p.ink,
+                                                Some(&mut *emoji),
+                                            );
+                                        }
                                     }
-                                }
-                            });
-                        } else {
-                            super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
-                        }
+                                });
+                            } else {
+                                super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                            }
+                        });
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -1083,8 +1089,13 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
 }
 
 /// Keep the real button's input, label and tooltip, and paint its laid-out
-/// text with the same color emoji renderer as the nearby-chat lines.
+/// text with the same color emoji renderer as the nearby-chat lines, by
+/// Firestorm's rule for a script's dialog: ▶ and ◀ stay triangles (#6686).
 fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
+    emoji.script_dialog(|emoji| script_button_in(ui, p, emoji, label, size))
+}
+
+fn script_button_in(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
     let color_emoji = label.chars().any(|c| emoji.has(c));
     let response = button_sized(ui, p, label, false, Some(size), !color_emoji);
     let inner = response.rect.shrink2(ui.spacing().button_padding);
@@ -1891,15 +1902,18 @@ mod tests {
             let labels: Vec<_> = (0..12)
                 .map(|i| match i {
                     0 => "🌸 Flower".to_owned(),
-                    1 => "❤️ Heart".to_owned(),
+                    1 => "✨ Sparkles".to_owned(),
                     2 => "🎵 Music".to_owned(),
+                    // text in a script's dialog, as in Firestorm's (#6686)
+                    3 => "▶\u{FE0F} Next".to_owned(),
                     _ => format!("Choice {i:02}"),
                 })
                 .collect();
-            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '❤', '🎵']
+            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '✨', '🎵']
                 .into_iter()
                 .map(|c| emoji.texture(&ctx, c).expect("dialog emoji").id())
                 .collect();
+            let triangle = emoji.texture(&ctx, '▶').expect("the font's triangle").id();
             let mut list = Notifications::default();
             list.push(
                 Kind::Script,
@@ -1958,6 +1972,14 @@ mod tests {
                     "aurora={aurora}, scale={scale}: emoji picture missing"
                 );
             }
+            assert!(
+                !output.shapes.iter().any(|s| match &s.shape {
+                    egui::Shape::Mesh(m) => m.texture_id == triangle,
+                    egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id == triangle),
+                    _ => false,
+                }),
+                "aurora={aurora}, scale={scale}: the button's ▶ is text"
+            );
             let link = "https://x.invalid";
             let pos = output
                 .shapes

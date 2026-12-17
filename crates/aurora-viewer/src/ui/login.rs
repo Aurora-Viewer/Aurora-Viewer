@@ -90,6 +90,11 @@ pub struct LoginForm {
     pub page: usize,
     pub selection_shown_for: Option<(String, String)>,
     pub pending_connect: Option<usize>,
+    /// The Cancel beside the login progress was pressed: the app cancels
+    /// the login (#5035).
+    pub cancel_login: bool,
+    /// A cancel is under way: its button waits for the session's end.
+    pub cancelling: bool,
     pub pending_since: Option<f64>,
     pub wheel_scroll: f32,
     pub wheel_time: Option<f64>,
@@ -1904,7 +1909,13 @@ pub fn show(
                 if let Some((msg, frac)) = progress {
                     ui.add_space(10.0);
                     widgets::progress(ui, p, "login_progress", frac, ui.available_width(), "", None);
-                    ui.label(RichText::new(msg).size(12.0).color(p.violet_pale));
+                    ui.horizontal(|ui| {
+                        let width = ui.available_width() - credentials_form::CANCEL_SIDE - ui.spacing().item_spacing.x;
+                        ui.add(widgets::elided_label(ui, RichText::new(msg).size(12.0).color(p.violet_pale), width));
+                        if form.busy {
+                            credentials_form::cancel_button(ui, p, form);
+                        }
+                    });
                 }
                 if let Some(err) = &form.error {
                     ui.add_space(8.0);

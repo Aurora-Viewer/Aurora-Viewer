@@ -5,12 +5,17 @@
 //   newview/fsradarmenu.cpp, newview/fsradarmenu.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Holy Gavenkrantz (patch provided, enter-only radar
+//     reports), Cinder Roxley (FS:CR, Milkshake-style radar alerts; radar names
+//     by distance) and PanteraPolnocy (FS:PP, radar alert sounds; radar bridge
+//     option)
 //   newview/fsradarlistctrl.cpp, newview/fsradarlistctrl.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     originally LGPL 2.1 only
 //   newview/llavataractions.cpp, newview/llavataractions.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, zoom-in check)
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1

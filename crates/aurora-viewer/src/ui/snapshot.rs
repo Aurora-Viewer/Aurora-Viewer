@@ -379,7 +379,7 @@ impl SnapshotUi {
         let before = s.clone();
         // the settings scroll between the preview and the shutter, which
         // stay in sight on a short screen
-        let room = (ui.ctx().content_rect().height() - 470.0).max(150.0);
+        let room = (ui.ctx().content_rect().height() - 490.0).max(150.0);
         egui::ScrollArea::vertical()
             .id_salt("photo_settings")
             .max_height(room)
@@ -551,6 +551,10 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
+        } else if let Some((text, true)) = view.message {
+            // an error has no button beside it: its reason wraps over as many
+            // lines as it needs, never cut
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap());
         } else if let Some((text, error)) = view.message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)

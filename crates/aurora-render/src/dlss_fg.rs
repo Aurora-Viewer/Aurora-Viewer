@@ -83,12 +83,11 @@ pub enum FgShown {
     Streamline(Option<String>),
     /// Windows: frame generation asked off by the viewer, for this reason
     StreamlineHeld(FgHeld),
-    /// Linux: frame generation's feature not made for want of video
-    /// memory, the frames as drawn shown alone until there is room
+    /// frame generation's feature not made for want of video memory, the
+    /// frames as drawn shown alone until there is room
     HeldForMemory,
-    /// Linux: turned off by the viewer after failures in a row
-    /// ([`GaveUp`]), the frames as drawn shown alone; whether it will be
-    /// tried again by itself
+    /// turned off by the viewer after failures in a row ([`GaveUp`]), the
+    /// frames as drawn shown alone; whether it will be tried again by itself
     GaveUp { retries: bool },
 }
 
@@ -973,10 +972,12 @@ impl Failures {
 /// seconds of frames.
 const FAILURES_LOGGED_EVERY: u64 = 600;
 
-/// Frame generation turned off after failures in a row (Linux; the
-/// renderer's, as [`FrameGen`] is made again at each size). A failure that
+/// Frame generation turned off after failures in a row (the renderer's, as
+/// [`FrameGen`], and Windows' DLSS, are made again at each size). A failure that
 /// does not clear (#6254) kept the presenter, Fifo and the window-size
 /// images running with nothing generated, and tried again at every frame.
+/// On Windows a failure is a Streamline call that failed (dlss.rs
+/// `Dlss::fg_outcome`).
 ///
 /// [`GIVE_UP_AFTER`] failures in a row turn it off: the window presents as
 /// with the setting off. As Windows' (dlss.rs `FG_RETRY`) and a stalled
@@ -1059,6 +1060,16 @@ impl GaveUp {
     /// Preferences').
     pub fn will_retry(&self) -> bool {
         self.off && !self.retried
+    }
+
+    /// The log's line as it turns off, for the last failure's `error`.
+    pub fn off_line(&self, error: &str) -> String {
+        let next = if self.will_retry() {
+            "tried once more in a few seconds"
+        } else {
+            "tried again at another window size, or once its setting is turned off and on"
+        };
+        format!("DLSS frame generation: turned off after failures in a row ({error}): {next}")
     }
 }
 
@@ -1614,6 +1625,22 @@ mod tests {
             assert!(!state.frame(true, SIZE, true, again + GIVE_UP_RETRY * later));
             assert!(state.is_off());
         }
+    }
+
+    /// The log says what comes next: a try by itself, then none.
+    #[test]
+    fn gave_up_line_says_what_comes_next() {
+        let now = Instant::now();
+        let mut state = gave_up(now);
+        let line = state.off_line("slDLSSGSetOptions: eErrorInvalidState");
+        assert!(
+            line.contains("slDLSSGSetOptions: eErrorInvalidState") && line.contains("once more"),
+            "{line}"
+        );
+        state.frame(true, SIZE, true, now + GIVE_UP_RETRY);
+        fail_until_off(&mut state);
+        let line = state.off_line("x");
+        assert!(line.contains("another window size") && !line.contains("once more"), "{line}");
     }
 
     /// However late the first frame after the failures comes, it runs with

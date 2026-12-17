@@ -1915,6 +1915,18 @@ impl Controller {
                 }
             }
         }
+        // An import preview's clip wins where it and a base motion (the AO's)
+        // move a joint at one authored priority, whichever started first: it
+        // leads the list, since the first state of a priority takes the
+        // channel. Priorities stay as authored; joints it does not key keep
+        // the base motions'.
+        if let Some((Some(target), _)) = self.preview_start
+            && let Some(at) = self.motions.iter().position(|m| m.id == target && m.stop.is_none())
+            && at > 0
+        {
+            let motion = self.motions.remove(at);
+            self.motions.insert(0, motion);
+        }
         self.advance_motions(now)
     }
 
@@ -3414,6 +3426,25 @@ mod tests {
         let sample = start + Duration::from_secs(3);
         controller.sync(&[signal(id, 1, start)], sample, |_| Some(animation.clone()));
         assert!((controller.playing(sample)[0].2 - 3.0).abs() < 1e-6);
+    }
+
+    /// The import preview's clip leads the motions whichever started first,
+    /// so it wins an equal-priority tie with an AO motion started after it.
+    #[test]
+    fn the_previewed_clip_leads_a_motion_started_after_it() {
+        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
+        let (clip, ao) = (bend(&rig, 0.5, 0.0), bend(&rig, -0.5, 0.0));
+        let (imported, base) = (Uuid::from_u128(0x1), Uuid::from_u128(0x2));
+        let start = Instant::now();
+        let mut controller = Controller::default();
+        controller.set_preview_clock(Some((Some(imported), start)));
+        let get = |id: &Uuid| Some(if *id == imported { clip.clone() } else { ao.clone() });
+        controller.sync(&[signal(imported, 1, start)], start, get);
+        let later = start + Duration::from_secs(1);
+        controller.sync(&[signal(base, 2, later), signal(imported, 1, start)], later, get);
+        assert_eq!(controller.motions[0].id, imported, "the AO motion started later does not lead");
+        assert_eq!(controller.motions.len(), 2);
     }
 
     /// The rig at rest must give the SL joint world matrices (own scale
