@@ -893,6 +893,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
                     EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Closed(sim) => s.on_eq_closed(sim),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -4833,6 +4834,42 @@ impl Session<'_> {
         // (STATE_STARTED: the first arrival is behind; a logout under way
         // has already sent its request)
         if !self.login_arrival && self.logout_started.is_none() {
+            self.send_logout_request();
+        }
+        emit(
+            self.sh,
+            NetEvent::Disconnected {
+                reason: aurora_i18n::tr!("session-connection-to-the-region-was-lost").into(),
+                lost: true,
+            },
+        );
+        self.finished = true;
+    }
+
+    /// The simulator closed the agent region's queue (404/410) while the
+    /// login arrival is still waiting for AgentMovementComplete: the
+    /// capabilities seeded with EnableSimulator are already dead (the grid
+    /// is still logging out a previous session of this account, #956), the
+    /// agent will never be established, and no other resident will ever see
+    /// it. Waiting out the arrival time-out would leave those seconds as a
+    /// ghost avatar only this viewer draws, so the login ends here as lost,
+    /// with a LogoutRequest first (STATE_AGENT_WAIT's time-out does the
+    /// same). After the arrival a closed queue is the simulator cancelling
+    /// its poll ahead of a teleport, kept silent as in the Legacy Viewer,
+    /// and a queue replaced by a new seed is not this one.
+    fn on_eq_closed(&mut self, addr: SocketAddr) {
+        if self.main != Some(addr) || !self.login_arrival || self.agent_moved {
+            return;
+        }
+        if !self
+            .sims
+            .get(&addr)
+            .is_some_and(|sim| sim.eq_task.as_ref().is_some_and(JoinHandle::is_finished))
+        {
+            return;
+        }
+        log::warn!("event queue of the agent's region {addr} closed during the login arrival: disconnecting");
+        if self.logout_started.is_none() {
             self.send_logout_request();
         }
         emit(
@@ -9523,6 +9560,52 @@ mod script_dialog_tests {
         no_logout_request(&main).await;
         assert!(session.finished);
         assert!(disconnected(&received));
+
+        // A queue the simulator closes (404) during the login arrival: the
+        // seeded capabilities are already dead (a previous session of the
+        // account still being logged out, #956), the agent is never
+        // established, and waiting for the arrival time-out would leave a
+        // ghost avatar only this viewer draws. The session ends at once,
+        // with a LogoutRequest as in STATE_AGENT_WAIT's time-out.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_arrival = true;
+        session.on_eq_closed(main_addr);
+        let request = logout_request_from(&main).await;
+        assert_eq!(
+            (request.agent_data.agent_id, request.agent_data.session_id),
+            (Uuid::from_u128(1), Uuid::from_u128(2))
+        );
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // After the arrival a closed queue is the simulator cancelling its
+        // poll (a teleport gets ahead of it), as in the Legacy Viewer: the
+        // session carries on.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_eq_closed(main_addr);
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A neighbour's closed queue never ends the session.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_arrival = true;
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour socket");
+        session.on_eq_closed(neighbour.local_addr().expect("neighbour address"));
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A queue replaced by a new seed since is not the closed one.
+        let mut session = test_session(&sh, sock.clone(), [(main_addr, Sim::new(main_addr, 10))].into(), main_addr);
+        session.login_arrival = true;
+        let queue = tokio::spawn(async { tokio::time::sleep(Duration::from_secs(60)).await });
+        session.sims.get_mut(&main_addr).expect("simulator").eq_task = Some(queue);
+        session.on_eq_closed(main_addr);
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+        if let Some(task) = session.sims.get_mut(&main_addr).expect("simulator").eq_task.take() {
+            task.abort();
+        }
     }
 
     /// A `ViewerStats` capability: the body of every POST it receives.

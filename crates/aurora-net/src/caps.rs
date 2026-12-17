@@ -808,6 +808,9 @@ pub enum EqMessage {
     /// The poll of this simulator stopped after too many errors in a row:
     /// nothing it sends through the queue will arrive any more.
     Lost(std::net::SocketAddr),
+    /// The simulator closed its queue (404/410): the poll is cancelled, as
+    /// LLEventPollImpl does. The session decides whether that ends anything.
+    Closed(std::net::SocketAddr),
 }
 
 /// Which request of the grid a reading of its clock came from (the log
@@ -1056,6 +1059,7 @@ pub async fn event_queue_loop(
             }
             Next::Closed => {
                 log::info!("event queue for {sim} closed ({why})");
+                let _ = tx.send(EqMessage::Closed(sim));
                 return;
             }
             Next::Wait(wait) => {
@@ -1248,7 +1252,10 @@ mod tests {
             panic!("event");
         };
         assert_eq!((e.sim, e.message.as_str(), e.body["n"].as_i32()), (sim, "TeleportFinish", 1));
-        assert!(rx.recv().await.is_none(), "a closed queue is not a lost one");
+        // the simulator closed its queue: told as Closed, not Lost (the
+        // session decides whether that ends anything)
+        assert!(matches!(rx.recv().await, Some(EqMessage::Closed(closed)) if closed == sim));
+        assert!(rx.recv().await.is_none());
         let bodies = server.await.expect("server");
         assert_eq!(bodies.len(), 4);
         let acks: Vec<i32> = bodies
