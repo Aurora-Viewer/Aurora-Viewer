@@ -202,6 +202,9 @@ pub struct Recorder {
     /// Caller marks (teleports, settings changes) as instant events
     /// on the main lane, oldest first; bounded like the other rings.
     marks: std::collections::VecDeque<(Instant, String, String)>,
+    /// The window size last marked by `record_resize`, so a burst of
+    /// resize events at one size marks once.
+    resize_marked: Option<(u32, u32)>,
     /// Extra header fields (key, value) the app seeds while
     /// recording; the last value per key wins.
     context: Vec<(String, String)>,
@@ -235,6 +238,7 @@ impl Default for Recorder {
             header_fg: None,
             header_fg_mixed: false,
             marks: std::collections::VecDeque::new(),
+            resize_marked: None,
             context: Vec::new(),
             worker_rx: None,
             worker_stop: None,
@@ -751,13 +755,33 @@ impl Recorder {
         self.marks.push_back((at, name.to_string(), detail.to_string()));
     }
 
+    /// A window resize as an instant mark (its new size): each
+    /// resize rebuilds the render targets, and one mark per size
+    /// keeps a drag's burst of events from flooding the lane.
+    pub fn record_resize(&mut self, width: u32, height: u32) {
+        if self.resize_marked == Some((width, height)) {
+            return;
+        }
+        self.resize_marked = Some((width, height));
+        let detail = format!("{width}x{height}");
+        self.record_mark("window resized", &detail);
+    }
+
     /// One extra header field (the region at dump time); a repeated
-    /// key replaces its value.
+    /// key replaces its value. A change of region once frames are
+    /// being recorded also leaves a mark: the new region has loaded
+    /// (a teleport's arrival, or a walk across the boundary), which
+    /// the teleport mark alone cannot show.
     pub fn set_context(&mut self, key: &str, value: &str) {
+        let mut region_changed = false;
         if let Some((_, known)) = self.context.iter_mut().find(|(k, _)| k == key) {
+            region_changed = key == "region" && known != value;
             *known = value.to_string();
         } else if self.context.len() < 64 {
             self.context.push((key.to_string(), value.to_string()));
+        }
+        if region_changed && self.epoch.is_some() {
+            self.record_mark("region changed", value);
         }
     }
 
@@ -2613,6 +2637,28 @@ mod tests {
         assert!(json.contains("\"name\":\"teleport\""), "{json}");
         assert!(json.contains("\"detail\":\"Elsewhere (128, 128, 32)\""), "{json}");
         assert!(json.contains("\"name\":\"settings changed\""), "{json}");
+    }
+
+    #[test]
+    fn region_changes_and_window_resizes_are_marked() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        // a region set before the first frame is header state, not a change
+        rec.set_context("region", "First (1, 2, 3)");
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.set_context("region", "First (1, 2, 3)");
+        rec.set_context("region", "Second (4, 5, 6)");
+        rec.record_resize(800, 600);
+        rec.record_resize(800, 600);
+        rec.record_resize(1024, 768);
+        let json = rec.to_json();
+        assert_eq!(json.matches("\"name\":\"region changed\"").count(), 1, "{json}");
+        assert!(json.contains("\"detail\":\"Second (4, 5, 6)\""), "{json}");
+        assert!(json.contains("\"region\":\"Second (4, 5, 6)\""), "{json}");
+        assert_eq!(json.matches("\"name\":\"window resized\"").count(), 2, "{json}");
+        assert!(json.contains("\"detail\":\"800x600\""), "{json}");
+        assert!(json.contains("\"detail\":\"1024x768\""), "{json}");
     }
 
     #[test]
