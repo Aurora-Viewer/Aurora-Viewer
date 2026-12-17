@@ -4248,6 +4248,9 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        if aurora_net::probe::enabled() {
+            log::info!("inventory timing: login submitted");
+        }
         self.net.send(NetCommand::Login(Box::new(req)));
     }
 
@@ -12857,6 +12860,13 @@ impl App {
             }
         }
 
+        // The initial walk can start as soon as the cache and capabilities
+        // are ready, even if the half-second maintenance poll just ran.
+        if self.in_world() {
+            for command in self.world.start_inventory_background() {
+                self.send(command);
+            }
+        }
         self.frame_profile.lap(Lap::Social);
         // Coalesce OS pointer moves before taking the renderer for this frame.
         if self.left_down && self.texture_pipette() && !self.egui_ctx.is_pointer_over_egui() {

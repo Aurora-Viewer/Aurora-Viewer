@@ -30,7 +30,7 @@ impl Inventory {
             .cloned()
             .collect();
         self.repair_item_parents(&mut items, ItemSource::Cache);
-        self.add_items_inner(items);
+        self.add_items_inner(items, None);
         for folder in self.folders.values_mut().filter(|f| !f.library) {
             folder.items.clear();
         }
@@ -246,7 +246,7 @@ mod tests {
             .cloned()
             .collect();
         old.repair_item_parents(&mut items, ItemSource::Cache);
-        old.add_items_inner(items);
+        old.add_items_inner(items, None);
         for folder in old.folders.values_mut().filter(|f| !f.library) {
             folder.items.clear();
         }

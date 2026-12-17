@@ -69,8 +69,11 @@ const FAILED_ROUNDS: u32 = 6;
 const UNREAD_ROUNDS: u32 = 6;
 /// LLFolderType::FT_MARKETPLACE_LISTINGS, loaded by its own window.
 const MARKETPLACE_LISTINGS: i32 = 53;
-/// Queue entries looked at per frame (bulkFetch stops after 6 ms).
-const STEPS_PER_FRAME: usize = 512;
+/// The walk is polled every 500 ms. Keep the original minimum work, then
+/// use spare CPU time to scan folders already returned by AIS.
+const MIN_QUEUE_STEPS: usize = 512;
+const MAX_QUEUE_STEPS: usize = 8192;
+const EXTRA_SCAN_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 /// Reads the HTTP layer's own retries (ais.rs) left failed are asked again
 /// later, so a throttled or briefly unavailable AIS server does not end the
 /// walk with folders missing.
@@ -132,6 +135,7 @@ pub struct BackgroundFetch {
     /// Since when the current walk sends requests, and how many (logged
     /// when it ends).
     busy: Option<(Instant, usize)>,
+    progress_logged: Option<Instant>,
     /// The agent's region lacks InventoryAPIv3 / LibraryAPIv3: that tree is
     /// read level by level through the legacy capability.
     legacy: [bool; 2],
@@ -174,6 +178,10 @@ pub struct BackgroundFetch {
 }
 
 impl BackgroundFetch {
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
     /// LLInventoryModelBackgroundFetch::start(): the root alone first (it
     /// can be huge and its system folders are asked for on their own), the
     /// library with its subtree.
@@ -293,8 +301,8 @@ impl BackgroundFetch {
             } else {
                 retry.children.clone()
             };
-            let mut unresolved = Vec::new();
-            let mut externally_active = false;
+            let mut ready = Vec::new();
+            let mut externally_active = Vec::new();
             for id in targets {
                 match inv.folders.get(&id).map(|folder| folder.state) {
                     Some(FetchState::Fetched) => {
@@ -308,34 +316,40 @@ impl BackgroundFetch {
                         inv.retrying_folders.remove(&id);
                         self.queue.push_back((id, Kind::ContentRecursive));
                     }
-                    state => {
-                        externally_active |= state == Some(FetchState::Fetching);
-                        unresolved.push(id);
-                    }
+                    Some(FetchState::Fetching) => externally_active.push(id),
+                    _ => ready.push(id),
                 }
             }
-            if unresolved.is_empty() {
+            if ready.is_empty() && externally_active.is_empty() {
                 continue;
             }
-            if !retry.children.is_empty() {
-                retry.children = unresolved.clone();
-            }
-            if externally_active || retry.due > now || self.in_flight.len() + usize::from(self.orphans_pending.is_some()) >= max {
-                waiting.push(retry);
-            } else {
-                for id in unresolved {
-                    inv.retrying_folders.remove(&id);
+            let subset = !retry.children.is_empty();
+            if ready.is_empty() || retry.due > now || self.in_flight.len() + usize::from(self.orphans_pending.is_some()) >= max {
+                if subset {
+                    ready.extend(externally_active);
+                    retry.children = ready;
                 }
-                self.send(
-                    inv,
-                    agent,
-                    retry.kind,
-                    retry.folder,
-                    retry.children,
-                    retry.depth,
-                    &mut out,
-                    retry.attempt,
-                );
+                waiting.push(retry);
+                continue;
+            }
+            for id in &ready {
+                inv.retrying_folders.remove(id);
+            }
+            // A subset may overlap an interactive read. Keep the owned
+            // children in this retry and send the other children on time.
+            self.send(
+                inv,
+                agent,
+                retry.kind,
+                retry.folder,
+                if subset { ready } else { Vec::new() },
+                retry.depth,
+                &mut out,
+                retry.attempt,
+            );
+            if !externally_active.is_empty() {
+                retry.children = externally_active;
+                waiting.push(retry);
             }
         }
         self.retries = waiting;
@@ -349,14 +363,8 @@ impl BackgroundFetch {
             self.orphans_failed = true;
         }
         self.watch(inv, now);
-        let mut steps = 0;
-        while self.in_flight.len() + usize::from(self.orphans_pending.is_some()) < max && steps < STEPS_PER_FRAME {
-            let Some((id, kind)) = self.queue.pop_front() else {
-                break;
-            };
-            steps += 1;
-            self.step(inv, agent, id, kind, &mut out);
-        }
+        let scanning = Instant::now();
+        self.step_queue(inv, agent, max, &mut out, || scanning.elapsed() < EXTRA_SCAN_BUDGET);
         for library in [false, true] {
             self.send_legacy(inv, agent, library, &mut out);
         }
@@ -389,6 +397,33 @@ impl BackgroundFetch {
             }
         }
         self.queue.extend(self.waiting.drain(..));
+        if aurora_net::probe::enabled()
+            && let Some((since, _)) = self.busy
+            && (self.is_idle()
+                || self
+                    .progress_logged
+                    .is_none_or(|at| now.saturating_duration_since(at).as_secs() >= 3))
+        {
+            self.progress_logged = Some(now);
+            let oldest = self
+                .in_flight
+                .values()
+                .map(|request| now.saturating_duration_since(request.sent))
+                .max()
+                .unwrap_or_default();
+            let folders_ready = inv.folders.values().filter(|folder| folder.state == FetchState::Fetched).count();
+            log::info!(
+                "inventory progress: walk_s={:.1} items={} folders={} folders_ready={folders_ready} queued={} active={} retry_batches={} oldest_s={:.1}{}",
+                now.saturating_duration_since(since).as_secs_f32(),
+                inv.item_count(),
+                inv.folders.len(),
+                self.queue.len(),
+                self.in_flight.len(),
+                self.retries.len(),
+                oldest.as_secs_f32(),
+                aurora_net::probe::inventory_http_line(),
+            );
+        }
         if self.is_idle()
             && let Some((since, requests)) = self.busy.take()
         {
@@ -402,6 +437,23 @@ impl BackgroundFetch {
             );
         }
         out
+    }
+
+    /// A large reply may already contain thousands of folders. Scan them
+    /// without forcing one half-second wait per 512 entries, while limiting
+    /// extra main-thread work and keeping the same request slots.
+    fn step_queue(&mut self, inv: &mut Inventory, agent: Uuid, max: usize, out: &mut Vec<NetCommand>, mut time_left: impl FnMut() -> bool) {
+        for step in 0..MAX_QUEUE_STEPS {
+            if self.in_flight.len() + usize::from(self.orphans_pending.is_some()) >= max
+                || (step >= MIN_QUEUE_STEPS && step.is_multiple_of(32) && !time_left())
+            {
+                break;
+            }
+            let Some((id, kind)) = self.queue.pop_front() else {
+                break;
+            };
+            self.step(inv, agent, id, kind, out);
+        }
     }
 
     /// The stall watchdog: an idle walk that left folders unread (a reply
