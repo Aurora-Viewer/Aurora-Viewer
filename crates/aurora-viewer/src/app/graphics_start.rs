@@ -108,11 +108,16 @@ impl Log {
         }
     }
 
-    /// This start's: the lines logged so far written first (or found
-    /// refused), so a file a full disk created but did not let be written
-    /// is not named.
+    /// This start's: the lines logged so far written and synced first, so
+    /// that a file a full disk created but refused the writes or the flush
+    /// of is not named; nor is any file when they could not be within
+    /// `SYNC_WAIT` (a disk that does not answer), since none can be said to
+    /// hold them.
     fn current() -> Self {
-        crate::logging::drain(crate::logging::DRAIN_WAIT);
+        const SYNC_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+        if !crate::logging::sync_files(SYNC_WAIT) {
+            return Log::Unwritten;
+        }
         Self::of(
             crate::logging::written_log(),
             crate::logging::session_copy().filter(|copy| copy.is_file()),

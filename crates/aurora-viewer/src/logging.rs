@@ -292,6 +292,10 @@ enum Message {
     Line(String),
     /// Lines dropped while the queue was full, before the next one.
     Dropped(u64),
+    /// The files synced now, before this message counts as written
+    /// ([`sync_files`]): a full disk can take the writes into memory and
+    /// refuse them only at the flush.
+    Sync,
 }
 
 fn dropped_line(count: u64) -> String {
@@ -371,6 +375,16 @@ impl Queue {
         }
     }
 
+    /// What was queued so far written and synced to the disk, `timeout` at
+    /// most; false when it was not (the queue full, a stalled disk).
+    fn sync(&self, timeout: Duration) -> bool {
+        if self.sender.try_send(Message::Sync).is_err() {
+            return false;
+        }
+        self.sent.fetch_add(1, Ordering::Release);
+        self.drain(timeout)
+    }
+
     /// Wait at most `timeout` for what was queued so far to reach the
     /// sinks; false when it did not (a stalled disk, or the writer itself).
     fn drain(&self, timeout: Duration) -> bool {
@@ -419,25 +433,37 @@ fn write_lines(receiver: &Receiver<Message>, mut sinks: Vec<Box<dyn LogSink>>, p
         };
         if let Some(first) = first {
             batch.clear();
+            let mut sync_now = false;
             let mut next = Some(first);
             while let Some(message) = next {
                 match message {
                     Message::Line(line) => batch.push_str(&line),
                     Message::Dropped(count) => batch.push_str(&dropped_line(count)),
+                    Message::Sync => sync_now = true,
                 }
                 written += 1;
-                next = if batch.len() < BATCH_BYTES {
+                next = if batch.len() < BATCH_BYTES && !sync_now {
                     receiver.try_recv().ok()
                 } else {
                     None
                 };
             }
-            for sink in &mut sinks {
-                sink.put(batch.as_bytes());
+            if !batch.is_empty() {
+                for sink in &mut sinks {
+                    sink.put(batch.as_bytes());
+                }
+                unsynced = true;
+            }
+            // synced before the progress says so: `Queue::sync` waits for it
+            if sync_now {
+                for sink in &mut sinks {
+                    sink.sync();
+                }
+                unsynced = false;
+                synced = Instant::now();
             }
             *progress.written.lock().unwrap_or_else(PoisonError::into_inner) = written;
             progress.advanced.notify_all();
-            unsynced = true;
         }
         if unsynced && synced.elapsed() >= FLUSH_PERIOD {
             for sink in &mut sinks {
@@ -459,6 +485,15 @@ static QUEUE: OnceLock<Queue> = OnceLock::new();
 /// files (at a panic, at exit). False when they did not.
 pub fn drain(timeout: Duration) -> bool {
     QUEUE.get().is_none_or(|queue| queue.drain(timeout))
+}
+
+/// Wait at most `timeout` for the lines logged so far to be written and
+/// synced to the log files, so that a write or a flush they refuse is
+/// known ([`written_log`]). False when they were not. Without the writer
+/// thread (it could not start) the lines are written as logged, a write
+/// refused known at once, and true.
+pub fn sync_files(timeout: Duration) -> bool {
+    QUEUE.get().is_none_or(|queue| queue.sync(timeout))
 }
 
 /// env_logger's target. env_logger writes each record with one call, in the
@@ -769,6 +804,40 @@ mod tests {
             record.lines(),
             ["line 0", "line 1", "line 2", "line 3", "line 4", marker.trim_end(), "line 8"]
         );
+    }
+
+    /// A sink that notes its syncs among its writes.
+    struct Syncing(Recorded);
+
+    impl LogSink for Syncing {
+        fn put(&mut self, bytes: &[u8]) {
+            self.0.put(bytes);
+        }
+
+        fn sync(&mut self) {
+            self.0.put(b"synced\n");
+        }
+    }
+
+    /// `sync_files`' wait ends only once the lines queued before it were
+    /// written and the files synced, without waiting for the
+    /// once-a-second flush.
+    #[test]
+    fn a_sync_waits_for_the_lines_and_the_flush() {
+        let record = Recorded::default();
+        let queue = Queue::start(vec![Box::new(Syncing(record.clone()))], 16).ok().unwrap();
+        queue.push(line(0));
+        queue.push(line(1));
+        assert!(queue.sync(Duration::from_secs(10)));
+        // (a periodic flush may slip in between on a slow machine)
+        let lines = record.lines();
+        let written: Vec<_> = lines.iter().filter(|l| l.starts_with("line")).collect();
+        assert_eq!(written, ["line 0", "line 1"]);
+        assert_eq!(lines.last().map(String::as_str), Some("synced"), "synced after them: {lines:?}");
+        // a later line is written as usual
+        queue.push(line(2));
+        assert!(queue.drain(Duration::from_secs(10)));
+        assert!(record.lines().iter().any(|l| l == "line 2"));
     }
 
     #[test]
