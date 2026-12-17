@@ -1963,10 +1963,11 @@ impl InventoryUi {
     /// (`new_folder_target`): in the tree, with a row selected. A list
     /// that fills its window leaves no empty space to click the selection
     /// away (`clipboard::blank_click`), and the tree has no row for the
-    /// root as Firestorm's My Inventory (#5827).
+    /// root as Firestorm's My Inventory (#5827). A folder window's `root` is its
+    /// folder, not My inventory: no entry there.
     fn top_folder_target(&self, inv: &Inventory, root: Uuid, target: (Uuid, bool)) -> Option<Uuid> {
         let (to, in_all) = target;
-        if !in_all || to == root || self.pending.is_some() || !rules::destination(inv, root) {
+        if root != inv.root || !in_all || to == root || self.pending.is_some() || !rules::destination(inv, root) {
             return None;
         }
 

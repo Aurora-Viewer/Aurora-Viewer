@@ -1235,6 +1235,10 @@ mod tests {
         // the explorer creates in the folder it shows: no second entry
         let shown = st.new_folder_target(&inv, inv.root, Some(Layout::Wide));
         assert_eq!(st.top_folder_target(&inv, inv.root, shown), None);
+        // a folder window's folder is not My inventory: no second entry
+        let (window, inside) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        assert!(rules::destination(&inv, window) && inv.folders.contains_key(&inside));
+        assert_eq!(st.top_folder_target(&inv, window, (inside, true)), None);
         st.selected = None;
         assert_eq!(st.new_folder_target(&inv, inv.root, Some(Layout::Compact)), (inv.root, true));
         // nothing selected: New folder already goes to the root
