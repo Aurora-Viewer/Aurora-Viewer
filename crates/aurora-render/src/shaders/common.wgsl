@@ -4049,8 +4049,8 @@ struct LLAtmos {
 // `rel_in` = point minus camera (world, z up), its length scaled by planet
 // curvature's thin air (`air_path_share`, 1 with it off).
 fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
-    let rel = rel_in * air_path_share(frame.camera_pos.xyz + rel_in);
-    return ll_atmos_core(rel, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz);
+    let air = air_path_share(frame.camera_pos.xyz + rel_in);
+    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz, air);
 }
 
 // calcAtmosphericVars as hazeF.glsl runs it over a surface: the point in
@@ -4059,10 +4059,10 @@ fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
 // space. The haze glow's first factor thus mixes eye and world axes: its
 // hotspot is not along the sun for rays down to the water, where the
 // world-space ll_atmos put a second sun on the sea (the Legacy Viewer shows
-// none). `rel_in` = point minus camera (world, z up), its length scaled by
-// planet curvature's thin air like `ll_atmos`'s.
-fn ll_atmos_eye(rel_in: vec3<f32>) -> LLAtmos {
-    let rel_world = rel_in * air_path_share(frame.camera_pos.xyz + rel_in);
+// none). `rel_world` = point minus camera (world, z up); its length is
+// scaled by planet curvature's thin air like `ll_atmos`'s.
+fn ll_atmos_eye(rel_world: vec3<f32>) -> LLAtmos {
+    let air = air_path_share(frame.camera_pos.xyz + rel_world);
     let forward = normalize((frame.inv_view_proj_rot * vec4<f32>(0.0, 0.0, 0.5, 1.0)).xyz);
     let up = normalize(frame.cam_up.xyz - forward * dot(frame.cam_up.xyz, forward));
     let right = cross(forward, up);
@@ -4072,6 +4072,7 @@ fn ll_atmos_eye(rel_in: vec3<f32>) -> LLAtmos {
         vec3<f32>(0.0, 1.0, 0.0),
         vec3<f32>(ln.y, ln.z, ln.x),
         ll_eye_axes(frame.sun_dir.xyz, right, up, forward),
+        air,
     );
 }
 
@@ -4083,13 +4084,17 @@ fn ll_eye_axes(v: vec3<f32>, right: vec3<f32>, up: vec3<f32>, forward: vec3<f32>
 // The body of calcAtmosphericVars: `rel_in` the point in the frame of
 // `up_axis` (the altitude limit and the direction's nudge), `glow_norm` and
 // `glow_light` the two vectors of the haze glow.
-fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>) -> LLAtmos {
+// `air`: the share of the full air's density along the path (planet
+// curvature's thin air, `air_path_share`; 1 with it off), applied after the
+// sky's height cap so that the cap cannot undo it.
+fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>, air: f32) -> LLAtmos {
     var rel_pos = rel_in;
     let max_y = frame.sky_glow.w;
     let rel_up = dot(rel_pos, up_axis);
     if (abs(rel_up) > max_y) {
         rel_pos *= max_y / abs(rel_up);
     }
+    rel_pos *= air;
     let rel_pos_norm = normalize(rel_pos + up_axis * 1e-6);
     let rel_pos_len = length(rel_pos);
     let blue_density = frame.sky_blue_density.rgb;

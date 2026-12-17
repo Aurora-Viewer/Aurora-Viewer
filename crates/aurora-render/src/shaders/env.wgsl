@@ -348,10 +348,12 @@ fn sky_stars(d: vec3<f32>, background: vec3<f32>, foot: SkyFootprint) -> vec3<f3
     let catalogue = frame.sky_stars[0].w;
     // above planet curvature's thin air the stars show by day too, as the
     // sky overhead goes black (`air_sky_share`), and down to the planet's
-    // edge, undimmed by the air (0 on the ground and with it off)
+    // edge, undimmed by the air (0 on the ground and with it off); under
+    // eye level they fade in with it, from none
     let space = smoothstep(0.4, 0.97, 1.0 - air_sky_share(vec3<f32>(0.0, 0.0, 1.0)));
-    let gain = max(min(smoothstep(0.0, 0.9, frame.sky_misc.w / 500.0) * 8.0, 1.0), space);
-    if (catalogue < 0.0 || gain <= 0.0 || (d.z <= 0.0 && space < 0.01)) {
+    let below = select(1.0, space, d.z <= 0.0);
+    let gain = max(min(smoothstep(0.0, 0.9, frame.sky_misc.w / 500.0) * 8.0, 1.0), space) * below;
+    if (catalogue < 0.0 || gain <= 0.0) {
         return vec3<f32>(0.0);
     }
     let q = vec3<f32>(dot(frame.sky_stars[0].xyz, d), dot(frame.sky_stars[1].xyz, d), dot(frame.sky_stars[2].xyz, d));
