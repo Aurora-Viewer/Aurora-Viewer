@@ -115,6 +115,9 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -883,6 +886,9 @@ pub struct App {
     /// Its free camera joysticks this frame: move, look.
     controls_free: (egui::Vec2, egui::Vec2),
     object_view: bool,
+    /// The build tools' state the object view last saw (`app/controls.rs`,
+    /// `object_view_ends`).
+    object_view_build: controls::BuildState,
     /// Double click on the ground (src/autopilot.rs): the presses of the
     /// left button on the world, whether the one being handled is the
     /// second of a double click, and the walk it may have started.
@@ -1059,6 +1065,9 @@ pub struct App {
     sea_saved: crate::weather::sea::SeaSettings,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
+    /// The sand snakes' wind frame, turned with the weather's wind about
+    /// the camera once a frame for every view (`RainLook::wind_frame`).
+    sand_frame: aurora_render::WindFrame,
     /// What lies on the ground is the sand's (blown sand gathered there,
     /// no snow fallen since): it keeps the sand's colour after the storm,
     /// until snow falls or nothing lies any more.
@@ -2190,6 +2199,44 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
+/// Restore sounds suppressed for a block that no longer applies.
+/// An ancestry unresolved while a sound was suppressed (a parent or
+/// wearer not in the store yet at a crossing) can since have
+/// resolved, leaving the object rezzed while its sound stays
+/// stopped: nothing re-queues it (the parent's arrival does not
+/// touch the child's sound), so the version-change recheck in
+/// `flush_object_sounds` would be the only restore. Objects with a
+/// full update pending are left to that flush's own pass.
+fn restore_suppressed_sounds(
+    world: &World,
+    suppressed: &mut std::collections::HashSet<uuid::Uuid>,
+    sounds: &mut crate::scene::sounds::SoundManager,
+    engine: Option<&aurora_audio::AudioEngine>,
+) {
+    if suppressed.is_empty() {
+        return;
+    }
+    let ids: Vec<uuid::Uuid> = suppressed.iter().copied().collect();
+    for id in ids {
+        let Some(idx) = world.objects.index_of_uuid(&id) else {
+            suppressed.remove(&id);
+            continue;
+        };
+        let Some(o) = world.objects.get(idx) else {
+            suppressed.remove(&id);
+            continue;
+        };
+        if o.sound_update {
+            continue;
+        }
+        if world.sound_blocked(&o.full_id, &o.owner_id) || world.sound_blacklisted(o.sound.id, o.full_id, o.owner_id) {
+            continue;
+        }
+        suppressed.remove(&id);
+        sounds.apply_object_sound(engine, id, o.sound);
+    }
+}
+
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
@@ -2213,6 +2260,8 @@ impl App {
             settings.audio.mute_when_minimized = mode != "off";
         }
         crate::language_file::select(&settings.language, settings.custom_language);
+        // Preferences' link table, read by their first opening
+        crate::ui::options::prepare_setting_links();
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
@@ -2238,7 +2287,8 @@ impl App {
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
-        let voice_http = aurora_voice::VoiceHttp::shared(net.caps_http(), net.runtime().clone());
+        let voice_http =
+            aurora_voice::VoiceHttp::shared(net.caps_http(), net.runtime().clone()).with_connectivity(net.stats.connectivity.subscribe());
         let login_info = ui::news::LoginInfo::start(net.runtime());
         let updater = crate::updater::Updater::new(net.runtime(), settings.update_channel);
         let plugin_pack = crate::media::pack::PluginPack::new(crate::settings::media_plugins_dir(), settings.media.pack_consent);
@@ -2515,6 +2565,7 @@ impl App {
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
+            object_view_build: (false, crate::build::Tool::Edit, crate::build::EditMode::Move),
             double_click: Default::default(),
             double_press: false,
             autopilot: None,
@@ -2593,6 +2644,7 @@ impl App {
             weather_saved: Default::default(),
             sea_saved: Default::default(),
             weather_wind: Default::default(),
+            sand_frame: Default::default(),
             lying_sand: false,
             fog_drift: Default::default(),
             weather_now: Default::default(),
@@ -5551,9 +5603,32 @@ impl App {
                 flags,
             } => {
                 self.flush_object_sounds();
+                // the packet is the object's latest sound intent: keep
+                // the stored snapshot in step, so a deferred restore of
+                // a suppressed sound replays this, not the last full
+                // update's -- a stop packet cancels that restore, and a
+                // replacement while blocked is what later restores
+                let mut retained = false;
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.id = sound;
+                    o.sound.gain = gain;
+                    o.sound.flags = flags;
+                    retained = true;
+                }
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
+                    // record the suppression: the restore pass keys on
+                    // this set, and an ancestor update that left this
+                    // child unresolved gave it no entry (no full update
+                    // of its own, no block-list version change), so
+                    // without it the stored loop would never restore
+                    if retained {
+                        self.sound_blocks.1.insert(object);
+                    }
                     return;
                 }
+                self.sound_blocks.1.remove(&object);
                 self.scene
                     .sounds
                     .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
@@ -5561,6 +5636,11 @@ impl App {
             }
             NetEvent::AttachedSoundGain { object, gain } => {
                 self.flush_object_sounds();
+                if let Some(idx) = self.world.objects.index_of_uuid(&object)
+                    && let Some(o) = self.world.objects.get_mut_untracked(idx)
+                {
+                    o.sound.gain = gain;
+                }
                 self.scene.sounds.set_gain(object, gain);
             }
             NetEvent::PreloadSounds(sounds) => {
@@ -7238,6 +7318,7 @@ impl App {
                 }
             }
         }
+        restore_suppressed_sounds(&self.world, &mut self.sound_blocks.1, &mut self.scene.sounds, engine);
         // the objects that got a full update, listed by the store (no walk
         // over every object each frame and before each sound message), in
         // slot order as a walk would take them
@@ -7698,6 +7779,21 @@ impl App {
         rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
     }
 
+    /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
+    /// its height is taken over my avatar or the ground under it, the
+    /// terrain or the water there (that region's water, as the water is
+    /// drawn; past every loaded region the void water's, the far terrain's
+    /// sea level or the main region's), the higher.
+    fn fall_seen_at(&self, eye: Vec3) -> f32 {
+        let water = self
+            .world
+            .water_height_at(eye)
+            .or_else(|| self.scene.void_water_height())
+            .unwrap_or_else(|| self.world.main_water_height());
+        let ground = self.world.ground_height(eye).map_or(water, |g| g.max(water));
+        crate::weather::fall_seen(eye, self.trail_centre(), ground)
+    }
+
     /// Where the footprints' map is centred: my avatar (zooming the camera
     /// out keeps them), the camera when I have none.
     fn trail_centre(&self) -> Vec3 {
@@ -7745,8 +7841,11 @@ impl App {
     }
 
     /// audio_update_wind: the wind at our avatar, heard while flying above
-    /// the water.
-    fn update_wind_sound(&mut self, dt: f32) {
+    /// the water. The weather's wind and the fog step to `at`, the world's
+    /// instant: a photo in several parts (the faces of a 360° capture) and
+    /// the frozen world hold them, so that the sand snakes, the drops and
+    /// the fog do not move between faces and leave seams.
+    fn update_wind_sound(&mut self, dt: f32, at: std::time::Instant) {
         let agent = &self.world.agent;
         let mut region_wind = self
             .world
@@ -7756,8 +7855,7 @@ impl App {
         // outdoors (walking too, not only flying), faint under cover
         let range = self.weather_now.wind_range();
         let heading = self.weather_now.wind_heading();
-        self.weather_wind
-            .advance(std::time::Instant::now(), range, heading, region_wind.truncate());
+        self.weather_wind.advance(at, range, heading, region_wind.truncate());
         let weather_wind = range.1 > 0.0;
         // the fog drifts with the weather's wind, or the region's without it
         let fog_wind = if weather_wind {
@@ -7765,8 +7863,7 @@ impl App {
         } else {
             region_wind.truncate()
         };
-        self.fog_drift
-            .advance(std::time::Instant::now(), fog_wind, self.weather_now.fog_drift);
+        self.fog_drift.advance(at, fog_wind, self.weather_now.fog_drift);
         self.scene.weather_wind = None;
         if weather_wind {
             let open = self.scene.sound_reverb.sky.map_or(1.0, |s| s.exposure.clamp(0.0, 1.0));
@@ -9546,6 +9643,8 @@ impl App {
                 if mode == "ignore-object-view" {
                     self.panels.camera_controls = true;
                     self.object_view = true;
+                    // set with Build already open: not a change of tool
+                    self.object_view_build = controls::build_state(&self.build);
                 }
                 self.on_left_press();
                 self.alt = false;
@@ -10374,13 +10473,65 @@ impl App {
         });
     }
 
-    /// Preferences › Camera › "Reset all", and the Controls window's reset:
-    /// every camera setting back to its default, the view behind the avatar.
+    /// Preferences › Camera › "Reset all": every camera setting back to its
+    /// default, the view behind the avatar.
     fn reset_camera_all(&mut self) {
         let before = self.settings.camera.clone();
         self.settings.camera = crate::camera::CameraSettings::default();
         self.world.rlva.preserve_camera_settings(&mut self.settings.camera, &before);
         self.camera.reset_to_defaults(&mut self.world.agent, &self.settings.camera);
+    }
+
+    /// The Controls window's reset (LLFloaterCamera::onClickCameraItem
+    /// "reset_view", indra/newview/llfloatercamera.cpp; #4725, #5221):
+    /// Firestorm calls changeCameraToDefault, then switchToPreset("rear_view").
+    /// That name never matches its preset, "Rear View" (PRESETS_REAR_VIEW,
+    /// indra/newview/llpresetsmanager.h): switchToPreset takes
+    /// CAMERA_PRESET_CUSTOM and loadPreset(PRESETS_CAMERA, "rear_view") finds
+    /// no such file, so Rear.xml is never applied and a Firestorm user only
+    /// gets the camera back on the avatar, its zoom reset, in whatever view
+    /// CAMERA_PRESET_CUSTOM holds. Deliberate difference: the camera goes
+    /// back behind the avatar in the Rear view, which is what that code
+    /// plainly means, the way the Rear button gives it (`switch_camera_view`,
+    /// `CameraSettings::reset_view`), plus the view reset (orbit, pitch, zoom,
+    /// the photo free camera; `Camera::reset_controls_view`). No Preferences
+    /// value changes: the Viewing angle and "camera
+    /// tracks the object it is focused on" stay the user's (a loaded "Rear
+    /// View" preset would carry the user's own CameraAngle and
+    /// TrackFocusObject anyway), and so do the limits and the follows.
+    /// Preferences › Camera keeps the full reset (`reset_camera_all`).
+    ///
+    /// Under RLVa's preset lock the view stays (switchToPreset returns), but
+    /// unlike Firestorm the orbit and the zoom still reset: the lock holds
+    /// the view's offsets, which `reset_to_defaults` leaves as they are.
+    fn reset_camera_to_rear_view(&mut self) {
+        if !self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            // a view forced by RLVa goes even when the Rear view is already
+            // the one in use (switchCameraPreset leaves CAMERA_RLV_SETCAM_VIEW)
+            self.world.rlva.user_chose_camera_view();
+            let before = self.settings.camera.clone();
+            self.settings.camera.reset_view(&self.settings.camera_views);
+            if self.settings.camera != before {
+                self.settings.save();
+            }
+        }
+        // in the headset, exactly what the reset view button did before
+        // (ResetOrbit → reset_gamepad_view): each view's own reset, the
+        // avatar view's pan cleared, a flycam levelled and kept flying
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
+        // first what the old reset view button cleared (ResetOrbit,
+        // reset_camera_view): the autopilot and the joystick's flycam stop
+        self.stop_autopilot(true);
+        self.joystick.active = false;
+        self.camera.clear_flycam();
+        let was = self.camera.mouselook();
+        self.camera.reset_controls_view(&mut self.world.agent, &self.settings.camera);
+        if was && !self.camera.mouselook() {
+            self.set_mouselook_grab(false);
+        }
     }
 
     /// LLAgent::toggleFlying → setFlying (indra/newview/llagent.cpp): only
@@ -11030,8 +11181,14 @@ impl App {
             .main()
             .filter(|r| !r.caps.is_empty())
             .map(|r| r.caps.contains_key("GetDisplayNames"));
+        // a change of the name settings relabels the offers' givers at once:
+        // the refresh after a name packet reads only the givers it names
+        if self.world.social.avatar_names.options != options {
+            self.world.social.avatar_names.options = options;
+            self.world.refresh_all_inventory_offer_names();
+        }
+        let s = &self.settings;
         let names = &mut self.world.social.avatar_names;
-        names.options = options;
         names.notify_changes = s.display_name_notices;
         // nearby avatars, in view or not (tags, radar, minimap)
         for list in self.world.coarse.values() {
@@ -12407,6 +12564,10 @@ impl App {
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::deck::tick(&mut self.world, self.frame_count);
+            if let Some((eye, at)) = crate::demo::deck::view(self.frame_count).or_else(|| crate::demo::dome::view(self.frame_count)) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::snow_roof::tick(&mut self.world, self.frame_count);
             if let Some((eye, at)) = crate::demo::snow_roof::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
@@ -12820,7 +12981,7 @@ impl App {
             self.env_ui.weather_clean = true;
         }
         self.update_audio();
-        self.update_wind_sound(dt);
+        self.update_wind_sound(dt, world_now());
         self.update_thunder();
         let mut late_camera_frame = None;
         let mut late_camera_settings = None;
@@ -14379,6 +14540,9 @@ impl App {
         // particles
         if in_world {
             let max_particles = self.settings.max_particles as usize;
+            // LLViewerCamera's ratio uses the window's height and the
+            // default field of view (CameraAngle), not a zoomed one
+            let pixel_meter_ratio = crate::scene::particles::pixel_meter_ratio(gfx.renderer.size().1 as f32, self.settings.camera.fov);
             let mut out = std::mem::take(&mut self.scene.lists.particles);
             let scene = &mut self.scene;
             scene.particles.set_preview(self.particle_editor.preview());
@@ -14390,6 +14554,9 @@ impl App {
                 frozen,
                 scene_paused,
                 self.camera.position,
+                self.second_camera_job
+                    .map(|job| (job.eye, crate::scene::particles::pixel_meter_ratio(job.size[1] as f32, job.fov_y))),
+                pixel_meter_ratio,
                 max_particles,
                 self.settings.draw_distance,
                 self.settings.attached_particles,
@@ -14398,6 +14565,17 @@ impl App {
                 &mut scene.parts,
             );
             self.scene.lists.particles = out;
+            // AURORA_DEMO_PARTICLES=crowd: the aura's particles amid more
+            // fountains than the limit allows, every 5 s (#4558)
+            if self.demo && self.frame_count.is_multiple_of(300) && std::env::var("AURORA_DEMO_PARTICLES").is_ok_and(|mode| mode == "crowd")
+            {
+                let (worn, share) = self.scene.particles.worn_particles(&self.world, self.world.agent_id);
+                log::info!(
+                    "demo particle crowd: frame {}, {} particles drawn (limit {max_particles}), {worn} from what we wear, burst share {share:.3}",
+                    self.frame_count,
+                    self.scene.particles.live
+                );
+            }
             if self.settings.world_overlays.hide_particles {
                 self.scene.lists.particles.clear();
             }
@@ -14650,6 +14828,7 @@ impl App {
             photo_scale,
             photo_context,
             photo_job,
+            film_job: self.director_film_job(),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -14780,10 +14959,18 @@ impl App {
                 fill: weather_fill,
                 ..{
                     let mut look = self.weather_now.rain_look(&self.weather_wind);
+                    // the sand snakes turn with the wind about the camera,
+                    // the same for every view (the VR eyes too)
+                    look.wind_frame = self
+                        .sand_frame
+                        .step(self.camera.position.truncate(), glam::Vec2::from_angle(look.heading_angle()));
                     // what lies is sand: drawn in its colour
                     if self.lying_sand {
                         look.tint.snow = crate::weather::tint::SAND_LINEAR;
                     }
+                    // what falls fades as the camera leaves my avatar's
+                    // weather
+                    look.fall_seen = self.fall_seen_at(render_eye);
                     look
                 }
             },
@@ -15297,6 +15484,8 @@ impl App {
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
         });
+        // the layers of tooltips and popups no longer shown, a capture's too
+        self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
         if self.capture.is_none() {
             self.layout_autosave.after_pass(&ctx, Instant::now());
@@ -15620,6 +15809,8 @@ impl App {
         self.demo_gains_tick(Instant::now());
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
+            // a new language: its Preferences link table built ahead
+            crate::ui::options::prepare_setting_links();
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
@@ -15892,6 +16083,15 @@ impl App {
             crate::crash::failure("The render thread terminated unexpectedly.");
             // the render thread is gone (its panic is in the log): nothing
             // more can be shown, leave cleanly
+            self.gfx = Some(gfx);
+            self.shutdown(event_loop);
+            return;
+        }
+        // the window's surface refused again and again (its reason is in the
+        // log): nothing more can be shown either
+        if stats.window_refused && !gfx.renderer.device_lost() {
+            log::error!("the window can no longer be drawn: ending the session");
+            crate::crash::window_refused();
             self.gfx = Some(gfx);
             self.shutdown(event_loop);
             return;
@@ -16622,7 +16822,7 @@ impl App {
             let wait = self.quit_at.is_some() || self.exit_prompt.open;
             let pixels = std::sync::Arc::new(px);
             if let Some((account, region)) = self.scene_capture_place.take() {
-                self.login_form.places.capture(account, region, w, h, pixels.clone(), wait);
+                self.login_form.places.capture(account, region, w, h, pixels.clone());
             }
             if self.settings.loading_backdrop {
                 self.backdrop.set_capture(w, h, pixels, wait);
@@ -18188,6 +18388,11 @@ impl App {
             // AURORA_IMPOSTOR_POSES=alt: impostors posed at every frame in the
             // same seconds
             if let Some(old) = crate::scene::impostors::alternate_poses(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
+            // AURORA_UI_STEADY=alt: the interface's lookups the old way one
+            // second in three (ui_steady.rs)
+            if let Some(old) = crate::ui_steady::alternate(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
             // AURORA_MAP_PRIMS=alt: the objects of the mini-maps handed to
@@ -21034,6 +21239,7 @@ impl App {
                     )
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
+                crate::frame_profile::font_atlas(&ctx);
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -25964,6 +26170,11 @@ impl ApplicationHandler for App {
                     for event in crate::demo::map_meshes::events(&mut self.scene, start) {
                         self.world.apply(event);
                     }
+                    // mini,prims,surround: and a region surround of old,
+                    // which the maps leave out
+                    if scenario.split(',').any(|word| word.trim() == "surround") {
+                        self.world.apply(crate::demo::minimap_surround_event(start));
+                    }
                 }
                 // mini,zoom:<px>: both mini-maps at that many pixels per
                 // region for this launch, the saved zoom left alone
@@ -29506,11 +29717,111 @@ fn dlss_update_dialog(update: &aurora_render::DlssUpdate, dlss_wanted: bool) -> 
 mod tests {
     use super::{
         RightGesture, UiActions, WindowedGeometry, capture_files, drawn_cap, exit_prompt_key, exit_prompt_modifiers, frame_cap,
-        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, shown_per_drawn, shown_rate,
+        frame_generation_allowed, fullscreen_shortcut, presents_in_vsync, restore_suppressed_sounds, shown_per_drawn, shown_rate,
     };
     use crate::keybinds::Mods;
     use crate::settings::Settings;
     use std::path::{Path, PathBuf};
+
+    /// A sound suppressed while its object's ancestry was unresolved
+    /// (a parent not arrived yet, matching worn-only and rezzed-only
+    /// blocks alike) is restored when the ancestry resolves, without
+    /// waiting for a block-list version change or a new full update.
+    #[test]
+    fn a_suppressed_sound_restores_when_its_ancestry_resolves() {
+        use crate::scene::sounds::{Listener, SoundManager};
+        use crate::world::World;
+        use crate::world::derender::{Entry, Kind};
+        use aurora_net::objects::AttachedSound;
+        use glam::Vec3;
+        use std::collections::HashSet;
+        use std::sync::Arc;
+        use uuid::Uuid;
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
+            world.apply(event);
+        }
+        let child = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == crate::demo::hud::CHILD)
+            .unwrap()
+            .1
+            .full_id;
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let owner = world.objects.get(idx).unwrap().owner_id;
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        let asset = Uuid::from_u128(80);
+        let o = world.objects.get_mut_untracked(idx).unwrap();
+        o.sound = AttachedSound {
+            id: asset,
+            gain: 0.6,
+            flags: 1,
+            radius: 0.0,
+        };
+        o.sound_update = false;
+        // a rezzed linkset: its root hangs from no wearer, so once the
+        // ancestry resolves the child is rezzed and a worn-only block
+        // no longer matches it
+        let root_idx = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.key.local_id == parent_id)
+            .map(|(i, _)| i)
+            .unwrap();
+        world.objects.get_mut_untracked(root_idx).unwrap().parent_id = 0;
+        // the parent has not arrived: unresolved, matching a worn-only block
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.derender.add_sound(
+            owner,
+            Entry {
+                name: String::new(),
+                region: String::new(),
+                kind: Kind::Sound(1),
+                date: 0,
+                permanent: false,
+            },
+        );
+        assert!(world.sound_blacklisted(asset, child, owner), "blocked while unresolved");
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-restore-tests"));
+        sounds.insert(asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let mut suppressed: HashSet<Uuid> = HashSet::from([child]);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        // the parent arrives: rezzed, the worn-only block no longer matches
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.is_empty(), "restored once the ancestry resolves");
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        sounds.update(None, &world, &listener, std::time::Instant::now());
+        assert_eq!(sounds.voices(), 1, "the restored loop plays");
+        // a stop packet while suppressed again (ancestry unresolved):
+        // the packet handler writes the nil intent into the snapshot,
+        // so when the parent arrives the deferred restore must not
+        // resurrect the loop
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        world.objects.get_mut_untracked(idx).unwrap().sound.id = Uuid::nil();
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None);
+        assert!(suppressed.is_empty(), "the stop intent is consumed by the restore");
+        sounds.update(
+            None,
+            &world,
+            &listener,
+            std::time::Instant::now() + std::time::Duration::from_millis(10),
+        );
+        assert_eq!(sounds.voices(), 0, "the stopped loop is not resurrected");
+    }
 
     #[test]
     fn sl_ngx_update_opens_its_dialog_once_finished_and_with_dlss_chosen() {

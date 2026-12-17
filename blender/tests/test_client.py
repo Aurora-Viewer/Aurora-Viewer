@@ -104,6 +104,13 @@ class ClientTests(unittest.TestCase):
         self.assertIn("link", small)
         self.assertEqual(small["faces"][0]["material"]["textures"][0], 1)
 
+    def test_lod_inputs_reach_only_a_viewer_that_asks(self):
+        value = {"protocol": 1, "revision": 1, "meshes": [{"name": "Shirt", "source_id": "a", "lod_inputs": "0123456789abcdef", "faces": []}]}
+        self.assertNotIn("lod_inputs", module.wire_snapshot(value, ["pbr-materials", "source-ids"])["meshes"][0])
+        self.assertEqual(module.wire_snapshot(value, ["source-ids", "lod-inputs"])["meshes"][0]["lod_inputs"], "0123456789abcdef")
+        self.assertNotIn("source_id", module.wire_snapshot(value, ["lod-inputs"])["meshes"][0])
+        self.assertIn("lod_inputs", value["meshes"][0], "the capture is not changed")
+
     def test_object_warnings_reach_only_a_viewer_that_asks_and_name_what_was_left_out(self):
         warned = module.object_warning("a", "Textured", "textures", "Unsupported image")
         value = {"protocol": 1, "revision": 1, "meshes": [{"name": "Textured", "source_id": "a", "faces": []}],
@@ -136,6 +143,14 @@ class ClientTests(unittest.TestCase):
         payload, errors = module.prepare_frame(value, hello_value)
         self.assertFalse(json.loads(payload)["meshes"])
         self.assertIn("transfer limit", errors["Over decoded budget"])
+
+    def test_lods_frame_names_the_revision_only_to_a_viewer_that_asks(self):
+        prepared = {"id": "a", "source": "b", "levels": [], "images": [], "revision": 7}
+        def body(features):
+            return json.loads(module.lods_frame(prepared, {"features": features, "max_bytes": 1 << 20})[4:])
+        self.assertNotIn("revision", body(["import-lods"]))
+        self.assertEqual(body(["import-lods", "import-revision"])["revision"], 7)
+        self.assertIn("revision", prepared, "the reply is not changed")
 
     def test_lods_frame_compresses_only_when_the_viewer_offers_it(self):
         prepared = {"id": "i", "source": "s", "levels": [{"mesh": {"padding": "x" * 9000}}], "images": []}
@@ -198,7 +213,7 @@ class ClientTests(unittest.TestCase):
             with listener.accept()[0] as connection:
                 connection.settimeout(5)
                 self.assertEqual(receive(connection, len(GREETING)), GREETING)
-                connection.sendall(b'{"protocol":1,"joints":["mPelvis"],"features":["pbr-materials","shape-transfer","import-lods"]}\n')
+                connection.sendall(b'{"protocol":1,"joints":["mPelvis"],"features":["pbr-materials","shape-transfer","import-lods","import-revision"]}\n')
                 received.append(snapshot(connection))
                 connection.sendall(json.dumps({"ok": True, "prepare_import": identity}).encode() + b"\n")
                 ready.set()
@@ -227,6 +242,8 @@ class ClientTests(unittest.TestCase):
         client.submit({"protocol": 1, "revision": 4, "meshes": [], "images": []})
         self.finish(client, thread, failures)
         self.assertIn("import-lods", received[0]["features"])
+        # it tells the viewer that its levels name their revision
+        self.assertIn("import-revision", received[0]["features"])
         self.assertEqual(received[1]["id"], identity["id"])
         self.assertEqual(received[2]["revision"], 4)
 

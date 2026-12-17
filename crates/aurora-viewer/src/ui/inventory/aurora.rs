@@ -417,6 +417,7 @@ pub(super) fn contents(
     controls::init_filters(st, prefs);
     // the counts are the sidebar's, which the narrow window has not
     if st.scope.is_nil() && layout != Layout::Compact {
+        let _timed = crate::frame_profile::Scope::new("inv_counts");
         st.counts.update(inv, prefs);
     }
     // A folder window's explorer stays under its folder.

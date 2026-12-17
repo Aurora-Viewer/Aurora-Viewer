@@ -43,6 +43,27 @@ def existing(scene, high, spec):
     return found[0] if found else None
 
 
+def inputs(scene, entry):
+    """What preparing a source's lower levels reads besides High: each level's
+    settings and the mesh it would take (assigned or found by its name), as a
+    comparable key, and those meshes. High's own geometry is in the snapshot;
+    the key lets Aurora's import window ask again when only a level changed."""
+    key, objects = [], []
+    for name, _ratio in LEVELS:
+        spec = getattr(entry, name)
+        found = None
+        if spec.mode != "AUTO":
+            try:
+                obj = existing(scene, entry.object, spec)
+                if obj is not None:
+                    found = (obj.as_pointer(), obj.name)
+                    objects.append(obj)
+            except ValueError as error:
+                found = str(error)
+        key.append((spec.mode, spec.budget, round(spec.ratio, 4), spec.triangles, spec.suffix, found))
+    return tuple(key), objects
+
+
 def _capture(obj, supported, forward, axes, capture):
     mesh = exporter._mesh(obj, supported, forward, axes, capture, include_slots=True)
     return mesh, mesh.pop("_slots")

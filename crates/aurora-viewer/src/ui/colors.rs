@@ -105,21 +105,28 @@ pub fn contact_sender_color(line: &ChatLine, world: &World) -> Option<Color32> {
 /// Linden Lab staff ("First Linden" / "first.linden").
 pub fn is_linden(name: &str) -> bool {
     let n = name.trim();
-    n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+    // (".linden" in any case without a lowercase copy: no other character
+    // lowers to one of its letters, so its last 7 bytes are those)
+    n.ends_with(" Linden") || n.len() >= 7 && n.get(n.len() - 7..).is_some_and(|tail| tail.eq_ignore_ascii_case(".linden"))
 }
 
 /// Linden by the legacy name of the cached avatar name when known (a
 /// display name can say anything), else by the name given.
 fn is_linden_avatar(world: &World, id: &Uuid, name: &str) -> bool {
+    is_linden_avatar_by(world, id, || name)
+}
+
+/// `is_linden_avatar` with a name made only when the cache lacks one.
+fn is_linden_avatar_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> bool {
     let names = &world.social.avatar_names;
     match names.get(id) {
         Some(n) => is_linden(&n.user_name_for_display(&names.options)),
-        None => is_linden(name),
+        None => is_linden(name().as_ref()),
     }
 }
 
 fn is_friend(world: &World, id: &Uuid) -> bool {
-    world.social.friends.iter().any(|f| f.id == *id)
+    world.social.friends.has(id)
 }
 
 /// Who a resident is to us, as far as a colour may tell it.
@@ -378,6 +385,12 @@ pub fn tag_color(world: &World, id: &Uuid, name: &str, custom_display_name: bool
 /// name RLVa hides, whoever it is and whatever mark it has (LLNetMap::draw,
 /// llnetmap.cpp: `canShowName(…) ? color : map_avatar_color`).
 pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
+    map_color_by(world, id, || name)
+}
+
+/// `map_color` with a name made only when the cache lacks one: the
+/// mini-maps' dots, of which there are many each frame.
+pub fn map_color_by<S: AsRef<str>>(world: &World, id: &Uuid, name: impl FnOnce() -> S) -> Color32 {
     if let Some(color) = mark_color(world, id) {
         return color;
     }
@@ -385,7 +398,7 @@ pub fn map_color(world: &World, id: &Uuid, name: &str) -> Color32 {
         return set_color(color);
     }
     let k = get();
-    let r = relation(world, id, is_linden_avatar(world, id, name), false);
+    let r = relation(world, id, is_linden_avatar_by(world, id, name), false);
     let v = if r.own {
         k.map_me
     } else if r.linden {
@@ -694,5 +707,36 @@ pub(crate) mod tests {
         rlva(&mut world, "@shownames=n");
         assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_others));
         assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
+    }
+
+    /// The Linden test without a lowercase copy says what the copy said.
+    #[test]
+    fn a_linden_is_told_as_with_a_lowercase_copy() {
+        let before = |name: &str| {
+            let n = name.trim();
+            n.ends_with(" Linden") || n.to_lowercase().ends_with(".linden")
+        };
+        for name in [
+            "Teagan Linden",
+            "teagan.linden",
+            "Teagan.LINDEN ",
+            "x.LinDen",
+            ".linden",
+            "linden",
+            "Linden",
+            " Linden",
+            "Teagan linden",
+            "Teagan Lindens",
+            "\u{e9}.linden",
+            "\u{e9}linden",
+            "\u{130}.linden",
+            ".lindEN\u{130}",
+            "\u{212a}.linden",
+            "\u{e9}\u{e9}\u{e9}\u{e9}",
+            "",
+            "   ",
+        ] {
+            assert_eq!(is_linden(name), before(name), "{name:?}");
+        }
     }
 }

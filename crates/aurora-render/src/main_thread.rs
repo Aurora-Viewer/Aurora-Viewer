@@ -2257,6 +2257,10 @@ impl Renderer {
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
+            .then(|| self.video_memory.free())
+            .flatten();
         let packet = FramePacket {
             output,
             index,
@@ -2280,6 +2284,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2383,6 +2388,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,

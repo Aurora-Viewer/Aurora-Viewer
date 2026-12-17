@@ -658,7 +658,9 @@ mod tests {
         assert!(peak > 0.0);
     }
 
-    /// Serves one ICY response on loopback: MP3 frames with in-band metadata.
+    /// Serves one ICY response on loopback, like a live station: MP3 frames
+    /// with in-band metadata, then the connection held open, the stream never
+    /// ended, until the client hangs up.
     fn serve_icy_once(metaint: usize) -> (String, thread::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -691,12 +693,16 @@ mod tests {
                     let _ = sock.write_all(&block);
                 }
             }
-            // Dropping the socket now can reset the connection and discard
-            // what the client has not read yet, the response head included
-            // (#1422, Windows 11 26H2). End the stream cleanly and keep the
-            // socket until the client hangs up.
-            let _ = sock.shutdown(std::net::Shutdown::Write);
-            let _ = sock.set_read_timeout(Some(Duration::from_secs(10)));
+            // No end of stream: the 5.2 s of audio fit in the player's 8 s
+            // ring (#6362), so an ended stream was decoded to its end, set
+            // `Connecting`, and failed to reconnect to this one-shot server
+            // (`Error(Connection)`); a test thread that polled late, on a
+            // busy runner, never saw the title. Held open, the stream stays
+            // `Playing` until the client stops it, whatever the ring's size.
+            // The client also closes first, so the reset of #1422 (a socket
+            // dropped right after its reply, Windows 11 26H2) cannot happen.
+            // The timeout only bounds a test that failed without stopping.
+            let _ = sock.set_read_timeout(Some(Duration::from_secs(30)));
             while matches!(sock.read(&mut buf), Ok(n) if n > 0) {}
         });
         (format!("http://{addr}/stream"), handle)
@@ -710,8 +716,9 @@ mod tests {
         ctl.play(&url);
         assert_eq!(ctl.url(), url);
 
-        // Wait for decoded audio and the ICY title. The ring buffer is large
-        // enough to hold the first seconds without a consumer.
+        // Wait for decoded audio and the ICY title. Nothing consumes the
+        // ring: the decoder waits on a full ring or on the held connection,
+        // and the status stays `Playing` however late this loop polls.
         let mut sources = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

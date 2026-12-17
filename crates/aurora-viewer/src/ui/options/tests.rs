@@ -99,7 +99,7 @@ fn a_shared_preference_link_finds_the_row_without_changing_its_value() {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(matches!(st.go_to, Some((Page::Avatars, 0, Some(_)))));
-    assert!(st.open_parent.is_some());
+    assert!(!st.open_parent.is_empty());
 }
 
 #[test]
@@ -879,20 +879,39 @@ fn searched_on_graphics(query: &str) -> Vec<String> {
 /// Power saving where no power state is reported (Windows and Linux without
 /// a launch variable): its rows are not on their page, so a search does not
 /// find them either, nor count them.
+///
+/// The switch and its rate are each searched by their own label. English
+/// gives them the same one, French does not ("Limiter…", "Limite…"): the
+/// hits expected are the rows that label finds, by the search's own rule
+/// (`Cx::matches`, on the name and the help), so that the test holds in the
+/// language of the PC that runs it. The rate, behind its switch, is drawn
+/// after the switch's name in a search ("switch › rate", `Cx::draw_row`).
 #[test]
 fn power_saving_is_out_of_the_search_where_no_power_state_is_reported() {
-    let label = aurora_i18n::tr!("ui-options-low-power-limit");
-    let query = cx::fold(label);
-    let search = |reported: bool| {
-        crate::power_state::REPORTED.set(Some(reported));
-        let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
-        let shown = searched_on_graphics(&query).iter().any(|t| t == label);
-        crate::power_state::REPORTED.set(None);
-        (hits, shown)
-    };
-    // (the switch and its rate)
-    assert_eq!(search(true), (2, true), "where the system reports a power state");
-    assert_eq!(search(false), (0, false), "where it reports none");
+    use aurora_i18n::tr;
+    // (name, help) of the switch and of its rate
+    let rows = [
+        (tr!("ui-options-low-power-limit"), tr!("ui-options-low-power-limit-tip")),
+        (tr!("ui-options-low-power-limit-value"), ""),
+    ];
+    for (label, _) in rows {
+        let query = cx::fold(label);
+        let words = cx::words(&query);
+        let found = rows
+            .iter()
+            .filter(|(name, help)| cx::found(&format!("{name} {help}"), &words))
+            .count();
+        let crumbed = format!(" › {label}");
+        let search = |reported: bool| {
+            crate::power_state::REPORTED.set(Some(reported));
+            let hits = counts(&mut Settings::default(), &query).hits(Page::Graphics);
+            let shown = searched_on_graphics(&query).iter().any(|t| t == label || t.ends_with(&crumbed));
+            crate::power_state::REPORTED.set(None);
+            (hits, shown)
+        };
+        assert_eq!(search(true), (found, true), "{label}: where the system reports a power state");
+        assert_eq!(search(false), (0, false), "{label}: where it reports none");
+    }
 }
 
 /// ... while a reset still puts them back and they stay declared: the
@@ -2259,6 +2278,90 @@ fn a_borrowed_row_edits_the_setting_of_its_page() {
     assert_eq!(s.font_scale, 1.2, "the text size is reset with Appearance");
 }
 
+/// Preferences › Build gathers the Build window's construction settings and
+/// the script editor's in its tabs. The working toggles stay in the Build
+/// window, and the script rows of Chat and Confirmations keep their page.
+#[test]
+fn the_build_page_gathers_the_construction_and_script_settings() {
+    let paths = collected();
+    let on = |page: Page, path: &str| paths.iter().any(|(p, s)| *p == page && s == path);
+    assert_eq!(Page::Build.tabs().len(), 3);
+    for path in [
+        "build.limit_select_distance",
+        "build.max_select_distance",
+        "build.limit_drag_distance",
+        "build.max_drag_distance",
+        "build.select_owned_only",
+        "build.gizmo_scale",
+        "build.grid_resolution",
+        "build.shift_click",
+        "build.keep_tool",
+        "script_editor.font_size",
+        "script_editor.preprocessor",
+        "script_editor.include_directory",
+        "script_editor.external_editor",
+        "script_editor.websocket_port",
+    ] {
+        assert!(on(Page::Build, path), "`{path}` on Build");
+    }
+    // working toggles, and the probes the Second Life viewer and Firestorm
+    // turn off at each start
+    for path in ["build.select_probes", "build.edit_linked", "build.snap"] {
+        assert!(!paths.iter().any(|(_, s)| s == path), "`{path}` stays in the Build window");
+    }
+    for path in ["script_errors_in_chat", "script_dialog_limit"] {
+        assert!(on(Page::Chat, path), "`{path}` keeps its page");
+    }
+    assert!(on(Page::Confirmations, "script_count_alert"));
+
+    // the page's reset puts its three tabs back, not the borrowed rows
+    let d = Settings::default();
+    let mut s = Settings::default();
+    s.build.limit_select_distance = !d.build.limit_select_distance;
+    s.build.max_drag_distance = 5.0;
+    s.script_editor.websocket_sync = !d.script_editor.websocket_sync;
+    s.script_errors_in_chat = !d.script_errors_in_chat;
+    reset_page_settings(Page::Build, &mut s);
+    assert_eq!(s.build.limit_select_distance, d.build.limit_select_distance);
+    assert_eq!(s.build.max_drag_distance, d.build.max_drag_distance);
+    assert_eq!(s.script_editor.websocket_sync, d.script_editor.websocket_sync);
+    assert_ne!(s.script_errors_in_chat, d.script_errors_in_chat, "reset with Chat");
+}
+
+/// The Scripts tab of Preferences › Build shows the editor's settings and
+/// the script rows of Chat and Confirmations, not their other rows.
+#[test]
+fn the_build_scripts_tab_shows_the_script_rows_of_other_pages() {
+    use aurora_i18n::tr;
+    let mut frames = Frames::new();
+    frames.screen_size.y = 1400.0;
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(
+            &mut frames,
+            &mut s,
+            &mut st,
+            &mut r,
+            Page::Build,
+            pages::build::SCRIPTS_TAB,
+            Vec::new(),
+        );
+    }
+    let shows = |key: &str| texts.iter().any(|t| t.source == key);
+    for key in [
+        tr!("script-preferences-font-size"),
+        tr!("script-preferences-preprocessor"),
+        tr!("script-preferences-websocket"),
+        tr!("ui-options-script-errors-in-chat"),
+        tr!("ui-options-script-dialog-limit"),
+        tr!("ui-options-script-count-alert"),
+    ] {
+        assert!(shows(key), "{key} on Build › Scripts");
+    }
+    assert!(!shows(tr!("ui-options-gifs-show")), "the other Chat rows stay on Chat");
+}
+
 /// Confirmations lists every "don't ask / don't show again" answer, as the
 /// Legacy Viewer's Alerts tab: the questions of other pages (their own
 /// rows, counted on their page) and the warnings with no page of their
@@ -2754,6 +2857,43 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
     }
 }
 
+/// The link table is built once per language and shared by the threads:
+/// the one the viewer builds ahead at start (`prepare_setting_links`) is
+/// the one the first frame of Preferences reads.
+#[test]
+fn the_link_table_is_built_once_and_shared_by_the_threads() {
+    let key = LabelsKey::now();
+    let (here, _) = build_setting_labels(key);
+    let (there, _) = std::thread::spawn(move || build_setting_labels(key))
+        .join()
+        .expect("the thread ends");
+    assert!(!here.is_empty(), "an empty table");
+    // (a test choosing another language meanwhile keeps nothing: built twice)
+    if LabelsKey::now() == key {
+        assert!(std::sync::Arc::ptr_eq(&here, &there), "built twice");
+    }
+    // another money's labels, or the user's own catalogue of the language,
+    // are not this table's: not kept when built for a key not in use
+    let money = LabelsKey { currency: "OS$", ..key };
+    let (other, kept) = build_setting_labels(money);
+    assert!(
+        !kept && !std::sync::Arc::ptr_eq(&here, &other),
+        "the money's symbol is not in the key"
+    );
+    assert_ne!(
+        key,
+        LabelsKey {
+            user_catalog: !key.user_catalog,
+            ..key
+        }
+    );
+    // a frame never builds: it reads the last table kept meanwhile (the
+    // thread it starts sees that money is not in use and builds nothing)
+    if let Some((_, exact)) = frame_setting_labels(money) {
+        assert!(!exact, "a table kept for a money not in use");
+    }
+}
+
 /// Every Preferences row that shows its label can copy a link to itself,
 /// so a row added later is shareable without a follow-up (#5146). A row
 /// failing here needs `cx.link_as("<page>.<row>")` before its `row`/
@@ -2989,10 +3129,10 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
     });
     assert!(st.go_to.is_some());
     // the folded section the link would unfold is dropped with it
-    st.open_parent = Some(egui::Id::unique("folded section of the link"));
+    st.open_parent = vec![egui::Id::unique("folded section of the link")];
     st.open_videos();
     assert!(st.go_to.is_none() && st.pending_setting.is_none());
-    assert!(st.open_parent.is_none());
+    assert!(st.open_parent.is_empty());
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
     assert_eq!((st.page, st.tab), (Page::Chat, 0));
     // the same for a page opened plainly (the sound panel's cog), and the
@@ -3014,6 +3154,20 @@ fn a_page_opened_by_another_window_drops_a_waiting_link() {
 /// A link to a row behind a folded cog unfolds it and lights that very row.
 #[test]
 fn a_folded_row_link_unfolds_and_lights_that_row() {
+    folded_row_link_lights("name_tag_show_seconds", Page::Avatars, 1);
+}
+
+/// A row behind two folded cogs (a cog's row inside another cog) opens
+/// both: with its own cog only, it stayed hidden behind the outer one.
+#[test]
+fn a_row_behind_two_folded_cogs_opens_both() {
+    folded_row_link_lights("script_editor.include_directory", Page::Build, 2);
+    folded_row_link_lights("camera.mouselook_iff_range", Page::Camera, 2);
+}
+
+/// Opens the link to `path` with every cog closed, and checks it opens its
+/// `cogs` cogs, shows `page` and lights that very row.
+fn folded_row_link_lights(path: &str, page: Page, cogs: usize) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
@@ -3021,21 +3175,22 @@ fn a_folded_row_link_unfolds_and_lights_that_row() {
     let mut close = false;
     let mut st = OptionsUi::default();
     let mut result = OptionsResult::default();
-    st.open_setting("name_tag_show_seconds".to_owned());
+    st.open_setting(path.to_owned());
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
-    let parent = st.open_parent.expect("the row sits behind a cog");
+    let parents = st.open_parent.clone();
+    assert_eq!(parents.len(), cogs, "`{path}`: the cogs around its row");
     let row = st.link_row.clone().expect("the link found its row");
     for _ in 0..2 {
         run_ui(&ctx, egui::RawInput::default(), |ui| {
             body(ui, &p, &mut settings, &defaults, &mut st, &mut result, &mut close);
         });
     }
-    assert!(st.open_subs.contains(&parent));
+    assert!(parents.iter().all(|cog| st.open_subs.contains(cog)), "`{path}`: every cog open");
     assert!(!result.setting_unavailable);
-    assert_eq!(st.page, Page::Avatars);
-    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()));
+    assert_eq!(st.page, page);
+    assert_eq!(st.flashed_row.as_deref(), Some(row.as_str()), "`{path}`: its row lit");
 }
 
 /// Closing Preferences drops a link found but not opened yet: the next
