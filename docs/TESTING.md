@@ -3491,7 +3491,7 @@ Transaction windows, with the same variable:
   the next owner.
 - `buy-empty`: offers contents that cannot be sold and disables the purchase.
 
-**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji`** — llDialog menu of twelve answers in
+**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
 three columns, arranged from the bottom to the top like Firestorm; `4`: four
 answers, to check the incomplete last row; `long`: long label truncated,
 with the full text on hover. Block and Ignore buttons under the menu.
@@ -3502,7 +3502,10 @@ badge), clickable. With `AURORA_DEMO_NOTIFS=legacy` and a capture before
 frame 700, the same menu in the Legacy toasts. `emoji` (#5418): color emoji
 in the message and fixed button labels, a blank line, a heart with its
 variation selector and a web link. Check the pictures, wrapping, links,
-button order and full label tooltips in both notification styles.
+button order and full label tooltips in both notification styles. `symbols` (#6686): triangles as text by default, like Firestorm and Alchemy
+(▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E), ▶ with
+U+FE0F a picture; the message holds text symbols, the same with U+FE0F
+(pictures) and emoji by default (pictures).
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's

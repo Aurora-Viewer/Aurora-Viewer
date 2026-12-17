@@ -589,7 +589,7 @@ pub(super) fn card(
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(text_w);
                         let scope = world.notifications.text_of(n);
-                        if shown.chars().any(|c| emoji.has(c)) {
+                        if emoji.any_picture(&shown) {
                             // Preserve the script's hard line breaks, including empty lines,
                             // while the inline emoji and links wrap within each paragraph.
                             ui.scope(|ui| {
@@ -1085,7 +1085,7 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
 /// Keep the real button's input, label and tooltip, and paint its laid-out
 /// text with the same color emoji renderer as the nearby-chat lines.
 fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
-    let color_emoji = label.chars().any(|c| emoji.has(c));
+    let color_emoji = emoji.any_picture(label);
     let response = button_sized(ui, p, label, false, Some(size), !color_emoji);
     let inner = response.rect.shrink2(ui.spacing().button_padding);
     if color_emoji && ui.is_rect_visible(response.rect) && inner.width() > 0.0 {

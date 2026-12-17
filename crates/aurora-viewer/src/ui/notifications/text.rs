@@ -67,7 +67,7 @@ pub(crate) fn show_emoji(
     color: Color32,
     scope: crate::world::names::NameScope,
 ) {
-    if text.chars().any(|c| emoji.has(c)) {
+    if emoji.any_picture(text) {
         emoji_body(ui, p, emoji, text, links, size, color, true, scope);
     } else {
         show(ui, p, text, links, size, color, false, true, scope);
