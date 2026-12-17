@@ -225,7 +225,7 @@ impl FriendPromptUi {
                         ui.add_space(6.0);
                         ui.add(
                             egui::Label::new(
-                                RichText::new(aurora_i18n::tr!("ui-friend-prompt-later-note"))
+                                RichText::new(aurora_i18n::tr!("ui-friend-prompt-later-note-kept"))
                                     .size(11.5)
                                     .color(p.muted_dim),
                             )

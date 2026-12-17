@@ -1851,7 +1851,7 @@ exit-logout = ログアウト
 exit-logout-hint = セッションを終了してログイン画面に戻ります。
 exit-quit = 終了
 friend-exit-title = { $count }件のフレンド申請が返答を待っています
-friend-exit-body = 以下の住人（{ $count }人）からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
+friend-exit-body-kept = 以下の住人（{ $count }人）からのフレンド申請にまだ返答していません。今終了しても、このパソコンで次にログインしたときに申請がもう一度表示されます。
 friend-exit-answer = 今すぐ返答
 friend-exit-quit-anyway = それでも終了
 friend-exit-logout-anyway = それでもログアウト
@@ -4095,7 +4095,7 @@ ui-friend-prompt-wants = さんがあなたとフレンドになりたがって�
 ui-friend-prompt-note = お互いのオンライン状態を確認できるようになります。
 ui-friend-prompt-later = 後で
 ui-friend-prompt-later-tip = 申請を相手との会話とベルの下に残し、後で返答します
-ui-friend-prompt-later-note = 「後で」を押すと、ログアウトするまで相手との会話とベルの下に残ります。
+ui-friend-prompt-later-note-kept = 「後で」を押すと、相手との会話とベルの下に残ります。先にログアウトしても、次回ログインしたときにもう一度表示されます。
 ui-friend-prompt-more = { $count ->
     [one] もう一つのフレンド申請のオファーが来ています
    *[other] ほか{ $count }件のフレンド申請のオファーが来ています

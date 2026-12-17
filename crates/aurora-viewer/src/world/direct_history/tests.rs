@@ -1022,6 +1022,35 @@ fn a_received_friendship_offer_and_its_service_row_show_once() {
     assert_history_notice(&restarted(&root), &format!("{friendship}\nbe my friend"));
 }
 
+/// A friendship offer still waiting when its conversation is closed and
+/// opened again: the card comes back with its capture, so the service's
+/// row still pairs with it and the offer shows once, not as a card and a
+/// history notice.
+#[test]
+fn a_reopened_friendship_card_still_pairs_with_its_service_row() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "be my friend", d::FRIENDSHIP_OFFERED)],
+    );
+    let mut w = world(&root);
+    w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
+    settle(&mut w);
+    w.leave_session(JANE);
+    settle(&mut w);
+    assert!(!w.chat_service.views.contains_key(&JANE), "the view went with its conversation");
+    open_jane(&mut w);
+    w.restore_friend_cards();
+    w.restore_friend_cards();
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "nothing twice, nothing lost: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
+    clean(&w, &root);
+}
+
 #[test]
 fn our_teleport_offer_and_its_service_row_show_once() {
     let root = temp();

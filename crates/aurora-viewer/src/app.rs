@@ -5332,6 +5332,13 @@ impl App {
                 } else if crate::scene::wind_sound::demo_spec().is_some_and(|(_, fly)| fly) {
                     self.world.agent.flying = true;
                 }
+                // the friendship offers still waiting at the last logout,
+                // shown again once in the world (world/friend_offers.rs)
+                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().is_some() {
+                    crate::world::friend_offers::load(&crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::FILE))
+                } else {
+                    Vec::new()
+                };
                 self.restore_gestures(&l.raw);
                 self.net_profile.reset();
                 self.login_form.transition = None;
@@ -8497,7 +8504,7 @@ impl App {
         };
         match self.friend_exit.show(ctx, p, &names) {
             Some(ui::friend_exit::Choice::Leave(held)) => {
-                log::info!("exit goes on: the friendship offers waiting are dropped");
+                log::info!("exit goes on: the friendship offers waiting are kept for the next login");
                 self.restart_after_exit |= held.restart;
                 self.restart_into_vr |= held.restart_into_vr;
                 self.exit_prompt.request();
@@ -8508,6 +8515,18 @@ impl App {
                 // interface comes back first
                 if self.interface.ui_off {
                     self.interface.set_ui_off(ctx, false);
+                }
+                // so do the modes that draw the world alone: the Director's
+                // playback stops, and the full-frame photo view (or the
+                // viewfinder, the Aurora photo window) is left
+                if self.director_playing() {
+                    self.director.d.stop();
+                }
+                if self.photo_full_frame() {
+                    self.snapshots.ui.full_frame = false;
+                    if self.viewfinder_on() {
+                        self.panels.snapshot = false;
+                    }
                 }
                 // the offers under the bell, and the first one's card
                 self.notif_ui.open = true;
@@ -8763,6 +8782,14 @@ impl App {
             crate::world::flying_at_exit::save(
                 &crate::settings::account_dir(&self.world.agent_id).join(crate::world::flying_at_exit::FILE),
                 self.world.agent.flying,
+            );
+        }
+        // the friendship offers still waiting come back at the next login
+        // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
+        if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
+            crate::world::friend_offers::save(
+                &crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::FILE),
+                self.world.kept_friend_offers(),
             );
         }
     }
@@ -12451,6 +12478,12 @@ impl App {
                 "cancel" => self.confirm_exit(ui::exit::Action::Cancel),
                 "logout" => self.confirm_exit(ui::exit::Action::Logout),
                 "quit" => self.confirm_exit(ui::exit::Action::Quit),
+                // the quit as "Quit anyway" lets it through, friendship
+                // offers still waiting (kept for the next run)
+                "quit-anyway" => {
+                    self.friend_exit.let_through();
+                    self.confirm_exit(ui::exit::Action::Quit);
+                }
                 _ => {}
             }
         }

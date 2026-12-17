@@ -6260,6 +6260,10 @@ impl World {
         } else {
             im.from_name.clone()
         };
+        if im.dialog == d::FRIENDSHIP_OFFERED && self.friend_offer_shown_already(im) {
+            log::info!("friendship offer already shown from the last session");
+            return true;
+        }
         let before = self.notifications.last_id();
         let n = &mut self.notifications;
         match im.dialog {
@@ -7236,6 +7240,7 @@ impl World {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
         self.close_orphan_friend_offers();
+        self.bring_back_friend_offers();
         self.restore_friend_cards();
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);

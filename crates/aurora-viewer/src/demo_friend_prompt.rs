@@ -13,7 +13,9 @@
 //! screen (#465), turned on for the run without saving it. Nova offers
 //! friendship with a message, then Tess without one: Nova's card shows
 //! that one more offer waits, Tess's comes once Nova's is answered or put
-//! off (`later`: put off at `LATER_AT`).
+//! off (`later`: put off at `LATER_AT`). The offers still waiting at the
+//! end of the run are kept for the next one, which shows them again
+//! (`world/friend_offers.rs`); `kept` sends no new offer, to see only them.
 
 use aurora_net::NetEvent;
 use uuid::Uuid;
@@ -52,6 +54,9 @@ const TESS: Uuid = Uuid::from_u128(0xF41E_0000_0000_0000_0000_0000_0000_0007);
 
 /// The events of `frame`, at 60 frames a second.
 pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
+    if mode().as_deref() == Some("kept") {
+        return Vec::new();
+    }
     match frame {
         700 => vec![offer(
             agent,

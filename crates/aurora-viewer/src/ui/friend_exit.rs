@@ -1,7 +1,8 @@
 //! Friendship offers still waiting when the user quits or logs out: an
-//! Aurora addition. An offer lives in the notification centre and in its
-//! card in the conversation only while the viewer runs, so leaving drops
-//! it. Before a quit, a logout or a restart goes ahead, this dialog names
+//! Aurora addition. An offer still waiting is kept on this computer and
+//! shown again at the next login (`world/friend_offers.rs`), but the
+//! resident waits meanwhile. Before a quit, a logout or a restart goes
+//! ahead, this dialog names
 //! the residents waiting for an answer: "Answer them" stays in world with
 //! the notification centre open, "Quit anyway" / "Log out anyway" goes on
 //! with the same exit (its restart included). An unattended quit (away for
@@ -26,7 +27,7 @@ pub struct Held {
 pub enum Choice {
     /// Stay: the offers are answered first.
     Answer,
-    /// Go on with the exit: the offers are dropped.
+    /// Go on with the exit: the offers come back at the next login.
     Leave(Held),
 }
 
@@ -89,7 +90,7 @@ impl FriendExit {
             });
             ui.add(
                 egui::Label::new(
-                    RichText::new(aurora_i18n::tr!("friend-exit-body", count = names.len()))
+                    RichText::new(aurora_i18n::tr!("friend-exit-body-kept", count = names.len()))
                         .size(13.0)
                         .color(p.muted),
                 )
