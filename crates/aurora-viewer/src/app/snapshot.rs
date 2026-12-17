@@ -2670,7 +2670,13 @@ impl App {
             }
         };
         self.snapshots.lut_import = None;
-        let to_world = self.snapshots.lut_import_for == Asker::World;
+        // the refusals said while its dialog was open end with it now, before
+        // its outcome is said, so that they do not take that outcome along
+        if self.snapshots.refusal_noted {
+            self.photo_refusals_end();
+        }
+        let asker = self.snapshots.lut_import_for;
+        let to_world = asker == Asker::World;
         let Some(results) = result else { return };
         // the tables kept, the first one chosen; the failures said together
         let mut first = None;
@@ -2711,15 +2717,24 @@ impl App {
                 editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
             }
             self.settings.save();
-            self.snapshots.notice = Some(text.clone());
-            self.snapshots.say(text.clone(), false);
-            let now = self.egui_ctx.input(|i| i.time);
-            self.snapshots.vf.say(text, false, now);
+            // the outcome is said in the window that asked, like a refusal
+            if asker == Asker::Photo {
+                self.snapshots.notice = Some(text.clone());
+                self.snapshots.say(text.clone(), false);
+                let now = self.egui_ctx.input(|i| i.time);
+                self.snapshots.vf.say(text, false, now);
+            } else {
+                self.photo_say_to(asker, text, false);
+            }
         }
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
-            self.snapshots.say(text.clone(), true);
-            self.photo_vf_error(&text);
+            if asker == Asker::Photo {
+                self.snapshots.say(text.clone(), true);
+                self.photo_vf_error(&text);
+            } else {
+                self.photo_say_to(asker, text, true);
+            }
         }
     }
 
