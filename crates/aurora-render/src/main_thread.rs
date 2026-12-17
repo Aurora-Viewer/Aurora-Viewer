@@ -2241,13 +2241,13 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
-        // the video memory free, for Linux's frame generation to be made
-        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // the video memory free, for frame generation to be made only with
+        // room for it (dlss.rs `fg_room_for`): the last complete
         // sample, when its query began and wgpu's bytes allocated as it ran
         // (none without them), no driver call here. Each frame,
         // not only once frame generation is ready: DLSS turned on makes it
         // on its first frame
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
