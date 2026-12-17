@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
@@ -2046,16 +2046,9 @@ pub fn external_link_confirm(
             ui.label(RichText::new(why).size(12.5).strong().color(p.danger));
             ui.add_space(4.0);
         }
-        let text = match danger {
-            Some(_) => {
-                aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks")
-            }
-            None if launch => aurora_i18n::tr!("ui-context-a-web-page-wants-to-open-this-address-in-your"),
-            None => {
-                aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not")
-            }
-        };
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        for line in external_link_lines(danger.is_some(), launch) {
+            ui.label(RichText::new(line.text()).size(12.5).color(p.muted));
+        }
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(RichText::new(url).size(12.0).monospace().color(p.ink))
@@ -2093,6 +2086,38 @@ pub fn external_link_confirm(
         answer = Some(false);
     }
     answer
+}
+
+/// The paragraphs under the title of `external_link_confirm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkLine {
+    /// Aurora recommends against a dangerous link.
+    Danger,
+    /// A web page wants the system browser to open the address.
+    Launch,
+    /// The site is not one of the trusted ones.
+    Unknown,
+}
+
+impl LinkLine {
+    fn text(self) -> String {
+        match self {
+            LinkLine::Danger => aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks"),
+            LinkLine::Launch => aurora_i18n::tr!("ui-context-a-web-page-wants-to-open-this-address-in-your"),
+            LinkLine::Unknown => aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not"),
+        }
+    }
+}
+
+/// A dangerous link the system browser would open says both: the danger, then
+/// that "Visit anyway" opens the system browser (`launch`).
+fn external_link_lines(danger: bool, launch: bool) -> Vec<LinkLine> {
+    match (danger, launch) {
+        (true, true) => vec![LinkLine::Danger, LinkLine::Launch],
+        (true, false) => vec![LinkLine::Danger],
+        (false, true) => vec![LinkLine::Launch],
+        (false, false) => vec![LinkLine::Unknown],
+    }
 }
 
 /// The answer to a place link naming another grid.
@@ -2180,6 +2205,18 @@ fn pie_hover_sound(hovered: Option<usize>, use_pie: bool, force_list: bool) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dangerous_link_for_the_system_browser_says_where_it_opens() {
+        assert_eq!(
+            external_link_lines(true, true),
+            [LinkLine::Danger, LinkLine::Launch],
+            "the danger, then that the system browser opens it"
+        );
+        assert_eq!(external_link_lines(true, false), [LinkLine::Danger]);
+        assert_eq!(external_link_lines(false, true), [LinkLine::Launch]);
+        assert_eq!(external_link_lines(false, false), [LinkLine::Unknown]);
+    }
 
     /// What has the keyboard focus when Delete is pressed.
     #[derive(Clone, Copy, PartialEq)]

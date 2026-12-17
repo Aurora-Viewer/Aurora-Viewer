@@ -77,9 +77,12 @@ pub enum LinkGate {
 /// The gate of a web link: `trust` from `classify`, `warn_external_links`
 /// the "Do not warn me again" setting, `new_window_to_system` a page's new
 /// window that the browser choice sends to the system browser. Firestorm
-/// asks before every page it hands the system browser; Aurora asks for the
-/// new windows, which a page opens by itself, and keeps its link warning for
-/// the links the resident clicks (an "Open in browser" button included).
+/// asks before every page it hands the system browser until the resident
+/// ticks the question's ignore box ("Launch my browser to view a web page",
+/// `okcancelignore` in notifications.xml); Aurora asks for the new windows,
+/// which a page opens by itself, every time: its question has no such box,
+/// stricter than Firestorm. The links the resident clicks (an "Open in
+/// browser" button included) keep Aurora's link warning.
 pub fn link_gate(trust: Trust, warn_external_links: bool, new_window_to_system: bool) -> LinkGate {
     let danger = match trust {
         Trust::Dangerous(why) => Some(why),
