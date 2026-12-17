@@ -4909,8 +4909,10 @@ mod tests {
         // this window's list
         let mut st = user();
         st.show_copied_folder(&inv, &prefs, folder);
-        let mut elsewhere = InventoryPreferences::default();
-        elsewhere.search_field = view::SearchField::Description;
+        let elsewhere = InventoryPreferences {
+            search_field: view::SearchField::Description,
+            ..Default::default()
+        };
         st.sees_search_field(&elsewhere);
         st.drop_stale_pending();
         assert!(st.pending_select.is_none(), "another window's change cancels it");
