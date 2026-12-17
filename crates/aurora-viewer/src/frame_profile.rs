@@ -158,8 +158,18 @@ pub enum Part {
     Geometry,
     /// Other finished jobs: decoded textures queued, cache reads (`Results`).
     Decoded,
-    /// `TextureStreamer::update`: fetches and decodes started.
-    TexUpdate,
+    /// `TextureStreamer::update`: the legacy bump textures brought
+    /// up to date, the dropped and moved fetches told apart.
+    TexBump,
+    /// `TextureStreamer::update`: the periodic check that walks every
+    /// texture (every thirtieth frame in check mode).
+    TexVerify,
+    /// `TextureStreamer::update`: the walk over the textures to
+    /// visit, starting their fetches and decodes.
+    TexWalk,
+    /// `TextureStreamer::update`: the decode slots handed out after
+    /// the walk, the cache reads and cache removals queued.
+    TexQueue,
     /// Mesh, animation, sound, material and settings streamers.
     Assets,
     /// Skin bind matrices sent to the GPU.
@@ -172,16 +182,37 @@ pub enum Part {
     Maintain,
     /// Streaming diagnostics in the log.
     Diag,
-    /// `Scene::sync`: removed objects, changed objects, the frame's list.
+    /// `Scene::sync`: before the frame's list: garbage, origin,
+    /// terrain, the touched objects and their parcel crossings.
+    SyncPrep,
+    /// `Scene::sync`: the faces using a new material generation
+    /// marked to be rebuilt.
+    SyncMaterials,
+    /// `Scene::sync`: the detail-level advance and the HUD changes,
+    /// just before the frame's list.
+    SyncLod,
+    /// `Scene::sync`: the frame's list itself.
     SyncList,
     /// `Scene::sync`: placement of the listed objects (in parallel).
     SyncPlan,
     /// `Scene::sync`: the bake slots the attachments of the avatars synced
     /// in full show, looked at again where needed (in parallel).
     SyncMasks,
-    /// `Scene::sync`: moves applied, full syncs within the time budget.
-    SyncApply,
-    /// `Scene::sync`: the avatars' full syncs (part of `SyncApply`).
+    /// `Scene::sync`: moves applied in the plan loop (and the interim
+    /// moves of the full syncs that wait).
+    SyncMoves,
+    /// `Scene::sync`: full syncs in the plan loop, within the time
+    /// budget or of avatars.
+    SyncFulls,
+    /// `Scene::sync`: the new objects synchronized on arrival (both
+    /// passes, accumulated).
+    SyncArrivals,
+    /// `Scene::sync`: the waiting full syncs served from the backlog
+    /// (accumulated).
+    SyncBacklog,
+    /// `Scene::sync`: the sync checker sweep (accumulated).
+    SyncCheck,
+    /// `Scene::sync`: the avatars' full syncs (part of `SyncFulls`).
     SyncAvatars,
     /// `Scene::sync`: anchors of the worn objects the GPU places, palettes
     /// uploaded, centres of the anchored objects.
@@ -189,6 +220,11 @@ pub enum Part {
     /// `Scene::sync`: flexible prims simulated, the meshes of those a view
     /// shows swept again and their vertices queued; grass on new terrain.
     SyncFlexibles,
+    /// `Scene::sync`: photo isolation, the GPU object table and pick
+    /// lists updated, the arrivals faded in.
+    SyncTables,
+    /// `Scene::sync`: geometries no longer used collected.
+    SyncGeomGc,
     /// `Scene::sync`: faces classified again after a texture changed alpha
     /// class.
     SyncAlpha,
@@ -313,24 +349,36 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 65] = [
+    pub const ALL: [Part; 77] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
-        Part::TexUpdate,
+        Part::TexBump,
+        Part::TexVerify,
+        Part::TexWalk,
+        Part::TexQueue,
         Part::Assets,
         Part::Skin,
         Part::Upload,
         Part::Pages,
         Part::Maintain,
         Part::Diag,
+        Part::SyncPrep,
+        Part::SyncMaterials,
+        Part::SyncLod,
         Part::SyncList,
         Part::SyncPlan,
         Part::SyncMasks,
-        Part::SyncApply,
+        Part::SyncMoves,
+        Part::SyncFulls,
+        Part::SyncArrivals,
+        Part::SyncBacklog,
+        Part::SyncCheck,
         Part::SyncAvatars,
         Part::SyncAnchors,
         Part::SyncFlexibles,
+        Part::SyncTables,
+        Part::SyncGeomGc,
         Part::SyncAlpha,
         Part::ParamsScreen,
         Part::ParamsEnv,
@@ -398,20 +446,32 @@ impl Part {
             Part::Fetched => "fetched",
             Part::Geometry => "geometry",
             Part::Decoded => "decoded",
-            Part::TexUpdate => "tex_update",
+            Part::TexBump => "tex_bump",
+            Part::TexVerify => "tex_verify",
+            Part::TexWalk => "tex_walk",
+            Part::TexQueue => "tex_queue",
             Part::Assets => "assets",
             Part::Skin => "skin",
             Part::Upload => "upload",
             Part::Pages => "pages",
             Part::Maintain => "maintain",
             Part::Diag => "diag",
+            Part::SyncPrep => "sync_prep",
+            Part::SyncMaterials => "sync_materials",
+            Part::SyncLod => "sync_lod",
             Part::SyncList => "sync_list",
             Part::SyncPlan => "sync_plan",
             Part::SyncMasks => "sync_masks",
-            Part::SyncApply => "sync_apply",
+            Part::SyncMoves => "sync_moves",
+            Part::SyncFulls => "sync_fulls",
+            Part::SyncArrivals => "sync_arrivals",
+            Part::SyncBacklog => "sync_backlog",
+            Part::SyncCheck => "sync_check",
             Part::SyncAvatars => "sync_avatars",
             Part::SyncAnchors => "sync_anchors",
             Part::SyncFlexibles => "sync_flexibles",
+            Part::SyncTables => "sync_tables",
+            Part::SyncGeomGc => "sync_geom_gc",
             Part::SyncAlpha => "sync_alpha",
             Part::ParamsScreen => "screen",
             Part::ParamsEnv => "env",
@@ -472,20 +532,32 @@ impl Part {
             Part::Fetched => "s_fetched",
             Part::Geometry => "s_geometry",
             Part::Decoded => "s_decoded",
-            Part::TexUpdate => "s_tex_update",
+            Part::TexBump => "s_tex_bump",
+            Part::TexVerify => "s_tex_verify",
+            Part::TexWalk => "s_tex_walk",
+            Part::TexQueue => "s_tex_queue",
             Part::Assets => "s_assets",
             Part::Skin => "s_skin",
             Part::Upload => "s_upload",
             Part::Pages => "s_pages",
             Part::Maintain => "s_maintain",
             Part::Diag => "s_diag",
+            Part::SyncPrep => "s_sync_prep",
+            Part::SyncMaterials => "s_sync_materials",
+            Part::SyncLod => "s_sync_lod",
             Part::SyncList => "s_sync_list",
             Part::SyncPlan => "s_sync_plan",
             Part::SyncMasks => "s_sync_masks",
-            Part::SyncApply => "s_sync_apply",
+            Part::SyncMoves => "s_sync_moves",
+            Part::SyncFulls => "s_sync_fulls",
+            Part::SyncArrivals => "s_sync_arrivals",
+            Part::SyncBacklog => "s_sync_backlog",
+            Part::SyncCheck => "s_sync_check",
             Part::SyncAvatars => "s_sync_avatars",
             Part::SyncAnchors => "s_sync_anchors",
             Part::SyncFlexibles => "s_sync_flexibles",
+            Part::SyncTables => "s_sync_tables",
+            Part::SyncGeomGc => "s_sync_geom_gc",
             Part::SyncAlpha => "s_sync_alpha",
             Part::ParamsScreen => "p_screen",
             Part::ParamsEnv => "p_env",
@@ -541,14 +613,32 @@ impl Part {
     pub(crate) fn parent_lap(self) -> Lap {
         match self {
             Part::Fetched | Part::Geometry | Part::Decoded => Lap::Results,
-            Part::TexUpdate | Part::Assets | Part::Skin | Part::Upload | Part::Pages | Part::Maintain | Part::Diag => Lap::Stream,
-            Part::SyncList
+            Part::TexBump
+            | Part::TexVerify
+            | Part::TexWalk
+            | Part::TexQueue
+            | Part::Assets
+            | Part::Skin
+            | Part::Upload
+            | Part::Pages
+            | Part::Maintain
+            | Part::Diag => Lap::Stream,
+            Part::SyncPrep
+            | Part::SyncMaterials
+            | Part::SyncLod
+            | Part::SyncList
             | Part::SyncPlan
             | Part::SyncMasks
-            | Part::SyncApply
+            | Part::SyncMoves
+            | Part::SyncFulls
+            | Part::SyncArrivals
+            | Part::SyncBacklog
+            | Part::SyncCheck
             | Part::SyncAvatars
             | Part::SyncAnchors
             | Part::SyncFlexibles
+            | Part::SyncTables
+            | Part::SyncGeomGc
             | Part::SyncAlpha => Lap::Sync,
             Part::ParamsScreen
             | Part::ParamsEnv
@@ -2502,7 +2592,7 @@ mod tests {
             render.cpu_phases[1] = if i == 10 { 1.5 } else { 0.2 };
             let mut parts = Parts::default();
             parts.add(Part::Upload, if i == 30 { 1.25 } else { 0.1 });
-            parts.add(Part::SyncApply, 0.5);
+            parts.add(Part::SyncMoves, 0.5);
             if let Some(l) = p.end_frame_at(&render, &SceneCounts::default(), &parts, at) {
                 lines.push(l);
             }
@@ -2517,7 +2607,7 @@ mod tests {
         // the parts of the scene sync are listed with the streaming ones
         assert!(
             l.contains(
-                " s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_apply=0.50 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "
+                " s_sync_prep=0.00 s_sync_materials=0.00 s_sync_lod=0.00 s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_moves=0.50 s_sync_fulls=0.00 s_sync_arrivals=0.00 s_sync_backlog=0.00 s_sync_check=0.00 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_tables=0.00 s_sync_geom_gc=0.00 s_sync_alpha=0.00 "
             ),
             "{l}"
         );

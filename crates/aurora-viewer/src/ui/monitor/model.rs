@@ -349,7 +349,10 @@ fn main_steps(f: &Averages) -> Vec<(RowId, f64)> {
         &mut out,
         lap(Lap::Stream),
         &[
-            (Part::TexUpdate, RowId::TexFetch),
+            (Part::TexBump, RowId::TexFetch),
+            (Part::TexVerify, RowId::TexFetch),
+            (Part::TexWalk, RowId::TexFetch),
+            (Part::TexQueue, RowId::TexFetch),
             (Part::Assets, RowId::MeshFetch),
             (Part::Upload, RowId::TexUpload),
             (Part::Maintain, RowId::TexCache),

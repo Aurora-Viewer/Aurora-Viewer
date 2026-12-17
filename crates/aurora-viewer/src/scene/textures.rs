@@ -44,6 +44,7 @@ use super::legacy_mat::alpha_mode;
 use super::texture_budget::{self, Foreground, Pressure, Recovery};
 use super::texture_cache::{self, Transcoded};
 use super::texture_load::{DecodeMeter, LoadTotals, LoadWatch};
+use crate::frame_profile::{Part, Parts};
 use aurora_assets::J2kInfo;
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -4166,10 +4167,11 @@ impl TextureStreamer {
     /// arriving), the table is walked in its own order instead, without a
     /// lookup each. A texture is visited at each frame while it waits for a
     /// retry delay, a decode slot or its upload, as it was before the list.
-    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>) {
+    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, parts: &mut Parts) {
         if !self.cache_writes.recovery_ready() {
             return;
         }
+        let t = Instant::now();
         self.update_legacy_bumps(jobs);
         if !self.waiting_reads.is_empty() {
             let upgrade =
@@ -4183,13 +4185,16 @@ impl TextureStreamer {
         for (key, priority) in self.moved.drain(..) {
             fetcher.reprioritise(key, priority);
         }
+        let t = parts.lap(Part::TexBump, t);
         let now = Instant::now();
         let mode = todo_mode();
         if mode == TodoMode::Check {
             self.checks = self.checks.wrapping_add(1);
             // (a thirtieth of the frames: the check walks every texture)
             if self.checks.is_multiple_of(30) {
+                let started = Instant::now();
                 self.verify();
+                parts.add(Part::TexVerify, started.elapsed().as_secs_f32() * 1000.0);
             }
         }
         let TextureStreamer {
@@ -4438,6 +4443,7 @@ impl TextureStreamer {
                 *todo = listed;
             }
         }
+        let t = parts.lap(Part::TexWalk, t);
         // Decode slots go to what shows nothing yet, then to the largest on
         // screen, as the uploads to the GPU do (`UploadPriority`). They went
         // in the order of the work list, so on an arrival a texture out of
@@ -4529,6 +4535,7 @@ impl TextureStreamer {
             log::info!("refreshing {} textures: downloaded again", forgotten.len());
             cache_writes.queue(jobs, cache_dir, forgotten.drain(..));
         }
+        parts.lap(Part::TexQueue, t);
         self.stats.total = self.entries.len();
         let Counts {
             loaded,
@@ -10301,7 +10308,7 @@ mod tests {
         /// One `update`, then its jobs to the end (their results are
         /// dropped: these tests look at the entries and the files).
         fn update(&mut self) {
-            self.s.update(&self.jobs, &self.fetcher, None);
+            self.s.update(&self.jobs, &self.fetcher, None, &mut Parts::default());
             let until = Instant::now() + Duration::from_secs(10);
             while self.jobs.pending() > 0 && Instant::now() < until {
                 let _ = self.results.recv_timeout(Duration::from_millis(20));
