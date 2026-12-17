@@ -18742,7 +18742,8 @@ What the inventory must show with these scenarios:
   the counts shown by the performance window (loaded, downloading,
   failing) are kept as the textures change. Same loading, same image.
   - `0`: every texture is walked at each frame, as before, to compare
-    `s_tex_update` in `perf summary`.
+    `s_tex_walk` in `perf summary` (with `s_tex_bump`, `s_tex_verify`
+    and `s_tex_queue` around it).
   - `check`: one frame in thirty, the list and the counts are compared
     with a walk of every texture; the log gives the differences
     (`texture todo check`). There must be none, in demo mode as on the
@@ -18848,7 +18849,8 @@ What the inventory must show with these scenarios:
   only the mover turns or slides; a fading correction, a change of shape or
   of parent puts the object back in the sync for that time. To read in
   `perf summary`: `movers` (objects placed from a mover), `synced`,
-  `records_kb`, `journal_kb`, `s_sync_plan` and `s_sync_apply`.
+  `records_kb`, `journal_kb`, `s_sync_plan`, `s_sync_moves` and
+  `s_sync_fulls`.
   `AURORA_SYNC_CHECK=1` checks every mover-placed record against where the
   sync would put it ("placed from a mover: …, 0 not where the sync would
   put them"). Spinning signs, wheels and vehicles should turn and move as
