@@ -3586,11 +3586,29 @@ pub fn config_dir() -> PathBuf {
 /// file as before; once a write goes through, the file holds it.
 static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-settings-retry", "settings");
 
+/// How long the viewer closing waits for the last try of a refused
+/// settings write ([`save_before_exit`]): a flush and the 2 s a file held
+/// by another program may take on Windows (atomic_file.rs), as a read waits
+/// for a save (`saves::BEFORE_READ`).
+const EXIT_RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The viewer closing, after the save threads (`saves::wait`), whose last
 /// save of the settings may have been refused and kept owed: tried once
-/// more.
+/// more, waited for [`EXIT_RETRY_WAIT`] at most. Past it, a disk that does
+/// not answer is not waited for: the viewer closes, and the try ends with
+/// the process, settings.json left as it was (atomic_file.rs).
 pub fn save_before_exit() {
-    OWED.finish();
+    finish_owed(&OWED, EXIT_RETRY_WAIT);
+}
+
+/// [`save_before_exit`] for the writes kept in `owed`, waiting `timeout` at
+/// most: true when its last try ended within it, or none was needed.
+fn finish_owed(owed: &crate::save_retry::OwedFiles, timeout: std::time::Duration) -> bool {
+    let ended = owed.finish_within(timeout);
+    if !ended {
+        log::warn!("settings: the last try of a refused write still runs after {timeout:?}; the viewer closes without it");
+    }
+    ended
 }
 
 /// The settings folder before the demo's subfolder.
@@ -8081,7 +8099,7 @@ mod tests {
         older.to_saved().write_owed(&OWED, &path);
         assert!(OWED.owed(&path).is_some());
         std::fs::remove_file(&folder).expect("blocker removed");
-        OWED.finish();
+        assert!(finish_owed(&OWED, std::time::Duration::from_secs(10)), "ended within the bound");
         assert_eq!(OWED.owed(&path), None, "written at exit");
         assert!(!Settings::load_from(&path).glow);
         // blocked: nothing to write, nothing owed
