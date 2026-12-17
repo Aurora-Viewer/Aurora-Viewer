@@ -983,9 +983,34 @@ static WORKER: std::sync::OnceLock<Worker> = std::sync::OnceLock::new();
 /// runs it first, before the reads.
 static RESUME_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 fn next_id() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The account whose read the store just refused, on the worker, and the
+/// last request id given out then: the reads of that account asked before
+/// the refusal was known (an account read again while its dialog was
+/// shown, a read widened by Remember password) are answered as refused
+/// without asking the store, so a Cancel is not followed by another
+/// dialog. A read asked later (Try again, the account shown again after
+/// another) has a higher id and runs.
+#[derive(Default)]
+struct Latch {
+    refused: Option<(String, String, u64)>,
+}
+
+impl Latch {
+    fn skips(&self, grid: &str, username: &str, id: u64) -> bool {
+        self.refused
+            .as_ref()
+            .is_some_and(|(g, u, upto)| g == grid && u == username && id <= *upto)
+    }
+
+    fn refused(&mut self, grid: String, username: String, upto: u64) {
+        self.refused = Some((grid, username, upto));
+    }
 }
 
 fn queue(job: Job) {
@@ -1062,12 +1087,13 @@ fn start_worker(
     let (done, count) = (done.clone(), queued.clone());
     let spawned = std::thread::Builder::new().name("credential-store".into()).spawn(move || {
         let path = journal_path();
+        let mut latch = Latch::default();
         while let Ok(first) = job_rx.recv() {
             let mut batch = vec![first];
             batch.extend(job_rx.try_iter());
             let total = batch.len();
             for job in coalesce(batch) {
-                settle(&KeyringBackend, &path, job, &done);
+                settle_with(&KeyringBackend, &path, job, &done, &mut latch);
             }
             count.fetch_sub(total, std::sync::atomic::Ordering::AcqRel);
         }
@@ -1115,7 +1141,13 @@ pub(crate) fn refused_read(id: u64, password: bool, mfa: bool) -> LoginRead {
 
 /// One job on the worker, with the bookkeeping of its removals and saves
 /// in the file at `path`; the app's answers go to `done`.
+#[cfg(test)]
 fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>) {
+    settle_with(backend, path, job, done, &mut Latch::default());
+}
+
+/// `settle`, with the worker's `Latch` of the last refused account.
+fn settle_with(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>, latch: &mut Latch) {
     // every request of this thread in the log, before the store may show
     // its dialog; the proxy's credentials and the cache key are read
     // elsewhere, once, and log their own refusal
@@ -1123,7 +1155,7 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
     match job {
         Job::Resume => {
             for job in resume(path) {
-                settle(backend, path, job, done);
+                settle_with(backend, path, job, done, latch);
             }
         }
         Job::Remove {
@@ -1144,10 +1176,29 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
                 asked: if replayed { asked } else { rebased(asked) },
             },
         ),
-        Job::Read { .. } => {
+        Job::Read {
+            id,
+            ref grid,
+            ref username,
+            ..
+        } => {
+            if latch.skips(grid, username, id) {
+                log::info!("credential store: request {id}: not run, asked before the store refused this account");
+                if let Some(Done::Read(read)) = refused(job) {
+                    log::info!("credential store: request {}: {}", read.id, read.describe());
+                    let _ = done.send(Done::Read(read));
+                }
+                return;
+            }
+            let account = (grid.clone(), username.clone());
             if let Some(answer) = run(backend, job, now()) {
                 if let Done::Read(read) = &answer {
                     log::info!("credential store: request {}: {}", read.id, read.describe());
+                    if read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused)) {
+                        // every id given out so far was asked before the app knows
+                        let upto = NEXT_ID.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1);
+                        latch.refused(account.0, account.1, upto);
+                    }
                 }
                 let _ = done.send(answer);
             }
@@ -1615,6 +1666,53 @@ mod tests {
         // the authorization alone (Remember password off) still asks once
         let read = login_read(&locked, false, true);
         assert_eq!((read.password, read.mfa), (None, Some(Read::Refused)));
+    }
+
+    #[test]
+    fn reads_of_a_refused_account_asked_before_the_refusal_do_not_ask_the_store_again() {
+        let locked = MemoryBackend {
+            refuse: true,
+            ..MemoryBackend::default()
+        };
+        let path = std::path::Path::new("unused-by-reads.json");
+        let (done, answers) = crossbeam_channel::unbounded();
+        let mut latch = Latch::default();
+        // the authorization alone is refused (Remember password off); a read
+        // of the same account widened by Remember password, and one asked
+        // again while the dialog was shown, wait behind it
+        let first = next_id();
+        let (widened, again) = (next_id(), next_id());
+        settle_with(&locked, path, read(first, false, true), &done, &mut latch);
+        settle_with(&locked, path, read(widened, true, true), &done, &mut latch);
+        settle_with(&locked, path, read(again, false, true), &done, &mut latch);
+        assert_eq!(locked.calls.borrow().len(), 1, "one dialog: {:?}", locked.calls.borrow());
+        let refused: Vec<_> = answers
+            .try_iter()
+            .map(|answer| match answer {
+                Done::Read(read) => (read.id, read.password, read.mfa),
+                _ => panic!("not a read"),
+            })
+            .collect();
+        assert_eq!(
+            refused,
+            [
+                (first, None, Some(Read::Refused)),
+                (widened, Some(Read::Refused), None),
+                (again, None, Some(Read::Refused)),
+            ]
+        );
+        // another account asks the store; so does Try again, asked after
+        let other = Job::Read {
+            id: first,
+            grid: "test-grid".into(),
+            username: "synthetic.other".into(),
+            password: false,
+            mfa: true,
+        };
+        settle_with(&locked, path, other, &done, &mut latch);
+        assert_eq!(locked.calls.borrow().len(), 2);
+        settle_with(&locked, path, read(next_id(), false, true), &done, &mut latch);
+        assert_eq!(locked.calls.borrow().len(), 3);
     }
 
     #[test]

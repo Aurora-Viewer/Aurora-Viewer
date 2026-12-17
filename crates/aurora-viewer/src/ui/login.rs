@@ -160,6 +160,10 @@ pub struct LoginForm {
     /// forgets which account it read (a login, then the screen again): it
     /// is not read again before Try again, another account or a new start.
     pub refused_for: Option<(String, String)>,
+    /// The reads asked and not answered yet, with their accounts (the last
+    /// few): a refusal that comes after its read stopped being waited for
+    /// (a login meanwhile) still marks its account (`store_answered`).
+    pub store_asked: Vec<(u64, (String, String))>,
     /// The account `--login` selected, while its remembered password and
     /// authorization are still being read: the login starts once they are
     /// (`auto_login_step`).
@@ -483,6 +487,8 @@ impl LoginForm {
             self.store_refused = false;
             self.store_dismissed = false;
             self.refused_for = None;
+        } else if changed {
+            self.store_dismissed = true;
         }
         if retry {
             self.mfa_for = None;
@@ -565,6 +571,9 @@ impl LoginForm {
             self.mfa_token.clear();
         }
         let id = request(password, mfa);
+        self.store_asked.push((id, key.clone()));
+        let excess = self.store_asked.len().saturating_sub(8);
+        self.store_asked.drain(..excess);
         self.stored_for = Some(key.clone());
         self.store_read = Some(StoreRead {
             id,
@@ -590,8 +599,23 @@ impl LoginForm {
         remember_password: bool,
     ) -> Option<(Option<crate::credentials::MfaAuthorization>, bool)> {
         use crate::credentials::Read;
-        let request = self.take_store_read(read.id, key)?;
-        self.store_dismissed = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
+        let refusal = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
+        let asked = self
+            .store_asked
+            .iter()
+            .position(|(id, _)| *id == read.id)
+            .map(|index| self.store_asked.remove(index).1);
+        let Some(request) = self.take_store_read(read.id, key) else {
+            // no longer waited for (a login, a wider read meanwhile): its
+            // credentials are not applied, but its refusal still keeps the
+            // account it was asked for, still shown, from the store
+            if refusal && asked.as_ref() == Some(key) {
+                self.store_dismissed = true;
+                self.refused_for = Some(key.clone());
+            }
+            return None;
+        };
+        self.store_dismissed = refusal;
         self.refused_for = self.store_dismissed.then(|| key.clone());
         if let Some(password) = read.password
             && remember_password
@@ -2677,6 +2701,53 @@ mod tests {
             assert!(form.ask_store(&alpha, step.password, step.keep_code, |_, _| 9).is_some());
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "the read waits");
         }
+    }
+
+    #[test]
+    fn a_refusal_that_comes_after_its_read_was_dropped_still_keeps_the_account_from_the_store() {
+        let alpha = key("synthetic.alpha");
+        // the user logs in while the read waits on the dialog, then cancels it
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = false;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let id = form.store_read.as_ref().expect("waiting").id;
+        form.stored = None;
+        form.stored_for = None;
+        form.store_read = None;
+        let late = crate::credentials::refused_read(id, false, true);
+        assert!(form.store_answered(late, &alpha, remember).is_none(), "nothing applied");
+        // the login screen again: not read
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        assert_eq!(store.asked.len(), 1);
+        // a read widened by Remember password: the first one's refusal counts
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = false;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let first = form.store_read.as_ref().expect("waiting").id;
+        let mut on = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), Some((true, true)));
+        form.store_answered(crate::credentials::refused_read(first, false, true), &alpha, on);
+        assert!(form.store_dismissed);
+        // the worker answers the wider one as refused too (`Latch`)
+        answer(&mut form, &alpha, on, &store);
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), None, "frame {frame}");
+        }
+        assert_eq!(store.asked.len(), 2);
+        // a dropped refusal of another account does not mark the one shown
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        let first = form.store_read.as_ref().expect("waiting").id;
+        let beta = key("synthetic.beta");
+        sync_frame(&mut form, &beta, &mut remember, &mut store);
+        form.store_answered(crate::credentials::refused_read(first, false, true), &beta, remember);
+        assert!(!form.store_dismissed);
+        assert!(form.refused_for.is_none());
     }
 
     #[test]
