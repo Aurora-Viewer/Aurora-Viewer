@@ -20183,7 +20183,7 @@ impl App {
     /// switched off.
     fn sync_remembered_password(&mut self) {
         ui::login::manager::disk_answer(&self.egui_ctx, &mut self.settings, &mut self.login_form);
-        let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        let mut key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
         if !self.login_form.accounts_loaded && !self.demo {
             // the removals the last session's store could not finish
             crate::credentials::resume_removals();
@@ -20243,6 +20243,15 @@ impl App {
                 }
             });
         }
+        // the card the login screen selects at first, before its store is
+        // asked: the account the fields name is not read in its place
+        if !self.demo
+            && !self.external.login_pending()
+            && self.login_form.accounts_loaded
+            && ui::login::first_selection(&mut self.settings, &mut self.login_form)
+        {
+            key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        }
         if let Some(rx) = &self.login_form.portrait_rx {
             for (agent, image) in rx.try_iter() {
                 self.login_form.portraits.insert(
@@ -20266,6 +20275,11 @@ impl App {
             if !self.settings.remember_password || self.login_form.stored_for.as_ref() != Some(&key) {
                 self.login_form.stored = None;
             }
+            return;
+        }
+        // a --login about to apply chooses the account: none is shown or
+        // read before it, the store's unlock dialog would open for nothing
+        if self.external.login_pending() {
             return;
         }
         let was_checked = self.login_form.remember_checked;

@@ -187,6 +187,12 @@ pub struct LoginForm {
     pub camera_limits_restored: bool,
 }
 
+/// The account the login screen's cards select when they first show,
+/// selected now, before the store is asked for it (`carousel::preselect`).
+pub fn first_selection(settings: &mut Settings, form: &mut LoginForm) -> bool {
+    carousel::preselect(settings, form)
+}
+
 impl LoginForm {
     /// Another account or grid: no other login server is agreed to any more,
     /// and the unencrypted login step of the previous one goes (the servers

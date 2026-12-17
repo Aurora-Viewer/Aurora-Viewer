@@ -109,6 +109,12 @@ pub(super) fn grid_switch(settings: &Settings, authority: Option<&str>) -> GridS
 }
 
 impl ExternalLinks {
+    /// A `--login` the login screen has not taken yet: it chooses the
+    /// account, so the screen asks the store for none before.
+    pub(super) fn login_pending(&self) -> bool {
+        self.login.is_some()
+    }
+
     pub(super) fn start() -> Self {
         crate::url_scheme::repair_at_start();
         ExternalLinks {
@@ -310,7 +316,6 @@ impl App {
         apply_grid(&mut self.settings);
         self.login_form.editing = false;
         self.login_form.password.clear();
-        self.sync_remembered_password();
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
         // an account without a card waits in the Add form, which logs in
         // the identity it shows: the cards would select a saved one in its
@@ -319,7 +324,10 @@ impl App {
             self.login_form.editing = true;
             self.login_form.adding = true;
         }
+        // set before the store is asked, so that the cards' first selection
+        // (`ui::login::first_selection`) keeps this account
         self.login_form.auto_login = Some(key.clone());
+        self.sync_remembered_password();
         match self.login_form.auto_login_step(&key) {
             Some(true) => self.start_command_line_login(),
             Some(false) => {

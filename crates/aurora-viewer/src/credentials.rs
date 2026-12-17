@@ -1075,8 +1075,9 @@ fn refused(job: Job) -> Option<Done> {
 /// One job on the worker, with the bookkeeping of its removals and saves
 /// in the file at `path`; the app's answers go to `done`.
 fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>) {
-    // every request in the log, before the store may show its dialog: a
-    // dialog with no line of its own here was asked by another program
+    // every request of this thread in the log, before the store may show
+    // its dialog; the proxy's credentials and the cache key are read
+    // elsewhere, once, and log their own refusal
     log::info!("credential store: {}", job.describe());
     match job {
         Job::Resume => {

@@ -207,7 +207,7 @@ pub fn show(
     // answer (success, error, MFA or terms) the identity typed in the Add
     // form is the one sent, challenged and saved, never a saved card's.
     if !form.editing && !form.adding && !form.busy && form.selection_shown_for.as_ref() != Some(&current_key) {
-        if let Some(index) = selection_to_show(settings, form).or_else(|| (!visible.is_empty()).then_some(visible.len() / 2)) {
+        if let Some(index) = first_card(settings, form) {
             if index != index_of(settings, form).unwrap_or(usize::MAX) {
                 select(settings, form, index);
                 current_key = form.accounts[index].key();
@@ -847,6 +847,30 @@ fn selection_to_show(settings: &Settings, form: &LoginForm) -> Option<usize> {
         .or_else(|| index_of(settings, form))
 }
 
+/// The card the cards select, the account the fields name otherwise
+/// (`selection_to_show`), or the middle one.
+fn first_card(settings: &Settings, form: &LoginForm) -> Option<usize> {
+    selection_to_show(settings, form).or_else(|| (!form.accounts.is_empty()).then_some(form.accounts.len() / 2))
+}
+
+/// The card the cards will select when they first show, selected before
+/// the login screen asks the store for its account (`App::sync_remembered_password`):
+/// the account the fields name is not read, opening the store's unlock
+/// dialog, only for the cards to select another one and read it too. The
+/// first draw then finds it selected and centres it. True when it selected.
+pub(super) fn preselect(settings: &mut Settings, form: &mut LoginForm) -> bool {
+    if form.selection_shown_for.is_some() || form.editing || form.adding || form.busy {
+        return false;
+    }
+    match first_card(settings, form) {
+        Some(index) if index != index_of(settings, form).unwrap_or(usize::MAX) => {
+            select(settings, form, index);
+            true
+        }
+        _ => false,
+    }
+}
+
 fn index_of(settings: &Settings, form: &LoginForm) -> Option<usize> {
     let key = (settings.login_uri(), settings.username.trim().to_lowercase());
     form.accounts.iter().position(|account| account.key() == key)
@@ -1253,6 +1277,52 @@ mod tests {
         }
         assert_eq!(settings.username, "synthetic-6");
         assert_centred(&output, &form, 6);
+    }
+
+    #[test]
+    fn the_first_card_is_selected_before_the_store_is_asked_for_an_account() {
+        // The fields name one account, the last login another: the login
+        // screen selects the card before it asks the store, so the store is
+        // asked for one account only, and its unlock dialog opens once.
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-7".into();
+        settings.last_login = Some(form.accounts[2].key());
+        assert!(preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-2");
+        assert!(!preselect(&mut settings, &mut form), "already selected");
+        let mut output = draw_fixture(&ctx, &mut settings, &mut form, 0, vec![]);
+        for frame in 1..8 {
+            output = draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            assert_eq!(settings.username, "synthetic-2", "the cards keep the account read (frame {frame})");
+        }
+        assert_centred(&output, &form, 2);
+        // shown once: browsing is not pulled back by a later look
+        select(&mut settings, &mut form, 5);
+        assert!(!preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-5");
+
+        // a command line login keeps its account
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-6".into();
+        settings.last_login = Some(form.accounts[1].key());
+        form.auto_login = Some(form.accounts[6].key());
+        assert!(!preselect(&mut settings, &mut form));
+        assert_eq!(settings.username, "synthetic-6");
+
+        // nor does it pull an account out of the forms or a login
+        for state in 0..3 {
+            let (mut settings, mut form) = fixture(8);
+            settings.username = "synthetic-7".into();
+            settings.last_login = Some(form.accounts[2].key());
+            match state {
+                0 => form.editing = true,
+                1 => form.adding = true,
+                _ => form.busy = true,
+            }
+            assert!(!preselect(&mut settings, &mut form), "state {state}");
+            assert_eq!(settings.username, "synthetic-7", "state {state}");
+        }
     }
 
     #[test]
