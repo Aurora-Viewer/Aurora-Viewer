@@ -14926,8 +14926,10 @@ impl Backend {
         spent: Spent,
     ) -> FrameResult {
         // the packet's identity, stamped here so a skipped frame's
-        // result does not publish generation 0
+        // result does not publish generation 0 (or frame 0, which
+        // the trace's presentation marker would otherwise report)
         stats.generation = generation;
+        stats.frame_index = index;
         if upload_cmds.is_some() {
             // (noted for the line of a device loss, device_lost.rs)
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);

@@ -564,6 +564,10 @@ impl Recorder {
             let before = self.compiles.len();
             self.compiles.retain(|c| c.0 >= began);
             self.event_estimate -= (before - self.compiles.len()) as u64;
+            // marks drained in with this first frame can predate it
+            // (queued while unmeasured): they belong to no capture,
+            // and unfiltered they would clamp to the origin
+            self.marks.retain(|(at, _, _)| *at >= began);
         }
         self.drain_workers();
         let start_us = self.at(began);
@@ -836,9 +840,11 @@ impl Recorder {
             // field "mixed" (sticky, like frame generation's) rather
             // than silently rewriting the earlier baseline
             let mixed_key = matches!(key, "present_mode" | "screen_hz" | "gpu_timestamps");
-            if *known != "mixed" && mixed_key && known != value && self.epoch.is_some() {
+            if mixed_key && *known != "mixed" && known != value && self.epoch.is_some() {
                 *known = "mixed".to_string();
-            } else if *known != "mixed" {
+            } else if !mixed_key || *known != "mixed" {
+                // ordinary keys always update, even from a value that
+                // happens to read "mixed" (a region can be named so)
                 *known = value.to_string();
             }
         } else if self.context.len() < 64 {
@@ -2776,6 +2782,10 @@ mod tests {
         rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
         rec.set_context("region", "First (1, 2, 3)");
         rec.set_context("region", "Second (4, 5, 6)");
+        // a region literally named "mixed" is an ordinary value: the
+        // next change still replaces it (and marks once)
+        rec.set_context("region", "mixed");
+        rec.set_context("region", "Third (7, 8, 9)");
         rec.record_resize(800, 600);
         rec.record_resize(800, 600);
         rec.record_resize(1024, 768);
@@ -2785,13 +2795,28 @@ mod tests {
         rec.set_context("present_mode", "Mailbox");
         rec.set_context("present_mode", "Fifo");
         let json = rec.to_json();
-        assert_eq!(json.matches("\"name\":\"region changed\"").count(), 1, "{json}");
+        assert_eq!(json.matches("\"name\":\"region changed\"").count(), 3, "{json}");
         assert!(json.contains("\"detail\":\"Second (4, 5, 6)\""), "{json}");
-        assert!(json.contains("\"region\":\"Second (4, 5, 6)\""), "{json}");
+        assert!(json.contains("\"detail\":\"Third (7, 8, 9)\""), "{json}");
+        assert!(json.contains("\"region\":\"Third (7, 8, 9)\""), "{json}");
         assert_eq!(json.matches("\"name\":\"window resized\"").count(), 2, "{json}");
         assert!(json.contains("\"detail\":\"800x600\""), "{json}");
         assert!(json.contains("\"detail\":\"1024x768\""), "{json}");
         assert!(json.contains("\"present_mode\":\"mixed\""), "{json}");
+    }
+
+    #[test]
+    fn marks_predating_the_first_frame_are_filtered_at_the_epoch() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        // drained in with the first frame: one from before it, one in it
+        rec.record_mark_at(t0 - Duration::from_millis(5), "stale mark", "");
+        rec.record_mark_at(t0 + Duration::from_millis(1), "fresh mark", "");
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(!json.contains("stale mark"), "{json}");
+        assert!(json.contains("fresh mark"), "{json}");
     }
 
     #[test]
