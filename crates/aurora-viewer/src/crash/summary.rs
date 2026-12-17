@@ -2939,6 +2939,22 @@ mod tests {
     }
 
     #[test]
+    fn a_start_that_never_showed_its_window_publishes_its_walk() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=starting\n").unwrap();
+        let start = FREEZE
+            .replace("Freeze: no answer for 20 s", "Start: no window after 95 s")
+            .replacen("\nThread: aurora-render\n", "\nStack walk: finished\nThread: aurora-render\n", 1);
+        std::fs::write(dir.join(super::super::watchdog::START_STACKS), start).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(body.contains("Where the start stood"), "{body}");
+        assert!(body.contains("| Stack walk | finished |\n"), "{body}");
+    }
+
+    #[test]
     fn the_startup_step_takes_only_the_watchdogs_words() {
         assert_eq!(start_step(Some("starting"), Some("0/140")).as_deref(), Some("before the renderer"));
         assert_eq!(start_step(Some("gpu-device"), None).as_deref(), Some("opening the graphics card"));
