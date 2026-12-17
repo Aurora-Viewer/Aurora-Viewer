@@ -11328,8 +11328,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_DEMO_LOGIN=cards` or `empty`: the login screen's safe graphics
   card, above the driver warning. `offer` is what a start after a GPU stall,
   a device loss or a frozen window shows ("Use the safe graphics" applies the
-  Potato level and keeps the level's values in `graphics-before-safe.json`
-  of the profile folder; "Keep my settings" hides it); `active` is what
+  Potato level and keeps the level's values, with the Weather quality and
+  the saved profile it changes, in `graphics-before-safe.json` of the
+  profile folder; "Keep my settings" hides it); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
   "Keep the safe graphics" drops them); `asked` is the same card after a
   start with `--safe` (README, *Command line*), which says so. Without the
