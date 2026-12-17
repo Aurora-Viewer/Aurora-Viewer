@@ -797,6 +797,23 @@ fn killed_by_test_harness(dir: &Path, exit_code: u32) -> bool {
     matches!(exit_code, 1 | 0xFFFF_FFFF) && dir.join(AUTOMATION).exists() && healthy_until_ended(dir)
 }
 
+/// Claims a session the watcher keeps from the reports
+/// ([`killed_by_test_harness`]) before it removes it. The next start's
+/// recovery claims a session it shows the same way, with
+/// `recovery-attempted` created only if absent ([`recover_in`]): whichever
+/// comes first owns the session. Another viewer started meanwhile with the
+/// same crash root then never shows a window for a test's own end, nor a
+/// window whose files are removed under it. False when the recovery came
+/// first (or the claim cannot be written): the session is left to it.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn claim_quiet_end(dir: &Path) -> bool {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("recovery-attempted"))
+        .is_ok()
+}
+
 /// What a GPU loss leaves in the session, from its first moment on, even
 /// empty: the first loss's overlay snapshot (`overlay-hooks-loss.txt`)
 /// and the state that began a run of losses ([`STATE_AT_LOSS`]), both written
@@ -1658,6 +1675,30 @@ mod tests {
             std::fs::write(dir.join(marker), []).unwrap();
         }
         dir
+    }
+
+    /// A test viewer's quiet end and another viewer's recovery started at
+    /// that moment never both take the session: the first claim owns it.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_quiet_end_and_the_next_start_never_both_take_a_session() {
+        let root = scratch_root();
+        // No process started at instant 1: these viewers have stopped.
+        // The watcher first: the recovery shows nothing.
+        let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&quiet));
+        assert!(!claim_quiet_end(&quiet), "claimed once only");
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        std::fs::remove_dir_all(&quiet).unwrap();
+        // The recovery first: the watcher leaves the session to its window.
+        let recovered = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert_eq!(shown, std::slice::from_ref(&recovered));
+        assert!(!claim_quiet_end(&recovered));
+        assert!(recovered.join("session.json").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// A session whose watcher never started (on Linux there is none) stays

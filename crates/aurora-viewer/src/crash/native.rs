@@ -112,8 +112,15 @@ mod platform {
         let mut code = 1;
         // SAFETY: valid process handle and output pointer.
         anyhow::ensure!(unsafe { GetExitCodeProcess(process.0, &mut code) } != 0, "cannot query viewer exit");
-        if super::super::should_report(dir, code)
-            && !super::super::killed_by_test_harness(dir, code)
+        let report = super::super::should_report(dir, code);
+        if report && super::super::killed_by_test_harness(dir, code) {
+            // An automated test's own end: removed, unless another viewer's
+            // recovery claimed it first (its window then shows it, files
+            // intact).
+            if super::super::claim_quiet_end(dir) {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        } else if report
             && !super::super::ended_by_update(dir, code, || {
                 aurora_updater::install::ended_by_update(super::super::UPDATE_ROLLBACK_WAIT)
             })
