@@ -1017,13 +1017,15 @@ pub struct World {
     /// and the wind at them now (m/s).
     pub cloud_wind_km: [f64; 2],
     pub cloud_wind_m_s: glam::Vec2,
+    /// The clock the volumetric clouds form and dissolve by (s of the UTC
+    /// day), held while the photo window holds the clouds still.
+    pub cloud_clock_s: f32,
     /// The cloud kinds drawn now (`env::cloud_layers`).
     pub cloud_layers: aurora_render::CloudLayers,
-    /// The ground under the clouds (cloud_ground.rs), when it was
-    /// made, and its last revision.
+    /// The ground under the clouds (cloud_ground.rs), and when it was
+    /// made.
     pub cloud_ground: Option<Arc<aurora_render::CloudGround>>,
     pub cloud_ground_made: Option<Instant>,
-    pub cloud_ground_rev: u64,
     /// Directions of the shown sun and moon (the sky frame's), for their
     /// beacons.
     pub sky_directions: (glam::Vec3, glam::Vec3),
@@ -1491,10 +1493,10 @@ impl World {
             cloud_scroll: glam::Vec2::ZERO,
             cloud_wind_km: [0.0; 2],
             cloud_wind_m_s: glam::Vec2::ZERO,
+            cloud_clock_s: crate::weather::fog::utc_clock(),
             cloud_layers: aurora_render::CloudLayers::default(),
             cloud_ground: None,
             cloud_ground_made: None,
-            cloud_ground_rev: 0,
             sky_directions: (glam::Vec3::Z, glam::Vec3::NEG_Z),
             sky_bodies: SkyBodies::default(),
             parcel_name: String::new(),

@@ -22,7 +22,7 @@ struct U {
     sun_col: vec4f,        // linear radiance of the light on a cloud
     amb_col: vec4f,        // linear radiance of the sky light on a cloud
     haze: vec4f,           // rgb: haze colour (linear), w: distance of 1/e (km)
-    cam: vec4f,            // xy: camera position in the cloud map's frame (km, z-up horizontal)
+    cam: vec4f,            // xy: camera position in the cloud map's frame (km, z-up horizontal), zw: the view axis's x and y (z-up)
     delta: vec4f,          // xyz: camera move since the last frame (km, z-up), w: 1 = reproject it
     drift: vec4f,          // xy: offset of the pattern (km), z: map tile (km), w: extinction scale
     layer: vec4f,          // x: bottom, y: top (km above the sea when pinned, else above the camera), z: type (0 St .. 1 Cu)
@@ -30,7 +30,7 @@ struct U {
     misc: vec4u,           // frame, steps, light steps, history valid
     gen: vec4u,            // x: z of the first noise layer of this frame's slice; a still: yz: its first pixel in the whole image, w: sub-samples
     planet: vec4f,         // x: the planet's radius (km), y: the camera's height above the sea (km), z: 1 = the world is drawn curved (curvature.rs)
-    scene: vec4f,          // x: the projection's near plane (m), y: 1 = every pixel traced up to the depth, drawn over the ground, z: the camera's height in the layers' frame (km)
+    scene: vec4f,          // x: the projection's near plane (m), y: 1 = every pixel traced up to the depth, drawn over the ground, z: the camera's height in the layers' frame (km), w: the view axis's z
     wind: vec4f,           // xy: the wind at the low clouds (km/s, z-up horizontal), z: the reforming clock (s), w: the heaps' lean (s of wind per km of height)
     layers: vec4f,         // x: the low clouds' variety of type, y: towers, z: the mid layer's cover, w: the cirrus's
     seed: vec4f,           // xy: the place in the fields (km), z: the low shell's top (km, the towers' when any), w: the cirrus streaks' heading (rad)
@@ -240,11 +240,13 @@ const TOWER_KM: f32 = 9.0;
 const ANVIL_KM: f32 = 3.0;
 const EVO_KM: f32 = 31.0;
 const EVO_S: f32 = 900.0;
-// The detail's slow churn (km/s), on a slant so it does not scroll up
-// through the clouds as a wave. (The clock wraps at a UTC day: 86,400 s of
-// it are whole tiles of the detail noise.)
-const BOIL_KM_S: f32 = 0.00025;
-const BOIL_DIR: vec3f = vec3f(0.6, 0.4, 0.69);
+// The detail's slow churn: how far it moves in a UTC day (km), on a slant
+// so it does not scroll up through the clouds as a wave (some 21 km a day,
+// 0.25 m/s). Whole tiles of the detail noise (0.5 km) and of the mid
+// layer's (0.35 km) on every axis: the clock's wrap at midnight shows
+// nothing.
+const BOIL_DAY_KM: vec3f = vec3f(14.0, 7.0, 14.0);
+fn boil() -> vec3f { return BOIL_DAY_KM * (u.wind.z / 86400.0); }
 
 // A smooth field of the base noise over the sky (0..1), `scale` km to a
 // tile, `z` choosing its slice (or the clock running through it).
@@ -368,7 +370,7 @@ fn density(p: vec3f, w: vec4f, off: vec2f, full: bool, kind: f32, towers: f32) -
     base *= mix(smoothstep(0.04, 0.24, base), 1.0, w.g) * mix(0.55, 1.0, cov);
     if !full || base <= 0.0 { return base; }
     let c = textureSampleLevel(curl_t, samp, q.xz / CURL_KM, 0.0).xy * 2.0 - 1.0;
-    let qd = q + vec3f(c.x, 0.0, c.y) * 0.12 * (1.0 - hf) + BOIL_DIR * (u.wind.z * BOIL_KM_S);
+    let qd = q + vec3f(c.x, 0.0, c.y) * 0.12 * (1.0 - hf) + boil();
     let d = textureSampleLevel(detail_t, samp, qd / DETAIL_KM, 0.0);
     let df = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
     // Wispy at the base, billowy towards the top (Schneider 2015): the
@@ -405,7 +407,7 @@ fn mid_density(p: vec3f, off: vec2f, full: bool) -> f32 {
     base *= smoothstep(0.0, 0.3, hf) * (1.0 - smoothstep(0.6, 1.0, hf));
     base = saturate(remap(base, 1.0 - cov, 1.0, 0.0, 1.0));
     if !full || base <= 0.0 { return base * 0.6; }
-    let d = textureSampleLevel(detail_t, samp, (vec3f(xz.x, h, xz.y) + BOIL_DIR * (u.wind.z * BOIL_KM_S)) / (DETAIL_KM * 0.7), 0.0);
+    let d = textureSampleLevel(detail_t, samp, (vec3f(xz.x, h, xz.y) + boil()) / (DETAIL_KM * 0.7), 0.0);
     let df = d.r * 0.625 + d.g * 0.25 + d.b * 0.125;
     return saturate(remap(base, df * mix(0.4, 0.15, sheet), 1.0, 0.0, 1.0)) * 0.6;
 }
@@ -623,13 +625,13 @@ fn sea_t(d: vec3f) -> f32 {
 }
 
 // Distance (km) along the z-up view ray of what the depth prepass holds at
-// a full-resolution pixel (reverse-Z, infinite: depth = near / view z), or
-// far away for the sky.
+// a full-resolution pixel (reverse-Z, infinite: depth = near / view z, z
+// along the camera's axis, which a photo's tile or a VR eye does not have
+// at its centre), or far away for the sky.
 fn scene_km(px: vec2u, dir: vec3f) -> f32 {
     let z = textureLoad(depth_t, min(px, u.sizes.xy - 1u), 0);
     if z <= 0.0 { return 1e9; }
-    let c = u.inv_vp * vec4f(0.0, 0.0, 0.5, 1.0);
-    let fwd = normalize(c.xyz / c.w);
+    let fwd = vec3f(u.cam.z, u.cam.w, u.scene.w);
     return u.scene.x / z / max(dot(dir, fwd), 1e-3) / 1000.0;
 }
 
@@ -884,6 +886,9 @@ fn march_all(dir: vec3f, steps: u32, lsteps: u32, jitter: f32, off: vec2f, tmax:
 // sea under each texel (bent with the planet) toward the sun, through the
 // low layer and the mid layer, on the cheap density. A cloud lets some
 // light through (scattered forward and down), so its shadow is never black.
+// G holds the top of the layers traced, against the camera (km, -4..4 over
+// 0..1): what stands above it is not under them (a skybox over clouds at
+// fixed heights).
 const CLOUD_SHADOW_KM: f32 = 24.0;
 @compute @workgroup_size(8, 8)
 fn gen_shadow(@builtin(global_invocation_id) id: vec3u) {
@@ -893,6 +898,7 @@ fn gen_shadow(@builtin(global_invocation_id) id: vec3u) {
     let xz = (uv - 0.5) * CLOUD_SHADOW_KM;
     let sun = yup(u.sun.xyz);
     var vis = 1.0;
+    var top = low_top();
     if sun.y > 0.03 {
         let p0 = vec3f(xz.x, -dot(xz, xz) / (2.0 * r_planet()) - cam_h(), xz.y) + origin();
         let off = sky_off();
@@ -910,10 +916,11 @@ fn gen_shadow(@builtin(global_invocation_id) id: vec3u) {
             for (var i = 0u; i < 4u; i++) {
                 od += dens_l(p0 + sun * (m0 + (f32(i) + 0.5) * md), off, false, 1u) * md;
             }
+            top = max(top, MID_HI);
         }
         vis = mix(0.22, 1.0, exp(-od * SIGMA * u.drift.w * 0.5));
     }
-    textureStore(shadow_w, id.xy, vec4f(vis, 0.0, 0.0, 1.0));
+    textureStore(shadow_w, id.xy, vec4f(vis, saturate((top - cam_h() + 4.0) / 8.0), 0.0, 1.0));
 }
 
 // ---------------------------------------------------------------- views

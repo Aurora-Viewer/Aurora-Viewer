@@ -10843,7 +10843,6 @@ ui-options-aurora-ground-feet-help = Substitui o posicionamento dos pés normal 
 ui-options-aurora-animation-clock = Tempo de animação
 ui-options-aurora-animation-clock-experimental = Experimental: a reprodução sincronizada ainda está a ser validada no grid para avatares e animesh. Legado continua a ser a predefinição.
 ui-options-aurora-clouds = Nuvens
-ui-options-aurora-clouds-help = O Aurora desenha as nuvens como um volume a alturas reais, iluminado pelo sol do céu e moldado pelas definições de nuvens: cúmulos, camadas e bases sombreadas em vez da camada plana do Legacy Viewer. Ficam no céu e não podem ser alcançadas. Requer uma placa gráfica recente.
 ui-options-aurora-clouds-experimental = Experimental: novo, e a camada plana do Legacy Viewer continua a ser a predefinição até ser testado em mais placas gráficas.
 ui-options-aurora-clouds-volumetric = Volumétrico
 ui-options-aurora-clouds-flat = Camada plana

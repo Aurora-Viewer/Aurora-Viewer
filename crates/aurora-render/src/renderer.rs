@@ -5422,15 +5422,17 @@ fn cloud_targets(
     device: &wgpu::Device,
     size: (u32, u32),
     still: bool,
+    full: bool,
     lost: bool,
 ) -> bool {
-    if clouds.has_targets(size, still) {
+    clouds.keep_full(full);
+    if clouds.has_targets(size, still, full) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still, full));
     if first_use(oom, "volumetric clouds", false, refused && !lost) {
         clouds.release_targets();
         return false;
@@ -15813,7 +15815,15 @@ impl Backend {
         // draws the Legacy layer)
         let cloud_size = (self.targets.color_tex.width().max(2), self.targets.color_tex.height().max(2));
         let cloud_targets_ok = match (&mut self.clouds, &cloud_params) {
-            (Some(c), Some(_)) if c.ready() => cloud_targets(&mut self.oom, c, &self.device, cloud_size, still.is_some(), self.lost.get()),
+            (Some(c), Some(p)) if c.ready() => cloud_targets(
+                &mut self.oom,
+                c,
+                &self.device,
+                cloud_size,
+                still.is_some(),
+                p.pinned,
+                self.lost.get(),
+            ),
             _ => false,
         };
         self.clouds_now = cloud_params.is_some() && cloud_targets_ok;

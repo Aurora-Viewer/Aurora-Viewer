@@ -14381,6 +14381,9 @@ impl App {
         // second), held still by the photo's light (pauseCloudScroll)
         if !self.photo_clouds_paused() {
             self.world.cloud_scroll += sky_frame.cloud_scroll_rate * world_dt / 100.0;
+            // the clock the volumetric clouds form and dissolve by, held
+            // with the rest
+            self.world.cloud_clock_s = crate::weather::fog::utc_clock();
             // The wind carries the clouds too, as it raises the
             // sea (`sea_wind`'s Auto): Aurora Weather's while it blows, the
             // region's at the camera otherwise, faster aloft
@@ -14402,7 +14405,7 @@ impl App {
             self.world.cloud_wind_m_s = wind;
             for i in 0..2 {
                 self.world.cloud_wind_km[i] =
-                    (self.world.cloud_wind_km[i] + f64::from(wind[i] * world_dt) / 1000.0).rem_euclid(105.0 * 64.0);
+                    (self.world.cloud_wind_km[i] + f64::from(wind[i] * world_dt) / 1000.0).rem_euclid(aurora_render::CLOUD_WRAP_KM);
             }
         }
         // The cloud kinds, the region's or the Clouds card's
@@ -15071,7 +15074,7 @@ impl App {
             .map(|c| aurora_render::CloudsFrame {
                 wind_km: self.world.cloud_wind_km,
                 wind_m_s: self.world.cloud_wind_m_s.to_array(),
-                time_s: crate::weather::fog::utc_clock(),
+                time_s: self.world.cloud_clock_s,
                 layers: self.world.cloud_layers,
                 pinned: self.settings.clouds_pinned_drawn(),
                 ground: self.world.cloud_ground.clone(),

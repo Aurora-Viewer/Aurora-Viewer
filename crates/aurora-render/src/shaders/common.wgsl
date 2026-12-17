@@ -2853,9 +2853,12 @@ fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<
 
 // The sunlight the volumetric clouds leave on the ground, from
 // their shadow map (clouds.wgsl `gen_shadow`: 24 km across, centred on the
-// camera), faded out toward its edges; 1 where the Legacy layer draws the
-// clouds (features.w). On top of the sky's own dimming by its cloud
-// shadow, which stays as the Legacy Viewer has it.
+// camera), faded out toward its edges and over the top of the layers (G,
+// against the camera: a surface above clouds at fixed heights is not under
+// them); 1 where the Legacy layer draws the clouds (features.w). On top of
+// the sky's own dimming by its cloud shadow, which stays as the Second Life
+// viewer has it, and with the shadows off too: it is the clouds' own, not a
+// shadow map's.
 @group(0) @binding(47) var cloud_shadow_map: texture_2d<f32>;
 const CLOUD_SHADOW_M: f32 = 24000.0;
 fn cloud_sun(world_pos: vec3<f32>) -> f32 {
@@ -2864,8 +2867,10 @@ fn cloud_sun(world_pos: vec3<f32>) -> f32 {
     }
     let uv = (world_pos.xy - frame.camera_pos.xy) / CLOUD_SHADOW_M + 0.5;
     let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-    let v = textureSampleLevel(cloud_shadow_map, lin_clamp, uv, 0.0).r;
-    return mix(1.0, v, 1.0 - smoothstep(0.38, 0.48, edge));
+    let s = textureSampleLevel(cloud_shadow_map, lin_clamp, uv, 0.0);
+    let top_km = s.g * 8.0 - 4.0;
+    let above = smoothstep(top_km - 0.2, top_km, (world_pos.z - frame.camera_pos.z) / 1000.0);
+    return mix(1.0, s.r, (1.0 - smoothstep(0.38, 0.48, edge)) * (1.0 - above));
 }
 
 fn sun_shadow_maps(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {

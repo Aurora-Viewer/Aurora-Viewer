@@ -8,9 +8,9 @@
 use crate::far_terrain::RegionHeights;
 use std::sync::Arc;
 
-/// The map's side (km) and texels along it (clouds.rs `GROUND_PX`).
+/// The map's side (km) and texels along it (the renderer's texture).
 pub const KM: f32 = 48.0;
-pub const PX: u32 = 64;
+pub const PX: u32 = aurora_render::CLOUD_GROUND_PX;
 /// How often it is made again (s), for the heights that come.
 pub const EVERY_S: f32 = 2.0;
 
@@ -30,6 +30,14 @@ pub enum Sample {
     Ground { height: f32, water: f32 },
 }
 
+/// A new revision of the map (`CloudGround::revision`), never the same twice
+/// in a run: the renderer writes the texture when it changes.
+pub fn next_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// The texel size (m).
 pub fn texel_m() -> f64 {
     f64::from(KM) * 1000.0 / f64::from(PX)
@@ -37,9 +45,15 @@ pub fn texel_m() -> f64 {
 
 /// The map's centre for a camera at `camera_m` (metres on the grid): on the
 /// texel grid, so that the texels sample the same places from one map to
-/// the next.
-pub fn centre_for(camera_m: [f64; 2]) -> [f64; 2] {
+/// the next; the `last` one while the camera is within three quarters of a
+/// texel of it (a camera on a texel's edge made it anew each frame).
+pub fn centre_for(camera_m: [f64; 2], last: Option<[f64; 2]>) -> [f64; 2] {
     let t = texel_m();
+    if let Some(last) = last
+        && (0..2).all(|i| (camera_m[i] - last[i]).abs() < 0.75 * t)
+    {
+        return last;
+    }
     camera_m.map(|v| (v / t).round() * t)
 }
 
@@ -100,7 +114,7 @@ mod tests {
 
     #[test]
     fn land_sea_and_unknown_texels() {
-        let centre = centre_for([10_000.0, 10_000.0]);
+        let centre = centre_for([10_000.0, 10_000.0], None);
         // land (60 m over water 20 m) east of the centre, sea west, nothing
         // known south of it
         let g = build(centre, 1, |x, y| {
@@ -128,9 +142,13 @@ mod tests {
     #[test]
     fn the_centre_sits_on_the_texel_grid() {
         let t = texel_m();
-        let c = centre_for([1234.5, 98_765.4]);
+        let c = centre_for([1234.5, 98_765.4], None);
         for v in c {
             assert!((v / t - (v / t).round()).abs() < 1e-9);
         }
+        // kept while the camera stays near it, across a texel's edge
+        let near = [c[0] + 0.6 * t, c[1] - 0.6 * t];
+        assert_eq!(centre_for(near, Some(c)), c);
+        assert_ne!(centre_for([c[0] + 0.8 * t, c[1]], Some(c)), c);
     }
 }

@@ -10790,7 +10790,6 @@ ui-options-aurora-ground-feet-help = Erstatt standard fotplassering fra Legacy V
 ui-options-aurora-animation-clock = Tidsstyring av animasjoner
 ui-options-aurora-animation-clock-experimental = Eksperimentelt: synkronisert avspilling valideres fortsatt på gridet for avatarer og animesh. Legacy er fortsatt standard.
 ui-options-aurora-clouds = Skyer
-ui-options-aurora-clouds-help = Aurora tegner skyene som et volum i virkelige skyhøyder, belyst av himmelens sol og formet av skyinnstillingene: hauger, lag og skyggelagte undersider i stedet for det flate laget i Legacy Viewer. De blir værende på himmelen og kan ikke nås. Krever et nyere grafikkort.
 ui-options-aurora-clouds-experimental = Eksperimentelt: nytt, og det flate laget fra Legacy Viewer forblir standard til det er prøvd på flere grafikkort.
 ui-options-aurora-clouds-volumetric = Volumetrisk
 ui-options-aurora-clouds-flat = Flatt lag

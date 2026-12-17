@@ -11008,7 +11008,6 @@ ui-options-aurora-ground-feet-help = Zastępuje standardowe stawianie stóp Lega
 ui-options-aurora-animation-clock = Taktowanie animacji
 ui-options-aurora-animation-clock-experimental = Eksperymentalne: zsynchronizowane odtwarzanie jest wciąż sprawdzane w świecie dla awatarów i animeszy. Domyślnie pozostaje Legacy.
 ui-options-aurora-clouds = Chmury
-ui-options-aurora-clouds-help = Aurora rysuje chmury jako bryłę na rzeczywistych wysokościach chmur, oświetloną słońcem nieba i ukształtowaną jego ustawieniami chmur: kłęby, warstwy i zacienione podstawy zamiast płaskiej warstwy Legacy Viewer. Pozostają na niebie i nie da się do nich dotrzeć. Wymaga nowej karty graficznej.
 ui-options-aurora-clouds-experimental = Eksperymentalne: nowość; płaska warstwa Legacy Viewer pozostaje domyślna, dopóki nie zostanie wypróbowana na większej liczbie kart graficznych.
 ui-options-aurora-clouds-volumetric = Wolumetryczne
 ui-options-aurora-clouds-flat = Płaska warstwa
