@@ -417,7 +417,8 @@ pub fn finish_for_exit(limit: std::time::Duration) -> bool {
 ///
 /// The withdrawals are written first, alone: they only make the file
 /// smaller, so removals too many for it (`JOURNAL_LIMIT`) do not keep them
-/// out.
+/// out. Then the removals, in the order asked, as many as the file holds
+/// (`merge_fitting`); the others are said not kept, in the log.
 fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Result<()> {
     retried_until(end, || {
         change_journal(path, Some(end), |_| {
@@ -426,20 +427,46 @@ fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Res
             withdrawals().extend(given_up.into_iter().map(|op| (path.to_owned(), op)));
         })
     })?;
-    let mut written = Vec::new();
+    let (mut written, mut left) = (Vec::new(), 0);
     retried_until(end, || {
-        written.clear();
         change_journal(path, Some(end), |journal| {
-            for pending in pending().iter().filter(|pending| !pending.saved) {
-                let mut removal = pending.removal.clone();
-                removal.asked = rebased(removal.asked);
-                journal.merge(removal);
-                written.push(pending.id);
-            }
+            let unsaved = pending()
+                .iter()
+                .filter(|pending| !pending.saved)
+                .map(|pending| {
+                    let mut removal = pending.removal.clone();
+                    removal.asked = rebased(removal.asked);
+                    (pending.id, removal)
+                })
+                .collect::<Vec<_>>();
+            (written, left) = merge_fitting(journal, unsaved);
         })
     })?;
     mark_saved(&written);
+    if left > 0 {
+        log::warn!("credential removals: {left} not kept for the next start, the file is full");
+    }
     Ok(())
+}
+
+/// The `removals` (with their job ids) merged into `journal` in order, each
+/// only while the file still holds it (`JOURNAL_LIMIT`, after `prune`):
+/// the ids merged, and how many did not fit.
+fn merge_fitting(journal: &mut Journal, removals: Vec<(u64, Removal)>) -> (Vec<u64>, usize) {
+    let (mut merged, mut left) = (Vec::new(), 0);
+    for (id, removal) in removals {
+        let mut trial = journal.clone();
+        trial.merge(removal);
+        trial.prune();
+        let fits = serde_json::to_vec(&trial).is_ok_and(|bytes| bytes.len() as u64 <= JOURNAL_LIMIT);
+        if fits {
+            *journal = trial;
+            merged.push(id);
+        } else {
+            left += 1;
+        }
+    }
+    (merged, left)
 }
 
 /// `change` tried again every 50 ms until `end`, unless the file is too
@@ -2473,6 +2500,34 @@ mod tests {
     /// after them would be pruned at once. The save is not written when it
     /// cannot be listed, and a save recorded when only its record does not
     /// fit stays listed, holding the older removals.
+    /// The exit's removals go to the file as long as it holds them; the
+    /// ones after are left out, not the whole batch.
+    #[test]
+    fn the_removals_that_fit_are_kept_when_the_others_do_not() {
+        let size = |journal: &Journal| serde_json::to_vec(journal).expect("json").len() as u64;
+        let mut full = Journal::default();
+        let mut n = 0u64;
+        while size(&full) <= JOURNAL_LIMIT - 300 {
+            for _ in 0..64 {
+                full.removals.push(removal(SERVICE, &format!("synthetic.room-{n:05}"), 10 + n));
+                n += 1;
+            }
+        }
+        while size(&full) > JOURNAL_LIMIT - 300 {
+            full.removals.pop();
+        }
+        let before = full.removals.len();
+        let small = removal(SERVICE, "synthetic.small", 90_000);
+        let large = removal(SERVICE, &format!("synthetic.large-{}", "x".repeat(400)), 90_001);
+        let last = removal(SERVICE, "synthetic.last", 90_002);
+        let (merged, left) = merge_fitting(&mut full, vec![(1, small.clone()), (2, large), (3, last.clone())]);
+        assert_eq!(merged, [1, 3], "the ones that fit, in order");
+        assert_eq!(left, 1);
+        assert!(size(&full) <= JOURNAL_LIMIT);
+        assert_eq!(full.removals.len(), before + 2);
+        assert!(full.removals.contains(&small) && full.removals.contains(&last));
+    }
+
     /// A file too full for one more removal still takes a withdrawal
     /// alone: the exit writes its withdrawals first (`save_unsaved`), and
     /// does not wait for room that waiting does not make.
