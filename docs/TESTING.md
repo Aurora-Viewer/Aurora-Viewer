@@ -16447,7 +16447,7 @@ What the inventory must show with these scenarios:
   driver counts for the viewer stays the real figure. It replaces the
   budget given out, the driver's lowest of the last minute (log line
   `GPU memory budget: … given out`), which a smaller card would not show
-  either. Frame generation's gate (Linux, DLSS) and the retry of Ray
+  either. Frame generation's gate (Linux and Windows, DLSS) and the retry of Ray
   Reconstruction for photos and films take it only when it is lower than
   the driver's budget.
   - In demo, `AURORA_DEMO_STREAM=3000` with `AURORA_VRAM_BUDGET_MB=2048`
