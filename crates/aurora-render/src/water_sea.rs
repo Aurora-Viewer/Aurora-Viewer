@@ -531,12 +531,17 @@ impl Sea {
             swash,
             reach,
             surf,
+            // the swell's sway, but in the last metre or so of real depth;
+            // and none where the swell's two arms cross in an island's lee,
+            // as `water_sea` (each swayed the water its own way, and along
+            // their seam the mesh tore into a crease), but on the wind sea's
+            // own wave, as `sets`
+            slide: smoothstep(-0.2, 1.5, at.bed) * (1.0 - at.swell.filter(|s| s.lake <= 0.5).map_or(0.0, |s| s.seam.clamp(0.0, 1.0))),
             // the swell's phase where it meets the shoreline just down the
             // beach (same as `water_swash_shift`): the whole swash runs up
             // and drains back as one sheet, instead of each point taking
             // its own phase (refraction shortens the swell to a dozen
             // metres there, which drew bands sliding up the sand)
-            slide: smoothstep(-0.2, 1.5, at.bed),
             shore_shift: shore_shift(at, wave),
         }
     }
@@ -808,7 +813,7 @@ pub struct Local {
     pub ceiling: f32,
     /// How much of the swell's sway across the water is left (0..1): none
     /// in the last metre or so of real depth, so the surface does not slide
-    /// over the land beside it.
+    /// over the land beside it, nor on the seam of an island's lee.
     pub slide: f32,
 }
 
@@ -1713,6 +1718,39 @@ mod tests {
         assert!((at(TAU, 0.0) - at(0.0, 0.0)).abs() < 0.3);
         // along the same crest, a set's peak comes at another place
         assert!((at(0.0, 0.0) - at(0.0, 95.0)).abs() > 0.15, "{} {}", at(0.0, 0.0), at(0.0, 95.0));
+    }
+
+    /// Where the swell's two arms cross in an island's lee, it does not
+    /// sway the water sideways (each arm swayed it its own way, and the mesh
+    /// tore into a crease along their seam). The shader does the same.
+    #[test]
+    fn on_a_lee_seam_the_swell_does_not_sway() {
+        let sea = Sea::default();
+        let on = |seam: f32, shadow: f32| {
+            let at = SeaPoint {
+                swell: Some(SwellPoint {
+                    phase: 0.0,
+                    wave: Vec2::X * (TAU / 400.0),
+                    shadow,
+                    chop: 1.0,
+                    lake: lake_share(shadow),
+                    turn: 0.0,
+                    fade: 1.0,
+                    along: 0.0,
+                    seam,
+                }),
+                ..SeaPoint::open(20.0)
+            };
+            sea.local(&at, shadow, 1.0).slide
+        };
+        assert_eq!(on(0.0, 1.0), 1.0);
+        assert!((on(0.4, 1.0) - 0.6).abs() < 1e-6);
+        assert_eq!(on(1.0, 1.0), 0.0);
+        // (the wind sea's own wave, where the swell does not reach, keeps it)
+        assert_eq!(on(1.0, 0.0), 1.0);
+        let shader = crate::water_spectrum_wgsl();
+        assert!(shader.contains("let seam=select(clamp(at.seam,0.0,1.0),0.0,clamp(at.lake,0.0,1.0)>0.5);"));
+        assert!(shader.contains("let slide=smoothstep(-0.2,1.5,b)*(1.0-seam);"));
     }
 
     /// Kilometres from the sea's home, where the refracted swell turns a

@@ -366,7 +366,12 @@ fn water_sea(p: vec2<f32>, time: f32, quality: u32, sea: WaterSea, at: WaterSeaA
     // shallows, `take`)
     let left=min(cap/max(rest,0.01),1.0)*dry*sqrt(shelter)*smoothstep(0.1,2.0,b)*(1.0-m.take);
     let chop=at.chop*left;
-    let slide=smoothstep(-0.2,1.5,b);
+    // (and none where the swell's two arms cross in an island's lee: each
+    // swayed the water its own way, and along their seam the mesh tore
+    // into a crease, the human, 2026-12-16; not on the wind sea's own
+    // wave, as water_sets)
+    let seam=select(clamp(at.seam,0.0,1.0),0.0,clamp(at.lake,0.0,1.0)>0.5);
+    let slide=smoothstep(-0.2,1.5,b)*(1.0-seam);
     let lean=0.75*breaking*(0.4+0.6*plunge);
     // the main wave
     let k=max(length(at.wave),1e-4);let dir=at.wave/k;
