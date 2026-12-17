@@ -17,6 +17,9 @@
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -62,6 +65,8 @@ pub(crate) mod keycap;
 pub(crate) mod local_texture;
 mod modal_keys;
 pub(crate) mod pills;
+#[cfg(test)]
+mod pointer_over_ui_tests;
 pub(crate) mod reorder;
 mod resize;
 mod restricted_text;
@@ -110,11 +115,51 @@ pub(crate) use workspace::{
     organization_typography, overlay, overlay_frame, paint_world_label,
 };
 
-/// Whether UI owns a world-pointer event at `pos` (logical points). Resize
-/// grips consume the press outside their window too, as LLResizeHandle and
+/// Whether UI owns a world-pointer event at `pos` (logical points), decided
+/// at `pos` itself, like LLViewerWindow::handleAnyMouseClick (Second Life
+/// viewer, indra/newview/llviewerwindow.cpp, unchanged in Firestorm and
+/// Alchemy), which hands the press to the views under its own coordinates
+/// before any tool sees it. egui's pointer can be elsewhere or gone when a
+/// press comes: typing clears it (`PointerGone`, app/typing_pointer.rs) until
+/// the mouse moves, and a press made before egui's next pass still has the
+/// previous position; read there, a click on a Build field went through to
+/// the object behind the window (#6657). Resize grips consume the press
+/// outside their window too, as LLResizeHandle and
 /// LLResizeBar::handleMouseDown do, and egui retains the subsequent drag.
 pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
-    ctx.is_pointer_over_egui() || ctx.egui_wants_pointer_input() || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
+    interface_at(ctx, pos) || ctx.egui_is_using_pointer() || resize::contains_pointer(ctx, pos) || solid_background_at(ctx, pos)
+}
+
+/// `Context::is_pointer_over_egui` asked at `pos` (logical points) instead
+/// of egui's last pointer: the topmost interactable area there, as last
+/// shown, is the interface; a background area only outside the room the
+/// root Ui left free (`record_root_room`), egui's own rule, so the chat
+/// lines and the labels over the world leave it the world's.
+pub(crate) fn interface_at(ctx: &egui::Context, pos: egui::Pos2) -> bool {
+    let Some(layer) = ctx.layer_id_at(pos) else {
+        return false;
+    };
+    if layer.order != egui::Order::Background {
+        return true;
+    }
+    // (none recorded yet: the whole screen is free, as when nothing was
+    // laid out in the root Ui)
+    let room = ctx
+        .data(|d| d.get_temp::<egui::Rect>(root_room_id()))
+        .unwrap_or_else(|| ctx.content_rect());
+    !room.contains(pos)
+}
+
+fn root_room_id() -> egui::Id {
+    egui::Id::unique("aurora_root_ui_room")
+}
+
+/// At the end of the root `run_ui` closure: the room its Ui leaves free,
+/// which egui records for `is_pointer_over_egui` but keeps to itself
+/// (`PassState::root_ui_available_rect`, read the same way by `interface_at`).
+pub(crate) fn record_root_room(ui: &egui::Ui) {
+    let room = ui.available_rect_before_wrap();
+    ui.ctx().data_mut(|d| d.insert_temp(root_room_id(), room));
 }
 
 /// The background areas that are panels of their own, by layer id.
