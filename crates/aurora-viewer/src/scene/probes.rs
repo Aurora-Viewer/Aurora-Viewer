@@ -101,13 +101,6 @@ const DEFAULT_PERIOD: Duration = Duration::from_secs(2);
 /// (`min_interval`): with few probes kept, the paced rate alone would
 /// recapture the same probe again and again for the same picture.
 const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
-/// Captures drawn per second by default once every probe kept has its
-/// capture (`next_capture`, `refresh_per_sec`): the pace the Second Life
-/// viewer draws at 20 fps (doProbeUpdate, one pass a frame), common in a
-/// busy region, where the capture cost matters most. The setting
-/// (`probe_refresh`, 5 to 60 a second) chooses it; 60 a second is the
-/// Second Life viewer's at 60 fps, 5 probes a second (12 captures a
-/// probe, its irradiance and radiance passes).
 const SCAN_PERIOD: Duration = Duration::from_millis(500);
 /// The candidate scan visits every object of the scene and of the world: it
 /// is spread over this many frames (in one frame it made a slow frame every
