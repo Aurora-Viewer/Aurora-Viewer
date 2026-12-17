@@ -222,6 +222,22 @@ fn keeps_aside(kept: bool, level: Option<Preset>) -> bool {
     !kept || level != Some(Preset::Potato)
 }
 
+/// The login card once the safe graphics are forced: the way back whenever
+/// settings are kept aside, now or from before (a Use overtaken by the
+/// forced ones wrote them, and its own answer is dropped; an offer's Use
+/// would replace them by the Potato level). `--safe`'s own card stays.
+/// Nothing kept aside: the card as it was.
+fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced) -> Option<SafeGraphics> {
+    match forced {
+        Forced::Written { .. } => Some(SafeGraphics::Active),
+        Forced::KeptAlready => match card {
+            Some(SafeGraphics::Asked) => card,
+            _ => Some(SafeGraphics::Active),
+        },
+        Forced::Failed(_) => card,
+    }
+}
+
 impl App {
     pub(super) fn safe_graphics_at_start(&mut self) {
         let trouble = crate::crash::take_gpu_trouble();
@@ -273,21 +289,20 @@ impl App {
         // a Use still waiting for its backup is overtaken: its answer would
         // apply the level again and bring its card back after a Restore
         self.safe_graphics.0 = None;
-        match keep_aside_in_turn(&backup_path(), Preset::matching(&self.settings), Backup::read(&self.settings)) {
+        let forced = keep_aside_in_turn(&backup_path(), Preset::matching(&self.settings), Backup::read(&self.settings));
+        match &forced {
+            // the level was set by hand since they were kept aside: they are
+            // stale, the level chosen since is what Restore gives back
             Forced::Written { replaced: true } => {
-                // the level was set by hand since they were kept aside:
-                // they are stale, the level chosen since is what Restore
-                // gives back
                 log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
-                self.login_form.safe_graphics = Some(SafeGraphics::Active);
             }
             Forced::Written { replaced: false } => {
                 log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
-                self.login_form.safe_graphics = Some(SafeGraphics::Active);
             }
             Forced::Failed(e) => log::warn!("safe graphics {why}: {FILE} not written ({e}), the Potato level applied all the same"),
             Forced::KeptAlready => log::info!("safe graphics on {why} (settings kept aside already)"),
         }
+        self.login_form.safe_graphics = card_after_forced(self.login_form.safe_graphics, &forced);
         Preset::Potato.apply(&mut self.settings);
         self.settings.save();
         self.snapshots.settings_changed = true;
@@ -542,10 +557,12 @@ mod tests {
             go_tx
         };
         let go = held(path.clone(), older.clone());
-        // the forced safe graphics' write, asked meanwhile
-        let forced = queue_backup(path.clone(), newer.clone(), || {});
+        // the forced safe graphics' backup, asked meanwhile on a level set
+        // by hand: it finds the Use's and replaces it
+        let forced = queue_keep_aside(&path, Some(Preset::High), newer.clone());
         go.send(()).unwrap();
-        forced.recv_timeout(Duration::from_secs(10)).expect("answered").expect("written");
+        let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
+        assert!(matches!(forced, Forced::Written { replaced: true }), "{forced:?}");
         assert_eq!(read_backup(&path), Some(newer.clone()), "the newer backup lands last");
         // Restore or Stay while a write is under way: the file stays removed
         let go = held(path.clone(), newer.clone());
@@ -572,6 +589,30 @@ mod tests {
         assert!(matches!(forced, Forced::KeptAlready), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato));
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6669: the safe graphics forced while a Use's backup was
+    /// under way, on Potato already, found its backup kept and dropped the
+    /// Use's answer, which would have shown the way back: the card was left
+    /// empty, with settings kept aside and no Restore.
+    #[test]
+    fn forced_safe_graphics_show_the_way_back_whenever_settings_are_kept() {
+        let kept = Forced::KeptAlready;
+        // a Use overtaken (card hidden meanwhile), or an offer still shown
+        assert_eq!(card_after_forced(None, &kept), Some(SafeGraphics::Active));
+        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &kept), Some(SafeGraphics::Active));
+        assert_eq!(card_after_forced(Some(SafeGraphics::Active), &kept), Some(SafeGraphics::Active));
+        // `--safe`'s card says it was asked
+        assert_eq!(card_after_forced(Some(SafeGraphics::Asked), &kept), Some(SafeGraphics::Asked));
+        for replaced in [false, true] {
+            let written = Forced::Written { replaced };
+            assert_eq!(card_after_forced(None, &written), Some(SafeGraphics::Active));
+            assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &written), Some(SafeGraphics::Active));
+        }
+        // nothing kept aside: nothing to restore, the card as it was
+        let failed = Forced::Failed(std::io::Error::other("refused"));
+        assert_eq!(card_after_forced(None, &failed), None);
+        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &failed), Some(SafeGraphics::Offer));
     }
 
     /// A backup replaces the older one whole, and one that cannot be written
