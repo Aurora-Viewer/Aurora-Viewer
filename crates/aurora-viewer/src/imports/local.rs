@@ -704,11 +704,23 @@ impl Watch {
         self.next = Instant::now();
         self
     }
-    pub fn new(mut paths: Vec<PathBuf>) -> Self {
+    /// A watch over `paths` whose stamps are those `known` has for them
+    /// (the stamps of their read): a file with none gets none, so the first
+    /// check loads it again. Asks nothing of the disk, so it is built on the
+    /// frame loop too: a folder on a network share can take seconds to
+    /// answer.
+    pub fn new(mut paths: Vec<PathBuf>, known: &Stamp) -> Self {
         paths.sort();
         paths.dedup();
+        let stamp = paths
+            .iter()
+            .map(|path| {
+                let seen = known.iter().find(|(seen, _)| seen == path).and_then(|(_, value)| *value);
+                (path.clone(), seen)
+            })
+            .collect();
         Self {
-            stamp: stamp(&paths),
+            stamp,
             paths,
             next: Instant::now() + Duration::from_secs(3),
             pending: false,
@@ -727,6 +739,25 @@ impl Watch {
             *value = kept.iter().find(|(seen, _)| seen == path).and_then(|(_, before)| *before);
         }
         self.failures = 0;
+    }
+    /// A watch stamped from the disk now, as a test sets the scene up.
+    #[cfg(test)]
+    pub fn stamped(paths: Vec<PathBuf>) -> Self {
+        let now = stamp(&paths);
+        Self::new(paths, &now)
+    }
+    /// A local preview's watch over one more file (a map set from a file),
+    /// read with `read` (its stamp from before its read, or the one its
+    /// own row holds): the files watched before keep their stamps, the
+    /// entry's `read_stamp` takes the new one. Nothing is asked of the disk.
+    /// `watch` and `read_stamp` are the entry's.
+    pub fn add(watch: &mut Option<Self>, read_stamp: &mut Stamp, path: PathBuf, read: &Stamp) {
+        let (mut paths, mut known) = watch.take().map_or_else(Default::default, |watch| (watch.paths, watch.stamp));
+        known.extend(read.iter().cloned());
+        paths.push(path);
+        read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
+        read_stamp.extend(read.iter().cloned());
+        *watch = Some(Self::new(paths, &known));
     }
     /// After a failed reload: true while the next check should try again.
     /// The last stamp tried is forgotten so that the unchanged file still

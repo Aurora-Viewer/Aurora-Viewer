@@ -281,7 +281,7 @@ fn add_to_the_upload_moves_a_local_row_into_the_queue_and_keeps_its_world_previe
     mesh.local_use_scale = true;
     mesh.preview_generation = 7;
     mesh.local_live = true;
-    mesh.watch = Some(crate::imports::local::Watch::new(vec![mesh.path.clone()]));
+    mesh.watch = Some(crate::imports::local::Watch::stamped(vec![mesh.path.clone()]));
     let local_id = mesh.id;
     let mut imports = Imports {
         entries: vec![mesh],
@@ -356,7 +356,7 @@ fn a_staged_local_preview_comes_back_when_its_row_leaves() {
     // a check running when the watch moves is not waited for: the new
     // owner checks again at once
     if let Some(local) = imports.entries.iter_mut().find(|entry| entry.id == id) {
-        let mut watch = local::Watch::new(vec![local.path.clone()]);
+        let mut watch = local::Watch::stamped(vec![local.path.clone()]);
         watch.pending = true;
         local.watch = Some(watch);
     }

@@ -975,7 +975,7 @@ fn material_map_file_results_survive_image_limit_changes_and_prepare_at_the_curr
         assert_ne!(imports.entries[0].preview_generation, 0);
         imports
             .tx
-            .send(Worker::Map(id, request, 0, Ok(Some(map.clone()))))
+            .send(Worker::Map(id, request, 0, Ok(Some(map.clone())), Vec::new()))
             .expect("file decoded");
         assert!(imports.poll(&ctx, &jobs, &world, &Default::default()).is_empty());
         let entry = &imports.entries[0];
@@ -1012,18 +1012,21 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         ..Default::default()
     };
     for result in [Ok(Some(map.clone())), Ok(None), Err("Obsolete failure".into())] {
-        imports.tx.send(Worker::Map(id, first, 0, result)).expect("obsolete reply");
+        imports
+            .tx
+            .send(Worker::Map(id, first, 0, result, Vec::new()))
+            .expect("obsolete reply");
     }
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(imports.entries[0].material_map_requests[0], Some(latest));
     assert!(imports.message.is_empty());
     imports
         .tx
-        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone())), Vec::new()))
         .expect("normal map");
     imports
         .tx
-        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone())), Vec::new()))
         .expect("base map");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     let Some(Source::Material { images, .. }) = &imports.entries[0].source else {
@@ -1037,7 +1040,10 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     for replacement in [Uuid::new_v4(), Uuid::nil()] {
         let old = imports.entries[0].begin_map_file_request(0).expect("pending file");
         imports.select_map(id, 0, replacement);
-        imports.tx.send(Worker::Map(id, old, 0, Ok(Some(map.clone())))).expect("late file");
+        imports
+            .tx
+            .send(Worker::Map(id, old, 0, Ok(Some(map.clone())), Vec::new()))
+            .expect("late file");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         let Some(Source::Material { value, images }) = &imports.entries[0].source else {
             panic!("material")
@@ -1060,7 +1066,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         .expect("reload with the same map contents");
     imports
         .tx
-        .send(Worker::Map(id, old, 0, Ok(Some(map))))
+        .send(Worker::Map(id, old, 0, Ok(Some(map)), Vec::new()))
         .expect("file from before reload");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests.iter().all(Option::is_none));
@@ -1072,7 +1078,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     let current = imports.entries[0].begin_map_file_request(0).expect("cancelled dialog");
     imports
         .tx
-        .send(Worker::Map(id, current, 0, Ok(None)))
+        .send(Worker::Map(id, current, 0, Ok(None), Vec::new()))
         .expect("cancel current selection");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests[0].is_none());
@@ -2459,7 +2465,7 @@ fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let mut entry = Entry::new("wood.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
-    let mut watch = local::Watch::new(vec![entry.path.clone()]);
+    let mut watch = local::Watch::stamped(vec![entry.path.clone()]);
     watch.pending = true;
     entry.watch = Some(watch);
     entry.local_live = false;
@@ -2497,7 +2503,7 @@ fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
     };
     std::fs::write(&path, png(4)).expect("B");
     let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
-    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
     entry.local_live = true;
     let id = entry.id;
     let mut imports = Imports {
@@ -2848,7 +2854,7 @@ fn refresh_stays_on_after_an_ordinary_row_reloads() {
     let path = root.join("texture-demo.png");
     let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
     assert!(!entry.local && entry.watch.is_none(), "an ordinary row");
-    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
     entry.local_live = true;
     let id = entry.id;
     let mut imports = Imports {
@@ -3011,7 +3017,7 @@ fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
     entry.dependencies = vec!["look.gltf".into(), "A.png".into()];
-    entry.watch = Some(local::Watch::new(files::watch_paths(&entry)));
+    entry.watch = Some(local::Watch::stamped(files::watch_paths(&entry)));
     entry.local_live = true;
     let kept = (PathBuf::from("look.gltf"), Some((std::time::SystemTime::UNIX_EPOCH, 7)));
     if let Some(watch) = &mut entry.watch {

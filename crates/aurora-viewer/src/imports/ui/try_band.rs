@@ -166,7 +166,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
                 // its maps and level files too, as a local preview watches
                 // them, as its source reads them now
                 if entry.watch.is_none() {
-                    entry.watch = Some(crate::imports::local::Watch::new(crate::imports::files::watch_paths(entry)));
+                    // from the stamps of its read, so a save made since
+                    // is loaded at the first check
+                    entry.watch = Some(crate::imports::local::Watch::new(
+                        crate::imports::files::watch_paths(entry),
+                        &entry.read_stamp,
+                    ));
                 } else {
                     crate::imports::files::rewatch(entry, &Vec::new());
                 }

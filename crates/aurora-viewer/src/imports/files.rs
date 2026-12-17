@@ -317,7 +317,51 @@ pub(super) fn mesh_scene(
     Ok((scene, images))
 }
 
+/// Reads a file into its entries, on a worker, each with the stamps of the
+/// files it was made from (`Entry::read_stamp`): the file itself as it was
+/// before its read, the files found while reading it as they are just after.
+/// A local preview's watch starts from them.
 pub(super) fn load(
+    path: &Path,
+    choice: Choice,
+    options: import_texture::Options,
+    sound_limit: u32,
+    prefs: &Preferences,
+    local: bool,
+) -> Result<Vec<Entry>, AssetError> {
+    let before = local::stamp(&[path.to_owned()]);
+    let mut entries = load_read(path, choice, options, sound_limit, prefs, local)?;
+    for entry in &mut entries {
+        stamp_read(entry, &before);
+    }
+    Ok(entries)
+}
+
+/// Sets `entry.read_stamp` over the files it reads now: the ones `before`
+/// has as stamped before their read, the others as they are now (off the
+/// frame loop), and rebuilds its watch, if it has one, from them.
+pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp) {
+    let mut paths = watch_paths(entry);
+    if let Some(watch) = &entry.watch {
+        paths.extend(watch.paths.iter().cloned());
+    }
+    paths.sort();
+    paths.dedup();
+    let later: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| !before.iter().any(|(seen, _)| seen == *path))
+        .cloned()
+        .collect();
+    entry.read_stamp = before.iter().cloned().chain(local::stamp(&later)).collect();
+    if let Some(watch) = entry.watch.take() {
+        let mut fresh = local::Watch::new(watch.paths, &entry.read_stamp);
+        fresh.failures = watch.failures;
+        fresh.auto = watch.auto;
+        entry.watch = Some(fresh);
+    }
+}
+
+fn load_read(
     path: &Path,
     choice: Choice,
     options: import_texture::Options,
@@ -578,7 +622,7 @@ pub(super) fn load(
                 // kept for a queued row too: its refresh watches its maps
                 entry.dependencies = dependencies(&doc, &root, path);
                 if entry.local {
-                    entry.watch = Some(local::Watch::new(entry.dependencies.clone()));
+                    entry.watch = Some(local::Watch::new(entry.dependencies.clone(), &Vec::new()));
                 }
                 entries.push(entry);
             }
@@ -595,7 +639,7 @@ pub(super) fn load(
     }
     entry.local = choice == Choice::Local;
     if entry.local {
-        entry.watch = Some(local::Watch::new(vec![path.to_owned()]));
+        entry.watch = Some(local::Watch::new(vec![path.to_owned()], &Vec::new()));
     }
     Ok(vec![entry])
 }
@@ -640,6 +684,9 @@ fn load_selected(
     }
 }
 
+/// Makes entries local previews, each watching every file it reads, from
+/// the stamps of their read (`Entry::read_stamp`): nothing is asked of the
+/// disk, so a reply applied on the frame loop may call it.
 pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
     for entry in entries {
         entry.local = true;
@@ -652,9 +699,7 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
             entry.local_live = prefs.local_mesh_auto_reload;
         }
         paths.extend(watch_paths(entry));
-        paths.sort();
-        paths.dedup();
-        entry.watch = Some(super::local::Watch::new(paths));
+        entry.watch = Some(super::local::Watch::new(paths, &entry.read_stamp));
     }
 }
 
@@ -666,9 +711,8 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
 /// reads is left out.
 pub fn rewatch(entry: &mut Entry, read: &local::Stamp) {
     if let Some(old) = entry.watch.take() {
-        let mut watch = local::Watch::new(watch_paths(entry));
         let kept: local::Stamp = old.stamp.iter().chain(read).cloned().collect();
-        watch.baseline(&kept);
+        let mut watch = local::Watch::new(watch_paths(entry), &kept);
         watch.failures = old.failures;
         watch.auto = old.auto;
         entry.watch = Some(watch);
@@ -814,18 +858,22 @@ impl Imports {
                 )
                 .pick_file()
             {
-                read(&path)
+                // the file as it is read: a save during the read is noticed
+                let seen = local::stamp(std::slice::from_ref(&path));
+                let result = read(&path)
                     .and_then(|data| import_texture::decode_map(&data))
                     .map(|pixels| {
                         let mut image = local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
                         image.path = Some(path);
                         Some(image)
                     })
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| e.to_string());
+                (result, seen)
             } else {
-                Ok(None)
+                (Ok(None), Vec::new())
             };
-            let _ = tx.send(Worker::Map(id, request, slot, result));
+            let (result, seen) = result;
+            let _ = tx.send(Worker::Map(id, request, slot, result, seen));
             wake.request_repaint();
         });
     }
@@ -914,9 +962,9 @@ impl Imports {
         entry.material_map_requests = [None; 4];
         entry.reloading = true;
         entry.status = Status::Preparing;
-        if let Some(watch) = &entry.watch {
-            self.reload_stamps.insert(id, local::stamp(&watch.paths));
-        }
+        // the files watched, stamped on the worker just before they are
+        // read again: never on the frame loop
+        let watched = entry.watch.as_ref().map(|watch| watch.paths.clone()).unwrap_or_default();
         let path = entry.path.clone();
         let remembered = entry.local.then(|| persistence::Asset::capture(entry));
         // a mesh of the queue keeps its chosen level and collision files and
@@ -938,13 +986,18 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
-            if let Some(remembered) = remembered {
-                let _ = tx.send(Worker::Reloaded(id, remembered.restore(&prefs).map(|entry| vec![entry])));
-                wake.request_repaint();
-                return;
+            let mut before = watched;
+            if !before.contains(&path) {
+                before.push(path.clone());
             }
-            // its path is only the base colour: the whole group again
-            if !loose.is_empty() {
+            let before = local::stamp(&before);
+            // a local preview read from its file (not one restored from what
+            // it remembers) watches every file it reads (`localize`)
+            let fresh_local = local && remembered.is_none() && loose.is_empty();
+            let result = if let Some(remembered) = remembered {
+                remembered.restore(&prefs).map(|entry| vec![entry])
+            } else if !loose.is_empty() {
+                // its path is only the base colour: the whole group again
                 let again = match &loose_chosen {
                     Some(chosen) => loose_material_slots(&loose, options, chosen.wanted()).and_then(|mut entry| {
                         chosen.apply(&mut entry)?;
@@ -952,26 +1005,30 @@ impl Imports {
                     }),
                     None => loose_material_again(&loose, options),
                 };
-                let _ = tx.send(Worker::Reloaded(id, again.map(|entry| vec![entry])));
-                wake.request_repaint();
-                return;
-            }
-            let _ = tx.send(Worker::Reloaded(
-                id,
+                again.map(|entry| vec![entry])
+            } else {
                 load(&path, choice, options, sound_limit, &prefs, local)
                     .map_err(load_error)
                     .and_then(|mut entries| {
-                        if local {
-                            localize(&mut entries, &prefs);
-                        }
                         if let Some(chosen) = &chosen
                             && let [entry] = entries.as_mut_slice()
                         {
                             chosen.apply(entry, false, &prefs)?;
                         }
                         Ok(entries)
-                    }),
-            ));
+                    })
+            };
+            // what each entry was made from, as it was before this read
+            let result = result.map(|mut entries| {
+                for entry in &mut entries {
+                    stamp_read(entry, &before);
+                }
+                if fresh_local {
+                    localize(&mut entries, &prefs);
+                }
+                entries
+            });
+            let _ = tx.send(Worker::Reloaded(id, result));
             wake.request_repaint();
         });
         true
@@ -1824,7 +1881,7 @@ mod tests {
         let high = files.0.join("mesh-demo.dae");
         let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
         entries[0].local_live = true;
-        entries[0].watch = Some(local::Watch::new(vec![high.clone()]));
+        entries[0].watch = Some(local::Watch::stamped(vec![high.clone()]));
         let before = entries[0].watch.as_ref().expect("watched").stamp[0].1;
         let id = entries[0].id;
         let Some(Source::Mesh(draft)) = &entries[0].source else {
@@ -1862,7 +1919,8 @@ mod tests {
         let map = files.0.join("map.png");
         std::fs::copy(files.0.join("texture-demo.png"), &map).expect("a new map");
         reloaded.dependencies = vec![map.clone()];
-        imports.reload_stamps.insert(id, local::stamp(std::slice::from_ref(&high)));
+        // what the worker stamped before the read: the files watched then
+        reloaded.read_stamp = local::stamp(std::slice::from_ref(&high));
         imports.tx.send(Worker::Reloaded(id, Ok(vec![reloaded]))).expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         assert_eq!(stamp_of(&imports, &map), Some(None), "loaded again at the next check");

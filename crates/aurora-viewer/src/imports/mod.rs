@@ -477,6 +477,11 @@ pub struct Entry {
     pub local_scene: bool,
     pub local_scene_size: Option<glam::Vec3>,
     pub watch: Option<local::Watch>,
+    /// The files its source was made from as they were read (taken on the
+    /// worker, the row's own file before its read): what a watch built on
+    /// the frame loop starts from, so a save made since is still noticed
+    /// and no file is asked about there (`local::Watch::new`).
+    pub read_stamp: local::Stamp,
     /// The other files its source reads (a glTF material's maps and
     /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
     pub dependencies: Vec<std::path::PathBuf>,
@@ -628,6 +633,7 @@ impl Entry {
             local_scene,
             local_scene_size: None,
             watch: None,
+            read_stamp: Vec::new(),
             dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
@@ -686,7 +692,9 @@ pub(super) enum Worker {
     PresetMissing(Uuid, u64),
     Local(Uuid, u64, Result<local::Prepared, String>),
     Watch(Uuid, local::Stamp),
-    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>),
+    /// A map file read for a material slot: the draft, the request, the
+    /// slot, the image, and the file's stamp from before its read.
+    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>, local::Stamp),
     Remote(Uuid, LocalImage),
     Audio(Uuid, Uuid, aurora_audio::SoundClip, f32),
     /// A sound preview that could not be made: Play is free again.
@@ -841,10 +849,6 @@ pub struct Imports {
     /// The world frame's origin the anchors' places above are in
     /// (`crate::build::follow_origin`).
     pub anchor_frame: Option<(u32, u32)>,
-    /// The watched files' stamps taken as a reload started, before they are
-    /// read: what that reload loaded (a save during the reload is then
-    /// still seen as a change).
-    reload_stamps: HashMap<Uuid, local::Stamp>,
     pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
@@ -924,7 +928,6 @@ impl Default for Imports {
             anchors_dropped: Vec::new(),
             anchor_confirm: None,
             anchor_frame: None,
-            reload_stamps: HashMap::new(),
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
@@ -1687,7 +1690,6 @@ impl Imports {
                     }
                 }
                 Worker::Reloaded(id, result) => {
-                    let read = self.reload_stamps.remove(&id);
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.reloading = false;
                         // a reload the watch started (not the Reload button)
@@ -1719,23 +1721,28 @@ impl Imports {
                                 // the files the source reads now (a map
                                 // renamed in the document)
                                 entry.dependencies = std::mem::take(&mut updated.dependencies);
+                                // what it was made from, stamped on the
+                                // worker before the read
+                                entry.read_stamp = std::mem::take(&mut updated.read_stamp);
                                 let old = entry.watch.take();
-                                let seen = old.as_ref().map(|watch| watch.stamp.clone());
-                                // an ordinary row's loader gives no watch:
-                                // Refresh keeps one, over the files the
-                                // reloaded source reads (stamped below)
-                                let paths = files::watch_paths(entry);
-                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths)));
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
                                 // files were read: never one taken after,
                                 // which would hide a save made meanwhile. A
                                 // file new to the watch has no stamp of its
-                                // read: the next check loads it again
-                                // (Watch::baseline).
-                                let kept = if auto { seen } else { read };
-                                if let (Some(watch), Some(kept)) = (&mut entry.watch, &kept) {
-                                    watch.baseline(kept);
+                                // read: the next check loads it again. Nothing
+                                // is asked of the disk here.
+                                let kept = match &old {
+                                    Some(watch) if auto => watch.stamp.clone(),
+                                    _ => entry.read_stamp.clone(),
+                                };
+                                // an ordinary row's loader gives no watch:
+                                // Refresh keeps one, over the files the
+                                // reloaded source reads
+                                let paths = files::watch_paths(entry);
+                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths, &kept)));
+                                if let Some(watch) = &mut entry.watch {
+                                    watch.baseline(&kept);
                                 }
                                 entry.sync_image_size(self.load_preferences.limit_texture_size);
                             }
@@ -1885,7 +1892,7 @@ impl Imports {
                     }
                 }
                 Worker::Remote(asset, image) => self.cached_map(asset, image),
-                Worker::Map(id, request, slot, result) => {
+                Worker::Map(id, request, slot, result, read) => {
                     if let Some(entry) = self
                         .entries
                         .iter_mut()
@@ -1901,9 +1908,7 @@ impl Imports {
                                 if entry.local
                                     && let Some(path) = &image.path
                                 {
-                                    let mut paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-                                    paths.push(path.clone());
-                                    entry.watch = Some(local::Watch::new(paths));
+                                    local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
                                 }
                                 images[slot] = Some(image);
                                 maps::set(value, slot, None);
@@ -2023,6 +2028,9 @@ impl Imports {
                                 {
                                     self.message.clear();
                                 }
+                                // the new file as it was before its read
+                                entry.read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
+                                entry.read_stamp.extend(read.iter().cloned());
                                 if entry.local {
                                     let live = entry.local_live;
                                     let kept = entry.watch.as_ref().map(|watch| watch.stamp.clone());

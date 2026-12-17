@@ -183,7 +183,12 @@ impl Asset {
         // keeps how to build it again once its files are back
         entry.loose_maps.clone_from(&self.loose_maps);
         let paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-        entry.watch = Some(local::Watch::new(paths.into_iter().chain(self.watched.iter().cloned()).collect()));
+        // stamped from its read (`files::stamp_read` on the worker after
+        // this), never from the disk here
+        entry.watch = Some(local::Watch::new(
+            paths.into_iter().chain(self.watched.iter().cloned()).collect(),
+            &entry.read_stamp,
+        ));
         entry.local_saved = Some(self.clone());
     }
     fn image_size_limit(&self) -> ImageSizeLimit {
@@ -251,6 +256,9 @@ impl Asset {
         }
         files::localize(std::slice::from_mut(&mut entry), &prefs);
         self.metadata(&mut entry);
+        // every file it watches, as it is read here on the worker
+        let read = entry.read_stamp.clone();
+        files::stamp_read(&mut entry, &read);
         Ok(entry)
     }
     fn unavailable(&self, message: String) -> Entry {
