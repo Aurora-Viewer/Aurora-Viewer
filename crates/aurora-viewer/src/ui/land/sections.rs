@@ -1129,10 +1129,12 @@ fn media(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: &P
                 let target = super::media::media_target(world);
                 let (mut width, mut height) = super::media::media_size_start(ui, target, shown);
                 let (rh, rw) = editable(ui, can_media && allow_resize, |ui| {
-                    let rh = ui.add(super::media::media_size_field(&mut height));
-                    ui.label(RichText::new("×").size(12.0).color(p.muted));
-                    let rw = ui.add(super::media::media_size_field(&mut width));
-                    (rh, rw)
+                    super::media::media_size_fields(ui, target, |ui| {
+                        let rh = ui.add(super::media::media_size_field(&mut height));
+                        ui.label(RichText::new("×").size(12.0).color(p.muted));
+                        let rw = ui.add(super::media::media_size_field(&mut width));
+                        (rh, rw)
+                    })
                 });
                 if let Some((w, h)) = super::media::media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
                     world.land.update(|u| {

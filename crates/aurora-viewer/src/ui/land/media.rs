@@ -192,10 +192,13 @@ pub(super) fn show(
         let target = media_target(world);
         let (mut width, mut height) = media_size_start(ui, target, shown);
         let tip = aurora_i18n::tr!("ui-land-media-web-media-size-leave-0-for-the-default");
-        let rw = ui.add_enabled(can && allow_resize, media_size_field(&mut width)).on_hover_text(tip);
-        let rh = ui
-            .add_enabled(can && allow_resize, media_size_field(&mut height))
-            .on_hover_text(tip);
+        let (rw, rh) = media_size_fields(ui, target, |ui| {
+            let rw = ui.add_enabled(can && allow_resize, media_size_field(&mut width)).on_hover_text(tip);
+            let rh = ui
+                .add_enabled(can && allow_resize, media_size_field(&mut height))
+                .on_hover_text(tip);
+            (rw, rh)
+        });
         dim(ui, p, "pixels");
         if let Some((w, h)) = media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
             world.land.update(|u| {
@@ -332,6 +335,15 @@ pub(super) fn media_size_field(value: &mut i32) -> egui::DragValue<'_> {
         .update_while_editing(false)
 }
 
+/// Draws the media size fields under an id of the parcel they edit. A size
+/// typed but not yet committed belongs to that parcel: when the selection
+/// changes under it (the parcel subdivided or joined, another one selected),
+/// the fields get new ids, so the draft is dropped instead of being committed
+/// to the new parcel on Enter, like a drag (`HeldMediaSize::Cancelled`).
+pub(super) fn media_size_fields<R>(ui: &mut egui::Ui, target: MediaTarget, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.push_id(("land-media-size-fields", target), add).inner
+}
+
 fn media_size_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("land-media-size")
 }
@@ -387,19 +399,21 @@ mod tests {
         assert_eq!(with_held((256, 128), Some(HeldMediaSize::Cancelled)), (256, 128));
     }
 
-    /// Typing a size commits it once, on Enter: one parcel update, not one
-    /// per keystroke.
-    #[test]
-    fn a_typed_size_is_committed_once_on_enter() {
+    /// Types `digits` in one media size field showing 2048 for the parcel
+    /// `before`, switches the selection to `after`, then presses Enter.
+    /// Returns the commits seen while typing, then the field's value and
+    /// every commit at the end.
+    fn type_a_size(digits: &str, before: MediaTarget, after: MediaTarget) -> (Vec<i32>, i32, Vec<i32>) {
         use crate::ui::widgets::elide_tests::Frames;
         let mut frames = Frames::new();
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
         let mut value = 2048;
         let mut commits = vec![];
         let at = std::cell::Cell::new(egui::Pos2::ZERO);
+        let target = std::cell::Cell::new(before);
         let run = |frames: &mut Frames, value: &mut i32, commits: &mut Vec<i32>, events: Vec<egui::Event>| {
             frames.run(events, |ui| {
-                let r = ui.add(media_size_field(value));
+                let r = media_size_fields(ui, target.get(), |ui| ui.add(media_size_field(value)));
                 at.set(r.rect.center());
                 if r.changed() {
                     commits.push(*value);
@@ -431,13 +445,35 @@ mod tests {
         }
         run(&mut frames, &mut value, &mut commits, vec![]);
         run(&mut frames, &mut value, &mut commits, key(egui::Key::A, egui::Modifiers::COMMAND));
-        for digit in ["6", "0", "0"] {
-            run(&mut frames, &mut value, &mut commits, vec![egui::Event::Text(digit.into())]);
+        for digit in digits.chars() {
+            run(&mut frames, &mut value, &mut commits, vec![egui::Event::Text(digit.to_string())]);
         }
-        assert_eq!((value, commits.as_slice()), (2048, &[][..]), "nothing is sent while typing");
+        let typing = commits.clone();
+        target.set(after);
+        run(&mut frames, &mut value, &mut commits, vec![]);
         run(&mut frames, &mut value, &mut commits, key(egui::Key::Enter, egui::Modifiers::NONE));
         run(&mut frames, &mut value, &mut commits, vec![]);
-        assert_eq!((value, commits.as_slice()), (600, &[600][..]), "Enter sends the typed size once");
+        (typing, value, commits)
+    }
+
+    /// Typing a size commits it once, on Enter: one parcel update, not one
+    /// per keystroke.
+    #[test]
+    fn a_typed_size_is_committed_once_on_enter() {
+        let here = Some((7, 3));
+        let (typing, value, commits) = type_a_size("600", here, here);
+        assert_eq!(typing, Vec::<i32>::new(), "nothing is sent while typing");
+        assert_eq!((value, commits), (600, vec![600]), "Enter sends the typed size once");
+    }
+
+    /// A size typed for one parcel is dropped when the selection changes
+    /// before Enter: it never goes to the new parcel.
+    #[test]
+    fn a_typed_size_is_dropped_when_the_parcel_changes() {
+        for after in [Some((7, 4)), Some((8, 3)), None] {
+            let (_, value, commits) = type_a_size("600", Some((7, 3)), after);
+            assert_eq!((value, commits), (2048, vec![]), "nothing sent to {after:?}");
+        }
     }
 
     #[test]
