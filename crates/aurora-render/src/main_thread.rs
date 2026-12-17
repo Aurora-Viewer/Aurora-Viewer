@@ -629,7 +629,7 @@ impl Renderer {
         let desc = || {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = crate::BACKENDS;
-            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
+            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").as_deref());
             desc
         };
         // the card opened through the VR runtime, watched by the viewer
@@ -3218,14 +3218,20 @@ fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool
     }
 }
 
-fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
-    if validation {
-        wgpu::InstanceFlags::debugging()
-    } else {
+/// The instance flags for `AURORA_GPU_VALIDATION`'s value. Unset: none.
+/// `gpu`: the Khronos layer's GPU-assisted checks too (out-of-bounds buffer
+/// and descriptor accesses found by instrumenting the shaders; much slower).
+/// Any other value: the layer's core checks, with its synchronization
+/// validation, which wgpu-hal turns on whenever the layer offers
+/// VK_EXT_validation_features (`vulkan/instance.rs`).
+fn gpu_instance_flags(validation: Option<&std::ffi::OsStr>) -> wgpu::InstanceFlags {
+    match validation {
         // No VALIDATION_INDIRECT_CALL: wgpu does not apply it to the GPU-culled
         // scene's multi_draw_indexed_indirect_count (cull.wgsl clamps those
         // ranges), and the CPU-built lists are range-checked when pushed.
-        wgpu::InstanceFlags::empty()
+        None => wgpu::InstanceFlags::empty(),
+        Some(value) if value.eq_ignore_ascii_case("gpu") => wgpu::InstanceFlags::advanced_debugging(),
+        Some(_) => wgpu::InstanceFlags::debugging(),
     }
 }
 
@@ -3334,9 +3340,21 @@ mod tests {
 
     #[test]
     fn indirect_call_validation_is_left_to_debugging() {
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::DEBUG));
-        assert!(gpu_instance_flags(true).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::DEBUG));
+    }
+
+    /// `AURORA_GPU_VALIDATION=gpu` adds the layer's GPU-assisted checks; any
+    /// other value keeps the core and synchronization ones alone.
+    #[test]
+    fn gpu_assisted_validation_only_when_asked() {
+        let gpu = wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+        assert!(gpu_instance_flags(Some("gpu".as_ref())).contains(gpu | wgpu::InstanceFlags::VALIDATION));
+        assert!(gpu_instance_flags(Some("GPU".as_ref())).contains(gpu));
+        assert!(!gpu_instance_flags(Some("1".as_ref())).contains(gpu));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::VALIDATION));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION));
     }
 
     #[test]
