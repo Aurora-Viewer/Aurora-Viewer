@@ -28,9 +28,48 @@ use crate::graphics_presets::{Preset, Values};
 use crate::ui::login::safe_graphics_notice::{Choice, SafeGraphics};
 
 const FILE: &str = "graphics-before-safe.json";
+/// Beside the file while the settings it keeps are older than the ones the
+/// forced safe graphics replaced ([`Job::older`]): a write over them that
+/// failed leaves this mark, so that the card still says so after a restart
+/// (CodeRabbit on #6669). Every write of the file removes it, and every
+/// removal of the file (Restore, Stay, a level set back by hand) takes it
+/// along: it never outlives the settings it is about. An empty file of the
+/// viewer's own, never a field of `settings.json`.
+const OLDER: &str = "graphics-before-safe.older";
 
 fn backup_path() -> std::path::PathBuf {
     crate::settings::config_dir().join(FILE)
+}
+
+/// The mark of [`OLDER`] beside the file at `path`.
+fn older_mark(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_file_name(OLDER)
+}
+
+/// Whether the file at `path` keeps older settings than the ones the
+/// forced safe graphics replaced ([`OLDER`]); read on the save queue, or at
+/// start before anything was queued.
+fn kept_older(path: &std::path::Path) -> bool {
+    path.exists() && older_mark(path).exists()
+}
+
+/// The mark of [`OLDER`] left, from a save thread of [`queue_path`]. Not
+/// written: the card says so for this session only, the log tells.
+fn mark_older(path: &std::path::Path) {
+    if let Err(e) = crate::atomic_file::write(&older_mark(path), b"") {
+        log::warn!("{OLDER} not written ({e}): the card says the settings kept aside are older for this session only");
+    }
+}
+
+/// The mark of [`OLDER`] removed, from a save thread of [`queue_path`]. One
+/// that stays makes the card say the settings kept aside are older when
+/// they are not: the cautious side.
+fn forget_older(path: &std::path::Path) {
+    match std::fs::remove_file(older_mark(path)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("{OLDER} not removed ({e})"),
+    }
 }
 
 /// The save queue (saves.rs) every write and removal of the file, and the
@@ -102,10 +141,14 @@ impl Backup {
 /// safe graphics wait for it (`safe_graphics_forced` says why). Every
 /// write and removal of the file goes through the settings' save queue
 /// ([`queue_path`]), so they land in the order they were asked: a Use's
-/// write still under way never brings back a file removed after it.
+/// write still under way never brings back a file removed after it. Once
+/// written, the file holds the current settings: no longer older ones
+/// ([`OLDER`]).
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
-    crate::atomic_file::write(path, &bytes)
+    crate::atomic_file::write(path, &bytes)?;
+    forget_older(path);
+    Ok(())
 }
 
 /// The login card's state between frames.
@@ -116,7 +159,7 @@ pub(super) struct Job {
     pending: Option<(std::sync::mpsc::Receiver<std::io::Result<()>>, Backup)>,
     /// The forced safe graphics could not keep the settings aside, and the
     /// ones kept before stay: Restore gives back those older ones, and the
-    /// card says so (`SafeGraphics::Older`).
+    /// card says so (`SafeGraphics::Older`), after a restart too ([`OLDER`]).
     older: bool,
 }
 
@@ -174,8 +217,10 @@ fn use_after_backup(settings: &mut crate::settings::Settings, written: std::io::
 /// What the forced safe graphics did with the settings ([`keep_aside_in_turn`]).
 #[derive(Debug)]
 enum Forced {
-    /// Settings were kept aside already, and stay ([`keeps_aside`]).
-    KeptAlready,
+    /// Settings were kept aside already, and stay ([`keeps_aside`]);
+    /// `older`: older than the ones replaced by forced safe graphics
+    /// before, in this session or an earlier one ([`OLDER`]).
+    KeptAlready { older: bool },
     /// Kept aside now; `replaced`: over settings kept before.
     Written { replaced: bool },
     /// Not written; `kept`: settings kept before are still there (the
@@ -204,19 +249,33 @@ fn queue_keep_aside(queue: &std::path::Path, path: &std::path::Path, on_potato: 
     crate::saves::in_turn(queue, move || {
         let kept = job_path.exists();
         let forced = if !keeps_aside(kept, on_potato) {
-            Forced::KeptAlready
+            Forced::KeptAlready {
+                older: kept_older(&job_path),
+            }
         } else {
             match write_backup(&job_path, &backup) {
                 Ok(()) => Forced::Written { replaced: kept },
                 Err(error) => Forced::Failed {
+                    kept: kept_after_failure(&job_path),
                     error,
-                    kept: job_path.exists(),
                 },
             }
         };
         let _ = tx.send(forced);
     });
     rx
+}
+
+/// After a forced write of the file that failed, on its save thread: whether
+/// settings kept before stay (the write replaces the file whole or not at
+/// all). They are older than the ones the Potato level replaces: the mark
+/// of [`OLDER`] says so, until they are replaced, restored or dropped.
+fn kept_after_failure(path: &std::path::Path) -> bool {
+    let kept = path.exists();
+    if kept {
+        mark_older(path);
+    }
+    kept
 }
 
 /// The file removed on the save queue ([`queue_path`]): after a write of it
@@ -235,49 +294,87 @@ fn remove_backup_if(queue: &std::path::Path, path: std::path::PathBuf, backup: B
     });
 }
 
-/// The file removed, from a save thread of [`queue_path`].
+/// The file removed, from a save thread of [`queue_path`], and its mark
+/// of [`OLDER`] with it; a file that stays keeps its mark.
 fn remove_now(path: &std::path::Path) {
     match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(()) => forget_older(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => forget_older(path),
         Err(e) => log::warn!("{FILE} not removed ({e})"),
     }
 }
 
+/// The file read whole, again for an instant while another program holds
+/// it (`atomic_file::read_published`): no file is `NotFound`, and a file
+/// that could not be read (held longer) or understood (a later version's)
+/// is another error, never taken for no file.
+fn load_backup(path: &std::path::Path) -> std::io::Result<Backup> {
+    let bytes = match crate::atomic_file::read_published(path) {
+        crate::atomic_file::Published::Bytes(bytes) => bytes,
+        crate::atomic_file::Published::Absent => return Err(std::io::ErrorKind::NotFound.into()),
+        crate::atomic_file::Published::Refused(e) => return Err(e),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
-    let bytes = std::fs::read(path).ok()?;
-    match serde_json::from_slice(&bytes) {
-        Ok(backup) => Some(backup),
-        Err(e) => {
-            // a later version may have changed the level's values: the
-            // safe graphics stay, nothing to restore
-            log::warn!("{FILE} not read ({e}): nothing to restore");
-            None
+    load_backup(path).ok()
+}
+
+/// What Restore found in the file ([`restore_into`]).
+#[derive(Debug)]
+enum Restored {
+    /// The settings kept aside are back: the file can go once they are saved.
+    Done,
+    /// No file any more (removed meanwhile): nothing to restore.
+    Gone,
+    /// The file is there but could not be read (another program holds it)
+    /// or understood (a later version wrote it): nothing changed, and the
+    /// file stays, for Restore to try again or a later version to read
+    /// (CodeRabbit on #6669: it was removed, as if nothing were kept).
+    Unread(std::io::Error),
+}
+
+/// Restore's read of the file: the settings kept aside written back into
+/// `settings` only when the whole file was read.
+fn restore_into(path: &std::path::Path, settings: &mut crate::settings::Settings) -> Restored {
+    match load_backup(path) {
+        Ok(backup) => {
+            backup.write(settings);
+            Restored::Done
         }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Restored::Gone,
+        Err(e) => Restored::Unread(e),
     }
 }
 
 /// The card to show at start: an offer after GPU trouble, else the way
 /// back while settings are kept aside, said as `--safe`'s when it asked
-/// (`asked`), or as older settings when `--safe` could not keep the current
-/// ones over them (`older`). `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older`
-/// shows each in demo.
+/// (`asked`), or as older settings when forced safe graphics (`--safe`, GPU
+/// losses, now or in an earlier session) could not keep the current ones
+/// over them (`older`). `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread`
+/// shows each in demo (`unread`: as after a Restore that could not read
+/// the file).
 pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo: Option<&str>) -> Option<SafeGraphics> {
     match demo {
         Some("offer") => return Some(SafeGraphics::Offer),
         Some("active") => return Some(SafeGraphics::Active),
         Some("asked") => return Some(SafeGraphics::Asked),
         Some("older") => return Some(SafeGraphics::Older),
+        Some("unread") => return Some(SafeGraphics::Unread),
         _ => {}
     }
+    let way_back = |or| Some(if older { SafeGraphics::Older } else { or });
     // `--safe` applied them already: an offer's Use would keep the Potato
     // level aside in place of the user's settings
     if asked && kept {
-        Some(if older { SafeGraphics::Older } else { SafeGraphics::Asked })
+        way_back(SafeGraphics::Asked)
     } else if trouble {
         Some(SafeGraphics::Offer)
+    } else if kept {
+        way_back(SafeGraphics::Active)
     } else {
-        kept.then_some(SafeGraphics::Active)
+        None
     }
 }
 
@@ -326,7 +423,7 @@ fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced, older: bool) -
         Forced::Failed { kept: false, .. } => card,
         _ if older => Some(SafeGraphics::Older),
         Forced::Written { .. } => Some(SafeGraphics::Active),
-        Forced::KeptAlready | Forced::Failed { kept: true, .. } => match card {
+        Forced::KeptAlready { .. } | Forced::Failed { kept: true, .. } => match card {
             Some(SafeGraphics::Asked) => card,
             _ => Some(SafeGraphics::Active),
         },
@@ -341,7 +438,8 @@ fn older_after_forced(forced: &Forced, older: bool) -> bool {
     match forced {
         Forced::Failed { kept, .. } => *kept,
         Forced::Written { .. } => false,
-        Forced::KeptAlready => older,
+        // the mark, or this session's word when the mark was not written
+        Forced::KeptAlready { older: marked } => *marked || older,
     }
 }
 
@@ -355,9 +453,12 @@ impl App {
         let mut kept = path.exists();
         if left_by_hand(kept, Preset::matching(&self.settings)) {
             log::info!("safe graphics left by hand: the settings kept aside dropped");
-            remove_backup(&queue_path(), path);
+            remove_backup(&queue_path(), path.clone());
             kept = false;
         }
+        // older settings kept aside by an earlier session's forced safe
+        // graphics (`--safe` read the mark already, on the save queue)
+        self.safe_graphics.older = kept && (self.safe_graphics.older || kept_older(&path));
         let demo = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var("AURORA_DEMO_SAFE_GRAPHICS").ok());
         self.login_form.safe_graphics = at_start(trouble, kept, crate::cli::get().safe, self.safe_graphics.older, demo.as_deref());
     }
@@ -415,7 +516,10 @@ impl App {
                 "safe graphics {why}: {FILE} not written ({error}), the Potato level applied all the same{}",
                 if *kept { "; the settings kept before stay" } else { "" }
             ),
-            Forced::KeptAlready => log::info!("safe graphics on {why} (settings kept aside already)"),
+            Forced::KeptAlready { older } => log::info!(
+                "safe graphics on {why} (settings kept aside already{})",
+                if *older { ", older than the ones replaced since" } else { "" }
+            ),
         }
         self.safe_graphics.older = older_after_forced(&forced, self.safe_graphics.older);
         self.login_form.safe_graphics = card_after_forced(self.login_form.safe_graphics, &forced, self.safe_graphics.older);
@@ -445,18 +549,33 @@ impl App {
                 self.login_form.safe_graphics = None;
             }
             Choice::Restore => {
-                self.safe_graphics = Job::default();
                 crate::saves::wait_for(&queue, crate::saves::BEFORE_READ);
-                if let Some(backup) = read_backup(&path) {
-                    backup.write(&mut self.settings);
-                    log::info!("graphics settings restored from {FILE}");
+                match restore_into(&path, &mut self.settings) {
+                    Restored::Done => {
+                        self.safe_graphics = Job::default();
+                        log::info!("graphics settings restored from {FILE}");
+                        // the file goes once the settings it gave back are
+                        // on the disk, in turn after them: if they cannot be
+                        // saved, it stays, and the card offers it again at
+                        // the next start
+                        self.settings.save_then(move || remove_now(&path));
+                        self.snapshots.settings_changed = true;
+                        self.login_form.safe_graphics = None;
+                    }
+                    Restored::Gone => {
+                        self.safe_graphics = Job::default();
+                        log::info!("nothing to restore: {FILE} removed meanwhile");
+                        // its mark of older settings, if any, goes with it
+                        remove_backup(&queue, path);
+                        self.login_form.safe_graphics = None;
+                    }
+                    Restored::Unread(e) => {
+                        // nothing changed: the file and the way back stay,
+                        // and the card says why
+                        log::warn!("graphics settings not restored: {FILE} not read ({e}), kept for another try");
+                        self.login_form.safe_graphics = Some(SafeGraphics::Unread);
+                    }
                 }
-                // the file goes once the settings it gave back are on the
-                // disk, in turn after them: if they cannot be saved, it
-                // stays, and the card offers it again at the next start
-                self.settings.save_then(move || remove_now(&path));
-                self.snapshots.settings_changed = true;
-                self.login_form.safe_graphics = None;
             }
             Choice::Stay => {
                 self.safe_graphics = Job::default();
@@ -540,8 +659,8 @@ mod tests {
         assert!(older_after_forced(&failed(true), false));
         assert!(!older_after_forced(&failed(false), true), "nothing kept: nothing older");
         assert!(!older_after_forced(&Forced::Written { replaced: true }, true));
-        assert!(older_after_forced(&Forced::KeptAlready, true), "kept as they were");
-        assert!(!older_after_forced(&Forced::KeptAlready, false));
+        assert!(older_after_forced(&Forced::KeptAlready { older: false }, true), "kept as they were");
+        assert!(!older_after_forced(&Forced::KeptAlready { older: false }, false));
         assert_eq!(at_start(false, true, true, true, None), Some(SafeGraphics::Older));
         assert_eq!(at_start(true, true, true, true, None), Some(SafeGraphics::Older));
         assert_eq!(at_start(false, true, true, false, None), Some(SafeGraphics::Asked));
@@ -554,7 +673,10 @@ mod tests {
             Some(SafeGraphics::Asked),
         ] {
             assert_eq!(card_after_forced(card, &failed(true), true), Some(SafeGraphics::Older));
-            assert_eq!(card_after_forced(card, &Forced::KeptAlready, true), Some(SafeGraphics::Older));
+            assert_eq!(
+                card_after_forced(card, &Forced::KeptAlready { older: false }, true),
+                Some(SafeGraphics::Older)
+            );
         }
     }
 
@@ -804,7 +926,7 @@ mod tests {
         assert_eq!(read_backup(&path), Some(on_potato.clone()));
         // nothing ahead, settings kept aside on Potato: they stay
         let forced = keep_aside_in_turn(&queue, &path, true, newer);
-        assert!(matches!(forced, Forced::KeptAlready), "{forced:?}");
+        assert!(matches!(forced, Forced::KeptAlready { older: false }), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -854,7 +976,7 @@ mod tests {
     /// empty, with settings kept aside and no Restore.
     #[test]
     fn forced_safe_graphics_show_the_way_back_whenever_settings_are_kept() {
-        let kept = Forced::KeptAlready;
+        let kept = Forced::KeptAlready { older: false };
         // a Use overtaken (card hidden meanwhile), or an offer still shown
         assert_eq!(card_after_forced(None, &kept, false), Some(SafeGraphics::Active));
         assert_eq!(
@@ -897,6 +1019,97 @@ mod tests {
             card_after_forced(Some(SafeGraphics::Offer), &failed(false), older),
             Some(SafeGraphics::Offer)
         );
+    }
+
+    /// CodeRabbit on #6669: forced safe graphics that could not keep the
+    /// current settings aside over older ones said so for that session
+    /// only; after a restart, a `--safe` start on Potato kept the older ones
+    /// and its card said the user's settings were kept. The mark beside the
+    /// file carries the word across the restart, until the file is
+    /// replaced, restored or dropped.
+    #[test]
+    fn the_older_settings_warning_outlives_a_restart() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (queue, path) = (dir.join("settings.json"), dir.join(FILE));
+        let mut settings = crate::settings::Settings::default();
+        Preset::Deluxe.apply(&mut settings);
+        let older = Backup::read(&settings);
+        write_backup(&path, &older).expect("written");
+        assert!(!kept_older(&path), "kept as they were: not older");
+        // the forced write over them failed: they stay, marked older
+        assert!(kept_after_failure(&path));
+        assert!(kept_older(&path));
+        assert_eq!(read_backup(&path), Some(older.clone()), "the file is not touched");
+        // the next session starts with `--safe` on Potato (no word of its
+        // own yet): the older ones stay, and the card still says so
+        Preset::Potato.apply(&mut settings);
+        let forced = keep_aside_in_turn(&queue, &path, potato_changes_nothing(&settings), Backup::read(&settings));
+        assert!(matches!(forced, Forced::KeptAlready { older: true }), "{forced:?}");
+        let word = older_after_forced(&forced, false);
+        assert!(word);
+        assert_eq!(card_after_forced(None, &forced, word), Some(SafeGraphics::Older));
+        assert_eq!(at_start(false, true, true, word, None), Some(SafeGraphics::Older));
+        // or without `--safe`: the way back says so too
+        assert_eq!(at_start(false, true, false, kept_older(&path), None), Some(SafeGraphics::Older));
+        // replaced: no longer older
+        Preset::Medium.apply(&mut settings);
+        let forced = keep_aside_in_turn(&queue, &path, potato_changes_nothing(&settings), Backup::read(&settings));
+        assert!(matches!(forced, Forced::Written { replaced: true }), "{forced:?}");
+        assert!(!kept_older(&path) && !older_mark(&path).exists());
+        // restored or dropped: the mark goes with the file
+        assert!(kept_after_failure(&path));
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists() && !older_mark(&path).exists());
+        // a mark left alone (its file removed by an older build) says
+        // nothing, and the next write takes it away
+        mark_older(&path);
+        assert!(!kept_older(&path));
+        write_backup(&path, &older).expect("written");
+        assert!(!kept_older(&path) && !older_mark(&path).exists());
+        // nothing kept when the write failed: no mark
+        std::fs::remove_file(&path).unwrap();
+        assert!(!kept_after_failure(&path));
+        assert!(!older_mark(&path).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: Restore after a read of the file that failed
+    /// saved the safe graphics as they were and removed the file, losing
+    /// the settings kept aside. They come back only from a file read whole;
+    /// otherwise nothing changes and the file stays for another try.
+    #[test]
+    fn restore_keeps_the_file_it_could_not_read() {
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let kept = Backup::read(&settings);
+        Preset::Potato.apply(&mut settings);
+        let potato = Backup::read(&settings);
+        // no file: nothing to restore
+        assert!(matches!(restore_into(&path, &mut settings), Restored::Gone));
+        assert_eq!(Backup::read(&settings), potato);
+        // a file this version cannot understand (a later one's): kept
+        let later = b"{\"draw_distance\": \"far\"}";
+        std::fs::write(&path, later).unwrap();
+        assert!(matches!(restore_into(&path, &mut settings), Restored::Unread(_)));
+        assert_eq!(Backup::read(&settings), potato, "nothing changed");
+        assert_eq!(std::fs::read(&path).unwrap(), later, "the file stays");
+        // a file that cannot be read (here a folder in its place)
+        let unreadable = dir.join("unreadable");
+        std::fs::create_dir(&unreadable).unwrap();
+        assert!(matches!(restore_into(&unreadable, &mut settings), Restored::Unread(_)));
+        assert_eq!(Backup::read(&settings), potato, "nothing changed");
+        // read whole: the settings come back
+        write_backup(&path, &kept).expect("written");
+        assert!(matches!(restore_into(&path, &mut settings), Restored::Done));
+        assert_eq!(Backup::read(&settings), kept);
+        assert_eq!(at_start(false, false, false, false, Some("unread")), Some(SafeGraphics::Unread));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A backup replaces the older one whole, and one that cannot be written

@@ -8359,6 +8359,7 @@ login-safe-graphics-active-title = Graphismes de secours activés
 login-safe-graphics-active = Aurora tourne au niveau Patate depuis que la carte graphique a cessé de répondre. Une fois la cause corrigée (pilote à jour, overlays coupés), remettez vos propres réglages.
 login-safe-graphics-asked = Aurora a démarré avec les graphismes de secours (le niveau Patate), comme --safe l’a demandé. Vos réglages sont mis de côté : remettez-les ici une fois la cause corrigée (pilote à jour, overlays coupés).
 login-safe-graphics-older = Aurora tourne avec les graphismes de secours (le niveau Patate), mais vos réglages actuels n’ont pas pu être mis de côté. Remettre mes graphismes remet des réglages plus anciens, mis de côté auparavant.
+login-safe-graphics-unread = Vos réglages mis de côté n’ont pas pu être lus, donc rien n’a changé. Réessayez Remettre mes graphismes dans un instant (un autre programme tient peut-être le fichier), ou choisissez Garder les graphismes de secours pour les abandonner.
 login-safe-graphics-restore = Remettre mes graphismes
 login-safe-graphics-stay = Garder les graphismes de secours
 login-photo-quality-off-title = Qualité photo coupée

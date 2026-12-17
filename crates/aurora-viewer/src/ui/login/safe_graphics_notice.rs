@@ -21,6 +21,9 @@ pub enum SafeGraphics {
     /// `Active`, but the settings the safe graphics replaced could not be
     /// kept aside: the ones kept before stay, and Restore gives those.
     Older,
+    /// The way back once Restore could not read the settings kept aside:
+    /// nothing changed, they stay, for another try or to be dropped.
+    Unread,
 }
 
 /// What the user chose on the card.
@@ -57,6 +60,10 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                 aurora_i18n::tr!("login-safe-graphics-active-title"),
                 aurora_i18n::tr!("login-safe-graphics-older"),
             ),
+            SafeGraphics::Unread => (
+                aurora_i18n::tr!("login-safe-graphics-active-title"),
+                aurora_i18n::tr!("login-safe-graphics-unread"),
+            ),
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
@@ -81,7 +88,7 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                         choice = Some(Choice::Keep);
                     }
                 }
-                SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older => {
+                SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older | SafeGraphics::Unread => {
                     let restore = aurora_i18n::tr!("login-safe-graphics-restore");
                     if widgets::action_button(ui, p, "arrow-back-up", restore, ActionKind::Caution, size).clicked() {
                         choice = Some(Choice::Restore);
