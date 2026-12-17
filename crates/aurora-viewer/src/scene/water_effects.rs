@@ -115,11 +115,12 @@ fn takes_lakes(cells: &[[f32; 8]]) -> bool {
         .any(|c| c[0] > 0.0 && aurora_render::water_sea::ocean_weights(c[5])[1] > 0.0)
 }
 
-/// A sea grid baking on a worker thread (water_shelter::bake_grid).
+/// A sea grid baking on a worker thread (water_shelter::bake_grid),
+/// with the bake's own elapsed time (ms) for the trace.
 struct SeaBaking {
     origin: Vec2,
     signature: u64,
-    result: std::thread::JoinHandle<Vec<[f32; 8]>>,
+    result: std::thread::JoinHandle<(Vec<[f32; 8]>, f32)>,
 }
 
 /// What a sea grid is baked from, kept while it waits for its shore map:
@@ -383,7 +384,9 @@ impl Effects {
                 swell,
                 ..
             } = inputs;
-            super::water_shelter::bake_grid(origin, SEA_EXTENT, &heights, &boxes, toward, swell, shore.as_deref())
+            let started = Instant::now();
+            let grid = super::water_shelter::bake_grid(origin, SEA_EXTENT, &heights, &boxes, toward, swell, shore.as_deref());
+            (grid, started.elapsed().as_secs_f32() * 1000.0)
         });
         self.sea_baking = Some(SeaBaking { origin, signature, result });
     }
@@ -681,6 +684,7 @@ impl Effects {
         focus: Vec3,
         time: f32,
         settings: WaterEffects,
+        parts: &mut Parts,
     ) -> (Vec<WaterEvent>, Vec<WaterEvent>, WaterGround) {
         if self.region != world.main_region || settings.flags() == 0 {
             *self = Self {
@@ -711,6 +715,7 @@ impl Effects {
         let origin = anchor - Vec2::splat(range);
         if self.ground.extent != extent || self.ground.origin != origin.to_array() || time - self.ground_at > 0.5 {
             self.ground_at = time;
+            let ground_started = Instant::now();
             let heights = ground_grid(origin, extent, |xy| {
                 let p = xy.extend(0.0);
                 let w = water_at(world, p).unwrap_or(world.main_water_height());
@@ -719,6 +724,7 @@ impl Effects {
                 [world.ground_height(p).unwrap_or(w - aurora_render::water_effects::OPEN_DEPTH), w]
             });
             self.bed.sampled(origin, extent, heights, time);
+            parts.add(Part::ParamsWaterGround, ground_started.elapsed().as_secs_f32() * 1000.0);
             // the sea grid (water_shelter.rs): 512 m around the camera,
             // following it in 64 m steps, baked again with the ground; the
             // shelter's lee is downwind of a sea with some wind
@@ -765,6 +771,7 @@ impl Effects {
                         .as_ref()
                         .is_none_or(|g| g.origin != sea_origin || !(0.0..2.0).contains(&(time - g.checked_at)));
                 if due {
+                    let shelter_started = Instant::now();
                     // what the grid is made of: the shelter's prims, the lee's
                     // direction (by 15°) and a coarse look at the ground. The
                     // grid is baked again only when one of them changed, as a
@@ -858,7 +865,7 @@ impl Effects {
                     };
                     // its parts: the prims, the lee, the swell (its way by 7.5°,
                     // its length by 25 %) and a coarse look at the ground
-                    let parts: [u64; 4] = {
+                    let sig_parts: [u64; 4] = {
                         use std::hash::{Hash, Hasher};
                         let hash = |f: &dyn Fn(&mut std::collections::hash_map::DefaultHasher)| {
                             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -896,7 +903,7 @@ impl Effects {
                     let signature = {
                         use std::hash::{Hash, Hasher};
                         let mut h = std::collections::hash_map::DefaultHasher::new();
-                        parts.hash(&mut h);
+                        sig_parts.hash(&mut h);
                         h.finish()
                     };
                     let same = self
@@ -908,20 +915,21 @@ impl Effects {
                     // the next)
                     let still = fading && self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin);
                     if same || still {
+                        parts.add(Part::ParamsWaterShelter, shelter_started.elapsed().as_secs_f32() * 1000.0);
                         if let Some(g) = &mut self.sea_grid {
                             g.checked_at = time;
                         }
                     } else {
                         if self.sea_grid.as_ref().is_some_and(|g| g.origin == sea_origin) {
                             let names = ["what stands in the water", "the lee", "the swell", "the ground"];
-                            let changed: Vec<&str> = (0..4).filter(|&i| parts[i] != self.sea_parts[i]).map(|i| names[i]).collect();
+                            let changed: Vec<&str> = (0..4).filter(|&i| sig_parts[i] != self.sea_parts[i]).map(|i| names[i]).collect();
                             log::info!("water sea grid: baking again, changed: {}", changed.join(", "));
                         }
-                        self.sea_parts = parts;
+                        self.sea_parts = sig_parts;
                         // the largest of what shelters it, to find a prim
                         // calming more water than it seems to
-                        if parts[0] != self.sea_logged_shelter {
-                            self.sea_logged_shelter = parts[0];
+                        if sig_parts[0] != self.sea_logged_shelter {
+                            self.sea_logged_shelter = sig_parts[0];
                             let mut largest: Vec<(usize, &super::water_shelter::ShelterBox)> =
                                 self.crash_objects.iter().copied().zip(&boxes).collect();
                             largest.sort_by(|a, b| (b.1.half.x * b.1.half.y).total_cmp(&(a.1.half.x * a.1.half.y)));
@@ -945,20 +953,25 @@ impl Effects {
                                 .collect();
                             log::info!("water sea grid: {} shelter prims, the largest: {}", boxes.len(), names.join(", "));
                         }
+                        parts.add(Part::ParamsWaterShelter, shelter_started.elapsed().as_secs_f32() * 1000.0);
+                        let shore_started = Instant::now();
                         let heights = super::water_shelter::sample_ground(sea_origin, SEA_EXTENT, ground_water);
                         // the meshes standing in it are drawn into a shore map
                         // (by their shape: their boxes are no stand-in), which
                         // comes back a few frames later; a newer grid's
                         // request replaces an older one's
                         let tag = self.ask_shore(scene, sea_origin, &heights);
+                        parts.add(Part::ParamsWaterShore, shore_started.elapsed().as_secs_f32() * 1000.0);
                         self.sea_waiting = None;
                         let first = self.sea_grid.is_none();
                         if first {
                             // the first grid at once: the sea never starts out
                             // flat and deep while it bakes (its meshes as their
                             // boxes; baked again when the map comes)
+                            let bake_started = Instant::now();
                             let grid = super::water_shelter::bake_grid(sea_origin, SEA_EXTENT, &heights, &boxes, toward, swell, None);
                             self.install_sea_grid(sea_origin, signature, grid, eye.truncate(), time);
+                            parts.add(Part::ParamsWaterBake, bake_started.elapsed().as_secs_f32() * 1000.0);
                         }
                         let inputs = SeaInputs {
                             origin: sea_origin,
@@ -975,7 +988,9 @@ impl Effects {
                             // waits for its map, the grid before it showing
                             self.sea_waiting = Some(inputs);
                         } else if !first {
+                            let submitted = Instant::now();
                             self.bake_on_worker(inputs, None);
+                            parts.add(Part::ParamsWaterSubmit, submitted.elapsed().as_secs_f32() * 1000.0);
                         }
                         log::debug!("water sea grid: sampled in {:.1} ms", started.elapsed().as_secs_f32() * 1000.0);
                     }
@@ -983,6 +998,8 @@ impl Effects {
                 // a grid waiting for its shore map: baked with it once it
                 // came, with the meshes' boxes if it is late (a first grid,
                 // baked with them already, stays as it is)
+                let mut collect_started = Instant::now();
+                let mut collect_ms = 0.0f32;
                 if self.sea_baking.is_none()
                     && let Some(w) = self.sea_waiting.take()
                 {
@@ -995,29 +1012,42 @@ impl Effects {
                         // (the grid moved on: a newer one will be asked for)
                     } else if map.is_some() {
                         log::info!("water sea grid: baking with the shore map");
+                        collect_ms += collect_started.elapsed().as_secs_f32() * 1000.0;
+                        let submitted = Instant::now();
                         self.bake_on_worker(w, map);
+                        parts.add(Part::ParamsWaterSubmit, submitted.elapsed().as_secs_f32() * 1000.0);
+                        collect_started = Instant::now();
                     } else if time > w.deadline {
                         log::info!("water sea grid: the shore map is late, the meshes stand as their boxes");
                         if !w.baked {
+                            collect_ms += collect_started.elapsed().as_secs_f32() * 1000.0;
+                            let submitted = Instant::now();
                             self.bake_on_worker(w, None);
+                            parts.add(Part::ParamsWaterSubmit, submitted.elapsed().as_secs_f32() * 1000.0);
+                            collect_started = Instant::now();
                         }
                     } else {
                         self.sea_waiting = Some(w);
                     }
                 }
+                collect_ms += collect_started.elapsed().as_secs_f32() * 1000.0;
+                parts.add(Part::ParamsWaterCollect, collect_ms);
                 // a grid baked on the worker, taken once ready (one baked for
                 // where the grid no longer is: dropped)
+                let taken_started = Instant::now();
                 if self.sea_baking.as_ref().is_some_and(|b| b.result.is_finished())
                     && let Some(baking) = self.sea_baking.take()
                 {
                     match baking.result.join() {
-                        Ok(grid) if baking.origin == sea_origin => {
+                        Ok((grid, worker_ms)) if baking.origin == sea_origin => {
+                            parts.add(Part::ParamsWaterBakeWorker, worker_ms);
                             self.install_sea_grid(baking.origin, baking.signature, grid, eye.truncate(), time);
                         }
                         Ok(_) => {}
                         Err(_) => log::warn!("water sea grid: the bake failed"),
                     }
                 }
+                parts.add(Part::ParamsWaterCollect, taken_started.elapsed().as_secs_f32() * 1000.0);
                 // (an empty previous grid stays the same buffer: re-sent to
                 // the GPU only when it changes)
                 let (grid, prev) = self.sea_grid.as_ref().map_or_else(
@@ -1050,6 +1080,7 @@ impl Effects {
             self.history.clear();
             return (Vec::new(), Vec::new(), self.ground.clone());
         }
+        let contacts_started = Instant::now();
         if scan_due(self.scan_at, time) {
             self.scan_at = Some(time);
             let mut near: Vec<(f32, usize)> = crate::frame_par::filter_map_indexed(&scene.gpu, SCAN_GRAIN, |i, g| {
@@ -1197,6 +1228,7 @@ impl Effects {
         self.history.retain(|_, contact| time - contact.time < 1.0);
         self.bodies.retain(time);
         self.retain_events(time, settings.quality, eye.truncate());
+        parts.add(Part::ParamsWaterContacts, contacts_started.elapsed().as_secs_f32() * 1000.0);
         (self.events.clone(), contacts, self.ground.clone())
     }
 }
@@ -1429,7 +1461,10 @@ impl Scene {
             log::debug!("water sea toward the shore:{row}");
         }
         effects.take_shore_maps(shore_maps);
-        let (events, contacts, ground) = effects.update(self, world, eye, focus, time, settings);
+        // the tail part ends where the effects' own update begins;
+        // its stages are their own parts inside `Effects::update`
+        parts.lap(Part::ParamsWaterUpdate, t);
+        let (events, contacts, ground) = effects.update(self, world, eye, focus, time, settings, parts);
         // (and again for a grid that came this frame: drawn at the old one's
         // place in its fade, a finished one's, it flashed whole for a frame)
         self.lists.water_sea.shore[0] = effects.sea_grid.as_ref().map_or(1.0, |g| g.blend(time));
@@ -1444,9 +1479,6 @@ impl Scene {
             self.lists.water_events.clear();
             self.lists.water_contacts.clear();
         }
-        // the rest of the update (the shore maps taken, the effects'
-        // own update above) is its own part, through the end
-        parts.lap(Part::ParamsWaterUpdate, t);
     }
 }
 

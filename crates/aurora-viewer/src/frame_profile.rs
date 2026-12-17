@@ -331,9 +331,34 @@ pub enum Part {
     /// Water dripping off the wet avatars (`Params`, inside
     /// `Scene::update_water_effects`).
     ParamsWaterDrip,
-    /// The effects' own update after the drips: the sea resampled,
-    /// the ground and candidates processed, a sea grid baked when
-    /// one comes (`Params`, inside `Scene::update_water_effects`).
+    /// Water effects: the contact ground resampled (the periodic
+    /// ground grid walk, `WaterEffects::update`).
+    ParamsWaterGround,
+    /// Water effects: shelter candidates gathered and change
+    /// detection (the scan, the movers held out, the signature).
+    ParamsWaterShelter,
+    /// Water effects: shore-map preparation (the sea grid's ground
+    /// sampled and its shore map asked for).
+    ParamsWaterShore,
+    /// Water effects: the first sea grid baked synchronously on the
+    /// main thread, so the sea never starts flat.
+    ParamsWaterBake,
+    /// Water effects: asynchronous bakes handed to worker threads
+    /// (the spawn itself, accumulated).
+    ParamsWaterSubmit,
+    /// Water effects: a shore map waited for, a finished bake taken
+    /// and installed (the main thread's share; the worker's own time
+    /// is `ParamsWaterBakeWorker`).
+    ParamsWaterCollect,
+    /// Water effects: a worker bake's own elapsed time, reported
+    /// aggregated on the frame that took its result (not main time).
+    ParamsWaterBakeWorker,
+    /// Water effects: contacts and splashes processed (the candidate
+    /// scan, the body samples, the events emitted).
+    ParamsWaterContacts,
+    /// The rest of the effects' update around those parts: the sea
+    /// log lines and shore maps taken before it, measured to its
+    /// start (`Params`, inside `Scene::update_water_effects`).
     ParamsWaterUpdate,
     /// The linksets held for the water and the wetness settings
     /// (`Params`).
@@ -369,8 +394,16 @@ pub enum Part {
     ExtrasLines,
     /// Land overlays, first-person choice, portal clipping (`Lists`).
     ListsOverlays,
-    /// `Scene::build_lists`: culling and the draw lists (`Lists`).
-    ListsBuild,
+    /// `Scene::build_lists`: the terrain lists (`Lists`).
+    ListsTerrain,
+    /// `Scene::build_lists`: avatar visibility and impostor selection.
+    ListsAvatars,
+    /// `Scene::build_lists`: object candidates gathered for the walk.
+    ListsCandidates,
+    /// `Scene::build_lists`: the parallel face-list construction.
+    ListsFaces,
+    /// `Scene::build_lists`: the per-thread lists merged and sorted.
+    ListsMerge,
     /// What the build tools and the weather add to the lists:
     /// creation preview, holograms, physics-shape selection (`Lists`).
     ListsPreview,
@@ -426,10 +459,43 @@ pub enum Part {
     /// egui around the windows: start and end of the pass (shapes gathered
     /// from the layers), interface sounds.
     UiPass,
+    /// Main thread before the packet leaves: rain/fog ground updates
+    /// and the rest of the pre-render work (`Render`).
+    RenderPre,
+    /// Building the frame packet for the render thread (the render
+    /// call's own measured share, laid on the frame that built it).
+    RenderPacket,
+    /// Waiting for the render thread at the handoff.
+    RenderWait,
+    /// After the render call: capture and photo draws, the window's
+    /// first showing (`Render`).
+    RenderPost,
+    /// `Scene::update_poses`: palette upkeep, the owners gathered,
+    /// skeletons rebuilt, foot support (`Poses`).
+    PoseSetup,
+    /// `Scene::update_poses`: the pose jobs prepared (palettes split
+    /// into chunks, editor and studio pose prepared).
+    PosePrep,
+    /// `Scene::update_poses`: the parallel evaluation on the workers
+    /// (wall time on the main thread).
+    PoseEval,
+    /// `Scene::update_poses`: palettes restored, controllers and
+    /// physics state put back, poses published.
+    PosePublish,
+    /// Network events: received off the channel and classified
+    /// (`Events`).
+    EventsDrain,
+    /// Network events: applied to the world (`Events`).
+    EventsApply,
+    /// Network follow-up: inventory offers, the trash and cache
+    /// polls, received items (`Events`).
+    EventsInventory,
+    /// Network follow-up: skeleton resets applied (`Events`).
+    EventsSkeleton,
 }
 
 impl Part {
-    pub const ALL: [Part; 78] = [
+    pub const ALL: [Part; 102] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -470,6 +536,14 @@ impl Part {
         Part::ParamsWaterAdvance,
         Part::ParamsWaterCrash,
         Part::ParamsWaterDrip,
+        Part::ParamsWaterGround,
+        Part::ParamsWaterShelter,
+        Part::ParamsWaterShore,
+        Part::ParamsWaterBake,
+        Part::ParamsWaterSubmit,
+        Part::ParamsWaterCollect,
+        Part::ParamsWaterBakeWorker,
+        Part::ParamsWaterContacts,
         Part::ParamsWaterUpdate,
         Part::ParamsWaterHeld,
         Part::ParamsWaterScan,
@@ -487,7 +561,11 @@ impl Part {
         Part::ExtrasLostTextures,
         Part::ExtrasLines,
         Part::ListsOverlays,
-        Part::ListsBuild,
+        Part::ListsTerrain,
+        Part::ListsAvatars,
+        Part::ListsCandidates,
+        Part::ListsFaces,
+        Part::ListsMerge,
         Part::ListsPreview,
         Part::ListsWeeds,
         // (paused before the HUDs, as measured: the paused path laps
@@ -512,6 +590,18 @@ impl Part {
         Part::UiOptions,
         Part::UiRest,
         Part::UiPass,
+        Part::RenderPre,
+        Part::RenderPacket,
+        Part::RenderWait,
+        Part::RenderPost,
+        Part::PoseSetup,
+        Part::PosePrep,
+        Part::PoseEval,
+        Part::PosePublish,
+        Part::EventsDrain,
+        Part::EventsApply,
+        Part::EventsInventory,
+        Part::EventsSkeleton,
     ];
 
     /// Prefix of the part's key in the summary: its segment.
@@ -522,7 +612,10 @@ impl Part {
             i if i < Part::ListsOverlays as usize => "e_",
             i if i < Part::AgentSetup as usize => "l_",
             i if i < Part::UiBars as usize => "a_",
-            _ => "u_",
+            i if i < Part::RenderPre as usize => "u_",
+            i if i < Part::PoseSetup as usize => "r_",
+            i if i < Part::EventsDrain as usize => "v_",
+            _ => "n_",
         }
     }
 
@@ -568,6 +661,14 @@ impl Part {
             Part::ParamsWaterAdvance => "water_advance",
             Part::ParamsWaterCrash => "water_crash",
             Part::ParamsWaterDrip => "water_drip",
+            Part::ParamsWaterGround => "water_ground",
+            Part::ParamsWaterShelter => "water_shelter",
+            Part::ParamsWaterShore => "water_shore",
+            Part::ParamsWaterBake => "water_bake",
+            Part::ParamsWaterSubmit => "water_submit",
+            Part::ParamsWaterCollect => "water_collect",
+            Part::ParamsWaterBakeWorker => "water_bake_worker",
+            Part::ParamsWaterContacts => "water_contacts",
             Part::ParamsWaterUpdate => "water_update",
             Part::ParamsWaterHeld => "water_held",
             Part::ParamsPartSources => "part_sources",
@@ -583,7 +684,11 @@ impl Part {
             Part::ExtrasLostTextures => "lost_textures",
             Part::ExtrasLines => "lines",
             Part::ListsOverlays => "overlays",
-            Part::ListsBuild => "build",
+            Part::ListsTerrain => "terrain",
+            Part::ListsAvatars => "avatars",
+            Part::ListsCandidates => "candidates",
+            Part::ListsFaces => "faces",
+            Part::ListsMerge => "merge",
             Part::ListsPreview => "preview",
             Part::ListsWeeds => "weeds",
             Part::ListsHuds => "huds",
@@ -606,6 +711,18 @@ impl Part {
             Part::UiOptions => "options",
             Part::UiRest => "rest",
             Part::UiPass => "pass",
+            Part::RenderPre => "pre",
+            Part::RenderPacket => "packet",
+            Part::RenderWait => "wait",
+            Part::RenderPost => "post",
+            Part::PoseSetup => "pose_setup",
+            Part::PosePrep => "pose_prep",
+            Part::PoseEval => "pose_eval",
+            Part::PosePublish => "pose_publish",
+            Part::EventsDrain => "drain",
+            Part::EventsApply => "apply",
+            Part::EventsInventory => "inventory",
+            Part::EventsSkeleton => "skeleton",
         }
     }
 }
@@ -655,6 +772,14 @@ impl Part {
             Part::ParamsWaterAdvance => "p_water_advance",
             Part::ParamsWaterCrash => "p_water_crash",
             Part::ParamsWaterDrip => "p_water_drip",
+            Part::ParamsWaterGround => "p_water_ground",
+            Part::ParamsWaterShelter => "p_water_shelter",
+            Part::ParamsWaterShore => "p_water_shore",
+            Part::ParamsWaterBake => "p_water_bake",
+            Part::ParamsWaterSubmit => "p_water_submit",
+            Part::ParamsWaterCollect => "p_water_collect",
+            Part::ParamsWaterBakeWorker => "p_water_bake_worker",
+            Part::ParamsWaterContacts => "p_water_contacts",
             Part::ParamsWaterUpdate => "p_water_update",
             Part::ParamsWaterHeld => "p_water_held",
             Part::ParamsPartSources => "p_part_sources",
@@ -670,7 +795,11 @@ impl Part {
             Part::ExtrasLostTextures => "e_lost_textures",
             Part::ExtrasLines => "e_lines",
             Part::ListsOverlays => "l_overlays",
-            Part::ListsBuild => "l_build",
+            Part::ListsTerrain => "l_terrain",
+            Part::ListsAvatars => "l_avatars",
+            Part::ListsCandidates => "l_candidates",
+            Part::ListsFaces => "l_faces",
+            Part::ListsMerge => "l_merge",
             Part::ListsPreview => "l_preview",
             Part::ListsWeeds => "l_weeds",
             Part::ListsHuds => "l_huds",
@@ -693,6 +822,18 @@ impl Part {
             Part::UiOptions => "u_options",
             Part::UiRest => "u_rest",
             Part::UiPass => "u_pass",
+            Part::RenderPre => "r_pre",
+            Part::RenderPacket => "r_packet",
+            Part::RenderWait => "r_wait",
+            Part::RenderPost => "r_post",
+            Part::PoseSetup => "v_pose_setup",
+            Part::PosePrep => "v_pose_prep",
+            Part::PoseEval => "v_pose_eval",
+            Part::PosePublish => "v_pose_publish",
+            Part::EventsDrain => "n_drain",
+            Part::EventsApply => "n_apply",
+            Part::EventsInventory => "n_inventory",
+            Part::EventsSkeleton => "n_skeleton",
         }
     }
 
@@ -737,6 +878,14 @@ impl Part {
             | Part::ParamsWaterAdvance
             | Part::ParamsWaterCrash
             | Part::ParamsWaterDrip
+            | Part::ParamsWaterGround
+            | Part::ParamsWaterShelter
+            | Part::ParamsWaterShore
+            | Part::ParamsWaterBake
+            | Part::ParamsWaterSubmit
+            | Part::ParamsWaterCollect
+            | Part::ParamsWaterBakeWorker
+            | Part::ParamsWaterContacts
             | Part::ParamsWaterUpdate
             | Part::ParamsWaterHeld
             | Part::ParamsPartSources
@@ -751,9 +900,16 @@ impl Part {
             | Part::ExtrasClouds
             | Part::ExtrasLostTextures
             | Part::ExtrasLines => Lap::Extras,
-            Part::ListsOverlays | Part::ListsBuild | Part::ListsPreview | Part::ListsWeeds | Part::ListsHuds | Part::ListsPaused => {
-                Lap::Lists
-            }
+            Part::ListsOverlays
+            | Part::ListsTerrain
+            | Part::ListsAvatars
+            | Part::ListsCandidates
+            | Part::ListsFaces
+            | Part::ListsMerge
+            | Part::ListsPreview
+            | Part::ListsWeeds
+            | Part::ListsHuds
+            | Part::ListsPaused => Lap::Lists,
             Part::AgentSetup | Part::AgentMove | Part::AgentMatrices | Part::AgentCull | Part::AgentStill => Lap::AgentCamera,
             Part::UiBars
             | Part::UiTags
@@ -768,7 +924,17 @@ impl Part {
             | Part::UiOptions
             | Part::UiRest
             | Part::UiPass => Lap::Ui,
+            Part::RenderPre | Part::RenderPacket | Part::RenderWait | Part::RenderPost => Lap::Render,
+            Part::PoseSetup | Part::PosePrep | Part::PoseEval | Part::PosePublish => Lap::Poses,
+            Part::EventsDrain | Part::EventsApply | Part::EventsInventory | Part::EventsSkeleton => Lap::Events,
         }
+    }
+
+    /// Work done on another thread, reported as a duration total on
+    /// this frame (the bake worker's own elapsed time): the trace
+    /// labels it aggregated instead of laying it as main-thread time.
+    pub(crate) fn aggregated(self) -> bool {
+        matches!(self, Part::ParamsWaterBakeWorker)
     }
 
     /// The part whose slice this one is spent inside, if any: its
@@ -865,6 +1031,14 @@ pub struct SceneCounts {
     /// Objects that move by themselves placed by the GPU from an anchor of
     /// their own (anchors.rs).
     pub movers: usize,
+    /// Candidates visited by the last list build, and draws emitted.
+    pub list_candidates: usize,
+    pub list_draws: usize,
+    /// Network events still queued, the oldest applied age (ms), and
+    /// the events applied this frame.
+    pub net_queue: usize,
+    pub net_oldest_ms: usize,
+    pub net_processed: usize,
 }
 
 /// Sums over the current period.
@@ -1837,6 +2011,9 @@ impl FrameProfile {
                 rec.record_compiles(compiles);
             }
             rec.record_extras(marks);
+            // the packet build and wait in these statistics belong
+            // to the frame that built the packet (the previous one)
+            rec.amend_render_parts(render.packet_ms, render.wait_render_ms);
             rec.record_main(
                 began,
                 &frame,
@@ -1849,6 +2026,11 @@ impl FrameProfile {
                     jobs: scene.jobs,
                     geom_pending: scene.geom_pending,
                     sync_backlog: scene.sync_backlog,
+                    list_candidates: scene.list_candidates,
+                    list_draws: scene.list_draws,
+                    net_queue: scene.net_queue,
+                    net_oldest_ms: scene.net_oldest_ms,
+                    net_processed: scene.net_processed,
                 },
                 trace_steps,
             );
@@ -2992,16 +3174,16 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         // the reordered parts keep their own values (not their
         // neighbours' in the trace order)
         assert!(l.contains("p_water_scan=2.00"), "{l}");
         assert!(l.contains("l_huds=3.00"), "{l}");
         assert!(
-            l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
+            l.contains(" u_pass=0.85 | r_pre=0.00 r_packet=0.00 r_wait=0.00 r_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
         );
         let segment = |name: &str| l.split(name).nth(1).and_then(|s| s.split(" |").next()).unwrap_or_default();

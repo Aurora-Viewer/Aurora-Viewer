@@ -20936,8 +20936,11 @@ the log lines. Open the file in Perfetto (ui.perfetto.dev,
 `frame` strip over each frame's laps carrying its scene counts —
 objects, visible, synced, jobs in flight, geometry pending, sync
 backlog — then the laps, with their sub-parts nested inside: `s_*`
-streaming and sync, `p_*` frame parameters, `e_*` extras, `u_*`
-interface groups; each event's arguments give the frame number and,
+streaming and sync, `p_*` frame parameters, `e_*` extras, `l_*` lists,
+`a_*` agent camera, `u_*` interface groups, `r_*` the render handoff
+(pre-render work, packet build, the wait for the render thread,
+post-render capture), `v_*` avatar poses and `n_*` network events;
+each event's arguments give the frame number and,
 for laps and render phases, the time spent off the processor),
 `aurora-render` (its phases in order, the packet's draws, shadow draws,
 triangles and particles on its last phase), and `GPU` (the spans
@@ -20954,7 +20957,9 @@ share jumps. The probe sample also carries the process's memory
 faults per second over the interval) as further counter tracks.
 Scene counts
 (objects, visible, synced, jobs in flight, geometry pending, sync
-backlog) and packet counts (draws, shadow draws, triangles, particles)
+backlog, list candidates visited and draws emitted, network events
+queued, the oldest applied event's age and the events applied) and
+packet counts (draws, shadow draws, triangles, particles)
 ride counter tracks every fourth frame; every frame also carries
 `frame_ms`, `work_ms` (without its limiter and between laps), `fps`
 (1000/frame_ms), `pacing_ms` (the limiter and between laps alone, so
@@ -20966,7 +20971,15 @@ gets a `slow frame` instant marker naming its slowest lap, and the
 first frame carries a `frame_ms summary` marker (median, p95, p99 and
 max over the window) and a `trace header` marker (build version, GPU
 name, ring window and frame generation on or off), so a shared trace
-describes its own machine and settings. The packet's thread scalars
+describes its own machine and settings. Teleports (the destination
+in the detail) and settings changes are instant marks on the main
+lane, and the header carries the region at dump time. A failed write
+keeps its recording whole, so the next dump retries it instead of
+refusing. The sync lap ends with an aggregated `s_sync_residual`
+slice for what its exclusive parts do not explain, and off-thread
+work reported as a total (a water bake worker's own time, in
+`p_water_bake_worker`) is flagged `"aggregated":true` instead of laid
+as main-thread time. The packet's thread scalars
 (packet, wait_render, thread, idle, pace, input) ride its last phase
 beside its draws and, like its video-memory work (staged, moved, new
 and freed bytes, MB), also ride counters every fourth packet. The ring holds the last 20 seconds, or

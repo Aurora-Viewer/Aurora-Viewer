@@ -43,6 +43,16 @@ pub struct FrameCounts {
     pub jobs: usize,
     pub geom_pending: usize,
     pub sync_backlog: usize,
+    /// Candidates visited by the last list build.
+    pub list_candidates: usize,
+    /// Draws emitted by the last list build.
+    pub list_draws: usize,
+    /// Network events still queued after this frame's pump.
+    pub net_queue: usize,
+    /// Age of the oldest event applied this frame (ms).
+    pub net_oldest_ms: usize,
+    /// Network events applied this frame.
+    pub net_processed: usize,
 }
 
 struct MainFrame {
@@ -470,6 +480,27 @@ impl Recorder {
             extras: std::mem::take(&mut self.next_extras),
         });
         self.prune(start_us);
+    }
+
+    /// The packet build and handoff wait measured by the render call
+    /// belong to the frame that built the packet: the statistics it
+    /// returns describe that earlier frame, whose record is amended
+    /// here (in part order) before the current frame is recorded.
+    pub fn amend_render_parts(&mut self, packet_ms: f32, wait_ms: f32) {
+        let Some(frame) = self.frames.back_mut() else {
+            return;
+        };
+        for (part, ms) in [(Part::RenderPacket, packet_ms), (Part::RenderWait, wait_ms)] {
+            if ms <= 0.0 {
+                continue;
+            }
+            let at = frame
+                .parts
+                .iter()
+                .position(|&(known, _)| (known as usize) > (part as usize))
+                .unwrap_or(frame.parts.len());
+            frame.parts.insert(at, (part, ms));
+        }
     }
 
     /// The render thread's phases of one packet, by its
@@ -958,6 +989,11 @@ impl Recorder {
                     ("jobs", c.jobs),
                     ("geom_pending", c.geom_pending),
                     ("sync_backlog", c.sync_backlog),
+                    ("list_candidates", c.list_candidates),
+                    ("list_draws", c.list_draws),
+                    ("net_queue", c.net_queue),
+                    ("net_oldest_ms", c.net_oldest_ms),
+                    ("net_processed", c.net_processed),
                 ] {
                     counter(out, &mut first, name, frame.start_us, &value.to_string());
                 }
@@ -992,6 +1028,17 @@ impl Recorder {
                         }
                         continue;
                     }
+                    if part.aggregated() {
+                        // another thread's elapsed time, reported as a
+                        // duration total inside the lap, not laid in
+                        // the main thread's running order
+                        let pdur = us(pms).min(dur);
+                        if pdur > 0 {
+                            let args = format!("{{\"frame\":{},\"aggregated\":true}}", frame.seq);
+                            event(out, &mut first, part.trace_name(), "main", 1, lap_start, pdur, &args);
+                        }
+                        continue;
+                    }
                     let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
                     if pdur > 0 {
                         let args = format!("{{\"frame\":{}}}", frame.seq);
@@ -999,6 +1046,15 @@ impl Recorder {
                     }
                     laid.push((part, part_cursor, pdur));
                     part_cursor += pdur;
+                }
+                // the sync lap's unattributed remainder, aggregated:
+                // what its exclusive parts do not explain
+                if matches!(lap, Lap::Sync) {
+                    let residual = lap_end.saturating_sub(part_cursor);
+                    if residual >= 50 {
+                        let args = format!("{{\"frame\":{},\"aggregated\":true}}", frame.seq);
+                        event(out, &mut first, "s_sync_residual", "main", 1, part_cursor, residual, &args);
+                    }
                 }
                 cursor += dur;
             }
@@ -1365,6 +1421,71 @@ mod tests {
             json.contains("\"name\":\"s_sync_arrivals\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":7500,\"dur\":500"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn the_sync_residual_and_aggregated_bake_are_labelled() {
+        // a sync lap whose parts explain 7 of 10 ms leaves a 3 ms
+        // residual; the worker bake is a duration total inside its
+        // lap, flagged aggregated, and moves no cursor
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        laps[Lap::Sync as usize] = 10.0;
+        laps[Lap::Params as usize] = 10.0;
+        let mut parts = Parts::default();
+        parts.add(Part::SyncPrep, 7.0);
+        parts.add(Part::ParamsWaterBakeWorker, 4.0);
+        parts.add(Part::ParamsWaterUpdate, 3.0);
+        let cycles = vec![0; Lap::ALL.len()];
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"name\":\"s_sync_residual\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":7000,\"dur\":3000"),
+            "the residual covers the unexplained tail: {json}"
+        );
+        assert!(json.contains("\"aggregated\":true"), "{json}");
+        // the aggregated bake does not consume the lap: the tail part
+        // still starts at the lap's start
+        assert!(
+            json.contains("\"name\":\"p_water_bake_worker\"")
+                && json.contains("\"name\":\"p_water_update\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":10000,\"dur\":3000"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn render_parts_amend_the_frame_that_built_the_packet() {
+        // the statistics a render call returns describe the packet
+        // the previous frame built: its build and wait land in that
+        // frame's record, in part order around its own pre/post
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let cycles = vec![0; Lap::ALL.len()];
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        laps[Lap::Render as usize] = 10.0;
+        let mut parts = Parts::default();
+        parts.add(Part::RenderPre, 2.0);
+        parts.add(Part::RenderPost, 1.0);
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
+        rec.amend_render_parts(3.0, 4.0);
+        rec.record_main(
+            t0 + Duration::from_millis(20),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let json = rec.to_json();
+        // pre 2 ms, then packet 3 ms and wait 4 ms, then post 1 ms:
+        // the post slice starts at 9 ms into the first render lap
+        assert!(
+            json.contains("\"name\":\"r_post\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":9000,\"dur\":1000"),
+            "{json}"
+        );
+        assert_eq!(json.matches("\"name\":\"r_packet\"").count(), 1, "{json}");
+        assert_eq!(json.matches("\"name\":\"r_wait\"").count(), 1, "{json}");
     }
 
     #[test]
