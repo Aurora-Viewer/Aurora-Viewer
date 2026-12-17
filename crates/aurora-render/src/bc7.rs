@@ -11,6 +11,9 @@
 //! but cost nine times more. So each texture is checked instead
 //! ([`harmed`]): blocks of every level are decoded back and compared with
 //! the source, and a texture with too many blocks off stays RGBA8, as before.
+//! A normal map is held to its own range ([`normal_tolerances`]): a soft
+//! one keeps its relief in a few steps, which the plain tolerance would let
+//! the blocks flatten into 4 × 4 squares.
 //! About 85 % of the textures pass, for 2.9 times less video memory overall
 //! (`cargo run --release -p aurora-render --example bc7_check -- <cache/tex>`).
 //! With alpha, the texels at an end of alpha (0 or 255) are kept exact on
@@ -386,13 +389,105 @@ pub fn decode_level(blocks: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     Some(rgba)
 }
 
+/// Share of the looked-at texels, per thousand, that must point out of
+/// their face for a level to be read as a tangent-space normal map
+/// ([`normal_tolerances`]).
+const NORMAL_TEXELS_PER_MILLE: usize = 990;
+/// In a normal map, a channel may be off by this fraction of its own spread
+/// (1/8)...
+const NORMAL_SPREAD_SHARE: u32 = 8;
+/// ...but never less than this (of 255): a flat or nearly flat map
+/// decodes within a step or two anyway.
+const NORMAL_MIN_TOLERANCE: u32 = 2;
+/// One texel in this many is looked at to read a level's kind and spread.
+const NORMAL_SAMPLE_ONE_IN: usize = 4;
+
+/// The tolerance of each color channel of a level, when the level is a
+/// tangent-space normal map whose channels are tighter than [`TOLERANCE`];
+/// None otherwise (the level is checked against [`TOLERANCE`]).
+///
+/// A soft normal map (a weave, a skin pore, a bump map faded down by its
+/// creator) holds its relief in a few steps around the middle: x and y
+/// between 110 and 150 of 255, say. An error of 10 steps passes
+/// [`TOLERANCE`] but is a quarter of that range: once the shader
+/// normalizes the vector, the light changes from one 4 × 4 block to the
+/// next and the face shows a grid of squares where the RGBA8 map is smooth.
+/// So in a normal map each channel may be off by [`NORMAL_SPREAD_SHARE`]th
+/// of its own spread (the 1st to the 99th percentile), [`TOLERANCE`] at most
+/// and [`NORMAL_MIN_TOLERANCE`] at least, whatever its alpha (a gloss or
+/// an environment mask in Second Life's normal maps, not coverage). A texel points out of its face
+/// when its blue is at or over the middle and its vector, read as
+/// 2 c / 255 - 1, is of unit length within 10 %; the level is a normal map
+/// when [`NORMAL_TEXELS_PER_MILLE`] of its texels do, which a color
+/// texture almost never does (a flat light blue does, and is let through,
+/// as BC7 keeps a flat color within a step).
+pub fn normal_tolerances(rgba: &[u8], w: u32, h: u32) -> Option<[u32; 3]> {
+    let texels = rgba.get(..w as usize * h as usize * 4)?.as_chunks::<4>().0;
+    let mut histograms = [[0usize; 256]; 3];
+    let (mut seen, mut pointing_out) = (0usize, 0usize);
+    for t in texels.iter().step_by(NORMAL_SAMPLE_ONE_IN) {
+        seen += 1;
+        let [x, y, z] = [t[0], t[1], t[2]].map(|c| 2 * i32::from(c) - 255);
+        let squared = x * x + y * y + z * z;
+        // |v| within 0.9 and 1.1 of 255: |v|² within 0.81 and 1.21 of 255²
+        if z >= 0 && (52_670..=78_680).contains(&squared) {
+            pointing_out += 1;
+        }
+        for c in 0..3 {
+            histograms[c][usize::from(t[c])] += 1;
+        }
+    }
+    if seen == 0 || pointing_out * 1000 < seen * NORMAL_TEXELS_PER_MILLE {
+        return None;
+    }
+    let edge = seen / 100;
+    let tolerances = histograms.map(|histogram| {
+        let percentile = |rank: usize| {
+            let mut sum = 0;
+            histogram.iter().position(|&n| {
+                sum += n;
+                sum > rank
+            })
+        };
+        let (low, high) = (percentile(edge).unwrap_or(0), percentile(seen - 1 - edge).unwrap_or(255));
+        (high.saturating_sub(low) as u32 / NORMAL_SPREAD_SHARE).clamp(NORMAL_MIN_TOLERANCE, TOLERANCE)
+    });
+    tolerances.iter().any(|&t| t < TOLERANCE).then_some(tolerances)
+}
+
 /// Whether `blocks` (the BC7 level of `rgba`) differ from it enough to show:
 /// more than [`MAX_OFF_PER_MILLE`] of the checked blocks have a texel
-/// channel off by more than [`TOLERANCE`]. The whole blocks of the level are
-/// looked at (not the padded ones of its edge); a level of fewer than
-/// [`MIN_BLOCKS`] is let through: a few texels seen from afar, where one
-/// block off would refuse the texture.
+/// channel off by more than [`TOLERANCE`], or by more than the tighter
+/// tolerances of a normal map ([`normal_tolerances`]). The whole blocks of
+/// the level are looked at (not the padded ones of its edge); a level of
+/// fewer than [`MIN_BLOCKS`] is let through: a few texels seen from afar,
+/// where one block off would refuse the texture.
 pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
+    let (bw, bh) = (w as usize / 4, h as usize / 4);
+    if bw * bh < MIN_BLOCKS {
+        return false;
+    }
+    match normal_tolerances(rgba, w, h) {
+        // a normal map's alpha is a gloss or an environment mask, not
+        // coverage: its vector shows whatever the alpha
+        Some(tolerances) => harmed_within(rgba, blocks, w, h, Check::Normals(tolerances)),
+        None => harmed_within(rgba, blocks, w, h, Check::Colors { alpha }),
+    }
+}
+
+/// How [`harmed_within`] holds a level's texels.
+#[derive(Clone, Copy)]
+enum Check {
+    /// [`TOLERANCE`] on each channel; with alpha, the color errors count
+    /// as much as the texel shows and the alpha error counts whole.
+    Colors { alpha: bool },
+    /// A normal map: these tolerances on the color channels, unweighted,
+    /// and [`TOLERANCE`] on the alpha.
+    Normals([u32; 3]),
+}
+
+/// [`harmed`] with the tolerance of each color channel given.
+fn harmed_within(rgba: &[u8], blocks: &[u8], w: u32, h: u32, check: Check) -> bool {
     let (bw, bh) = (w as usize / 4, h as usize / 4);
     if bw * bh < MIN_BLOCKS {
         return false;
@@ -413,13 +508,17 @@ pub fn harmed(rgba: &[u8], blocks: &[u8], w: u32, h: u32, alpha: bool) -> bool {
             };
             bcdec_rs::bc7(block, &mut decoded, 16);
             checked += 1;
-            off += usize::from(block_off(rgba, &decoded, w as usize, bx, by, alpha));
+            off += usize::from(block_off(rgba, &decoded, w as usize, bx, by, check));
         }
     }
     off * 1000 > checked * MAX_OFF_PER_MILLE
 }
 
-fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, alpha: bool) -> bool {
+fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, check: Check) -> bool {
+    let (tolerances, weighted, alpha) = match check {
+        Check::Colors { alpha } => ([TOLERANCE; 3], alpha, alpha),
+        Check::Normals(tolerances) => (tolerances, false, true),
+    };
     for y in 0..4 {
         let row = ((by * 4 + y) * w + bx * 4) * 4;
         let Some(src) = rgba.get(row..row + 16) else {
@@ -428,9 +527,9 @@ fn block_off(rgba: &[u8], decoded: &[u8; 64], w: usize, bx: usize, by: usize, al
         let (src, _) = src.as_chunks::<4>();
         let (decoded, _) = decoded[y * 16..y * 16 + 16].as_chunks::<4>();
         for (s, d) in src.iter().zip(decoded) {
-            let shown = if alpha { s[3] as u32 } else { 255 };
+            let shown = if weighted { s[3] as u32 } else { 255 };
             for c in 0..3 {
-                if (s[c] as u32).abs_diff(d[c] as u32) * shown > TOLERANCE * 255 {
+                if (s[c] as u32).abs_diff(d[c] as u32) * shown > tolerances[c] * 255 {
                     return true;
                 }
             }
@@ -490,6 +589,64 @@ mod tests {
         assert!(decode_level(&blocks[..16], 5, 3).is_none());
         assert!(decode_level(&[], 0, 3).is_none());
         assert!(decode_level(&[], 16385, 3).is_none());
+    }
+
+    /// A tangent-space normal map of soft bumps at `strength`: a few waves
+    /// and a faint grain, as a weave or a skin's pores.
+    fn soft_normals(size: u32, strength: f32) -> Vec<u8> {
+        let height = |x: f32, y: f32| {
+            let f = std::f32::consts::TAU / size as f32;
+            (x * f * 3.0).sin() * (y * f * 2.0).cos()
+                + 0.5 * (x * f * 11.0 + y * f * 7.0).sin()
+                + 0.25 * (x * f * 37.0).cos() * (y * f * 41.0).sin()
+                + 0.02 * (f32::from(hash(x as u32, y as u32, 3)) / 255.0 - 0.5)
+        };
+        image(size, size, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            let dx = (height(x + 1.0, y) - height(x - 1.0, y)) * strength;
+            let dy = (height(x, y + 1.0) - height(x, y - 1.0)) * strength;
+            let length = (dx * dx + dy * dy + 1.0).sqrt();
+            let unit = |v: f32| ((v / length * 0.5 + 0.5) * 255.0).round() as u8;
+            [unit(-dx), unit(-dy), unit(1.0), 255]
+        })
+    }
+
+    #[test]
+    fn soft_normal_maps_stay_uncompressed() {
+        // relief within about 40 steps around the middle: the plain
+        // tolerance lets errors of a quarter of it through, a grid of
+        // squares once the shader normalizes the vector
+        let rgba = soft_normals(512, 0.4);
+        let tolerances = normal_tolerances(&rgba, 512, 512).expect("a normal map");
+        assert!(tolerances.iter().all(|&t| t < TOLERANCE), "{tolerances:?}");
+        let settings = bc7::EncodeSettings {
+            channels: 3,
+            ..bc7::opaque_ultra_fast_settings()
+        };
+        let mut blocks = encode_level(&settings, 512, 512, &rgba);
+        seal_opaque(&mut blocks);
+        assert!(!harmed_within(&rgba, &blocks, 512, 512, Check::Colors { alpha: false }));
+        assert!(harmed(&rgba, &blocks, 512, 512, false));
+        assert!(encode_chain(&build_mips(512, 512, rgba, 16), false).is_none());
+        // a map so faint that the blocks keep it within a step or two
+        let faint = soft_normals(512, 0.05);
+        assert!(encode_chain(&build_mips(512, 512, faint, 16), false).is_some());
+    }
+
+    #[test]
+    fn color_textures_keep_the_plain_tolerance() {
+        let gradient = image(256, 256, |x, y| [x as u8, y as u8, 90, 255]);
+        assert_eq!(normal_tolerances(&gradient, 256, 256), None);
+        let noise = image(64, 64, |x, y| [hash(x, y, 0), hash(x, y, 1), hash(x, y, 2), 255]);
+        assert_eq!(normal_tolerances(&noise, 64, 64), None);
+        let skin = image(128, 128, |x, y| {
+            [(200 + x % 20) as u8, (150 + y % 16) as u8, (120 + (x + y) % 12) as u8, 255]
+        });
+        assert_eq!(normal_tolerances(&skin, 128, 128), None);
+        // a strong normal map: x and y over their whole range, blue tighter
+        let strong = soft_normals(256, 3.2);
+        let tolerances = normal_tolerances(&strong, 256, 256).expect("a normal map");
+        assert_eq!(&tolerances[..2], &[TOLERANCE, TOLERANCE]);
     }
 
     /// A cheap deterministic noise.
@@ -738,5 +895,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_gloss_in_the_alpha_does_not_hide_a_normal_maps_errors() {
+        // x and y within 123 to 132, the alpha a gloss from 56 to 254: the
+        // old check weighted the color errors by that alpha and let the
+        // blocks through
+        let mut rgba = soft_normals(512, 0.08);
+        for (i, t) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = ((i % 512) as f32, (i / 512) as f32);
+            t[3] = (155.0 + 99.0 * (x * 0.05).sin() * (y * 0.031).cos()) as u8;
+        }
+        let tolerances = normal_tolerances(&rgba, 512, 512).expect("a normal map");
+        let settings = bc7::EncodeSettings {
+            channels: 4,
+            ..bc7::opaque_ultra_fast_settings()
+        };
+        let mut blocks = encode_level(&settings, 512, 512, &rgba);
+        assert!(mend_alpha_ends(&rgba, &mut blocks, 512, 512));
+        assert!(!harmed_within(&rgba, &blocks, 512, 512, Check::Colors { alpha: true }));
+        assert!(harmed_within(&rgba, &blocks, 512, 512, Check::Normals(tolerances)));
+        assert!(encode_chain(&build_mips(512, 512, rgba, 16), true).is_none());
     }
 }

@@ -45,7 +45,12 @@ const MAGIC: &[u8; 4] = b"AUTX";
 /// (`bc7_keeps_alpha`): only their chains are decoded again ([`parse`]).
 /// Chains without alpha decode at alpha 255; those of older files are
 /// sealed as they are read ([`read_for`]), not decoded again.
-const VERSION: u8 = 6;
+/// 7: normal maps are held to their own range
+/// (`aurora_render::bc7::normal_tolerances`): an older chain that reads as
+/// a normal map is decoded again ([`read_for`]), the others stay.
+const VERSION: u8 = 7;
+/// First version whose chains classed opaque keep their alpha (6, above).
+const OPAQUE_ALPHA_VERSION: u8 = 6;
 /// First version whose exact plane is the one [`VERSION`] writes.
 const EXACT_PLANE_VERSION: u8 = 5;
 const KIND_KEEP_RGBA: u8 = 0;
@@ -266,6 +271,7 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8) -> Option<Transcoded> {
             mask,
             data,
             seal,
+            recheck,
         } => {
             if let Some((w, h, at, len)) = mask {
                 let mut bits = vec![0u8; len];
@@ -282,12 +288,33 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8) -> Option<Transcoded> {
                     aurora_render::bc7::seal_opaque(blocks);
                 }
             }
+            if recheck && passed_as_normal_map(&cached.levels) {
+                return None;
+            }
             // (least recently used files go first when the cache is full)
             crate::cache::touch(path);
             Some(Transcoded::Bc7(cached))
         }
     }
 }
+
+/// Whether an older chain reads as a normal map whose check is now tighter
+/// (`aurora_render::bc7::normal_tolerances`): its texture is then decoded
+/// and checked again. One level is looked at, the coarsest of at least
+/// [`RECHECK_SIDE`] texels a side (a few thousand texels, a fraction of a
+/// millisecond); a chain without one stays as it is, as its levels are let
+/// through the check anyway.
+fn passed_as_normal_map(levels: &[(u32, u32, Vec<u8>)]) -> bool {
+    levels
+        .iter()
+        .rev()
+        .find(|(w, h, _)| (*w).min(*h) >= RECHECK_SIDE)
+        .and_then(|(w, h, blocks)| aurora_render::bc7::decode_level(blocks, *w, *h).map(|rgba| (w, h, rgba)))
+        .is_some_and(|(w, h, rgba)| aurora_render::bc7::normal_tolerances(&rgba, *w, *h).is_some())
+}
+
+/// The side of the level [`passed_as_normal_map`] looks at.
+const RECHECK_SIDE: u32 = 32;
 
 enum Parsed {
     KeepRgba,
@@ -300,6 +327,9 @@ enum Parsed {
         data: u64,
         /// An older chain without alpha: [`aurora_render::bc7::seal_opaque`].
         seal: bool,
+        /// A chain written before the check held normal maps to their own
+        /// range: [`passed_as_normal_map`].
+        recheck: bool,
     },
 }
 
@@ -343,7 +373,7 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
     // channel its texture may have, and it could stay unsealed. Only those
     // are decoded again: the other chains are unchanged, and decoding a
     // whole cache again is minutes of processor back in a busy region.
-    if head[4] < VERSION && alpha == AlphaKind::Opaque && head[8] != 0 {
+    if head[4] < OPAQUE_ALPHA_VERSION && alpha == AlphaKind::Opaque && head[8] != 0 {
         return None;
     }
     let mut sizes = Vec::with_capacity(count);
@@ -382,7 +412,8 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
         },
         mask: (mlen > 0).then_some((mw, mh, mask_at, mlen)),
         data: first + sizes[..skip].iter().map(bytes).sum::<u64>(),
-        seal: head[4] < VERSION && alpha == AlphaKind::Opaque,
+        seal: head[4] < OPAQUE_ALPHA_VERSION && alpha == AlphaKind::Opaque,
+        recheck: head[4] < VERSION,
     })
 }
 
@@ -486,6 +517,43 @@ mod tests {
         // a chain written now was sealed by the encoder, and an alpha stays
         assert_eq!(at(&opaque, VERSION, "sealed-now.bc7"), [0x40; 16]);
         assert_eq!(at(&meta(0), 5, "sealed-mask.bc7"), [0x40; 16]);
+    }
+
+    #[test]
+    fn old_chains_of_normal_maps_are_decoded_again() {
+        // a faint normal map and a color gradient, both compressed whole
+        let texels = |texel: &dyn Fn(u32, u32) -> [u8; 4]| -> Vec<u8> {
+            (0..64)
+                .flat_map(|y| (0..64).map(move |x| (x, y)))
+                .flat_map(|(x, y)| texel(x, y))
+                .collect()
+        };
+        let normals = texels(&|x, y| [127 + (x % 3) as u8, 127 + (y % 3) as u8, 255, 255]);
+        let colors = texels(&|x, y| [(x * 4) as u8, (y * 4) as u8, 90, 255]);
+        let opaque = Meta {
+            info: J2kInfo {
+                width: 64,
+                height: 64,
+                components: 3,
+                levels: 5,
+            },
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+            ..meta(0)
+        };
+        let at = |rgba: Vec<u8>, version: u8, name: &str| {
+            let mips = aurora_render::build_mips(64, 64, rgba, 16);
+            let chain = aurora_render::bc7::encode_chain(&mips, false).expect("compressible");
+            let mut bytes = encode(&opaque, None, &chain).expect("file");
+            bytes[4] = version;
+            read(&file(name, &bytes), 0)
+        };
+        assert_eq!(at(normals.clone(), OPAQUE_ALPHA_VERSION, "old-normals.bc7"), None);
+        assert!(matches!(at(normals, VERSION, "normals.bc7"), Some(Transcoded::Bc7(_))));
+        assert!(matches!(
+            at(colors, OPAQUE_ALPHA_VERSION, "old-colors.bc7"),
+            Some(Transcoded::Bc7(_))
+        ));
     }
 
     #[test]
