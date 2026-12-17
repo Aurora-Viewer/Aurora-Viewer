@@ -18627,7 +18627,8 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
-        // a Use whose backup is written takes effect before the next choice
+        // a Use whose backup is written takes effect, and the forced safe
+        // graphics' answers settle the card, before the next choice
         self.poll_safe_graphics();
         match a.login {
             LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
