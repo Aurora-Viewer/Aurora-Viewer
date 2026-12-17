@@ -916,6 +916,34 @@ fn undo(draft: &mut mesh::Draft, done: Applied) -> bool {
 mod tests {
     use super::*;
 
+    /// A fix reaches the level it sets, a level under it pulled down below
+    /// its new target, and a level that uses one it reaches; not a level
+    /// under it already lighter. The collision note names those levels.
+    #[test]
+    fn a_fix_reaches_its_level_the_levels_it_pulls_and_those_using_them() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let triangles = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
+        let minimum = mesh::minimum_lod_triangles(&draft.scene);
+        for lod in &mut draft.lods {
+            lod.source = mesh::LodSource::Legacy;
+            lod.error_mode = false;
+            lod.triangles = triangles;
+        }
+        let fix = Fix::Level {
+            level: 2,
+            triangles: minimum + 1,
+            gain: 0.0,
+        };
+        assert_eq!(fix_reaches(&draft, fix), [true, true, true, false], "both pulled down");
+        draft.lods[1].triangles = minimum;
+        draft.lods[0].triangles = minimum;
+        assert_eq!(fix_reaches(&draft, fix), [false, false, true, false], "already lighter");
+        draft.lods[0].source = mesh::LodSource::Above;
+        draft.lods[1].source = mesh::LodSource::Above;
+        assert_eq!(fix_reaches(&draft, fix), [true, true, true, false], "the same mesh as Medium");
+        assert_eq!(fix_reaches(&draft, Fix::Physics), [false; 4], "a collision fix sets no level");
+    }
+
     /// A change by hand to what a fix set ends its Undo; a change elsewhere
     /// keeps it.
     #[test]

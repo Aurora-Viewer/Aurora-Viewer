@@ -2666,6 +2666,40 @@ fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A level file above that holds fewer triangles than the levels under it
+/// need for their materials is found, from the level that meets it; a file
+/// with enough, or a level under it limited by error or using the one
+/// above, is not a conflict.
+#[test]
+fn a_level_file_too_small_for_the_levels_under_it_is_found() {
+    let mut draft = mesh_fixture();
+    let file: usize = draft.scene.models.iter().map(aurora_assets::import_mesh::Model::triangles).sum();
+    for lod in &mut draft.lods {
+        lod.source = mesh::LodSource::Legacy;
+        lod.error_mode = false;
+    }
+    draft.lods[2].source = mesh::LodSource::File;
+    draft.lods[2].file = Some(draft.scene.clone());
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((1, 2, file)),
+        "Low meets the Medium file"
+    );
+    assert_eq!(mesh::file_floor_conflict(&draft.lods, file), None, "the file has enough");
+    draft.lods[1].source = mesh::LodSource::Above;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((0, 2, file)),
+        "Low uses Medium: Lowest meets the file through it"
+    );
+    draft.lods[0].error_mode = true;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        None,
+        "limited by error: no number to compare"
+    );
+}
+
 fn created(local_id: u32, scale: glam::Vec3, position: glam::Vec3) -> local::Created {
     local::Created {
         id: Uuid::new_v4(),

@@ -2014,6 +2014,21 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
 mod tests {
     use super::*;
 
+    /// An error limit reads back as typed: two decimals, more when the
+    /// value needs them, so 0.004 % is not shown as 0.00 and committed.
+    #[test]
+    fn an_error_limit_reads_back_with_the_decimals_it_needs() {
+        let mut lod = crate::imports::tests::mesh_fixture().lods[1].clone();
+        lod.error_mode = true;
+        for (error, shown) in [(0.00004_f32, "0.004"), (0.01, "1.00"), (0.0125, "1.25"), (0.000_001, "0.0001")] {
+            lod.error = error;
+            assert_eq!(limit_text(&lod), aurora_i18n::number_text(shown), "{error}");
+        }
+        lod.error_mode = false;
+        lod.triangles = 1234;
+        assert_eq!(limit_text(&lod), "1234");
+    }
+
     /// My preset chosen again once its file is gone: the preset loaded
     /// before is no longer counted as it.
     #[test]
