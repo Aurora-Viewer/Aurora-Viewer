@@ -1973,7 +1973,7 @@ pub struct Settings {
     pub gifs: crate::gif_search::Settings,
     /// The Legacy Viewer's conversation options of Preferences › Chat: tab
     /// order and names, moderators, "(You)", brackets, history fade, opening
-    /// on offline messages (`ui/chat/conversation_options.rs`).
+    /// on offline messages, emote italics (`ui/chat/conversation_options.rs`).
     pub conversation_options: crate::ui::chat::conversation_options::Settings,
     /// The notification center's style (Preferences › Aurora).
     pub notifications_style: NotificationsStyle,

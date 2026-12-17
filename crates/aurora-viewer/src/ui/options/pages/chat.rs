@@ -618,6 +618,11 @@ fn conversation_rows(cx: &mut Cx) {
         tr!("ui-options-show-you-hint"),
         &field!(conversation_options.show_you),
     );
+    cx.toggle(
+        tr!("ui-options-emotes-use-italic"),
+        tr!("ui-options-emotes-use-italic-hint"),
+        &field!(conversation_options.emotes_use_italic),
+    );
     // FSIMSystemMessageBrackets
     cx.toggle(
         tr!("ui-options-system-brackets"),

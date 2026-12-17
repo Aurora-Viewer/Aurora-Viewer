@@ -14,8 +14,8 @@
 //!
 //! `on`: every option on for the run, nothing saved: tabs ordered by kind,
 //! names as "username (display name)", moderators' names bold and their text
-//! in italics, "(You)", brackets, history faded to 0.4, and the window
-//! opening on the offline messages. `group` or `nova` opens that
+//! in italics, emotes upright, "(You)", brackets, history faded to 0.4, and
+//! the window opening on the offline messages. `group` or `nova` opens that
 //! conversation at frame 780.
 
 use super::{DEMO_FRIEND, DEMO_GROUP1, DEMO_GROUP3, DEMO_NOVA};
@@ -87,6 +87,7 @@ pub fn force(s: &mut Settings) {
         moderator_name: FontStyle::Bold,
         moderator_text: FontStyle::Italic,
         show_you: true,
+        emotes_use_italic: false,
         system_brackets: true,
         history_fade: 0.4,
         open_on_offline: true,
