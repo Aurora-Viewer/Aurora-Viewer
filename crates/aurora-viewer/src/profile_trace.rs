@@ -965,6 +965,82 @@ mod tests {
     }
 
     #[test]
+    fn sync_and_tex_parts_tile_their_laps() {
+        // proof of the sync and texture split at the recorder level:
+        // every new part is emitted once, the old `s_sync_apply` and
+        // `s_tex_update` are gone, and parts that tile their lap cover
+        // it fully — the grid trace had the sync lap 89% covered
+        // because the preparation ahead of the list and the
+        // check/backlog blocks sat inside no part; the exporter
+        // clamps laid parts to the lap, so coverage reaches 100%
+        // but never passes it
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        let mut parts = Parts::default();
+        let sync_parts = [
+            (Part::SyncPrep, 1.0),
+            (Part::SyncMaterials, 1.0),
+            (Part::SyncLod, 1.0),
+            (Part::SyncList, 2.0),
+            (Part::SyncMoves, 1.0),
+            (Part::SyncFulls, 1.5),
+            (Part::SyncAvatars, 0.5),
+            (Part::SyncArrivals, 0.5),
+            (Part::SyncBacklog, 0.5),
+            (Part::SyncCheck, 0.5),
+            (Part::SyncTables, 0.5),
+            (Part::SyncGeomGc, 0.5),
+        ];
+        laps[Lap::Sync as usize] = sync_parts.iter().map(|&(_, ms)| ms).sum();
+        let tex_parts = [
+            (Part::TexBump, 0.5),
+            (Part::TexVerify, 0.5),
+            (Part::TexWalk, 2.5),
+            (Part::TexQueue, 0.5),
+        ];
+        laps[Lap::Stream as usize] = tex_parts.iter().map(|&(_, ms)| ms).sum();
+        for &(part, ms) in sync_parts.iter().chain(&tex_parts) {
+            parts.add(part, ms);
+        }
+        let cycles = vec![0; Lap::ALL.len()];
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        for &(part, _) in sync_parts.iter().chain(&tex_parts) {
+            assert_eq!(
+                json.matches(&format!("\"name\":\"{}\"", part.trace_name())).count(),
+                1,
+                "{} missing or duplicated",
+                part.trace_name()
+            );
+        }
+        assert!(!json.contains("s_sync_apply"), "{json}");
+        assert!(!json.contains("s_tex_update"), "{json}");
+        // coverage as an analyst reads the trace: the emitted part
+        // durations over their lap's duration
+        let value: serde_json::Value = serde_json::from_str(&json).expect("the trace parses");
+        let coverage = |lap: &str, prefix: &str| -> f64 {
+            let (mut covered, mut total) = (0u64, 0u64);
+            for event in value["traceEvents"].as_array().expect("the events") {
+                if event["ph"] != "X" {
+                    continue;
+                }
+                let name = event["name"].as_str().expect("name");
+                if name == lap {
+                    total += event["dur"].as_u64().expect("lap dur");
+                } else if name.starts_with(prefix) {
+                    covered += event["dur"].as_u64().expect("part dur");
+                }
+            }
+            covered as f64 / total as f64
+        };
+        let sync_cov = coverage("sync", "s_sync_");
+        assert!((0.99..=1.0).contains(&sync_cov), "sync coverage {sync_cov}");
+        let tex_cov = coverage("stream", "s_tex_");
+        assert!((0.99..=1.0).contains(&tex_cov), "stream coverage {tex_cov}");
+    }
+
+    #[test]
     fn render_and_gpu_samples_dedupe_and_align_by_packet() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
