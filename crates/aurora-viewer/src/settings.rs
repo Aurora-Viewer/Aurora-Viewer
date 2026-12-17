@@ -2141,6 +2141,17 @@ pub struct Settings {
     /// default until tried on modest GPUs, and left alone by the two buttons
     /// of Preferences › Aurora, as the water effects once were.
     pub volumetric_clouds: bool,
+    /// The volumetric clouds at fixed heights over the sea,
+    /// to be flown into and above, rather than always over the camera (the
+    /// Legacy layer's way, which keeps a skybox under its clouds). Off by
+    /// default.
+    pub clouds_pinned: bool,
+    /// How much of the volumetric clouds is drawn (their GPU
+    /// cost): Low the low layer alone, Medium with the mid layer and the
+    /// cirrus, High with the storm towers and the weather fronts too
+    /// (`world::env::cap_cloud_layers`). `AURORA_CLOUD_QUALITY` overrides it
+    /// for a launch.
+    pub cloud_quality: crate::weather::WeatherQuality,
     /// The sun's and the moon's shafts (aurora-render sun_shafts.rs): the
     /// sky's light around them streaked across the image, cut by what stands
     /// in front, with no visible mist. An Aurora feature (the Legacy Viewer
@@ -3421,6 +3432,8 @@ impl Default for Settings {
             specular_aa: true,
             colored_sky_ambient: false,
             volumetric_clouds: false,
+            clouds_pinned: false,
+            cloud_quality: crate::weather::WeatherQuality::High,
             sun_rays: false,
             sun_rays_strength: SUN_RAYS_STRENGTH_DEFAULT,
             tonemapper: 1,
@@ -3939,6 +3952,17 @@ impl Settings {
         static FORCED: OnceLock<Option<bool>> = OnceLock::new();
         let forced = FORCED.get_or_init(|| std::env::var("AURORA_THIN_AIR").ok().and_then(|v| thin_air_choice(&v)));
         forced.unwrap_or(self.thin_air)
+    }
+
+    /// Whether the volumetric clouds lie at fixed heights (CloudsFrame::pinned).
+    /// `AURORA_CLOUDS_PINNED` turns it on or off for the launch, with the
+    /// words of `AURORA_THIN_AIR`, without touching the setting (never
+    /// saved).
+    pub(crate) fn clouds_pinned_drawn(&self) -> bool {
+        use std::sync::OnceLock;
+        static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+        let forced = FORCED.get_or_init(|| std::env::var("AURORA_CLOUDS_PINNED").ok().and_then(|v| thin_air_choice(&v)));
+        forced.unwrap_or(self.clouds_pinned)
     }
 
     pub(crate) fn sanitized(mut self) -> Settings {

@@ -2848,6 +2848,27 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 // contact shadows where they are on; then the shadow intensity
 // (Preferences, or the photo's).
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
+    return sun_shadow_maps(world_pos, n, vertex_depth, frag) * cloud_sun(world_pos);
+}
+
+// The sunlight the volumetric clouds leave on the ground, from
+// their shadow map (clouds.wgsl `gen_shadow`: 24 km across, centred on the
+// camera), faded out toward its edges; 1 where the Legacy layer draws the
+// clouds (features.w). On top of the sky's own dimming by its cloud
+// shadow, which stays as the Legacy Viewer has it.
+@group(0) @binding(47) var cloud_shadow_map: texture_2d<f32>;
+const CLOUD_SHADOW_M: f32 = 24000.0;
+fn cloud_sun(world_pos: vec3<f32>) -> f32 {
+    if (frame.features.w == 0u) {
+        return 1.0;
+    }
+    let uv = (world_pos.xy - frame.camera_pos.xy) / CLOUD_SHADOW_M + 0.5;
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    let v = textureSampleLevel(cloud_shadow_map, lin_clamp, uv, 0.0).r;
+    return mix(1.0, v, 1.0 - smoothstep(0.38, 0.48, edge));
+}
+
+fn sun_shadow_maps(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
     // (what the path below gives without the shadows: nothing traced, no
     // mask, `shadow_factor` 1)
     if (!SHADOW_PATH) { return 1.0; }

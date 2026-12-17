@@ -446,6 +446,26 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         (false, tr!("ui-options-aurora-clouds-flat"), false),
                     ],
                 );
+                // The volumetric clouds at fixed heights, or over
+                // the camera as the Legacy layer (skyboxes keep their clouds)
+                let flat_clouds = !cx.s.volumetric_clouds;
+                cx.subs(flat_clouds, |cx| {
+                    cx.experimental().choice(
+                        tr!("ui-options-aurora-cloud-quality"),
+                        tr!("ui-options-aurora-cloud-quality-help"),
+                        &field!(cloud_quality),
+                        &[
+                            (crate::weather::WeatherQuality::Low, tr!("ui-weather-quality-low"), true),
+                            (crate::weather::WeatherQuality::Medium, tr!("ui-weather-quality-medium"), true),
+                            (crate::weather::WeatherQuality::High, tr!("ui-weather-quality-high"), true),
+                        ],
+                    );
+                    cx.experimental().toggle(
+                        tr!("ui-options-aurora-clouds-pinned"),
+                        tr!("ui-options-aurora-clouds-pinned-help"),
+                        &field!(clouds_pinned),
+                    );
+                });
             });
             cx.group(tr!("common-interface"), |cx| {
                 cx.wide().choice(

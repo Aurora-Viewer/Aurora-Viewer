@@ -817,6 +817,28 @@ impl FarTerrain {
         }
     }
 
+    /// What is known of the region at `cell` for the clouds'
+    /// ground map (world/cloud_ground.rs): open sea where the map shows no
+    /// region within the reach the patches were chosen for, its land where
+    /// it was seen, unknown otherwise (heights being read, never visited,
+    /// past the reach).
+    pub fn cloud_cell(&mut self, cell: Cell, distance_m: f32) -> crate::world::cloud_ground::Known {
+        use crate::world::cloud_ground::Known;
+        let Some(chosen) = self.chosen else {
+            return Known::Unknown;
+        };
+        if distance_m > chosen.reach || self.cells.is_empty() {
+            return Known::Unknown;
+        }
+        if !self.cells.contains(&cell) {
+            return Known::Sea;
+        }
+        match self.store.get(cell) {
+            Some(Some(h)) => Known::Land(h),
+            _ => Known::Unknown,
+        }
+    }
+
     /// Whether the real terrain is not the one `set_land` was given.
     pub fn land_changed(&self, mark: u64) -> bool {
         self.real_mark != Some(mark)
