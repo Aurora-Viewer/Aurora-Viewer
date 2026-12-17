@@ -28,7 +28,12 @@
 //!   holds the saves of the others back;
 //! - [`wait`] before the viewer ends, [`wait_for`] before a file is read
 //!   back, each with a bound: a disk that does not answer never keeps the
-//!   viewer from closing.
+//!   viewer from closing;
+//! - [`ticket`]: a write made by a thread of its own (the social history's
+//!   worker) takes its place among the saves of its file, and the saves
+//!   asked after it wait until it is dropped. No thread waits for it: the
+//!   file's thread stops there, and the saves after it run on the thread
+//!   that drops it.
 //!
 //! A save reports its own failure (a log line, or a message it hands back
 //! to the frame through a channel of its own): the queue only orders them.
@@ -36,7 +41,7 @@
 //! (LLControlGroup::saveToFile, indra/llxml/llcontrol.cpp;
 //! LLInventoryModel::saveToFile, indra/newview/llinventorymodel.cpp). The
 //! files and what they hold are the same.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -50,12 +55,24 @@ type Job = Box<dyn FnOnce() + Send>;
 /// reads the files back.
 pub const BEFORE_READ: Duration = Duration::from_secs(3);
 
+/// A save not started yet, or the place of a [`Ticket`] among them.
+enum Entry {
+    Save(Job),
+    Ticket(u64),
+}
+
 #[derive(Default)]
 struct State {
     /// The files with saves left, each the saves not started yet. A file is
-    /// listed for as long as its thread runs: until its last save is
-    /// written.
-    files: HashMap<PathBuf, VecDeque<Job>>,
+    /// listed for as long as its thread runs or a ticket holds it: until its
+    /// last save is written.
+    files: HashMap<PathBuf, VecDeque<Entry>>,
+    /// The files whose thread stopped at a ticket still held: no thread
+    /// runs them, the ticket's drop goes on with their saves.
+    parked: HashMap<PathBuf, u64>,
+    /// The tickets dropped before their file's thread reached them.
+    released: HashSet<u64>,
+    next_ticket: u64,
 }
 
 #[derive(Default)]
@@ -75,6 +92,37 @@ pub fn replace(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
 /// before.
 pub fn change(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
     queue(saves(), path.into(), false, Box::new(job));
+}
+
+/// Hold the saves of `path` asked from now on until the ticket is dropped:
+/// a write made elsewhere, ordered among them. The waits of this module
+/// count it as a save under way. Nothing waits for it on a thread: a ticket
+/// still held when its turn comes stops its file's thread, and the thread
+/// that drops it writes the saves after it.
+#[must_use = "the saves of the file wait until the ticket is dropped"]
+pub fn ticket(path: impl Into<PathBuf>) -> Ticket {
+    saves().ticket(path.into())
+}
+
+/// The place of a write in the saves of its file ([`ticket`]).
+pub struct Ticket {
+    saves: Arc<Saves>,
+    path: PathBuf,
+    id: u64,
+}
+
+impl Drop for Ticket {
+    fn drop(&mut self) {
+        let mut state = self.saves.lock();
+        if state.parked.get(&self.path) == Some(&self.id) {
+            state.parked.remove(&self.path);
+            drop(state);
+            // its thread stopped here: the saves after it are written now
+            self.saves.run(&self.path);
+        } else {
+            state.released.insert(self.id);
+        }
+    }
 }
 
 /// Until every save asked is written, `timeout` at most: before the viewer
@@ -115,22 +163,36 @@ fn saves() -> &'static Arc<Saves> {
 }
 
 fn queue(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job) {
+    queue_on(saves, path, whole, job, |run| {
+        std::thread::Builder::new().name("aurora-save".into()).spawn(run).map(drop)
+    });
+}
+
+/// [`queue`] with what starts the file's thread (the tests' failed spawn).
+fn queue_on(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job, spawn: impl FnOnce(Job) -> std::io::Result<()>) {
     let mut state = saves.lock();
     if let Some(waiting) = state.files.get_mut(&path) {
-        // its thread runs and takes it
+        // its thread runs and takes it, or the ticket that holds it does
+        let mut stale = VecDeque::new();
         if whole {
-            waiting.clear();
+            // a ticket is a write of its own, not an older state of the file
+            let (tickets, older) = std::mem::take(waiting)
+                .into_iter()
+                .partition(|entry| matches!(entry, Entry::Ticket(_)));
+            *waiting = tickets;
+            stale = older;
         }
-        waiting.push_back(job);
+        waiting.push_back(Entry::Save(job));
+        // dropped out of the lock: what a save captured may drop a ticket
+        drop(state);
+        drop(stale);
         return;
     }
-    state.files.insert(path.clone(), VecDeque::from([job]));
+    state.files.insert(path.clone(), VecDeque::from([Entry::Save(job)]));
     drop(state);
     let worker = Arc::clone(saves);
     let thread_path = path.clone();
-    let spawned = std::thread::Builder::new()
-        .name("aurora-save".into())
-        .spawn(move || worker.run(&thread_path));
+    let spawned = spawn(Box::new(move || worker.run(&thread_path)));
     if let Err(e) = spawned {
         // written here, as before the save threads
         log::warn!("saves: no thread, written on the caller: {e}");
@@ -143,13 +205,39 @@ impl Saves {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Write the saves of `path` until none is left.
+    fn ticket(self: &Arc<Self>, path: PathBuf) -> Ticket {
+        let mut state = self.lock();
+        let id = state.next_ticket;
+        state.next_ticket += 1;
+        if let Some(waiting) = state.files.get_mut(&path) {
+            waiting.push_back(Entry::Ticket(id));
+        } else {
+            // nothing before it: its turn has come, with no thread to stop
+            state.files.insert(path.clone(), VecDeque::new());
+            state.parked.insert(path.clone(), id);
+        }
+        Ticket {
+            saves: Arc::clone(self),
+            path,
+            id,
+        }
+    }
+
+    /// Write the saves of `path` until none is left, or until a ticket
+    /// still held, which goes on with them once dropped.
     fn run(&self, path: &Path) {
         loop {
             let job = {
                 let mut state = self.lock();
                 match state.files.get_mut(path).and_then(VecDeque::pop_front) {
-                    Some(job) => job,
+                    Some(Entry::Save(job)) => job,
+                    Some(Entry::Ticket(id)) => {
+                        if state.released.remove(&id) {
+                            continue;
+                        }
+                        state.parked.insert(path.to_owned(), id);
+                        return;
+                    }
                     None => {
                         state.files.remove(path);
                         self.done.notify_all();
@@ -187,10 +275,11 @@ impl Saves {
 
 #[cfg(test)]
 mod tests {
-    use super::{Saves, queue};
+    use super::{Saves, queue, queue_on};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Barrier, Mutex};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const LONG: Duration = Duration::from_secs(10);
 
@@ -214,6 +303,15 @@ mod tests {
 
     fn file(name: &str) -> PathBuf {
         Path::new("saves-test").join(name)
+    }
+
+    /// Until the thread of `path` stopped at a ticket.
+    fn parked(saves: &Saves, path: &Path) {
+        let deadline = Instant::now() + LONG;
+        while !saves.lock().parked.contains_key(path) {
+            assert!(Instant::now() < deadline, "the file's thread never reached the ticket");
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 
     #[test]
@@ -310,5 +408,104 @@ mod tests {
         gate.wait();
         assert!(saves.wait(None, LONG).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_ticket_holds_the_saves_after_it_and_counts_until_dropped() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (first, started, gate) = held(&written, 0);
+        queue(&saves, file("a"), false, first);
+        started.wait();
+        let ticket = saves.ticket(file("a"));
+        queue(&saves, file("a"), true, note(&written, 1));
+        gate.wait();
+        parked(&saves, &file("a"));
+        // the file's thread stopped at the ticket, and the waits count it
+        assert_eq!(saves.wait(None, Duration::from_millis(20)), vec![file("a")]);
+        assert_eq!(*written.lock().expect("written"), vec![0]);
+        drop(ticket);
+        assert!(saves.wait(None, Duration::ZERO).is_empty(), "written by the drop");
+        assert_eq!(*written.lock().expect("written"), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_ticket_dropped_before_its_turn_lets_the_saves_after_it_go() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (first, started, gate) = held(&written, 0);
+        queue(&saves, file("a"), false, first);
+        started.wait();
+        drop(saves.ticket(file("a")));
+        queue(&saves, file("a"), false, note(&written, 1));
+        gate.wait();
+        assert!(saves.wait(None, LONG).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![0, 1]);
+    }
+
+    #[test]
+    fn a_whole_file_save_keeps_the_tickets_before_it() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let ticket = saves.ticket(file("a"));
+        queue(&saves, file("a"), true, note(&written, 1));
+        queue(&saves, file("a"), true, note(&written, 2));
+        assert_eq!(saves.wait(None, Duration::from_millis(20)), vec![file("a")]);
+        assert!(written.lock().expect("written").is_empty());
+        drop(ticket);
+        assert!(saves.wait(None, Duration::ZERO).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![2]);
+    }
+
+    /// Without a thread to spare, the saves run on the caller: a ticket
+    /// still held stops them there at once, and stays counted for as long
+    /// as it is held, longer than the 500 ms a caller could once wait.
+    #[test]
+    fn without_a_thread_a_ticket_never_holds_the_caller_and_stays_counted() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let no_thread = || {
+            let spawns = Arc::clone(&spawns);
+            move |_| {
+                spawns.fetch_add(1, Ordering::SeqCst);
+                Err(std::io::ErrorKind::OutOfMemory.into())
+            }
+        };
+        // the file's thread fails to start: its save is written on the caller
+        queue_on(&saves, file("a"), false, note(&written, 1), no_thread());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(*written.lock().expect("written"), vec![1]);
+        // the end of a session on that file, held by a worker slower than
+        // 500 ms; a save asked behind it needs no thread and holds no one
+        let slow = saves.ticket(file("a"));
+        let start = Instant::now();
+        queue_on(&saves, file("a"), false, note(&written, 2), no_thread());
+        assert!(start.elapsed() < Duration::from_millis(400), "the caller waited");
+        let (done, end) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            let _ = end.recv();
+            drop(slow);
+        });
+        std::thread::sleep(Duration::from_millis(550));
+        assert_eq!(saves.wait(None, Duration::ZERO), vec![file("a")], "still counted");
+        assert_eq!(*written.lock().expect("written"), vec![1]);
+        drop(done);
+        assert!(saves.wait(Some(&file("a")), LONG).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![1, 2], "written by the worker");
+        worker.join().expect("worker");
+        // with no thread, a second ticket reached on the caller stops it
+        // at once too: the saves after it wait for that ticket
+        let first = saves.ticket(file("b"));
+        queue_on(&saves, file("b"), false, note(&written, 3), no_thread());
+        let second = saves.ticket(file("b"));
+        queue_on(&saves, file("b"), false, note(&written, 4), no_thread());
+        drop(first);
+        assert_eq!(*written.lock().expect("written"), vec![1, 2, 3]);
+        assert_eq!(saves.wait(None, Duration::ZERO), vec![file("b")]);
+        drop(second);
+        assert!(saves.wait(None, Duration::ZERO).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![1, 2, 3, 4]);
+        assert_eq!(spawns.load(Ordering::SeqCst), 1, "only the free file tried a thread");
     }
 }
