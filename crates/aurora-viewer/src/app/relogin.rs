@@ -64,7 +64,7 @@ impl App {
     }
 
     /// The countdown's Escape, or the Cancel beside it: the held login is
-    /// dropped and the message that held it stays.
+    /// dropped, and the form says why ([`wait_cancelled_message`]).
     pub(super) fn cancel_login_wait(&mut self) {
         let Some(pending) = self.relogin.pending.take() else {
             return;
@@ -74,7 +74,7 @@ impl App {
         self.login_form.busy = false;
         self.login_form.transition = None;
         self.login_progress = None;
-        self.login_form.error = pending.message;
+        self.login_form.error = Some(wait_cancelled_message(pending.message));
     }
 
     /// Each frame of the login screen: the countdown, Escape to cancel it,
@@ -173,6 +173,15 @@ impl App {
     }
 }
 
+/// The login form's message once a countdown is cancelled: the grid's refusal
+/// that held the login, when there is one, since it says what the user needs
+/// next (the previous session is still on the grid, and a login now is
+/// refused again); else "Login canceled.", as every other cancel of a login
+/// says (login_cancel.rs), not an empty form.
+fn wait_cancelled_message(held: Option<String>) -> String {
+    held.unwrap_or_else(|| aurora_i18n::tr!("app-login-canceled").into())
+}
+
 /// `AURORA_DEMO_LOGIN_WAIT=logout|sudden`: the demo account's previous
 /// session logged out, or was never seen ending, when the viewer started.
 fn demo_session() -> Option<login_wait::Session> {
@@ -190,4 +199,19 @@ fn demo_session() -> Option<login_wait::Session> {
         alive: at,
         ended,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #5035: a countdown cancelled before any refusal (the wait for a
+    /// previous session not seen ending) says the login was cancelled; one
+    /// held by the grid's refusal keeps that refusal.
+    #[test]
+    fn a_cancelled_countdown_says_why_the_form_is_idle() {
+        assert_eq!(wait_cancelled_message(None), aurora_i18n::tr!("app-login-canceled"));
+        let refusal = "Your previous session is still logging out.".to_owned();
+        assert_eq!(wait_cancelled_message(Some(refusal.clone())), refusal);
+    }
 }
