@@ -3724,10 +3724,10 @@ impl Scene {
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
-        let preview = world.ao_preview().is_some();
+        let preview = world.has_preview_copy();
         let left_out = |idx: usize, hud: bool| {
-            // the AO preview's skeleton (world/ao_preview.rs): posed for the
-            // preview's stage, drawn nowhere
+            // the AO and import previews' skeletons (world/ao_preview.rs):
+            // posed for their stages, drawn nowhere
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
@@ -5276,11 +5276,7 @@ impl Scene {
                     .get(&o.key)
                     .and_then(|s| s.iter().rev().find(|(f, _)| *f as usize == fi))
                     .map(|(_, ov)| ov)
-                    .filter(|_| {
-                        o.local_appearance(fi)
-                            .and_then(crate::world::objects::LocalAppearance::surface)
-                            .is_none()
-                    });
+                    .filter(|_| o.takes_simulator_override(fi));
                 // (`rlva_pbr_snapshot`: the shared material, no override)
                 rlva_pbr_covered = ov.is_none() && self.rlva_pbr_covered.contains(&mid);
                 let mut m = meshes::render_material(&self.materials.resolve(&mid), ov);
@@ -5776,7 +5772,7 @@ impl Scene {
                         .get(&o.key)
                         .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
                         .map(|(_, ov)| ov)
-                        .filter(|_| appearance.and_then(crate::world::objects::LocalAppearance::surface).is_none());
+                        .filter(|_| o.takes_simulator_override(fi));
                     let status = self
                         .materials
                         .peek(&mid)
@@ -5797,7 +5793,9 @@ impl Scene {
                         mark(bits, id);
                     }
                 };
-                if o.render.local_appearance.is_empty() && te.faces.len() <= u64::BITS as usize {
+                // (a local mesh preview draws its own materials: the slow
+                // path reads what is drawn)
+                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
                     // The decoded entry usually repeats its default over many slots.
                     let mut previous = Uuid::nil();
                     for face in &te.faces {
@@ -7617,10 +7615,11 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {
-                None
+                world.copy_clock(&owner)
             };
             let pose_now = preview.map_or(now, |(_, _, sample)| sample);
             motions.set_preview_clock(preview.map(|(id, start, _)| (Some(id), start)));
@@ -9282,6 +9281,17 @@ mod tests {
         );
         world.objects.get_mut(att).unwrap().render.local_appearance.clear();
         assert_eq!(scene.bom_mask(&world, avatar), expected);
+        // a local mesh preview draws its own material, with no bake maps
+        let local = Uuid::from_u128(1794);
+        scene.materials.insert(local, aurora_assets::PbrMaterial::default());
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = Some(Box::new(object.volume));
+        object.render.local_mesh_materials = Some(vec![Some(local); faces].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask,
+            "the preview's material, not the simulator's"
+        );
     }
 
     #[test]

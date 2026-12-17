@@ -60,6 +60,9 @@ pub enum SourceState {
 #[derive(Default)]
 pub struct Status {
     pub connected: bool,
+    /// The add-on names the snapshot revision of the levels it prepares
+    /// (`import-revision` in its features).
+    pub import_revision: bool,
     pub shape_capable: bool,
     pub shape_apply_capable: bool,
     pub import_capable: bool,
@@ -70,6 +73,9 @@ pub struct Status {
 #[derive(Default)]
 pub(crate) struct Shared {
     pub stop: AtomicBool,
+    /// Counts the add-on's connections: snapshots and levels name the one
+    /// they came over.
+    pub session: std::sync::atomic::AtomicU64,
     pub status: Mutex<Status>,
     /// Replaced under the `staging` lock: it holds images staged for that
     /// device only.
@@ -221,6 +227,18 @@ impl Default for Live {
     }
 }
 impl Live {
+    /// Whether the plug-in is connected now.
+    pub fn connected(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| server.shared.status.lock().connected)
+    }
+    /// The connected add-on names the snapshot revision of the levels it
+    /// prepares (`import-revision`).
+    pub fn names_revisions(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| {
+            let status = server.shared.status.lock();
+            status.connected && status.import_revision
+        })
+    }
     pub(crate) fn shape_connection(&self) -> Result<Arc<Shared>, String> {
         let shared = self
             .server
