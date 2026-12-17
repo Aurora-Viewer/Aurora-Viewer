@@ -532,10 +532,11 @@ Windows.
   was behind, the setting off and on, or its try again after failures.
   Linux's feature outlives an upscaler; Windows' does not.
 - **Off after failures in a row.** Ten frames in a row with a failed
-  Streamline call (its tags, its options, asked on or off, or its state)
-  turn it off as on Linux: tried once more 5 seconds later with the window
-  in front, then at another window size or once its setting is off and on;
-  Preferences says so.
+  Streamline call (its tags, its options, its state, or an ask to turn it
+  off while it is still on) turn it off as on Linux: tried once more 5
+  seconds later with the window in front, then at another window size or
+  once its setting is off and on; Preferences says so. Frames that show the
+  interface alone, the render targets short of memory, are not counted.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is
