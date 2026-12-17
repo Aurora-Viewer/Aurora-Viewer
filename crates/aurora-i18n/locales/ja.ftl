@@ -2743,16 +2743,14 @@ splash-update-installing = アップデートをインストール中…
 splash-update-cache = キャッシュを消去中…
 splash-update-launching = 新しいバージョンを起動中…
 app-aurora-viewer-unable-to-initialize-metal = { "Auroraビューア：Metalを初期化できませんでした：" }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     グラフィックカードにAuroraビューアが使えるビデオメモリが残っていません。ほかのプログラムが使用しています。
 
     試すべきこと：
     ・グラフィックカードを使うプログラム（ほかのビューア、ゲーム、動画や３Ｄの編集ソフト）を閉じてから、Auroraビューアをもう一度起動してください。
     ・グラフィックカードが２つあるノートＰＣでは、Auroraビューアがどちらで動いているか確認してください。
-
-    今回の起動のログ：{ $log }
 app-graphics-start-failed-title = Auroraビューアを起動できません
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Auroraビューアはウィンドウを描画するためのグラフィックカードを開けませんでした。
 
     試すべきこと：
@@ -2762,8 +2760,41 @@ app-graphics-start-failed =
     ・ＰＣを再起動する。
 
     詳細：{ $e }
+app-graphics-start-log = 今回の起動のログ：{ $log }
+app-graphics-start-log-session = Auroraビューアはログを書き込めませんでした。今回の起動の内容はコピーに残っていますが、このメッセージを閉じると削除されることがあります：{ $log }
+app-graphics-start-no-log = Auroraビューアは今回の起動のログを書き込めませんでした。ログのフォルダが読み取り専用か、ディスクがいっぱいの可能性があります。
+app-graphics-start-lacks =
+    Auroraビューアは{ $gpu }を見つけましたが、使用できません：{ $why }
 
-    今回の起動のログ：{ $log }
+    試すべきこと：
+    ・このカードの最新ドライバをメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からインストールする。ＰＣメーカーやWindows Updateのドライバは古いか、Auroraビューアに必要な機能がないことがあります。
+    ・ＰＣを再起動する。
+
+    最新のドライバでも対応していない場合、このカードはAuroraビューアには古すぎます。
+app-graphics-start-lacks-other =
+    Auroraビューアは{ $gpu }を見つけましたが、使用できません：{ $why }
+
+    試すべきこと：
+    ・グラフィックドライバを更新する。Linuxでは、IntelとAMDのカードには最新のMesa、NVIDIAのカードにはNVIDIA純正のドライバを使用する。
+    ・コンピューターを再起動する。
+
+    最新のドライバでも対応していない場合、このカードはAuroraビューアには古すぎます。
+app-graphics-start-lacks-dozen =
+    Auroraビューアは{ $gpu }を使用できません：{ $why }
+
+    今回の起動では、Vulkanはカードメーカーのドライバではなく、Windowsの互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通してのみカードにアクセスしました。このレイヤーにはAuroraビューアに必要な機能がありません。
+
+    試すべきこと：
+    ・カードメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からグラフィックドライバをインストールする。ＰＣメーカーやWindows Updateのドライバには、Vulkanが含まれていないことがあります。
+    ・ＰＣを再起動する。
+app-graphics-start-lacks-dozen-beside =
+    Auroraビューアは、WindowsのVulkan互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通して{ $gpu }を使用できません：{ $why }
+
+    このＰＣではVulkanが別のグラフィックドライバも認識していますが、Auroraビューアはそのドライバでも起動できませんでした。
+
+    試すべきこと：
+    ・このカードの最新ドライバをメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からインストールする。
+    ・ＰＣを再起動する。
 app-gpu-stall-title = Auroraビューア：グラフィックカードが応答していません
 app-gpu-stall =
     グラフィックカードが{ $seconds }秒間画像を完成させていません。Auroraは動作を続けています（ワールド、サウンド、チャットは継続）が、カードが再び応答するまで何も描画できません。

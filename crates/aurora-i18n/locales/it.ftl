@@ -2459,16 +2459,14 @@ splash-update-installing = Installazione dell'aggiornamento…
 splash-update-cache = Pulizia della cache…
 splash-update-launching = Avvio della nuova versione…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: impossibile inizializzare Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     La scheda grafica non ha più memoria video libera per Aurora Viewer: la occupa un altro programma.
 
     Cosa provare:
     • chiudere i programmi che usano la scheda grafica (un altro viewer, un gioco, un editor video o 3D), poi avviare di nuovo Aurora Viewer;
     • su un portatile con due schede grafiche, verificare su quale delle due viene eseguito Aurora Viewer.
-
-    Il registro di questo avvio: { $log }
 app-graphics-start-failed-title = Aurora Viewer non riesce ad avviarsi
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer non è riuscito ad aprire una scheda grafica per disegnare la sua finestra.
 
     Cosa provare:
@@ -2478,8 +2476,7 @@ app-graphics-start-failed =
     • riavviare il PC.
 
     Dettagli: { $e }
-
-    Il registro di questo avvio: { $log }
+app-graphics-start-log = Il registro di questo avvio: { $log }
 app-gpu-stall-title = Aurora Viewer: la scheda grafica non risponde
 app-gpu-stall =
     La scheda grafica non ha completato un'immagine per { $seconds } secondi. Aurora continua a funzionare (il mondo, l'audio e la chat proseguono) ma non si può disegnare nulla finché la scheda non risponde di nuovo.
