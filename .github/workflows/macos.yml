@@ -161,9 +161,9 @@ jobs:
         if: runner.environment == 'github-hosted'
         with:
           name: macos-tests
-      # dead code is the Windows job's: Windows-only helpers build here
-      # without their callers, as on Linux. Not in the queue: the pull
-      # request ran it, and the tests below build the combined code anyway
+      # dead code allowed here only: the Mac's own has not been cleaned yet
+      # (Windows and Linux reject it). Not in the queue: the pull request
+      # ran it, and the tests below build the combined code anyway
       - name: Clippy (warnings are errors)
         if: github.event_name != 'merge_group'
         run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings -A dead-code

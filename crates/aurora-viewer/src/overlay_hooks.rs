@@ -69,6 +69,7 @@ pub fn known(file: &str) -> Option<&'static Hook> {
 
 /// The hooks among `loaded` (module file names) that are not in `seen` yet,
 /// once each; `seen` is updated.
+#[cfg(any(windows, test))]
 pub fn arrived(seen: &mut Vec<&'static str>, loaded: &[String]) -> Vec<&'static Hook> {
     let mut new = Vec::new();
     for name in loaded {

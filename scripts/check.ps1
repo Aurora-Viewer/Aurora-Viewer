@@ -14,11 +14,10 @@ Sync-BuildCache
 # the Rust version of rust-toolchain.toml, before the first Cargo command
 # installs it: one install at a time for the PC (common.ps1)
 Install-RustVersion (Get-Location).Path
-# Off Windows, clippy allows dead code, as the Linux and macOS CI jobs do:
-# Windows-only helpers have no caller in those builds. Windows PowerShell
-# (and check.ps1 there) still rejects it. $IsWindows is unset on 5.1.
+# On macOS, clippy allows dead code, as the macOS CI job does: Windows-only
+# helpers there still have no caller. Windows and Linux reject it.
 $clippyArgs = @('-D', 'warnings')
-if ($PSVersionTable.PSEdition -ne 'Desktop' -and -not $IsWindows) { $clippyArgs += @('-A', 'dead-code') }
+if ($IsMacOS) { $clippyArgs += @('-A', 'dead-code') }
 $steps = @(
     @{ Name = 'PowerShell scripts (5.1 parser)'; Run = { & "$PSScriptRoot\check-scripts.ps1" } },
     @{ Name = 'Shell hook of the agents'; Run = { & "$PSScriptRoot\test-agent-hook.ps1" } },
