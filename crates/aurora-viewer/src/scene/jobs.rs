@@ -312,6 +312,8 @@ pub enum JobResult {
     },
     TextureFailed {
         id: Uuid,
+        /// A failed retry records the source before the frame gets the result.
+        rejection: Option<std::io::Result<std::path::PathBuf>>,
     },
     /// A derived normal, fully prepared and staged on the worker. Its slot
     /// stays stable across progressive updates; epoch rejects old source jobs.
@@ -1875,8 +1877,8 @@ mod tests {
         });
         ready.recv_timeout(wait).unwrap();
         let id = Uuid::from_u128(42);
-        jobs.spawn(move || JobResult::TextureFailed { id });
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got }) if got == id));
+        jobs.spawn(move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
         resume.send(()).unwrap();
         assert!(jobs.finish_for_exit(wait));
         assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
@@ -1890,8 +1892,8 @@ mod tests {
         let (jobs, results) = Jobs::new();
         let id = Uuid::from_u128(7);
         let wait = std::time::Duration::from_secs(30);
-        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id });
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got }) if got == id));
+        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
         jobs.spawn(|| panic!("decoder bug"));
         assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
         // in a batch: the item that panics comes back as `Done`, the others
@@ -1902,6 +1904,7 @@ mod tests {
             }
             JobResult::TextureFailed {
                 id: Uuid::from_u128(i.into()),
+                rejection: None,
             }
         });
         let (mut done, mut others) = (0, 0);
