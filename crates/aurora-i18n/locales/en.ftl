@@ -2919,10 +2919,20 @@ app-graphics-start-lacks-other =
 app-graphics-start-lacks-dozen =
     Aurora Viewer can't use { $gpu }: { $why }
 
-    This PC reaches the card only through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”), not through a Vulkan driver from the card's maker, and that layer lacks what Aurora Viewer needs.
+    At this start, Vulkan reached the card only through Windows' compatibility layer (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”), not through a driver from the card's maker, and that layer lacks what Aurora Viewer needs.
 
     What to try:
     • install the graphics driver from the card maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update may come without Vulkan;
+    • restart the PC.
+
+    The log of this start: { $log }
+app-graphics-start-lacks-dozen-beside =
+    Aurora Viewer can't use { $gpu } through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”): { $why }
+
+    Vulkan also sees another graphics driver on this PC, but Aurora Viewer couldn't start with it either: the log of this start says why.
+
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com);
     • restart the PC.
 
     The log of this start: { $log }

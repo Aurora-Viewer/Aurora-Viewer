@@ -1164,13 +1164,13 @@ pub enum RenderError {
     /// Every card failed to open, and one lacks a feature Aurora needs
     /// (`adapter_choice::Lack`): the first such card in the order tried,
     /// the one the user most likely wants, so that the start's message
-    /// names it and says what it lacks (#6148). `dozen`: Vulkan showed it
-    /// only through Microsoft's Dozen, no driver of the card's maker.
+    /// names it and says what it lacks (#6148). `driver`: the Vulkan driver
+    /// that showed it, its own or Microsoft's Dozen, alone or beside another.
     #[error("device request failed: {gpu}: {}", .lack.message())]
     Lacks {
         gpu: String,
         lack: crate::adapter_choice::Lack,
-        dozen: bool,
+        driver: crate::adapter_choice::Driver,
     },
 }
 

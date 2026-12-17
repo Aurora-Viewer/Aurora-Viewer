@@ -220,19 +220,54 @@ pub fn hint(candidates: &[Candidate], optimus: impl FnOnce() -> bool) -> Option<
 /// from Vulkan (`hint`).
 pub const OPTIMUS_LAYER: &str = "VK_LAYER_NV_optimus";
 
+/// Which Vulkan driver showed the card the start's message names (#6148).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Driver {
+    /// A driver of its own: the card maker's, or Mesa's on Linux.
+    Own,
+    /// Microsoft's Dozen (Vulkan on Direct3D 12), while Vulkan also lists
+    /// another GPU driver: `AURORA_VULKAN_DRIVERS=keep`, or the loader's
+    /// driver variables set by the user, let Dozen in beside it, and
+    /// `AURORA_GPU` can pick it. That driver failed too, but the PC has one:
+    /// the box must not say it has none.
+    Dozen,
+    /// Dozen, and no other GPU driver listed: at this start Vulkan reached
+    /// the card through no driver of its maker. Not proof that the PC has
+    /// none: the loader's driver variables, set by the user, can hide it.
+    DozenOnly,
+}
+
 /// The card the start's message names when no card opened (#6148): the
 /// first in the order tried whose error is one of Aurora's reasons (`Lack`),
-/// the one the user most likely wants, with that reason and whether Vulkan
-/// showed it only through Dozen (`dozen_only`: listed once Dozen was let
-/// back in, else Dozen's own name). `failed` holds the cards tried and
-/// their errors, in the plan's order. None when no error is one of them:
-/// the last error stands, as before.
-pub fn lacking(candidates: &[Candidate], failed: &[(usize, String)], dozen_only: bool) -> Option<(String, Lack, bool)> {
+/// the one the user most likely wants, with that reason and the driver that
+/// showed it. `dozen_only`: Vulkan listed the cards only once Dozen was let
+/// back in. `failed` holds the cards tried and their errors, in the plan's
+/// order. None when no error is one of them: the last error stands, as
+/// before.
+pub fn lacking(candidates: &[Candidate], failed: &[(usize, String)], dozen_only: bool) -> Option<(String, Lack, Driver)> {
     failed.iter().find_map(|(i, why)| {
         let lack = Lack::find(why)?;
         let gpu = &candidates.get(*i)?.name;
-        Some((gpu.clone(), lack, dozen_only || dozen_card(gpu).is_some()))
+        Some((gpu.clone(), lack, driver(candidates, gpu, dozen_only)))
     })
+}
+
+/// The driver that showed the adapter `name`. Dozen alone only when no
+/// other adapter listed is a GPU with a driver of its own: a software
+/// renderer (llvmpipe, SwiftShader) is no driver of the card's maker. Not
+/// matched card by card: Dozen's name holds Direct3D 12's name for the card,
+/// which need not be the Vulkan driver's, and a wrong match would tell a PC
+/// that has the maker's driver that it has none.
+fn driver(candidates: &[Candidate], name: &str, dozen_only: bool) -> Driver {
+    if dozen_only {
+        Driver::DozenOnly
+    } else if dozen_card(name).is_none() {
+        Driver::Own
+    } else if candidates.iter().any(|c| c.kind != Kind::Cpu && dozen_card(&c.name).is_none()) {
+        Driver::Dozen
+    } else {
+        Driver::DozenOnly
+    }
 }
 
 /// Dozen's name for a card (Mesa's Vulkan on Direct3D 12,
@@ -548,19 +583,61 @@ mod tests {
         ];
         assert_eq!(
             lacking(&list, &failed, false),
-            Some(("Intel(R) HD Graphics 4600".into(), Lack::FirstInstance, false))
+            Some(("Intel(R) HD Graphics 4600".into(), Lack::FirstInstance, Driver::Own))
         );
         let reversed = [failed[2].clone(), failed[1].clone()];
-        // Dozen's name says it, without the retry
+        // Dozen's name says it, without the retry; the other cards are
+        // native: Dozen, but not Dozen alone
         assert_eq!(
             lacking(&list, &reversed, false),
-            Some((list[2].name.clone(), Lack::DescriptorIndexing, true))
+            Some((list[2].name.clone(), Lack::DescriptorIndexing, Driver::Dozen))
         );
         // listed only once Dozen was let back in: every card is Dozen's
-        assert_eq!(lacking(&list, &failed, true).map(|l| l.2), Some(true));
+        assert_eq!(lacking(&list, &failed, true).map(|l| l.2), Some(Driver::DozenOnly));
         // no lack among the errors: none, the last error stands
         assert_eq!(lacking(&list, &failed[..1], false), None);
         assert_eq!(lacking(&list, &[], false), None);
+    }
+
+    #[test]
+    fn dozen_alone_only_when_no_other_gpu_driver_is_listed() {
+        let dozen = "Microsoft Direct3D12 (Intel(R) Iris(R) Xe Graphics)";
+        let lacks = format!("device request failed: {}", Lack::DescriptorIndexing.message());
+        // AURORA_VULKAN_DRIVERS=keep: the card's own driver and Dozen both
+        // listed. The native one fails for another reason, or AURORA_GPU
+        // picks Dozen first: Dozen is named, but the PC has a driver
+        let keep = [
+            c("Intel(R) Iris(R) Xe Graphics", Kind::Integrated, Some(512), true),
+            c(dozen, Kind::Integrated, Some(512), true),
+        ];
+        let failed = [
+            (0, "device request failed: VK_ERROR_INITIALIZATION_FAILED".to_owned()),
+            (1, lacks.clone()),
+        ];
+        assert_eq!(lacking(&keep, &failed, false).map(|l| l.2), Some(Driver::Dozen));
+        let wanted = plan(&keep, &Wanted::parse("direct3d12"));
+        assert_eq!(wanted.order, vec![1, 0]);
+        let failed: Vec<_> = wanted.order.iter().map(|&i| (i, lacks.clone())).collect();
+        assert_eq!(
+            lacking(&keep, &failed, false),
+            Some((dozen.into(), Lack::DescriptorIndexing, Driver::Dozen))
+        );
+        // a native driver of another card counts too: no claim card by card
+        let other = [
+            c("NVIDIA GeForce GTX 660", Kind::Discrete, Some(2048), true),
+            c(dozen, Kind::Integrated, Some(512), true),
+        ];
+        assert_eq!(lacking(&other, &[(1, lacks.clone())], false).map(|l| l.2), Some(Driver::Dozen));
+        // Dozen's cards and a software renderer only: no maker's driver
+        let alone = [
+            c(dozen, Kind::Integrated, Some(512), true),
+            c("Microsoft Direct3D12 (Microsoft Basic Render Driver)", Kind::Cpu, None, true),
+            c(LLVMPIPE, Kind::Cpu, None, true),
+        ];
+        // (the same list when VK_LOADER_DRIVERS_SELECT picks Dozen alone on
+        // a PC with the maker's driver: the box says what Vulkan showed at
+        // this start, not that the PC has no such driver)
+        assert_eq!(lacking(&alone, &[(0, lacks)], false).map(|l| l.2), Some(Driver::DozenOnly));
     }
 
     #[test]

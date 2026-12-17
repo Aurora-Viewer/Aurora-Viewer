@@ -15575,7 +15575,7 @@ What the inventory must show with these scenarios:
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
-| `AURORA_GPU_START_FAIL=1`, `lacks`, `dozen` or `lost` | Start as if no graphics card could draw the window, as if the card lacked a feature Aurora needs, or as if the driver lost the device during the start: the message the user gets then |
+| `AURORA_GPU_START_FAIL=1`, `lacks`, `dozen`, `dozen-beside` or `lost` | Start as if no graphics card could draw the window, as if the card lacked a feature Aurora needs, or as if the driver lost the device during the start: the message the user gets then |
 | `AURORA_PIPELINE_CACHE=0` | No pipeline cache of Aurora's own: every pipeline compiled by the driver, or taken from its own cache, as before |
 | `AURORA_HOVER_CHECK=1` | Diagnostics of the hover cursor |
 | `AURORA_HOVER_TRACE=1` | Log line at each change of the hover cursor's target or of its source |
@@ -16154,8 +16154,13 @@ What the inventory must show with these scenarios:
   (descriptor indexing) and the driver of its maker to install, the
   website advice on Windows and Mesa's on Linux; with `dozen`, the same
   card seen only through Microsoft's Dozen (Vulkan on Direct3D 12,
-  "Intel(R) Iris(R) Xe Graphics"): the box says the PC has no Vulkan
-  driver from the card's maker.
+  "Intel(R) Iris(R) Xe Graphics"): the box says that at this start Vulkan
+  reached the card only through Dozen, not through a driver from the card's
+  maker; with `dozen-beside`, the same card through
+  Dozen while Vulkan also lists another GPU driver, as with
+  `AURORA_VULKAN_DRIVERS=keep`: the box says only that this card went
+  through Dozen and that the other driver failed too, never that the PC
+  has no driver from the card's maker.
   With `lost`, the renderer starts and stops at its first check for a lost
   device, as when a driver gives up on the start (#1892): the same box, then
   a crash report titled "GPU device lost at startup", read at the next start

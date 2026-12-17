@@ -670,8 +670,9 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
-        // Vulkan showed a card only once Dozen was let back in: no driver of
-        // the card's maker (the start's message says so, #6148)
+        // Vulkan showed the cards only once Dozen was let back in: no driver
+        // of the card's maker at this start (the start's message says so,
+        // #6148)
         #[allow(unused_mut)] // set only by the Windows retries below
         let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
@@ -843,7 +844,7 @@ impl Renderer {
         // needs, for the start's message (#6148), else the last error
         let Some((index, o)) = opened else {
             return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
-                Some((gpu, lack, dozen)) => RenderError::Lacks { gpu, lack, dozen },
+                Some((gpu, lack, driver)) => RenderError::Lacks { gpu, lack, driver },
                 None => failure,
             });
         };

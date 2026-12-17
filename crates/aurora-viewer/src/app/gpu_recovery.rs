@@ -57,10 +57,11 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lacks` and
-        // `dozen`: as if the card lacked a feature Aurora needs, with its
-        // own driver or only through Dozen; `lost` is read by the renderer,
-        // which gets as far as a real device loss does
+        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // and `dozen-beside`: as if the card lacked a feature Aurora needs,
+        // with its own driver, only through Dozen, or through Dozen beside
+        // another driver; `lost` is read by the renderer, which gets as far
+        // as a real device loss does
         if let Ok(mode) = std::env::var("AURORA_GPU_START_FAIL")
             && mode != "lost"
         {

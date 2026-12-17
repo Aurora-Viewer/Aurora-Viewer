@@ -2853,10 +2853,20 @@ app-graphics-start-lacks-other =
 app-graphics-start-lacks-dozen =
     Auroraビューアは{ $gpu }を使用できません：{ $why }
 
-    このＰＣは、カードメーカーのVulkanドライバではなく、WindowsのVulkan互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通してのみカードにアクセスしており、このレイヤーにはAuroraビューアに必要な機能がありません。
+    今回の起動では、Vulkanはカードメーカーのドライバではなく、Windowsの互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通してのみカードにアクセスしました。このレイヤーにはAuroraビューアに必要な機能がありません。
 
     試すべきこと：
     ・カードメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からグラフィックドライバをインストールする。ＰＣメーカーやWindows Updateのドライバには、Vulkanが含まれていないことがあります。
+    ・ＰＣを再起動する。
+
+    今回の起動のログ：{ $log }
+app-graphics-start-lacks-dozen-beside =
+    Auroraビューアは、WindowsのVulkan互換レイヤー（Dozen、Microsoftの「OpenCL、OpenGL、Vulkan互換パック」）を通して{ $gpu }を使用できません：{ $why }
+
+    このＰＣではVulkanが別のグラフィックドライバも認識していますが、Auroraビューアはそのドライバでも起動できませんでした。理由は今回の起動のログに記録されています。
+
+    試すべきこと：
+    ・このカードの最新ドライバをメーカーのウェブサイト（intel.com、amd.com、nvidia.com）からインストールする。
     ・ＰＣを再起動する。
 
     今回の起動のログ：{ $log }

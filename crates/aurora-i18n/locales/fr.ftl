@@ -2925,10 +2925,20 @@ app-graphics-start-lacks-other =
 app-graphics-start-lacks-dozen =
     Aurora Viewer ne peut pas utiliser { $gpu } : { $why }
 
-    Ce PC n'accède à la carte que par la couche de compatibilité Vulkan de Windows (Dozen, du « Pack de compatibilité OpenCL, OpenGL et Vulkan » de Microsoft), et non par un pilote Vulkan du fabricant de la carte, et cette couche n'offre pas ce dont Aurora Viewer a besoin.
+    À ce démarrage, Vulkan n'a accédé à la carte que par la couche de compatibilité de Windows (Dozen, du « Pack de compatibilité OpenCL, OpenGL et Vulkan » de Microsoft), et non par un pilote du fabricant de la carte, et cette couche n'offre pas ce dont Aurora Viewer a besoin.
 
     À essayer :
     • installer le pilote graphique depuis le site du fabricant de la carte (intel.com, amd.com ou nvidia.com) : le pilote du fabricant de l'ordinateur ou de Windows Update peut être livré sans Vulkan ;
+    • redémarrer le PC.
+
+    Le journal de ce démarrage : { $log }
+app-graphics-start-lacks-dozen-beside =
+    Aurora Viewer ne peut pas utiliser { $gpu } par la couche de compatibilité Vulkan de Windows (Dozen, du « Pack de compatibilité OpenCL, OpenGL et Vulkan » de Microsoft) : { $why }
+
+    Vulkan voit aussi un autre pilote graphique sur ce PC, mais Aurora Viewer n'a pas pu démarrer avec lui non plus : le journal de ce démarrage dit pourquoi.
+
+    À essayer :
+    • installer le pilote le plus récent de cette carte depuis le site de son fabricant (intel.com, amd.com ou nvidia.com) ;
     • redémarrer le PC.
 
     Le journal de ce démarrage : { $log }
