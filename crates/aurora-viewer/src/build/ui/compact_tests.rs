@@ -1611,6 +1611,9 @@ struct Inspector {
     profile: Option<crate::ui::context::ObjectProfileUi>,
     /// The camera's zoom the Focus tool's slider shows.
     zoom_fraction: f32,
+    /// When set, `show` keeps the painted shapes of that frame.
+    capture_shapes: bool,
+    last_shapes: Vec<egui::Shape>,
 }
 
 impl Inspector {
@@ -1647,6 +1650,8 @@ impl Inspector {
             screen: egui::vec2(1280.0, 900.0),
             text_fonts: Vec::new(),
             profile: None,
+            capture_shapes: false,
+            last_shapes: Vec::new(),
         }
     }
 
@@ -1703,6 +1708,11 @@ impl Inspector {
             drag.after(&self.ctx, &output.platform_output.events, true);
         }
         output.textures_delta.clear();
+        if self.capture_shapes {
+            self.last_shapes = output.shapes.iter().map(|clipped| clipped.shape.clone()).collect();
+        } else if !self.last_shapes.is_empty() {
+            self.last_shapes.clear();
+        }
         fn inventory_surface(shape: &egui::Shape) -> Option<egui::Rect> {
             match shape {
                 egui::Shape::Rect(rect) if rect.fill == crate::theme::Theme::default().palette().field.gamma_multiply(0.72) => {

@@ -487,11 +487,17 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
         }
         return;
     }
-    if contents_selection::shortcuts(ctx, tool, world) {
-        return;
-    }
-    if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
-        return;
+    // Tool chords (Ctrl+1 to Ctrl+5, Ctrl+B) still run while the Contents
+    // list keeps the keyboard. Delete, F2 and Ctrl+A stay with the list.
+    let contents_keys = contents_selection::shortcuts(ctx, tool, world);
+    match contents_keys {
+        contents_selection::ListKeys::Taken => return,
+        contents_selection::ListKeys::Idle => {
+            if ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) {
+                return;
+            }
+        }
+        contents_selection::ListKeys::ToolChord => {}
     }
     if tool.replacement_active() {
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -544,6 +550,9 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 i.consume_key(m, key);
             });
         }
+    }
+    if contents_keys == contents_selection::ListKeys::ToolChord {
+        contents_selection::restore_focus_after_tool_shortcut(ctx, tool, world);
     }
 }
 

@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   llui/llfolderview.cpp, llui/llfolderview.h,
+//   llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
 //   newview/llinventoryfunctions.cpp, newview/llinventoryfunctions.h,
 //   newview/llpanelcontents.cpp, newview/llpanelcontents.h,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
@@ -472,9 +473,14 @@ fn item_row(
         }
         let permissions = Permissions::new(item.owner_mask, item.next_owner_mask);
         let selected = tool.ui.contents_selection.object == Some(object_id) && tool.ui.contents_selection.items.contains(&item.item_id);
+        // LLFolderViewItem::draw (indra/llui/llfolderviewitem.cpp) fills a
+        // selected row while its panel has the keyboard, and draws the
+        // highlight as an outline once focus has moved (another window, for
+        // example). A filled row is the one Delete will act on.
+        let focused = ui.memory(|m| m.has_focus(contents_selection::focus_id(object_id)));
         let r = ui
             .push_id(("task_item", object_id, item.item_id), |ui| {
-                permissions.row_with_rights(ui, p, &name, selected, tool.ui.contents_rights)
+                permissions.row_with_rights(ui, p, &name, selected && focused, tool.ui.contents_rights)
             })
             .inner
             .on_hover_ui(|ui| {
@@ -489,6 +495,14 @@ fn item_row(
             tool.ui
                 .contents_selection
                 .select(ui, object_id, item.item_id, r.secondary_clicked());
+        }
+        if selected && !focused {
+            ui.painter().rect_stroke(
+                r.rect,
+                ui.visuals().widgets.inactive.corner_radius,
+                egui::Stroke::new(1.0, p.violet),
+                egui::StrokeKind::Inside,
+            );
         }
         widgets::reveal_search_selection(ui, &r, selected);
         if r.drag_started() && !selected {

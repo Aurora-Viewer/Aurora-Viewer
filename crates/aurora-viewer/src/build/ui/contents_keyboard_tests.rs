@@ -449,8 +449,13 @@ fn contents_f2_requires_one_modifiable_item_and_world_click_releases_the_list_fo
     assert!(inspector.tool.ui.rename.is_none());
     key(&mut inspector, egui::Key::Num1, egui::Modifiers::CTRL);
     assert_eq!(inspector.tool.tool, Tool::Focus, "List focus must retain Ctrl+1 tool navigation");
+    assert!(
+        list_focused(&inspector, object),
+        "Ctrl+1 selects the tool and leaves the list keyboard in place"
+    );
     key(&mut inspector, egui::Key::Num3, egui::Modifiers::CTRL);
     assert_eq!(inspector.tool.tool, Tool::Edit);
+    assert!(list_focused(&inspector, object), "Ctrl+3 back to Edit keeps the list keyboard");
     click(&mut inspector, 0, egui::Modifiers::NONE);
     pointer(
         &mut inspector,
@@ -471,11 +476,12 @@ fn contents_f2_requires_one_modifiable_item_and_world_click_releases_the_list_fo
     );
 }
 
-/// AZERTY Ctrl+4 is logical Quote with physical Num4. Contents must still
-/// give that key to the build tools (menu_viewer.xml control|4).
+/// AZERTY Ctrl+4 is logical Quote with physical Num4. The build tools still
+/// take that chord (menu_viewer.xml control|4), and the list keeps the
+/// keyboard so the next Delete removes the item.
 #[test]
-fn azerty_ctrl_4_leaves_contents_focus_and_opens_create() {
-    let (mut inspector, _, _) = fixture();
+fn azerty_ctrl_4_keeps_contents_focus_and_opens_create() {
+    let (mut inspector, object, ids) = fixture();
     click(&mut inspector, 0, egui::Modifiers::NONE);
     assert_eq!(inspector.tool.tool, Tool::Edit);
     let modifiers = egui::Modifiers {
@@ -491,6 +497,174 @@ fn azerty_ctrl_4_leaves_contents_focus_and_opens_create() {
     }]);
     assert_eq!(inspector.tool.tool, Tool::Create);
     assert!(inspector.tool.open);
+    assert!(list_focused(&inspector, object));
+    inspector.tool.out.clear();
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(removed(&inspector), [ids[0]]);
+    assert_no_object_delete(&inspector);
+}
+
+fn list_focused(inspector: &Inspector, object: uuid::Uuid) -> bool {
+    inspector
+        .ctx
+        .memory(|m| m.has_focus(super::super::super::contents_selection::focus_id(object)))
+}
+
+/// Filled while the list has the keyboard, outline once it does not.
+/// `LLFolderViewItem::draw` (indra/llui/llfolderviewitem.cpp).
+fn row_highlight(inspector: &Inspector, label: egui::Rect) -> (bool, bool) {
+    let violet = crate::theme::Theme::default().palette().violet;
+    let mut filled = false;
+    let mut outline = false;
+    fn walk(shape: &egui::Shape, label: egui::Rect, violet: egui::Color32, filled: &mut bool, outline: &mut bool) {
+        match shape {
+            egui::Shape::Rect(rect) if rect.rect.contains(label.center()) && rect.rect.height() <= 28.0 && rect.rect.width() > 40.0 => {
+                if rect.fill == violet {
+                    *filled = true;
+                }
+                if rect.stroke.color == violet && rect.stroke.width > 0.0 && rect.fill != violet {
+                    *outline = true;
+                }
+            }
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    walk(shape, label, violet, filled, outline);
+                }
+            }
+            _ => {}
+        }
+    }
+    for shape in &inspector.last_shapes {
+        walk(shape, label, violet, &mut filled, &mut outline);
+    }
+    (filled, outline)
+}
+
+fn entry_rect(texts: &[(String, egui::Rect)]) -> egui::Rect {
+    texts.iter().find(|(text, _)| text.starts_with("Entry 000")).unwrap().1
+}
+
+#[test]
+fn contents_tool_shortcuts_keep_list_focus_so_delete_removes_the_item() {
+    // Aurora style: Camera, Move, Create and Land open beside the main
+    // window, so Contents stays on screen and keeps the keyboard.
+    for (chord, tool) in [
+        (egui::Key::Num1, Tool::Focus),
+        (egui::Key::Num2, Tool::Grab),
+        (egui::Key::Num4, Tool::Create),
+        (egui::Key::Num5, Tool::Land),
+    ] {
+        let (mut inspector, object, ids) = fixture();
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        assert!(list_focused(&inspector, object));
+        key(&mut inspector, chord, egui::Modifiers::CTRL);
+        assert_eq!(inspector.tool.tool, tool, "{chord:?}");
+        assert!(inspector.tool.open && inspector.tool.main_open, "{chord:?}");
+        assert!(list_focused(&inspector, object), "{chord:?} kept the list keyboard");
+        inspector.tool.out.clear();
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(removed(&inspector), [ids[0]], "{chord:?}");
+        assert_no_object_delete(&inspector);
+    }
+    // The single legacy window keeps the Contents tab while the tool changes,
+    // except Land, which replaces that panel.
+    for (chord, tool) in [
+        (egui::Key::Num1, Tool::Focus),
+        (egui::Key::Num2, Tool::Grab),
+        (egui::Key::Num4, Tool::Create),
+    ] {
+        let (mut inspector, object, ids) = fixture();
+        inspector.settings.legacy_window = true;
+        resize_inspector(&mut inspector, vec2(400.0, 820.0));
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        key(&mut inspector, chord, egui::Modifiers::CTRL);
+        assert_eq!(inspector.tool.tool, tool, "legacy {chord:?}");
+        assert!(inspector.tool.open, "legacy {chord:?}");
+        assert!(list_focused(&inspector, object), "legacy {chord:?} kept the list keyboard");
+        inspector.tool.out.clear();
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert_eq!(removed(&inspector), [ids[0]], "legacy {chord:?}");
+        assert_no_object_delete(&inspector);
+    }
+}
+
+#[test]
+fn contents_tool_chords_that_hide_the_list_release_its_keyboard() {
+    let (mut inspector, object, _) = fixture();
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    key(&mut inspector, egui::Key::Num3, egui::Modifiers::CTRL);
+    assert!(!inspector.tool.main_open, "Ctrl+3 while Edit is shown closes the main window");
+    assert!(!list_focused(&inspector, object));
+    inspector.tool.out.clear();
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(removed(&inspector).is_empty(), "a hidden list must not take Delete");
+
+    let (mut inspector, object, _) = fixture();
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::B, egui::Modifiers::CTRL);
+    assert!(!inspector.tool.open, "Ctrl+B closes Build");
+    assert!(!list_focused(&inspector, object));
+    inspector.tool.out.clear();
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(removed(&inspector).is_empty());
+    assert_no_object_delete(&inspector);
+
+    let (mut inspector, object, _) = fixture();
+    inspector.settings.legacy_window = true;
+    resize_inspector(&mut inspector, vec2(400.0, 820.0));
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::Num5, egui::Modifiers::CTRL);
+    assert_eq!(inspector.tool.tool, Tool::Land);
+    assert!(!list_focused(&inspector, object), "Land replaces the Contents panel");
+    inspector.tool.out.clear();
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(removed(&inspector).is_empty());
+    assert!(
+        inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, NetCommand::Build(BuildCmd::DeRez { .. }))),
+        "with the list gone, Delete removes the object"
+    );
+}
+
+#[test]
+fn contents_unfocused_selection_is_an_outline() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.capture_shapes = true;
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    inspector.show(vec![egui::Event::PointerMoved(egui::pos2(0.0, 0.0))]);
+    let (_, texts) = inspector.show(vec![]);
+    let (filled, outline) = row_highlight(&inspector, entry_rect(&texts));
+    assert!(list_focused(&inspector, object));
+    assert!(filled, "a focused selection is filled");
+    assert!(!outline, "a focused selection is not drawn as an outline");
+    // A press outside the list, the same path as a click on another window.
+    pointer(
+        &mut inspector,
+        egui::pos2(2.0, 2.0),
+        egui::Modifiers::NONE,
+        egui::PointerButton::Primary,
+    );
+    let (_, texts) = inspector.show(vec![]);
+    let (filled, outline) = row_highlight(&inspector, entry_rect(&texts));
+    assert!(!list_focused(&inspector, object));
+    assert!(inspector.tool.ui.contents_selection.items.contains(&ids[0]));
+    assert!(!filled, "an unfocused selection is not filled");
+    assert!(outline, "an unfocused selection stays visible as an outline");
+    inspector.tool.out.clear();
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(removed(&inspector).is_empty());
+    assert!(
+        inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, NetCommand::Build(BuildCmd::DeRez { .. }))),
+        "without the list keyboard, Delete removes the object"
+    );
 }
 
 /// The simulator lists the object again while the editor is open: the cached
