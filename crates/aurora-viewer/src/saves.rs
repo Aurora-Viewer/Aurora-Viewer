@@ -73,6 +73,9 @@ struct State {
     no_thread: Vec<PathBuf>,
     /// The last thread asked was refused (logged once until one starts).
     refused: bool,
+    /// After a refusal, when a wait may try the threads again: the waits
+    /// that wake each other try them once per [`RETRY`] between them all.
+    retry_at: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -152,7 +155,7 @@ fn queue(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job) {
         state.no_thread.push(path);
     }
     // this file's thread, and those refused before
-    drop(saves.start(state));
+    drop(saves.start(state, false));
 }
 
 impl Saves {
@@ -162,8 +165,10 @@ impl Saves {
 
     /// A thread for each file that has none; the files the system refuses
     /// one keep their saves for the next try. Never writes them here.
-    fn start<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
-        if state.no_thread.is_empty() {
+    /// `paced` (a wait's retry): not before `retry_at`; a save asked always
+    /// tries.
+    fn start<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>, paced: bool) -> MutexGuard<'a, State> {
+        if state.no_thread.is_empty() || paced && state.retry_at.is_some_and(|at| Instant::now() < at) {
             return state;
         }
         // taken out of the list while their threads start: nothing else
@@ -190,16 +195,19 @@ impl Saves {
                     );
                 }
                 state.refused = true;
+                state.retry_at = Some(Instant::now() + RETRY);
                 state.no_thread.append(&mut pending);
                 // a wait that saw them starting tries again (or, at exit,
                 // writes them)
                 self.done.notify_all();
             }
-            None if state.refused => {
-                log::info!("saves: save threads start again");
+            None => {
+                if state.refused {
+                    log::info!("saves: save threads start again");
+                }
                 state.refused = false;
+                state.retry_at = None;
             }
-            None => {}
         }
         state
     }
@@ -254,7 +262,7 @@ impl Saves {
             // first, as `start` lets the lock go: what is left and the time
             // are read under the lock the sleep below lets go, so no save
             // written meanwhile is missed
-            state = self.start(state);
+            state = self.start(state, true);
             let left: Vec<PathBuf> = match path {
                 Some(path) => state.files.get_key_value(path).map(|(p, _)| p.clone()).into_iter().collect(),
                 None => state.files.keys().cloned().collect(),
@@ -509,6 +517,31 @@ mod tests {
         assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(numbers(&written), vec![1, 2, 3, 4]);
         assert!(!on_caller(&written, 4));
+    }
+
+    #[test]
+    fn waits_that_wake_each_other_retry_the_threads_at_their_pace() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), false, note(&written, 1));
+        let waits: Vec<_> = (0..2)
+            .map(|_| {
+                let saves = Arc::clone(&saves);
+                std::thread::spawn(move || saves.wait(Some(&file("a")), Duration::from_millis(300), false))
+            })
+            .collect();
+        for wait in waits {
+            assert_eq!(wait.join().expect("wait"), vec![file("a")]);
+        }
+        // about one try per 50 ms between them; waking each other at every
+        // refusal tried thousands of times
+        let tries = saves.refused_threads.load(Ordering::SeqCst);
+        assert!(tries <= 20, "{tries} threads asked in 300 ms");
+        assert!(written.lock().expect("written").is_empty());
+        refuse(&saves, false);
+        assert!(saves.wait(None, LONG, false).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![1]);
     }
 
     #[test]
