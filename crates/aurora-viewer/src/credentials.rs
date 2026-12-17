@@ -439,7 +439,7 @@ fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Res
                     (pending.id, removal)
                 })
                 .collect::<Vec<_>>();
-            (written, left) = merge_fitting(journal, unsaved);
+            (written, left) = merge_fitting(journal, unsaved, end);
         })
     })?;
     mark_saved(&written);
@@ -450,11 +450,21 @@ fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Res
 }
 
 /// The `removals` (with their job ids) merged into `journal` in order, each
-/// only while the file still holds it (`JOURNAL_LIMIT`, after `prune`):
-/// the ids merged, and how many did not fit.
-fn merge_fitting(journal: &mut Journal, removals: Vec<(u64, Removal)>) -> (Vec<u64>, usize) {
+/// only while the file still holds it (`JOURNAL_LIMIT`, after `prune`),
+/// and while `end` leaves time to write them: the ids merged, and how many
+/// were left out. Those the file's records cancel are decided first,
+/// against the file as read: pruning a record to make room for one never
+/// lets a later one through.
+fn merge_fitting(journal: &mut Journal, removals: Vec<(u64, Removal)>, end: std::time::Instant) -> (Vec<u64>, usize) {
     let (mut merged, mut left) = (Vec::new(), 0);
+    let (cancelled, removals): (Vec<_>, Vec<_>) = removals.into_iter().partition(|(_, removal)| journal.cancels(removal));
+    // a later save cancels them: done, as `merge` would have it
+    merged.extend(cancelled.into_iter().map(|(id, _)| id));
     for (id, removal) in removals {
+        if std::time::Instant::now() + std::time::Duration::from_millis(100) >= end {
+            left += 1;
+            continue;
+        }
         let mut trial = journal.clone();
         trial.merge(removal);
         trial.prune();
@@ -2520,12 +2530,28 @@ mod tests {
         let small = removal(SERVICE, "synthetic.small", 90_000);
         let large = removal(SERVICE, &format!("synthetic.large-{}", "x".repeat(400)), 90_001);
         let last = removal(SERVICE, "synthetic.last", 90_002);
-        let (merged, left) = merge_fitting(&mut full, vec![(1, small.clone()), (2, large), (3, last.clone())]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (merged, left) = merge_fitting(&mut full, vec![(1, small.clone()), (2, large), (3, last.clone())], end);
         assert_eq!(merged, [1, 3], "the ones that fit, in order");
         assert_eq!(left, 1);
         assert!(size(&full) <= JOURNAL_LIMIT);
         assert_eq!(full.removals.len(), before + 2);
         assert!(full.removals.contains(&small) && full.removals.contains(&last));
+        // a removal a recorded save cancels is decided against the file as
+        // read: done, never written, not counted as left
+        let mut journal = Journal::default();
+        journal.record(SERVICE, &account("test-grid", "synthetic.saved"), 50, false);
+        let cancelled = removal(SERVICE, "synthetic.saved", 40);
+        let (merged, left) = merge_fitting(&mut journal, vec![(4, cancelled)], end);
+        assert_eq!((merged, left), (vec![4], 0));
+        assert!(journal.removals.is_empty());
+        // no time left to write: nothing more is taken
+        let (merged, left) = merge_fitting(
+            &mut journal,
+            vec![(5, removal(SERVICE, "synthetic.late", 60))],
+            std::time::Instant::now(),
+        );
+        assert_eq!((merged, left), (vec![], 1));
     }
 
     /// A file too full for one more removal still takes a withdrawal
