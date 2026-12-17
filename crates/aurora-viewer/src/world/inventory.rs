@@ -1122,13 +1122,23 @@ impl Inventory {
             cur.info.thumbnail = c.thumbnail;
             cur.state = FetchState::Fetched;
             let mut listed = Vec::with_capacity(c.items.len());
+            let mut renamed = false;
             for mut it in c.items {
                 // caches written before the cards' target was read
+                let name_before = (it.asset_type == 2).then(|| it.name.clone());
                 calling_card_target(&mut it, &self.card_names, &mut self.cards_to_name);
+                renamed |= name_before.is_some_and(|name| name != it.name);
                 if !self.items.contains_key(&it.id) {
                     listed.push(it.id);
                     self.items.insert(it.id, it);
                 }
+            }
+            // a card renamed from a name another card of that resident has
+            // already taken moves to its sorted place, as the file's order is
+            // the old name's (`item_order_key`)
+            if renamed {
+                let items = &self.items;
+                listed.sort_by_cached_key(|id| items.get(id).map(item_order_key).unwrap_or_default());
             }
             if let Some(cur) = self.folders.get_mut(&c.id) {
                 cur.items = listed;

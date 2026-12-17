@@ -327,6 +327,52 @@ fn the_demo_calling_card_keeps_its_key_in_the_prepared_views() {
 }
 
 #[test]
+fn a_restored_card_renamed_from_a_known_name_takes_its_sorted_place() {
+    // The cache holds a card saved without a name, before "Middle". At the
+    // next login another card of the same resident has already given her
+    // name: the restored card takes it and moves to its sorted place, so a
+    // later insertion (`partition_point`) still finds a sorted folder.
+    let mut inv = fixture();
+    let jane = Uuid::from_u128(0x7A4E);
+    inv.add_items(vec![
+        InvItem {
+            id: id(9130),
+            parent: id(8000),
+            name: String::new(),
+            asset_type: 2,
+            desc: jane.to_string(),
+            ..Default::default()
+        },
+        InvItem {
+            id: id(9131),
+            parent: id(8000),
+            name: "Middle".into(),
+            asset_type: 7,
+            ..Default::default()
+        },
+    ]);
+    let path = std::env::temp_dir().join(format!("aurora-card-cache-{}.bin", Uuid::new_v4()));
+    inv.save_cache(&path);
+    let cached = read_cache(&path).expect("synthetic inventory snapshot");
+    std::fs::remove_file(path).expect("remove synthetic snapshot");
+    let mut login = fixture();
+    login.items.clear();
+    for folder in login.folders.values_mut() {
+        folder.items.clear();
+        folder.state = FetchState::Unknown;
+    }
+    login.card_names.insert(jane, "Zoe".into());
+    login.apply_cache(cached);
+    assert_eq!(login.items[&id(9130)].name, "Zoe");
+    let rows = login.folders[&id(8000)].items.clone();
+    let pos = |n: u128| rows.iter().position(|row| *row == id(n));
+    assert!(pos(9131) < pos(9130), "{rows:?}");
+    let mut sorted = rows.clone();
+    sorted.sort_by_cached_key(|row| login.items.get(row).map(item_order_key).unwrap_or_default());
+    assert_eq!(rows, sorted, "the restored folder is in the folder order");
+}
+
+#[test]
 fn a_new_item_takes_the_folder_order_at_once() {
     // `add_items_inner` places a new item by `item_order_key`, numbers by
     // value, as the next full sort would.
