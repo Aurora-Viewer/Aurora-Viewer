@@ -653,7 +653,9 @@ pub(super) enum Worker {
     LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
     Encoded(Uuid, Result<Vec<u8>, String>),
     Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
-    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>),
+    /// A preview model made, with its floor as the worker measured it
+    /// (`ui::preview_column::lowest`).
+    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>, f32),
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
@@ -678,6 +680,10 @@ pub(super) enum Worker {
             String,
         >,
     ),
+    /// The file saved as My preset was not there when its load ran: the
+    /// draft and the request's number. Nothing loads, as Firestorm's user
+    /// preset, with no error line.
+    PresetMissing(Uuid, u64),
     Local(Uuid, u64, Result<local::Prepared, String>),
     Watch(Uuid, local::Stamp),
     Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>),
@@ -782,6 +788,9 @@ pub struct Imports {
     only: Option<Vec<Uuid>>,
     uploaded: HashMap<Uuid, Receipt>,
     pub play_request: Option<Uuid>,
+    /// The row `play_request` was made for: while its bind runs the row's
+    /// player does not hold the request yet, and Stop still cancels it.
+    pub play_owner: Option<Uuid>,
     pub sound_playing: Option<Uuid>,
     pub playback: Vec<Playback>,
     pub local_uploads: Vec<local::Prepared>,
@@ -880,6 +889,7 @@ impl Default for Imports {
             only: None,
             uploaded: HashMap::new(),
             play_request: None,
+            play_owner: None,
             sound_playing: None,
             playback: Vec::new(),
             local_uploads: Vec::new(),
@@ -1802,8 +1812,9 @@ impl Imports {
                 Worker::AnimationModel(generation, result) => {
                     self.complete_animation_model(generation, result);
                 }
-                Worker::Model(id, generation, model, prepared) => {
+                Worker::Model(id, generation, model, prepared, floor) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
+                        ui::remember_floor(ctx, &model, floor);
                         entry.preview_pending = false;
                         entry.model = Some(model);
                         entry.model_generation = Some(generation);
@@ -1956,9 +1967,11 @@ impl Imports {
                         }
                         match result {
                             // another collision shape chosen while the file
-                            // loaded (Hull meanwhile): the late file is left
-                            Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
-                                log::info!("import: collision file dropped, another shape is chosen now");
+                            // loaded (Hull meanwhile): the late file is left,
+                            // and so is its failure, which is about a shape
+                            // no longer used
+                            _ if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
+                                log::info!("import: collision file reply dropped, another shape is chosen now");
                             }
                             Ok((scene, images, path, read)) => {
                                 draft.invalidate();
@@ -2036,6 +2049,17 @@ impl Imports {
                                 self.message = error;
                             }
                         }
+                    }
+                }
+                Worker::PresetMissing(id, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                        && draft.takes_file(8, request)
+                    {
+                        // the file kept (one loaded before) is not My
+                        // preset's: it was retired when the load was asked
+                        log::info!("import: no file saved as My preset to load");
+                        draft.physics_preset = false;
                     }
                 }
                 Worker::Audio(request, entry, clip, duration) if self.play_request == Some(request) => {
@@ -2197,6 +2221,7 @@ impl Imports {
             entry.player.resume_at = None;
         }
         self.play_request = Some(request);
+        self.play_owner = Some(id);
         if let Some(entry) = self.entries.iter().find(|entry| entry.id == id)
             && let (Some(Source::Animation { animation, .. }), Some(bound)) = (&entry.source, &entry.player.bound)
             && animation::metadata(animation) == animation::metadata(&bound.anim)

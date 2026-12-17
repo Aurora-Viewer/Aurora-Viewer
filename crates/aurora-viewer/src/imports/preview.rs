@@ -793,7 +793,9 @@ impl Imports {
                     if matches!(source, Source::Material { .. }) {
                         let _ = tx.send(Worker::MaterialPreviews(id, generation, material_thumbnails(&source)));
                     }
-                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared));
+                    // its floor measured here, off the frame loop
+                    let floor = super::ui::lowest(&model);
+                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared, floor));
                 }
                 Err(error) => {
                     let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));

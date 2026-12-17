@@ -60,19 +60,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         let text_at = egui::pos2(dot.x + 12.0, tile.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_at, galley, p.teal);
         let button = egui::Rect::from_center_size(egui::pos2(tile.right() - 5.0 - 15.0, tile.center().y), Vec2::splat(30.0));
-        let off = ui
-            .interact(button, ui.scope_id().with(("import_try_off", id)), egui::Sense::click())
+        // the shared button, in a child that takes no room from the dock
+        let mut slot = ui.new_child(egui::UiBuilder::new().id_salt(("import_try_off", id)).max_rect(button));
+        let off = crate::ui::widgets::action_button(&mut slot, p, "eye-off", "", crate::ui::widgets::ActionKind::SoftTeal, button.size())
             .on_hover_text(aurora_i18n::tr!("import-try-remove-preview"));
-        if off.hovered() {
-            ui.painter()
-                .rect_filled(button, ui.visuals().widgets.inactive.corner_radius, p.teal.gamma_multiply(0.16));
-        }
-        crate::ui::viewfinder::icon(
-            ui.painter(),
-            "eye-off",
-            egui::Rect::from_center_size(button.center(), Vec2::splat(16.0)),
-            p.teal,
-        );
         if off.clicked() {
             actions.push(Action::TakeOff(id));
         }

@@ -1809,7 +1809,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
         center: glam::Vec3::ONE,
         radius: 9.0,
     });
-    imports.tx.send(Worker::Model(id, 0, obsolete, None)).expect("obsolete result");
+    imports.tx.send(Worker::Model(id, 0, obsolete, None, 0.0)).expect("obsolete result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(
         imports.entries[0].model.as_ref().expect("previous model retained"),
@@ -1817,7 +1817,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
     ));
     imports
         .tx
-        .send(Worker::Model(id, 1, replacement.clone(), None))
+        .send(Worker::Model(id, 1, replacement.clone(), None, 0.0))
         .expect("current result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(imports.entries[0].model.as_ref().expect("replacement"), &replacement));

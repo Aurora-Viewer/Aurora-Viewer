@@ -322,6 +322,9 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
             error_mode: saved.error_mode,
         };
     }
+    // a saved target over a level file that shrank meanwhile fits under it,
+    // as choosing that file caps it; targets that still fit stay
+    draft.fit_lod_targets();
     if let Some(path) = physics {
         match files::read(path).and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit)) {
             Ok((scene, _)) => {
@@ -332,8 +335,14 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
             // the shape is the file (5) or the preset's file (8): it must load
             Err(error) if matches!(options.physics_source, 5 | 8) => return Err(error.to_string()),
             // a collision file the chosen shape does not use: unreadable, it
-            // is forgotten; File asks for one again
-            Err(error) => log::info!("import: unused collision file {} not loaded: {error}", path.display()),
+            // is forgotten, with any file found beside the High one while
+            // loading it, so that File asks for one again
+            Err(error) => {
+                log::info!("import: unused collision file {} not loaded: {error}", path.display());
+                draft.physics_file = None;
+                draft.physics_path = None;
+                draft.physics_preset = false;
+            }
         }
     }
     [

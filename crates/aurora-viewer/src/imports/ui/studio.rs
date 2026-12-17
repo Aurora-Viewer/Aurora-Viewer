@@ -382,10 +382,14 @@ pub(super) fn figures(imports: &Imports, entry: &Entry, prices: &Prices) -> [(St
     let fee_label = aurora_i18n::tr!("import-figure-fee").to_owned();
     match &entry.source {
         Some(Source::Mesh(draft)) => {
+            // the Land impact card's figure: `resource_cost`, or the
+            // heaviest weight when an answer leaves it out; an answer
+            // without the weights leaves it not calculated (the fee stays)
             let impact = draft
                 .quote
                 .as_ref()
-                .map(|quote| (aurora_i18n::number(quote.data["resource_cost"].as_f64(), 1), false))
+                .and_then(|quote| crate::imports::land_impact::Weights::from_quote(&quote.data))
+                .map(|weights| (aurora_i18n::number(weights.land_impact, 1), false))
                 .unwrap_or_else(|| (aurora_i18n::tr!("import-not-calculated").to_owned(), true));
             let triangles: usize = draft.scene.models.iter().map(|m| m.triangles()).sum();
             [
@@ -941,10 +945,12 @@ fn demo_open(ui: &egui::Ui, response: &egui::Response) {
     }
 }
 
-/// How files from folders are arranged in the chosen one: their own folder's
-/// name and Structure, only when some came from a folder.
+/// How the files are arranged in the chosen folder: files from folders get
+/// their own folder's name and Structure, loose files the folder they may
+/// be gathered in (Create folder), each only when the queue has such files.
 fn arrangement(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mut Preferences, busy: bool) {
-    if imports.source_roots().is_empty() {
+    let from_disk = !imports.source_roots().is_empty();
+    if !from_disk && !source_root::has_loose(imports) {
         return;
     }
     let layout = prefs.folder_layout.unwrap_or(folders::Layout::Flat);
@@ -952,6 +958,9 @@ fn arrangement(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mu
     ui.add_space(8.0);
     ui.add_enabled_ui(!busy, |ui| {
         source_root::show(ui, p, imports, prefs);
+        if !from_disk {
+            return;
+        }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.label(RichText::new(aurora_i18n::tr!("import-folders-arrange")).size(12.0).color(p.muted));
@@ -963,7 +972,7 @@ fn arrangement(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, prefs: &mu
             }
         });
     });
-    if selected_layout != layout || prefs.folder_layout.is_none() {
+    if from_disk && (selected_layout != layout || prefs.folder_layout.is_none()) {
         prefs.folder_layout = Some(selected_layout);
     }
 }
@@ -1169,7 +1178,7 @@ fn right_tile(
         painter.rect_stroke(
             rect,
             radius,
-            egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.5)),
+            crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.5))),
             egui::StrokeKind::Inside,
         );
     }
@@ -1694,7 +1703,7 @@ fn streamed_row(ui: &mut egui::Ui, p: &Palette, imports: &Imports, index: usize,
         ui.painter().rect_stroke(
             thumb,
             radius,
-            egui::Stroke::new(1.0, p.teal.gamma_multiply(0.45)),
+            crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.teal.gamma_multiply(0.45))),
             egui::StrokeKind::Inside,
         );
         if asking {
@@ -1716,7 +1725,7 @@ fn streamed_row(ui: &mut egui::Ui, p: &Palette, imports: &Imports, index: usize,
     ui.painter().rect_stroke(
         thumb,
         radius,
-        egui::Stroke::new(1.0, p.teal.gamma_multiply(0.45)),
+        crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.teal.gamma_multiply(0.45))),
         egui::StrokeKind::Inside,
     );
     paint_icon(
@@ -2226,7 +2235,7 @@ fn queue_row(
         ui.painter().rect_stroke(
             rect,
             radius,
-            egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.55)),
+            crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.55))),
             egui::StrokeKind::Inside,
         );
     } else if response.hovered() {
@@ -2837,8 +2846,12 @@ fn price_block(ui: &mut egui::Ui, lines: Vec<(String, egui::FontId, egui::Color3
 fn footer_figures(ui: &mut egui::Ui, p: &Palette, figures: &[(String, String, bool); 3]) {
     let value_font = egui::FontId::new(12.5, crate::ui::fonts::semibold(ui.ctx()));
     let label_font = egui::FontId::proportional(10.0);
-    let cells: Vec<_> = [&figures[0], &figures[2]]
-        .into_iter()
+    // the fee is known by its name, not its place: a sound's comes last,
+    // after Mono
+    let fee_label = aurora_i18n::tr!("import-figure-fee");
+    let cells: Vec<_> = figures
+        .iter()
+        .filter(|(_, label, _)| label != fee_label)
         .map(|(value, label, quiet)| {
             let value = ui
                 .painter()

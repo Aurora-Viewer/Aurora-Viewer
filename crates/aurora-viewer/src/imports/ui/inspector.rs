@@ -17,6 +17,9 @@ pub(super) fn details(
     let live = imports.active.and_then(|id| imports.live_status(id));
     let column = prefs.preview_column(imports.demo_started);
     let (play_request, possible) = (imports.play_request, imports.own_stage_possible);
+    // the row whose bind is still running holds no request yet: Stop
+    // cancels it all the same
+    let binding = imports.play_request.and(imports.play_owner);
     // read before the entry is borrowed from the queue
     let demo = studio::demo_checks(imports);
     if let Some(entry) = imports.active.and_then(|id| imports.entries.iter_mut().find(|e| e.id == id)) {
@@ -47,7 +50,7 @@ pub(super) fn details(
             // the preview column hidden: its model and player come here, at
             // the top (human request, 2026-12-05)
             if !column && matches!(entry.source, Some(Source::Animation { .. })) {
-                let active = entry.player.request.is_some() && entry.player.request == play_request;
+                let active = entry.player.request.is_some() && entry.player.request == play_request || binding == Some(entry.id);
                 super::animation_controls::preview_card(ui, p, entry, prefs, active, possible, actions);
             }
             // and the sound's player, compact (human request, 2026-12-06)

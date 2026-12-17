@@ -855,9 +855,11 @@ impl Imports {
             }
         });
     }
+    /// Loads the file saved as My preset for draft `id`. The file shown
+    /// stays for the preview, but My preset is no longer it until this one
+    /// loads (its price is asked again), and an earlier request's reply is
+    /// left; a file no longer there loads nothing (`Worker::PresetMissing`).
     pub fn mesh_file_path(&mut self, id: Uuid, path: PathBuf, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
-        // the file shown stays for the preview; My preset is no longer it
-        // until this one loads, and an earlier request's reply is left
         let request = self.file_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
             && let Some(Source::Mesh(draft)) = &mut entry.source
@@ -871,6 +873,13 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
+            // whether it is there is asked here, off the frame loop: a
+            // folder on a network share can take seconds to answer
+            if !path.is_file() {
+                let _ = tx.send(Worker::PresetMissing(id, request));
+                wake.request_repaint();
+                return;
+            }
             let seen = local::stamp(std::slice::from_ref(&path));
             let result = read(&path)
                 .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))

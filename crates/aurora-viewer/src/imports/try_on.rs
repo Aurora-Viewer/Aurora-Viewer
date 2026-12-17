@@ -39,12 +39,25 @@ pub enum Way {
 impl Way {
     pub fn of(entry: &Entry) -> Option<Self> {
         match &entry.source {
-            Some(Source::Mesh(draft)) if draft.options.skin && draft.scene.models.iter().any(|model| model.skin.is_some()) => {
-                Some(Self::WearOn)
-            }
+            Some(Source::Mesh(draft)) if draft.options.skin && Self::rigged(entry, draft) => Some(Self::WearOn),
             Some(Source::Mesh(_)) => Some(Self::Place),
             Some(Source::Texture(_) | Source::Material { .. }) => Some(Self::Faces),
             _ => None,
+        }
+    }
+
+    /// Whether what the row shows is rigged: the instance chosen in a local
+    /// preview's list when it shows one (the model `target_local` places),
+    /// else any model of the file.
+    fn rigged(entry: &Entry, draft: &mesh::Draft) -> bool {
+        if entry.local && !(entry.local_scene && local::scene::supported(draft)) {
+            draft
+                .scene
+                .models
+                .get(local::instance_model(entry))
+                .is_some_and(|model| model.skin.is_some())
+        } else {
+            draft.scene.models.iter().any(|model| model.skin.is_some())
         }
     }
 }

@@ -687,13 +687,19 @@ impl App {
                             self.settings.imports.mesh_physics_preset = path.to_string_lossy().into_owned();
                             self.settings.save();
                         }
-                    } else {
-                        // nothing saved, or the file is gone: nothing to
-                        // load, as Firestorm's user preset (no error line)
+                    } else if !self.settings.imports.mesh_physics_preset.is_empty() {
+                        // the preset loaded before stops being My preset's
+                        // at once; whether the file is still there is asked
+                        // on the worker, and a file gone loads nothing, as
+                        // Firestorm's user preset (no error line)
                         let path = std::path::PathBuf::from(&self.settings.imports.mesh_physics_preset);
-                        if path.is_file() {
-                            self.imports.mesh_file_path(id, path, &self.scene.jobs, ctx);
-                        }
+                        self.imports.mesh_file_path(id, path, &self.scene.jobs, ctx);
+                    } else if let Some(Source::Mesh(draft)) =
+                        self.imports.entries.iter_mut().find(|e| e.id == id).and_then(|e| e.source.as_mut())
+                    {
+                        // nothing saved: nothing to load, and the file kept
+                        // is not My preset's
+                        draft.physics_preset = false;
                     }
                 }
                 Action::Open(id) => self.inventory_ui.show_original(&self.world.inventory, id),
@@ -1088,27 +1094,22 @@ impl App {
     /// What the build selection offers Try it on: the same objects and
     /// faces `put_local_on_selection` would use.
     fn try_context(&self) -> crate::imports::try_on::Context {
-        let volume = |index: usize| {
-            self.world
-                .objects
-                .get(index)
-                .is_some_and(|object| object.pcode == aurora_prim::params::LL_PCODE_VOLUME)
+        // a volume, and not a prim kept selected with no face (an empty
+        // list is the whole object): the handler's own target rules
+        let target = |index: usize| {
+            self.world.objects.get(index).is_some_and(|object| {
+                object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                    && self.build.faces.get(&object.key).is_none_or(|faces| !faces.is_empty())
+            })
         };
         let objects: Vec<usize> = self
             .build
             .selection
             .iter()
             .filter_map(|key| self.world.objects.index_of(key))
-            .filter(|&index| volume(index))
+            .filter(|&index| target(index))
             .collect();
-        let faces = self.build.sel_prims(&self.world).into_iter().any(|index| {
-            volume(index)
-                && self
-                    .world
-                    .objects
-                    .get(index)
-                    .is_some_and(|object| self.build.faces.get(&object.key).is_none_or(|faces| !faces.is_empty()))
-        });
+        let faces = self.build.sel_prims(&self.world).into_iter().any(target);
         crate::imports::try_on::Context {
             worn: objects.iter().any(|&index| crate::interaction::own_attachment(&self.world, index)),
             object: !objects.is_empty(),
