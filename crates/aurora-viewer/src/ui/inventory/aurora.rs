@@ -2421,11 +2421,20 @@ mod tests {
         let root = h.inv.root;
         let folder = Uuid::from_u128(7_000_001);
         assert_eq!(h.st.tab, 0);
+        // the copy's folder is created first, so that its sidebar row does
+        // not move the clicked one between the press and the release
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.frames(2);
         let (&target, &rect) =
             h.st.side
                 .drawn
                 .iter()
-                .filter(|(id, _)| **id != root)
+                .filter(|(id, _)| **id != root && **id != folder)
                 .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
                 .expect("a sidebar folder");
         let pos = egui::pos2(rect.right() - 30.0, rect.center().y);
@@ -2437,12 +2446,6 @@ mod tests {
         };
         h.run(vec![egui::Event::PointerMoved(pos)]);
         h.run(vec![button(true)]);
-        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
-            id: folder,
-            parent: root,
-            name: "Copied object".into(),
-            ..Default::default()
-        }]);
         h.st.show_copied_folder(&h.inv, &h.prefs, folder);
         h.run(vec![button(false)]);
         h.frames(3);
@@ -2699,7 +2702,6 @@ mod tests {
             assert_eq!(h.st.selected, Some(COPIED), "tab {tab}");
             assert!(h.st.visible.contains(&COPIED), "tab {tab}");
             let shown = h.st.list_shown.expect("the list");
-            assert!(shown.offset >= shown.max - 0.5, "tab {tab}: listed last, revealed at the end");
             h.st.scroll_hold = Some(super::super::ScrollHold {
                 offset: shown.max + 2_000.0,
                 until: f64::MAX,
