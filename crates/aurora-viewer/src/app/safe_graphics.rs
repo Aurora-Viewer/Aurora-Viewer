@@ -33,9 +33,10 @@ fn backup_path() -> std::path::PathBuf {
     crate::settings::config_dir().join(FILE)
 }
 
-/// The save queue (saves.rs) every write, removal and check of the file goes
-/// through: the settings' own, so that they and the file land in the order
-/// asked. The file is written before the Potato level is saved, and removed
+/// The save queue (saves.rs) every write and removal of the file, and the
+/// forced safe graphics' check of it, go through: the settings' own, so that
+/// they and the file land in the order asked (a read of the file waits for
+/// it first, `saves::wait_for`). The file is written before the Potato level is saved, and removed
 /// only once the settings Restore gave back are saved. The steps are queued
 /// in turn (`saves::in_turn`): a newer save of the settings never drops them.
 fn queue_path() -> std::path::PathBuf {
@@ -289,11 +290,14 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
 
 /// Whether the Potato level would change nothing of what it replaces in `s`
 /// (`Preset::apply`): its values, the Weather quality and the saved profile
-/// selected, as the safe graphics left them.
+/// selected, as the safe graphics left them. Compared exactly, on a copy the
+/// level is applied to: `Preset::matching` rounds the values as the page
+/// shows them and leaves out those of an effect switched off, which the
+/// level still writes.
 fn potato_changes_nothing(s: &crate::settings::Settings) -> bool {
-    Preset::matching(s) == Some(Preset::Potato)
-        && s.weather.quality == Preset::Potato.weather_quality()
-        && s.graphics_saved_active.is_none()
+    let mut after = s.clone();
+    Preset::Potato.apply(&mut after);
+    Backup::read(&after) == Backup::read(s)
 }
 
 /// Whether the safe graphics forced (after GPU losses, or by `--safe`) keep
@@ -674,6 +678,17 @@ mod tests {
         profile.graphics_saved_active = Some("Jane Doe's light".into());
         assert_eq!(Preset::matching(&profile), Some(Preset::Potato));
         assert!(on_potato(&profile), "a saved profile selected by hand");
+        // a value the level page rounds, or one of an effect switched off:
+        // the level still matches, but Potato would write over it
+        let mut rounded = settings.clone();
+        rounded.draw_distance += 0.2;
+        assert_eq!(Preset::matching(&rounded), Some(Preset::Potato));
+        assert!(on_potato(&rounded), "a value the level page rounds");
+        let mut hidden = settings.clone();
+        assert!(!hidden.bloom, "Potato switches the bloom off");
+        hidden.bloom_strength += 0.5;
+        assert_eq!(Preset::matching(&hidden), Some(Preset::Potato));
+        assert!(on_potato(&hidden), "the strength of an effect switched off");
     }
 
     /// The login card's Use: the backup is written by a save thread, which
