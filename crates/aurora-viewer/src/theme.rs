@@ -340,7 +340,7 @@ impl Theme {
         style.spacing.interact_size.y = 26.0;
         style.spacing.text_edit_width = 280.0;
         // never egui's floating bar, drawn over the content's right edge
-        style.spacing.scroll = crate::ui::widgets::reserved_scroll_style();
+        style.spacing.scroll = crate::ui::widgets::reserved_scroll_style_for(&p);
         // egui makes every label selectable by default; like Firestorm's
         // LLTextBox, UI text (window titles, captions) is not. Text meant to be
         // copied (chat and IM messages, notification bodies, profile texts,
@@ -365,8 +365,18 @@ impl Theme {
 /// since `Theme::apply` (a skin reload) restores egui's style.
 pub fn apply_motion(ctx: &egui::Context, reduce: bool) {
     let wanted = if reduce { 0.0 } else { egui::Style::default().animation_time };
-    if ctx.global_style().animation_time != wanted {
-        ctx.all_styles_mut(|s| s.animation_time = wanted);
+    // and a scroll to a row (a search hit, a reply's original) lands at once
+    let scroll = if reduce {
+        egui::style::ScrollAnimation::none()
+    } else {
+        egui::Style::default().scroll_animation
+    };
+    let style = ctx.global_style();
+    if style.animation_time != wanted || style.scroll_animation != scroll {
+        ctx.all_styles_mut(|s| {
+            s.animation_time = wanted;
+            s.scroll_animation = scroll;
+        });
     }
 }
 
@@ -566,8 +576,14 @@ mod tests {
         Theme::default().apply(&ctx, 1.0);
         apply_motion(&ctx, true);
         assert_eq!(ctx.global_style().animation_time, 0.0, "again after a skin reload");
+        assert_eq!(
+            ctx.global_style().scroll_animation,
+            egui::style::ScrollAnimation::none(),
+            "a scroll to a row lands at once"
+        );
         apply_motion(&ctx, false);
         assert_eq!(ctx.global_style().animation_time, normal);
+        assert_eq!(ctx.global_style().scroll_animation, egui::Style::default().scroll_animation);
     }
 
     #[test]

@@ -3747,17 +3747,17 @@ fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Respo
 /// at rest. The content stops where the drag that scrolls it leaves it, at
 /// the edge of the list (egui 0.37 lets it coast on and spring back past the
 /// edge). `ui/theme_guard.rs` keeps windows from setting another style.
+/// The width and the behaviour are Preferences › Accessibility ›
+/// Scrolling's (`crate::scroll_bars`): this is what sizes take into account;
+/// the theme applies `reserved_scroll_style_for`, which adds the look.
 pub fn reserved_scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle {
-        dormant_background_opacity: 0.2,
-        dormant_handle_opacity: 0.6,
-        kinetic: egui::style::KineticScrollStyle {
-            decay_time: 0.0,
-            rubber_band: false,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    }
+    crate::scroll_bars::style(&crate::scroll_bars::current(), None)
+}
+
+/// `reserved_scroll_style` with the high-visibility look in `p` when it is
+/// chosen: what `Theme::apply` sets.
+pub fn reserved_scroll_style_for(p: &crate::theme::Palette) -> egui::style::ScrollStyle {
+    crate::scroll_bars::style(&crate::scroll_bars::current(), Some(p))
 }
 
 /// The width left to the rows of a vertical scroll area opened next in `ui`

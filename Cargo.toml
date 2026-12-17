@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
 members = ["crates/*"]
+# LOCAL TEST ONLY (feat/scroll-bars-a11y): the scratch egui clone is its own workspace.
+exclude = [".scratch"]
 
 [workspace.package]
 version = "0.1.0"
@@ -142,3 +144,13 @@ wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer
 wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
 wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
 wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+# LOCAL TEST ONLY (feat/scroll-bars-a11y): egui 0.37.0 with the scroll bar
+# changes, from the task's scratch clone; becomes the organisation's fork
+# before the pull request.
+ecolor = { path = ".scratch/egui/crates/ecolor" }
+egui = { path = ".scratch/egui/crates/egui" }
+egui-wgpu = { path = ".scratch/egui/crates/egui-wgpu" }
+egui-winit = { path = ".scratch/egui/crates/egui-winit" }
+emath = { path = ".scratch/egui/crates/emath" }
+epaint = { path = ".scratch/egui/crates/epaint" }
+epaint_default_fonts = { path = ".scratch/egui/crates/epaint_default_fonts" }
