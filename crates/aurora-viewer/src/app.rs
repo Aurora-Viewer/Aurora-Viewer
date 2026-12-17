@@ -1622,6 +1622,9 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    /// The login card's Use waiting for the settings it replaces to be kept
+    /// aside (app/safe_graphics.rs).
+    safe_graphics: safe_graphics::Job,
     /// The stream list being exported or imported (app/stream_list.rs).
     stream_list: stream_list::Job,
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
@@ -2986,6 +2989,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
                 let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
@@ -18623,6 +18627,8 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // a Use whose backup is written takes effect before the next choice
+        self.poll_safe_graphics();
         match a.login {
             LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),

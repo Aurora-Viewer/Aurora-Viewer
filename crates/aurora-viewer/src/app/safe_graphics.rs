@@ -69,10 +69,50 @@ impl Backup {
 
 /// Replaces the file whole or not at all (`atomic_file::write`): a write that
 /// fails midway leaves the settings kept aside before, never a cut file
-/// that restores nothing.
+/// that restores nothing. The write flushes the file to the disk, and on
+/// Windows waits up to 2 s for a file another program holds: the login
+/// card's Use writes it on a save thread ([`queue_backup`]); the forced
+/// safe graphics write it in place (`safe_graphics_forced` says why).
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
     crate::atomic_file::write(path, &bytes)
+}
+
+/// The login card's Use waiting for its backup (`poll_safe_graphics`).
+#[derive(Default)]
+pub(super) struct Job(Option<std::sync::mpsc::Receiver<std::io::Result<()>>>);
+
+/// `backup` written to `path` by a save thread (saves.rs), after the saves
+/// of that file asked before; the receiver says how it went, and `done`
+/// runs once it has (a repaint, so the frame takes the answer).
+fn queue_backup(
+    path: std::path::PathBuf,
+    backup: Backup,
+    done: impl FnOnce() + Send + 'static,
+) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::saves::replace(path.clone(), move || {
+        let _ = tx.send(write_backup(&path, &backup));
+        done();
+    });
+    rx
+}
+
+/// The Use choice once its backup is written or refused: the Potato level
+/// only over settings that are kept aside. True when it applied.
+fn use_after_backup(settings: &mut crate::settings::Settings, written: std::io::Result<()>) -> bool {
+    match written {
+        Ok(()) => {
+            Preset::Potato.apply(settings);
+            log::info!("safe graphics on: Potato level, the settings before kept in {FILE}");
+            true
+        }
+        Err(e) => {
+            // never replace settings that could not be kept
+            log::warn!("safe graphics not applied: {FILE} not written ({e})");
+            false
+        }
+    }
 }
 
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
@@ -168,8 +208,19 @@ impl App {
     /// viewer open (a third GPU loss closes it) or the window drawn (`--safe`
     /// after graphics that leave it black), and the user has no card to
     /// decline them.
+    ///
+    /// The backup is written here, not on a save thread like the Use
+    /// choice's: no frame is drawn meanwhile (`--safe` runs before the
+    /// renderer opens; after GPU losses, between the lost renderer and the
+    /// new one, while the old window stays on screen), and it must be on the
+    /// disk before the Potato level is: `settings.json` is written by a save
+    /// thread of its own, which could land first, and a crash between the
+    /// two (this path follows two GPU losses within minutes) would leave the
+    /// Potato level and nothing to restore.
     fn safe_graphics_forced(&mut self, why: &str) {
         let path = backup_path();
+        // a Use still writing its backup: what it writes is taken as kept
+        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         let kept = path.exists();
         if keeps_aside(kept, Preset::matching(&self.settings)) {
             match write_backup(&path, &Backup::read(&self.settings)) {
@@ -198,19 +249,17 @@ impl App {
         let path = backup_path();
         match choice {
             Choice::Use => {
-                match write_backup(&path, &Backup::read(&self.settings)) {
-                    Ok(()) => {
-                        Preset::Potato.apply(&mut self.settings);
-                        log::info!("safe graphics on: Potato level, the settings before kept in {FILE}");
-                        self.login_form.safe_graphics = Some(SafeGraphics::Active);
-                    }
-                    Err(e) => {
-                        // never replace settings that could not be kept
-                        log::warn!("safe graphics not applied: {FILE} not written ({e})");
-                        self.login_form.safe_graphics = None;
-                        return;
-                    }
+                if self.safe_graphics.0.is_some() {
+                    return;
                 }
+                // the settings as they are at the click, written by a save
+                // thread: the card goes until they are on the disk, then
+                // comes back as the way back (`poll_safe_graphics`)
+                let ctx = self.egui_ctx.clone();
+                let rx = queue_backup(path, Backup::read(&self.settings), move || ctx.request_repaint());
+                self.safe_graphics.0 = Some(rx);
+                self.login_form.safe_graphics = None;
+                return;
             }
             Choice::Keep => {
                 log::info!("safe graphics declined");
@@ -218,6 +267,7 @@ impl App {
                 return;
             }
             Choice::Restore => {
+                crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
                 if let Some(backup) = read_backup(&path) {
                     backup.write(&mut self.settings);
                     log::info!("graphics settings restored from {FILE}");
@@ -226,6 +276,8 @@ impl App {
                 self.login_form.safe_graphics = None;
             }
             Choice::Stay => {
+                // (a backup still being written would come back after it)
+                crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
                 let _ = std::fs::remove_file(&path);
                 log::info!("safe graphics kept; the settings kept aside dropped");
                 self.login_form.safe_graphics = None;
@@ -234,6 +286,27 @@ impl App {
         }
         self.settings.save();
         self.snapshots.settings_changed = true;
+    }
+
+    /// The Use choice's backup written or refused: the Potato level and the
+    /// way back once the settings are kept aside, else nothing changed. The
+    /// settings are saved only then, so `settings.json` never holds the
+    /// Potato level before the backup is on the disk.
+    pub(super) fn poll_safe_graphics(&mut self) {
+        let Some(rx) = &self.safe_graphics.0 else {
+            return;
+        };
+        let written = match rx.try_recv() {
+            Ok(written) => written,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("the save was dropped")),
+        };
+        self.safe_graphics.0 = None;
+        if use_after_backup(&mut self.settings, written) {
+            self.login_form.safe_graphics = Some(SafeGraphics::Active);
+            self.settings.save();
+            self.snapshots.settings_changed = true;
+        }
     }
 }
 
@@ -351,6 +424,46 @@ mod tests {
         // nothing kept aside: the Weather quality and the saved profile
         // Potato changes are kept even on that level
         assert!(keeps_aside(false, Some(Preset::Potato)));
+    }
+
+    /// The login card's Use: the backup is written by a save thread, which
+    /// says when it is on the disk; the Potato level applies only then, and
+    /// a backup refused leaves the settings as they were.
+    #[test]
+    fn use_applies_the_potato_level_once_the_backup_is_written() {
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let before = Backup::read(&settings);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let rx = queue_backup(path.clone(), before.clone(), move || {
+            let _ = done_tx.send(());
+        });
+        let written = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the save thread answers");
+        done_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the frame is woken");
+        assert!(written.is_ok(), "{written:?}");
+        // complete before anything could restore it
+        assert_eq!(read_backup(&path), Some(before.clone()));
+        assert!(use_after_backup(&mut settings, written));
+        assert_eq!(Preset::matching(&settings), Some(Preset::Potato));
+        // refused: nothing replaced
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        assert!(!use_after_backup(&mut settings, Err(std::io::Error::other("refused"))));
+        assert_eq!(Backup::read(&settings), before);
+        // a folder that cannot hold the file: the save thread says so
+        let rx = queue_backup(dir.join("missing").join(FILE), before, || {});
+        let refused = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the save thread answers");
+        assert!(refused.is_err(), "no such folder");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// A backup replaces the older one whole, and one that cannot be written
