@@ -36,6 +36,56 @@ enum Selection {
     Paths(Vec<PathBuf>),
 }
 
+thread_local! {
+    /// The files read on this thread while `recording` runs, each stamped
+    /// just before its read.
+    static READS: std::cell::RefCell<Option<local::Stamp>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `reads` and gives the stamp of every file it read through this
+/// module's readers (the file itself and what it reads in turn: textures,
+/// glTF buffers), each taken just before that file was opened: the
+/// version read, even when it is replaced before the read ends. Nested
+/// recordings also count for the one around them.
+pub(super) fn recording<T>(reads: impl FnOnce() -> T) -> (T, local::Stamp) {
+    /// Puts the recording around back, a panic of `reads` included, so
+    /// that the thread's later reads are not kept.
+    struct Restore(Option<Option<local::Stamp>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Some(outer) = self.0.take() {
+                READS.with(|stamps| stamps.replace(outer));
+            }
+        }
+    }
+    let mut restore = Restore(Some(READS.with(|stamps| stamps.replace(Some(Vec::new())))));
+    let result = reads();
+    let outer = restore.0.take().unwrap_or_default();
+    let stamps = READS.with(|stamps| stamps.replace(outer)).unwrap_or_default();
+    READS.with(|outer| {
+        if let Some(outer) = outer.borrow_mut().as_mut() {
+            for (path, stamp) in &stamps {
+                if !outer.iter().any(|(seen, _)| seen == path) {
+                    outer.push((path.clone(), *stamp));
+                }
+            }
+        }
+    });
+    (result, stamps)
+}
+
+/// Stamps `path` before it is opened, for the recording under way; the
+/// first read of a file is the one kept.
+fn note_read(path: &Path) {
+    READS.with(|stamps| {
+        if let Some(stamps) = stamps.borrow_mut().as_mut()
+            && !stamps.iter().any(|(seen, _)| seen == path)
+        {
+            stamps.extend(local::stamp(&[path.to_owned()]));
+        }
+    });
+}
+
 pub(super) fn read(path: &Path) -> Result<Vec<u8>, AssetError> {
     if path.extension().is_some_and(|e| {
         ["png", "jpg", "jpeg", "bmp", "tga", "j2c", "j2k", "jp2"]
@@ -61,6 +111,7 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, AssetError> {
     } else {
         (256 * 1024 * 1024, AssetError::TooLarge("import file"))
     };
+    note_read(path);
     let file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
     if (wav || mp3) && file.metadata().is_ok_and(|metadata| metadata.len() > limit) {
         return Err(size_error);
@@ -79,6 +130,7 @@ fn read_image(path: &Path) -> Result<Vec<u8>, AssetError> {
     // A large uncompressed local source is still a valid 1K/2K upload.
     // Reserve fallibly, including when the file grows while being read;
     // format and pixel-layout validation belongs to import_texture::decode.
+    note_read(path);
     let mut file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
     let size = file
         .metadata()
@@ -107,6 +159,7 @@ fn read_mesh(path: &Path) -> Result<Vec<u8>, AssetError> {
 }
 
 fn read_document(path: &Path, external: bool) -> Result<Vec<u8>, AssetError> {
+    note_read(path);
     let mut file = File::open(path).map_err(|_| AssetError::invalid("file cannot be opened"))?;
     let size = file
         .metadata()
@@ -330,8 +383,9 @@ pub(super) fn load(
     local: bool,
 ) -> Result<Vec<Entry>, AssetError> {
     let started = std::time::SystemTime::now();
-    let before = local::stamp(&[path.to_owned()]);
-    let mut entries = load_read(path, choice, options, sound_limit, prefs, local)?;
+    // every file read, as it was just before its read
+    let (entries, before) = recording(|| load_read(path, choice, options, sound_limit, prefs, local));
+    let mut entries = entries?;
     let mut first: Option<Arc<Preferences>> = None;
     for entry in &mut entries {
         stamp_read(entry, &before, started);
@@ -345,8 +399,9 @@ pub(super) fn load(
 }
 
 /// Sets `entry.read_stamp` over the files it reads now: the ones `before`
-/// has as stamped before their read, the others found while reading as
-/// `local::stamp_since` the read `started` (off the frame loop), and
+/// has as stamped before their read (`recording`), the others (read
+/// elsewhere) as `local::stamp_since` the read `started` (off the frame
+/// loop), and
 /// rebuilds its watch, if it has one, from them.
 pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp, started: std::time::SystemTime) {
     let mut paths = watch_paths(entry);
@@ -901,17 +956,18 @@ impl Imports {
                 // numbered once chosen: a picker left open, or closed
                 // without a file, holds back no other request
                 let request = requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                // the file as it is read: a save during the read is noticed;
-                // the files it reads in turn (textures, buffers) as they were
+                let _ = tx.send(Worker::FileAsked(id, level, request));
+                // the file and those it reads in turn (textures, buffers)
+                // as they were just before their read: a save during the
+                // read is noticed; one found but not read here, as it was
                 // since the read began
                 let started = std::time::SystemTime::now();
-                let seen = local::stamp(std::slice::from_ref(&path));
-                let result = read(&path)
-                    .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
+                let (result, seen) = recording(|| read(&path).and_then(|data| mesh_scene(&path, &data, meters, None, model_limit)));
+                let result = result
                     .map(|(scene, images)| {
                         let found: Vec<PathBuf> = mesh_dependencies(&path, &scene)
                             .into_iter()
-                            .filter(|found| *found != path)
+                            .filter(|found| *found != path && !seen.iter().any(|(read, _)| read == found))
                             .collect();
                         let seen = local::merge(&seen, &local::stamp_since(&found, started));
                         (Arc::new(scene), images, path, seen)
@@ -949,9 +1005,9 @@ impl Imports {
                 wake.request_repaint();
                 return;
             }
-            let seen = local::stamp(std::slice::from_ref(&path));
-            let result = read(&path)
-                .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
+            // the file and those it reads, as they were just before their read
+            let (result, seen) = recording(|| read(&path).and_then(|data| mesh_scene(&path, &data, meters, None, model_limit)));
+            let result = result
                 .map(|(scene, images)| (Arc::new(scene), images, path, seen))
                 .map_err(|e| e.to_string());
             let _ = tx.send(Worker::MeshFile(id, 8, request, result));
@@ -1030,31 +1086,36 @@ impl Imports {
             // a local preview read from its file (not one restored from what
             // it remembers) watches every file it reads (`localize`)
             let fresh_local = local && remembered.is_none() && loose.is_empty();
-            let result = if let Some(remembered) = remembered {
-                remembered.restore(&prefs).map(|entry| vec![entry])
-            } else if !loose.is_empty() {
-                // its path is only the base colour: the whole group again
-                let again = match &loose_chosen {
-                    Some(chosen) => loose_material_slots(&loose, options, chosen.wanted()).and_then(|mut entry| {
-                        chosen.apply(&mut entry)?;
-                        Ok(entry)
-                    }),
-                    None => loose_material_again(&loose, options),
-                };
-                again.map(|entry| vec![entry])
-            } else {
-                load(&path, choice, options, sound_limit, &prefs, local)
-                    .map_err(load_error)
-                    .and_then(|mut entries| {
-                        if let Some(chosen) = &chosen
-                            && let [entry] = entries.as_mut_slice()
-                        {
-                            chosen.apply(entry, false, &prefs)?;
-                        }
-                        Ok(entries)
-                    })
-            };
-            // what each entry was made from, as it was before this read
+            let (result, read) = recording(|| {
+                if let Some(remembered) = remembered {
+                    remembered.restore(&prefs).map(|entry| vec![entry])
+                } else if !loose.is_empty() {
+                    // its path is only the base colour: the whole group again
+                    let again = match &loose_chosen {
+                        Some(chosen) => loose_material_slots(&loose, options, chosen.wanted()).and_then(|mut entry| {
+                            chosen.apply(&mut entry)?;
+                            Ok(entry)
+                        }),
+                        None => loose_material_again(&loose, options),
+                    };
+                    again.map(|entry| vec![entry])
+                } else {
+                    load(&path, choice, options, sound_limit, &prefs, local)
+                        .map_err(load_error)
+                        .and_then(|mut entries| {
+                            if let Some(chosen) = &chosen
+                                && let [entry] = entries.as_mut_slice()
+                            {
+                                chosen.apply(entry, false, &prefs)?;
+                            }
+                            Ok(entries)
+                        })
+                }
+            });
+            // what each entry was made from, as it was before this read: a
+            // file watched that changed before its own read is held in two
+            // versions (`local::merge`)
+            let before = local::merge(&before, &read);
             let result = result.map(|mut entries| {
                 for entry in &mut entries {
                     stamp_read(entry, &before, started);
@@ -2153,10 +2214,8 @@ mod tests {
             imports.reset_cutoffs.insert(id, cutoff);
             imports.entries[0].resetting = true;
             imports.entries[0].reloading = true;
-            // what choosing them does on the draft shown during the reset
+            // the shape chosen before the picker opened
             if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
-                draft.file_asked[2] = cutoff + 1;
-                draft.file_asked[4] = cutoff + 2;
                 draft.options.physics_source = shape;
             }
             let reply = |level: usize, request: u64, outcome: &Result<(), String>| {
@@ -2170,6 +2229,16 @@ mod tests {
                 )
             };
             let level = if shape == 8 { 8 } else { 4 };
+            // what the picker sends once each file is chosen, before its
+            // reply (`mesh_file`; My preset's is numbered on the frame)
+            imports.tx.send(Worker::FileAsked(id, 2, cutoff + 1)).expect("send");
+            if level == 8 {
+                if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+                    draft.file_asked[4] = cutoff + 2;
+                }
+            } else {
+                imports.tx.send(Worker::FileAsked(id, level, cutoff + 2)).expect("send");
+            }
             // a High file asked before the reset, back while it runs
             imports.tx.send(reply(3, cutoff, &Ok(()))).expect("send");
             imports.tx.send(reply(2, cutoff + 1, &Ok(()))).expect("send");
@@ -2204,6 +2273,133 @@ mod tests {
             }
             assert!(!imports.entries[0].resetting && imports.after_reset.is_empty(), "{case}");
         }
+    }
+
+    /// A failed reset keeps the row's draft, and a file asked before it
+    /// stays left when it comes back after the failure: the row keeps its
+    /// path, as when the reply comes while the reset runs.
+    #[test]
+    fn a_file_asked_before_a_failed_reset_stays_left() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let entries = files.load("mesh-demo.dae", Choice::Mesh);
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &entries[0].source else {
+            panic!("mesh")
+        };
+        let scene = draft.scene.clone();
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        let before = imports.entries[0].path.clone();
+        imports.file_requests.store(10, std::sync::atomic::Ordering::Relaxed);
+        imports.reset_cutoffs.insert(id, 10);
+        imports.entries[0].resetting = true;
+        imports.entries[0].reloading = true;
+        imports.tx.send(Worker::Reloaded(id, Err("unreadable".into()))).expect("send");
+        let other = files.0.join("mesh-demo-collision.dae");
+        imports
+            .tx
+            .send(Worker::MeshFile(id, 3, 10, Ok((scene, Default::default(), other, Vec::new()))))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert!(matches!(imports.entries[0].source, Some(Source::Mesh(_))), "the draft kept");
+        assert_eq!(imports.entries[0].path, before, "the High file asked before the reset left");
+    }
+
+    /// Reset settings loads with the preferences of the row's first good
+    /// load: a row whose first load failed takes those of the Reload that
+    /// repaired it, and a row loaded before keeps its own.
+    #[test]
+    fn a_row_repaired_by_reload_keeps_the_preferences_of_that_load() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let mut imports = Imports {
+            entries: files.load("mesh-demo.dae", Choice::Mesh),
+            ..Default::default()
+        };
+        let id = imports.entries[0].id;
+        let first = Arc::new(Preferences {
+            mesh_model_limit: 7,
+            ..Default::default()
+        });
+        let repaired = |limit: u32| {
+            let mut reloaded = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+            reloaded.loaded_with = Some(Arc::new(Preferences {
+                mesh_model_limit: limit,
+                ..Default::default()
+            }));
+            reloaded
+        };
+        // the first load failed: no preferences yet
+        imports.entries[0].loaded_with = None;
+        imports.tx.send(Worker::Reloaded(id, Ok(vec![repaired(9)]))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let limit = |imports: &Imports| imports.entries[0].loaded_with.as_ref().map(|prefs| prefs.mesh_model_limit);
+        assert_eq!(limit(&imports), Some(9), "the repairing load's");
+        imports.entries[0].loaded_with = Some(first);
+        imports.tx.send(Worker::Reloaded(id, Ok(vec![repaired(11)]))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(limit(&imports), Some(7), "a row loaded before keeps its first load's");
+    }
+
+    /// A file read while loading has the stamp taken just before it was
+    /// opened: a replacement during the read is noticed at the next check,
+    /// even one with an older time, and a buffer saved just before the load
+    /// is not loaded again for nothing.
+    #[test]
+    fn a_file_read_while_loading_has_the_stamp_taken_before_its_read() {
+        let files = Files::new();
+        let buffer = files.0.join("mesh.bin");
+        let points: [f32; 9] = [0., 0., 0., 1., 0., 0., 0., 1., 1.];
+        let bytes: Vec<_> = points.into_iter().flat_map(f32::to_le_bytes).collect();
+        std::fs::write(&buffer, &bytes).expect("buffer");
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "buffers": [{"uri": "mesh.bin", "byteLength": bytes.len()}],
+            "bufferViews": [{"buffer": 0, "byteLength": bytes.len()}],
+            "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "nodes": [{"mesh": 0}], "scenes": [{"nodes": [0]}], "scene": 0
+        });
+        std::fs::write(files.0.join("mesh.gltf"), json.to_string()).expect("document");
+        let buffer = buffer.canonicalize().expect("path");
+        // saved just now: the stamp after the read could not stand for it
+        let entries = files.load("mesh.gltf", Choice::Mesh);
+        let stamp = entries[0]
+            .read_stamp
+            .iter()
+            .find(|(path, _)| *path == buffer)
+            .map(|(_, stamp)| *stamp);
+        assert_eq!(
+            stamp,
+            Some(local::stamp(std::slice::from_ref(&buffer))[0].1),
+            "{:?}",
+            entries[0].read_stamp
+        );
+        assert!(stamp.flatten().is_some(), "the buffer's own stamp");
+        // replaced while it is read, by a file with an older time
+        let (_, read) = recording(|| {
+            let data = read(&buffer).expect("read");
+            std::fs::write(&buffer, [0_u8; 3]).expect("replace");
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+            std::fs::File::options()
+                .write(true)
+                .open(&buffer)
+                .and_then(|file| file.set_modified(old))
+                .expect("time");
+            data
+        });
+        assert_ne!(
+            read,
+            local::stamp(std::slice::from_ref(&buffer)),
+            "the version read, not its replacement"
+        );
     }
 
     /// A loose material of the queue: Refresh watches the files its packed

@@ -699,6 +699,11 @@ pub(super) enum Worker {
     /// draft and the request's number. Nothing loads, as Firestorm's user
     /// preset, with no error line.
     PresetMissing(Uuid, u64),
+    /// A file was chosen in the picker for a level or the collision shape:
+    /// the draft, the level and the number of its request, sent before its
+    /// reply, so that the draft knows it is asked (a reply to an earlier
+    /// pick is then left, and a reset carries a collision file's shape).
+    FileAsked(Uuid, usize, u64),
     Local(Uuid, u64, Result<local::Prepared, String>),
     Watch(Uuid, local::Stamp),
     /// A map file read for a material slot: the draft, the request, the
@@ -1717,6 +1722,15 @@ impl Imports {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.resetting = false;
                         entry.reloading = false;
+                        // the files asked before the reset stay left, on the
+                        // draft it installs and on the one kept when it fails
+                        if let Some(cutoff) = cutoff
+                            && let Some(Source::Mesh(draft)) = &mut entry.source
+                        {
+                            for done in &mut draft.file_done {
+                                *done = (*done).max(cutoff);
+                            }
+                        }
                         // a reload the watch started (not the Reload button)
                         let auto = entry.watch.as_mut().is_some_and(|watch| std::mem::take(&mut watch.auto));
                         match result {
@@ -1767,6 +1781,13 @@ impl Imports {
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();
+                                // a row whose first load failed takes the
+                                // preferences of its first good one for
+                                // Reset settings; a row loaded before keeps
+                                // its own
+                                if entry.loaded_with.is_none() {
+                                    entry.loaded_with = updated.loaded_with.take();
+                                }
                                 entry.material_map_requests = [None; 4];
                                 entry.sound = std::mem::take(&mut updated.sound);
                                 entry.status = Status::Ready;
@@ -2138,6 +2159,14 @@ impl Imports {
                                 self.message = error;
                             }
                         }
+                    }
+                }
+                Worker::FileAsked(id, level, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                    {
+                        let slot = mesh::Draft::file_slot(level);
+                        draft.file_asked[slot] = draft.file_asked[slot].max(request);
                     }
                 }
                 Worker::PresetMissing(id, request) => {
