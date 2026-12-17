@@ -346,6 +346,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        "metalfx-denoise" => row(Page::Graphics, 4, tr!("ui-options-metalfx-denoise")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         // power saving's two limits and the rate held (power_saving.rs)

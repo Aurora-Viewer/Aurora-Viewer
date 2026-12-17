@@ -1846,6 +1846,31 @@ fn image(cx: &mut Cx) {
                 cx.note(tr!("ui-options-metalfx-reactive-needs"));
             }
         });
+        // MetalFX's denoised upscaler (aurora_render metalfx.rs), an Aurora
+        // addition, experimental, off by default: greyed where the system
+        // has none (before macOS 26, or not Apple silicon) or gave it up
+        // after a failure, the note saying which; on, it says so while
+        // nothing is traced for it to clean up, as Ray Reconstruction's row
+        // does
+        cx.conditional(metalfx_chosen, |cx| {
+            let usable = aurora_render::metalfx_denoise_supported();
+            let on = cx.s.metalfx_denoise;
+            cx.also_greyed(!usable && !on);
+            cx.experimental().keywords("MetalFX denoise ray tracing").toggle(
+                tr!("ui-options-metalfx-denoise"),
+                tr!("ui-options-metalfx-denoise-help"),
+                &field!(metalfx_denoise),
+            );
+            if !usable {
+                cx.note(if aurora_render::metalfx_denoise_gave_up() {
+                    tr!("ui-options-metalfx-denoise-failed")
+                } else {
+                    tr!("ui-options-metalfx-denoise-needs")
+                });
+            } else if on && aurora_render::dlss_rr_untraced() {
+                cx.note(tr!("ui-options-metalfx-denoise-idle"));
+            }
+        });
     });
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone

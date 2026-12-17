@@ -160,7 +160,8 @@ fn gbuf_drawn(gbuf: Option<wgpu::TextureFormat>, rr: bool) -> Option<wgpu::Textu
     gbuf.or(rr.then_some(GBUF_STANDARD))
 }
 
-/// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides.
+/// The base colour beside the G-buffer, for DLSS Ray Reconstruction's guides
+/// (and MetalFX's denoised upscaler's).
 pub(crate) const ALBEDO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
 static RR_UNTRACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -4064,7 +4065,9 @@ fn soft_path(s: &RenderSettings) -> bool {
 /// frame's settings: a change builds the pipelines again (`rr_compiled`).
 /// Streamline is started first when it has not said yet whether it offers RR on
 /// this device (`dlss::rr_probe`): a device without it never compiles
-/// the guides' pipelines.
+/// the guides' pipelines. MetalFX's denoised upscaler reads the same guides
+/// on a Mac where the system has it (`RenderSettings::metalfx_denoised`,
+/// `metalfx::denoise_supported`), by the same rule.
 fn rr_wanted(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, external: bool, s: &RenderSettings) -> bool {
     let traced = crate::rt_shadows::traced(device, external, s.ray_tracing);
     let untraced = !(traced.shadows && s.shadow_resolution > 0);
@@ -4074,6 +4077,9 @@ fn rr_wanted(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, exter
     }
     if !s.rr_guides() || untraced {
         return false;
+    }
+    if s.metalfx_denoised() {
+        return crate::metalfx::denoise_supported();
     }
     crate::dlss::rr_probe(device, lost);
     crate::dlss::rr_ready_on(device)
@@ -7259,6 +7265,7 @@ impl Backend {
         // again without them, `make_targets`)
         if rr_refused && !lost.get() {
             crate::dlss::rr_targets_refused(!external);
+            crate::metalfx::denoise_guides_refused();
         }
         // (a device lost meanwhile ends the start at the next
         // `lost_at_start`, not as video memory full)
@@ -9806,6 +9813,8 @@ impl Backend {
         // refused (`dlss::rr_targets_refused`), so the set made again once
         // the pipelines are built without it leaves them out, and super
         // resolution draws, instead of the interface alone at every try
+        // (MetalFX's denoised upscaler, which reads them on a Mac, is given
+        // up the same way, `metalfx::denoise_guides_refused`)
         let mut rr_refused = false;
         let (albedo_msaa, albedo, rr_inputs) = if rr {
             let ((rr_gbuf, albedo_msaa, albedo, rr_inputs), refused) = crate::gpu_alloc::scoped(device, || {
@@ -10989,9 +10998,11 @@ impl Backend {
         // refusing it, so the pipelines are built again without its guides
         // and the next try makes the set without them (`make_targets`); a
         // snapshot's is remembered for the captures alone
-        // (`make_targets_now`)
+        // (`make_targets_now`). On a Mac they are the guides of MetalFX's
+        // denoised upscaler, given up the same way: the plain one draws
         if self.memory_refused(rr_refused) && self.snapshot_window.is_none() {
             crate::dlss::rr_targets_refused(!self.external);
+            crate::metalfx::denoise_guides_refused();
         }
         if self.memory_refused(refused || rr_refused) || refuse {
             // (the DLSS set aside goes first: its textures and the targets
@@ -11902,12 +11913,19 @@ impl Backend {
             self.metalfx_maker.forget();
             return;
         }
-        // (the experimental reactive mask: a scaler made with or without
-        // it, so one made otherwise is let go when the setting changes, FSR
-        // drawing until the new one is there)
+        // (the experimental reactive mask and denoised upscaler: a scaler
+        // made with or without them, so one made otherwise is let go when
+        // the setting changes, FSR drawing until the new one is there. The
+        // denoised one once the targets hold its guides, drawn by the
+        // pipelines `rr_wanted` compiled for it: the plain one meanwhile)
         let reactive = crate::metalfx::reactive_wanted(self.settings.metalfx_reactive);
+        let guides = match (&self.targets.rr_inputs, &self.targets.gbuf, &self.targets.albedo) {
+            (Some(rr), Some(gbuf), Some(albedo)) if self.rr_compiled && self.settings.metalfx_denoised() => Some((rr, gbuf, albedo)),
+            _ => None,
+        };
+        let denoise = guides.is_some();
         match &taa.metalfx {
-            Some((metalfx, _)) if metalfx.reads_reactive() == reactive => return,
+            Some((metalfx, _)) if metalfx.reads_reactive() == reactive && metalfx.denoises() == denoise => return,
             Some(_) => {
                 if let Some(taa) = &mut self.taa {
                     taa.metalfx = None;
@@ -11916,19 +11934,27 @@ impl Backend {
             None => {}
         }
         let (render, display) = (self.scene_size(), self.taa_display());
-        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display, reactive) else {
+        let Some(scaler) = self.metalfx_maker.scaler(&self.device, render, display, reactive, denoise) else {
             return;
         };
-        let Some((texture, view)) = self.targets.ao_depth.as_ref() else {
-            self.metalfx_maker.refuse(render, display, reactive);
+        // (the denoised upscaler reads Ray Reconstruction's depth and
+        // motion, the surface its guides describe, as DLSS does,
+        // `dlss_inputs`)
+        let depth = match guides {
+            Some((rr, _, _)) => Some((&rr.depth.0, &rr.depth.1)),
+            None => self.targets.ao_depth.as_ref().map(|(t, v)| (t, v)),
+        };
+        let Some((texture, view)) = depth else {
+            self.metalfx_maker.refuse(render, display, reactive, denoise);
             return;
         };
-        let motion = match &self.targets.gtao {
-            Some(g) => &g.normals,
-            None => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
+        let motion = match (guides, &self.targets.gtao) {
+            (Some((rr, _, _)), _) => &rr.motion.1,
+            (None, Some(g)) => &g.normals,
+            (None, None) => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
                 Some(m) => m,
                 None => {
-                    self.metalfx_maker.refuse(render, display, reactive);
+                    self.metalfx_maker.refuse(render, display, reactive, denoise);
                     return;
                 }
             },
@@ -11941,9 +11967,12 @@ impl Backend {
             depth: (texture, view),
             motion,
             reactive: fsr.reactive(),
+            guides: guides.map(|(_, gbuf, albedo)| crate::metalfx::Guides { gbuf, albedo }),
         };
         // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
-        // FSR drawing)
+        // FSR drawing; the denoised upscaler's also gives it up, so the
+        // plain one is asked for once the targets are made without the
+        // guides, `Maker::refuse`)
         let (made, refused) = crate::gpu_alloc::scoped(&self.device, || {
             crate::metalfx::MetalFx::new(&self.device, &self.queue, &self.lost, scaler, render, display, &inputs)
         });
@@ -11958,7 +11987,7 @@ impl Backend {
                     taa.metalfx = Some((metalfx, bg));
                 }
             }
-            None => self.metalfx_maker.refuse(render, display, reactive),
+            None => self.metalfx_maker.refuse(render, display, reactive, denoise),
         }
     }
 
@@ -18033,12 +18062,11 @@ impl Backend {
             self.contact.encode(&mut encoder, t, more);
         }
         mark(&mut encoder, MARK_TRACE_BEGIN);
-        // Ray Reconstruction denoises the traced passes itself
-        let rr_on = self
-            .taa
-            .as_ref()
-            .and_then(|taa| taa.dlss.as_ref())
-            .is_some_and(|(dlss, _)| dlss.rr_on());
+        // Ray Reconstruction, or MetalFX's denoised upscaler, denoises the
+        // traced passes itself
+        let rr_on = self.taa.as_ref().is_some_and(|taa| {
+            taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.rr_on()) || taa.metalfx.as_ref().is_some_and(|(metalfx, _)| metalfx.denoises())
+        });
         // (the window's: an external renderer, the second camera's or an
         // eye of VR, may draw DLSS super resolution but traces nothing
         // (`rt_shadows::traced`), so it never draws Ray Reconstruction nor
@@ -20340,7 +20368,9 @@ impl Backend {
                 let metalfx_drawn = match (&drawn, taa.metalfx.as_mut()) {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
-                        if metalfx.reads_reactive() {
+                        // (the denoised scaler's strength mask reads it too,
+                        // dlss_guides.wgsl `fs_metalfx`)
+                        if metalfx.reads_reactive() || metalfx.denoises() {
                             fsr.encode_reactive(&self.queue, &mut encoder);
                         }
                         let frame = crate::metalfx::Frame {
@@ -20349,6 +20379,8 @@ impl Backend {
                             // a teleport or a region move: nothing of the old place is kept
                             reset: reset || self.motion_cut,
                             motion_on: taa_motion_now(),
+                            proj: f.proj,
+                            view: f.view,
                         };
                         metalfx.encode(&self.device, &self.queue, &mut encoder, &frame)
                     }
@@ -20369,7 +20401,11 @@ impl Backend {
                     // the scene's alpha over MetalFX's, after its commands
                     if let Some((metalfx, _)) = &taa.metalfx {
                         metalfx.encode_alpha(&mut encoder);
-                        self.dlss_drew = Some(crate::DlssDrawing::MetalFx);
+                        self.dlss_drew = Some(if metalfx.denoises() {
+                            crate::DlssDrawing::MetalFxDenoised
+                        } else {
+                            crate::DlssDrawing::MetalFx
+                        });
                         stats.dlss_drawing = self.dlss_drew;
                     }
                 } else if let Some(commands) = drawn {
