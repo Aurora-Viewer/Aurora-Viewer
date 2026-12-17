@@ -346,8 +346,9 @@ fn milky_way(q: vec3<f32>, ax: vec3<f32>, ay: vec3<f32>, pixel: f32) -> vec3<f32
 // overdrive.
 fn sky_stars(d: vec3<f32>, background: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let catalogue = frame.sky_stars[0].w;
-    // TEST BUILD: above the air the stars show by day too, as the sky
-    // overhead goes black (air_sky_share), and down to the planet's edge
+    // above planet curvature's thin air the stars show by day too, as the
+    // sky overhead goes black (`air_sky_share`), and down to the planet's
+    // edge, undimmed by the air (0 on the ground and with it off)
     let space = smoothstep(0.4, 0.97, 1.0 - air_sky_share(vec3<f32>(0.0, 0.0, 1.0)));
     let gain = max(min(smoothstep(0.0, 0.9, frame.sky_misc.w / 500.0) * 8.0, 1.0), space);
     if (catalogue < 0.0 || gain <= 0.0 || (d.z <= 0.0 && space < 0.01)) {
@@ -488,7 +489,7 @@ fn sky_full(dir: vec3<f32>) -> vec3<f32> {
     return sky_full_at(dir, foot);
 }
 
-// ------------------------------------------------------ physical sky (TEST BUILD)
+// --------------------------------------------------------- physical sky
 //
 // Above the thin air's base (common.wgsl `air_*`) the sky is worked out from
 // the air itself: Rayleigh, Mie and ozone single scattering along the view
@@ -510,14 +511,12 @@ const PS_SUN: f32 = 14.0;        // the sun's irradiance against the EEP sky's u
 const PS_STEPS: u32 = 24u;
 const PS_SUN_STEPS: u32 = 6u;
 
-fn ps_base() -> f32 { return frame.curvature.w - 1.0; }
-
 // Densities (Rayleigh, Mie, ozone) at a height over the sea (m): 1 in the
 // full air under the base, thinning over it; the ozone a tent 3 scale
 // heights up, as the Earth's at 25 km.
 fn ps_density(h: f32) -> vec3<f32> {
     let hs = air_scale_h();
-    let x = max(h - ps_base(), 0.0);
+    let x = max(h - air_base(), 0.0);
     let oz = max(0.0, 1.0 - abs(x - 3.1 * hs) / (1.9 * hs));
     return vec3<f32>(exp(-x / hs), exp(-x / (hs * PS_MIE_SHARE)), oz);
 }
@@ -547,7 +546,7 @@ fn ps_sun_tau(r: f32, mu_s: f32, br: vec3<f32>, bm: f32, bo: vec3<f32>) -> vec3<
     let big_r = air_planet_r();
     let g = ps_hits(r, mu_s, big_r);
     if (g.x <= g.y && g.x > 0.0) { return vec3<f32>(1e4); }
-    let t_end = ps_hits(r, mu_s, big_r + ps_base() + PS_TOP * air_scale_h()).y;
+    let t_end = ps_hits(r, mu_s, big_r + air_base() + PS_TOP * air_scale_h()).y;
     if (t_end <= 0.0) { return vec3<f32>(0.0); }
     let ds = t_end / f32(PS_SUN_STEPS);
     var tau = vec3<f32>(0.0);
@@ -564,7 +563,7 @@ fn ps_sun_tau(r: f32, mu_s: f32, br: vec3<f32>, bm: f32, bo: vec3<f32>) -> vec3<
 fn ps_sky(dir: vec3<f32>) -> vec3<f32> {
     let big_r = air_planet_r();
     let hs = air_scale_h();
-    let base = ps_base();
+    let base = air_base();
     let hc = max(frame.camera_pos.z - frame.params.y, 0.0);
     let top = big_r + base + PS_TOP * hs;
     let rc = big_r + hc;
@@ -615,7 +614,7 @@ fn ps_sky(dir: vec3<f32>) -> vec3<f32> {
 // of it a couple of scale heights over it.
 fn ps_weight() -> f32 {
     if (!air_on()) { return 0.0; }
-    let x = max(frame.camera_pos.z - frame.params.y - ps_base(), 0.0);
+    let x = max(frame.camera_pos.z - frame.params.y - air_base(), 0.0);
     return 1.0 - exp(-x / air_scale_h());
 }
 
@@ -634,9 +633,10 @@ fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let a = atmos_eval(d, false);
     // skyF.glsl: added to the haze color before its x 2, under the clouds
     let haze = a.color + sky_rainbow(a.light_dot) + sky_halo(a.light_dot);
-    // TEST BUILD: the sky light thins with the camera's height (air_sky_share)
+    // planet curvature's thin air: the sky light thins with the camera's
+    // height (`air_sky_share`; 1 with it off)
     var c = clamp(haze * 2.0, vec3<f32>(0.0), vec3<f32>(5.0)) * air_sky_share(d);
-    // TEST BUILD: over the air's base, the physical sky takes over
+    // and over the air's base the physical sky takes over (`ps_weight`)
     let ps_w = ps_weight();
     if (ps_w > 0.001) {
         c = ps_linear_to_srgb(mix(srgb_to_linear(c), ps_sky(d), ps_w));

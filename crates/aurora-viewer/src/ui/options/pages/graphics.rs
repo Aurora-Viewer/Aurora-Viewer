@@ -159,6 +159,9 @@ fn environment(cx: &mut Cx) {
                     (crate::settings::PLANET_RADIUS_KM, tr!("ui-options-planet-size-earth"), true),
                 ],
             );
+            // the planet's air, thinning over a base that grows with it:
+            // the sky turning black with stars on a small planet
+            cx.toggle(tr!("ui-options-thin-air"), tr!("ui-options-thin-air-help"), &field!(thin_air));
         });
         // an Aurora difference: the land past the draw distance
         cx.experimental().toggle(
