@@ -930,6 +930,11 @@ impl App {
         let rez = matches!(drop.command, BuildCmd::RezInventory(_));
         if rez {
             self.build.forget_new_defaults();
+            // a rez dropped selected comes created-selected: the import
+            // window's anchor waits for it
+            if drop.selected {
+                self.build.expect_copies(&self.world, 1);
+            }
         }
         if let BuildCmd::RezInventory(item) = &drop.command {
             self.record_library_use(item.item.id);

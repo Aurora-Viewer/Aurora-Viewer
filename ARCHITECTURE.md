@@ -107,7 +107,7 @@ Photographer clones Aurora’s complete bottom presentation and customization
 block, then adds graphics/environment controls at the top and camera tools
 not already placed at the left. Snapshot/camera controls therefore keep their
 Aurora bottom positions; photo roll and immersive mode stay on the left.
-Typed import commands open the existing per-type windows and stay in Advanced.
+Typed import commands open the import window on their type's category and stay in Advanced.
 `ui/toolbar/notice.rs` is the modular interface's one-time notice: whether a profile's
 bars come from before the interfaces (no interface chosen, not a built-in one; a new
 profile is settled by `Settings::migrate_toolbar`), its modal, and the bars its offer of
@@ -298,10 +298,10 @@ keeps Aurora reachable. `file_picker/linux/zenity.rs` retains and reaps the exac
 fallback child when the portal is unavailable. No backend cancels another
 request's selector. File decoding stays off the frame thread.
 
-`imports/ui/inspector.rs` owns the draggable queue divider. Its preferred width
-is stored under each import window in the shared persisted UI layout; fitting
-a smaller window only clamps the displayed width. Double-click restores the
-automatic width.
+`imports/ui/studio.rs` owns the queue column's drag edge: 220 to 440 points,
+below half way a 64-point rail of thumbnails. The width is stored in the
+shared persisted UI layout; fitting a smaller window only clamps the displayed
+width. Double-click restores the automatic width.
 
 `import_gltf::Document` shares material and mesh file acceptance: no aggregate
 byte, material-count or buffer-count cap; each external resource follows
@@ -366,6 +366,12 @@ the common normalization dimensions; `Object::visual_scale` and
 The ordinary scene geometry, culling, selection and picking paths consume
 that same visual scale. The registry saves the whole-scene choice separately
 from individual-model mode; older bindings retain their previous behavior.
+`imports/try_on.rs` lets a row of the import queue be tried in the world
+through those local previews: the row gets a hidden local copy (its twin,
+`Entry::twin_of`) that `sync_twins` refreshes from the row each frame and
+removes with it; `imports/ui/try_band.rs` draws the band under the preview
+(Try it on, Place in the world, On my selection, Take it off) from the
+selection the app reports in `Imports::try_context`. `imports/ui/animation_controls.rs` holds the animation preview's controls: the preview model menu (our own avatar by default), the player and Preview in-world, drawn over the preview column's stage, or in a Preview card of the settings while the column is hidden. Our own avatar is shown on Inspect's stage, posed by a second client-only copy of our avatar (`world/ao_preview.rs`, `CopySlot::Import`, kept by `app/ao_preview.rs`) that plays the animation at the player's clock.
 
 Experience generic-message documents accept standard spaced, case-insensitive
 LLSD codec headers. Full pushed environments retain receipt order independently
@@ -718,10 +724,10 @@ finds no format: TGA has no reliable magic bytes. Texture imports and material
 maps share this path and its existing pixel/allocation limits; recognised formats
 retain their own decoder and errors.
 
-`imports/ui/zoom.rs` keeps the shared enlarged preview alive while any importer
-is open, including the independent type windows; the unified queue's `open`
-flag alone cannot determine its lifetime. Closing the last importer or pressing
-Escape clears the loupe and its material-map GPU handle.
+`imports/ui/zoom.rs` shows a material map large, from the material card's
+map tiles; the model itself has the window's full-height preview column.
+Closing the import window or pressing Escape clears the loupe and its
+material-map GPU handle.
 
 Mesh fee preparation retains invalid collision geometry for the import footer's
 live diagnosis and explicit convex-hull conversion. The action invalidates the
@@ -890,16 +896,15 @@ the shared Import shortcut/menu entry point. `imports/quick.rs` runs the
 toolbar's quick imports (textures, materials, sounds): the files picked go up
 without the list through `start_confirmed`, scoped to them alone
 (`Imports::with_only`), after one price or 1024 / 2048 question drawn by
-`imports/ui.rs`; anything that cannot go up as it is falls back to its type
-window. `imports/windows.rs` owns independent
-type windows (open state, selection, tab, filters and destination picker), over
-the shared drafts and asynchronous workers. Each type scopes its queue, prices,
-confirmation and delayed folder/mesh work; its geometry uses a separate Floater ID.
+`imports/ui.rs`; anything that cannot go up as it is opens the import window on its type.
+`imports/windows.rs` holds the typed ways in (upload_image, upload_sound,
+upload_anim, the toolbar's typed buttons): each opens the one import window on
+its type's category, over the shared drafts and asynchronous workers.
 The queue's switch edits the same saved preference
 and shows or hides the strip immediately. The Inventory preferences put this
-choice after Received items; the strip's Folder icon opens the unified queue
-and immediately requests the native directory picker. Confirmation uses a shared
-modal above all import windows.
+choice after Received items; the strip's Folder icon opens the import window
+and immediately requests the native directory picker. Confirmation is inline, in
+the window's footer.
 
 `world/inventory.rs::Inventory::apply` reconciles accepted folder readbacks
 with the item records used by inventory views. Obsolete item/folder links are
@@ -916,23 +921,22 @@ record lent out by `get_mut` is indexed again before the next lookup.
 layouts. Include source folder defaults on and is persisted with import settings;
 per-source names stay with the current queue. Wrapper edits retain manual inner
 paths and invalidate affected mesh offers. Loose files have no automatic source wrapper.
-`ui/source_root.rs` shares the checkbox and name editor below Destination in
-Files and Folder preview. Folder admission retains the current tab; explicit
-left-queue file clicks open Files, including clicks on the already active item.
-Loose files instead offer Create folder and a name updated as typed in both the unified
-and type windows. `SourceRoots::loose` wraps only drafts without a disk source
+`ui/source_root.rs` draws the checkbox and name editor in the "In your inventory"
+card, above the mirror / type / flat arrangement. Loose files instead offer
+Create folder and a name updated as typed. `SourceRoots::loose` wraps only drafts without a disk source
 folder, preserves inner edits, and uses the same confirmed folder creation and
 acknowledged UUIDs. Empty or invalid names block uploads without retaining an old
 destination behind the displayed text; choosing default folders
 ignores this grouping. The confirmation's shared-texture note is separate from
 the price and appears only when selected material dependencies reuse an upload
 key (including a previously acknowledged upload).
-`imports/stage.rs` snapshots checked local previews into fresh upload drafts,
+`imports/stage.rs` snapshots a local preview into a fresh upload draft,
 retaining decoded sources and user edits without disk reads or image rescans.
 It preserves local identities/attachments, isolates mesh job controls and fee
 state, resolves local texture UUIDs into upload dependencies and applies the
-shared destination policy without duplicating shared source pixels. The local footer action opens Files on the first new draft; paid transfers
-still require ordinary fee calculation and confirmation.
+shared destination policy without duplicating shared source pixels. A local preview row's "Add to the upload" moves it into the queue (its world
+preview stays as the row's twin); paid transfers still require ordinary fee
+calculation and confirmation.
 `files/folder.rs` scans supported files on the import worker, retaining the selected
 source directory and its nested paths without following reparse points.
 `files/texture_names.rs` names a glTF material's maps from their image files and
@@ -943,12 +947,10 @@ that were successfully decoded and attached, retaining orphan/error rows.
 `automatic.rs` starts acknowledged folder creation only after confirmation,
 refreshes mesh fee offers against actual destinations and enforces the approved
 per-mesh and total budgets before queueing paid transfers.
-`ui/folder_panel.rs` supplies the shared routing header, virtualized result
-preview and subtree edits. Each file row displays its destination with an
-independent relative-path editor and Apply action; default destinations remain
-visible while editing is locked. Upload selection stays in the left queue,
-which always retains insertion order. Its header contains the count and clear
-icon, with no sort controls. Confirmed uploads use
+The "In your inventory" card of `imports/ui/studio.rs` shows the selected row's
+folder as a path bar (a new folder there is only planned, made when it goes up),
+its description and the next owner's rights. The queue keeps insertion order,
+grouped by where the files came from. Confirmed uploads use
 the existing inventory mutations one acknowledged parent at a time; server UUID
 remapping, cancellation and partial failures retain confirmed progress. Initial
 mesh fee queries may use the permitted root before confirmation; paid transfers
@@ -1767,9 +1769,15 @@ source and a transient request UUID; `blender/aurora_live/lods.py` resolves its
 per-entry settings and prepares existing or disposable reduced rest meshes.
 `blender_live/import.rs` validates the four-level reply on the transport worker,
 unifies bind/material layouts, and pads missing surfaces with NoGeometry.
-`imports/live.rs` freezes those scenes into the existing mesh draft with all
-four File LODs already assigned. Preparation never requests a quote or upload;
-the normal review, quote and confirmed upload workflow follows. Preview-only
+`imports/live.rs` turns those scenes into a mesh row with all four File LODs
+already assigned. The app reports the streamed objects each frame
+(`app/blender_live.rs`, `follow_live_rows`); the window lists those without a
+row and asks Blender, one request at a time, for an added object or for a
+followed row whose object changed and has been still for `live::QUIET`. The
+new levels replace the row's own (`live::follow`), keeping its settings, unless
+it is held: quote pending, price confirmation open, or uploading.
+Preparation never requests a quote or upload; the normal review, quote and
+confirmed upload workflow follows. Preview-only
 elbow/knee flexion inspects skinning without altering the uploaded mesh.
 Hidden/removed sources keep receiving edits, with no simulator traffic.
 The LiveMesh floater (`blender_live/ui.rs`) is built like the Director's
@@ -2451,7 +2459,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ assets/
 │  ├─ branding/                 logos (colour, white, black, violet, teal, on navy), SVG + PNG, aurora.ico
 │  ├─ hrtf/                     head-related filters of the 3D sound for headphones (MIT KEMAR; `scripts/generate-hrtf.py`, built into the exe)
-│  ├─ models/                   self-contained Aurora 3D GLB for material previews
+│  ├─ models/                   the spinning cat (easter egg) and a GLB the import tests load
 │  ├─ stars/                    night sky stars and Milky Way map (Tycho-2, BSD-2-Clause; `scripts/generate-star-catalog.py`)
 │  ├─ tabler-icons/             full Tabler library (SVG: outline, filled)
 │  └─ emoji/                    Noto Color Emoji font and its licence (built into the exe)
@@ -3044,8 +3052,9 @@ thumbnail picker tint the folder's icon.
 `creation_permissions.rs` stores independent creation defaults and resolves them
 before asynchronous uploads, including new scripts in object contents. The
 inventory's New menu opens `ui/inventory/default_permissions.rs`, which edits
-these defaults and the existing import preferences. The import Permissions tab
-keeps its controls and payment setting; both entry points share the same grid.
+these defaults and the existing import preferences. The import window's Upload
+defaults page keeps its rights table and payment setting; both edit the same
+saved values.
 Creation callbacks in `aurora-net/session/asset_imports.rs` apply group/everyone
 masks only to the matching newly created owned item, via UpdateInventoryItem.
 
@@ -3488,13 +3497,13 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 
 | Folder / file | Contents |
 |---|---|
-| `imports/`, `app/imports.rs` | Per-file import drafts removed after acknowledged uploads (discarded on a worker), local previews and unfinished drafts kept; preview, selection of the material maps, texture / animation / LOD / physics parameters; sequential upload queue with deduplicated material dependencies, mesh quote frozen before confirmation and processing of the files on the workers. `local.rs` watches the local textures, materials and meshes and prepares their GPU resources; meshes, textures and materials target the selection or a support prim through visual overlays kept in `world/objects.rs`, without changing the server data. The textures use the scene's staging pool, or a main-thread write of one 2048² chain a frame at most when the pool cannot take the chain (`local::Texels`); the render loop installs and frees their GPU slots explicitly, and prepares an import again when video memory lost its write (`app/lost_textures.rs`). The local picker recognises the three types, including glTF/GLB documents according to their content. `ui/local_status.rs` exposes applied texture/material counts, a direct face-coverage highlight toggle and confirmed account/grid-wide appearance removal, retaining the library and mesh previews. `persistence.rs` saves the references/settings and the applications per account/grid in the private profile; read back on a worker, atomic writes batched and flushed on close, missing sources kept. Texture/material face bindings have absolute seven-day deadlines renewed only on application, with backward-compatible migration and expiry during restoration and live sessions; the library and mesh bindings remain intact. Returned parked objects reinstall appearances from current bindings rather than stale render copies. Connection, missing quote, unknown price and account-specific mesh permission denial have distinct statuses. `ui.rs` retains Name / Description in each import panel with shared routing above Files and Folder preview; `ui/destination.rs` renders a cached inventory hierarchy with disclosure, virtualized rows, shared naming/sibling order and ancestor-preserving search; `ui/material_panel.rs` keeps the 3D canvas and gesture hints stable while loading, beside four distinct PBR cards in a 2 × 2 grid without scrolling, with left-aligned titles and names, right-aligned actions and common parameter rows; `ui/mesh_panel.rs` places metadata beside the preview and its vertical tools, with five tabs and a bounded section viewport above the fixed model/fee summary; `ui/mesh_panel/panels.rs` supplies the Avatar joint/override controls and actual Journal diagnostics; `ui/zoom.rs` enlarges the 3D view with its camera or a square texture preview prepared on a worker at native resolution (2,048 pixels per side maximum, one large GPU cache at a time); `permissions.rs` stores per-type next-owner defaults with migration from the legacy shared preferences, frozen into each confirmed upload step; `ui/permission_panel.rs` exposes only Modify / Copy / Transfer for the five importable types in the main Permissions tab; `animation.rs` keeps an independent clock; `preview.rs` also prepares the imported hand poses, expressions and joint positions |
+| `imports/`, `app/imports.rs` | Per-file import drafts removed after acknowledged uploads (discarded on a worker), local previews and unfinished drafts kept; preview, selection of the material maps, texture / animation / LOD / physics parameters; sequential upload queue with deduplicated material dependencies, mesh quote frozen before confirmation and processing of the files on the workers. `local.rs` watches the local textures, materials and meshes and prepares their GPU resources; meshes, textures and materials target the selection or a support prim through visual overlays kept in `world/objects.rs`, without changing the server data. The textures use the scene's staging pool, or a main-thread write of one 2048² chain a frame at most when the pool cannot take the chain (`local::Texels`); the render loop installs and frees their GPU slots explicitly, and prepares an import again when video memory lost its write (`app/lost_textures.rs`). The local picker recognises the three types, including glTF/GLB documents according to their content. `ui/local_status.rs` exposes applied texture/material counts, a direct face-coverage highlight toggle and confirmed account/grid-wide appearance removal, retaining the library and mesh previews. `persistence.rs` saves the references/settings and the applications per account/grid in the private profile; read back on a worker, atomic writes batched and flushed on close, missing sources kept. Texture/material face bindings have absolute seven-day deadlines renewed only on application, with backward-compatible migration and expiry during restoration and live sessions; the library and mesh bindings remain intact. Returned parked objects reinstall appearances from current bindings rather than stale render copies. Connection, missing quote, unknown price and account-specific mesh permission denial have distinct statuses. `ui/studio.rs` is the one import window (queue, settings, preview column, footer); its "In your inventory" card holds the name, the folder path bar, the description and the next owner's rights; `ui/material_panel.rs` keeps the 3D canvas and gesture hints stable while loading, beside four distinct PBR cards in a 2 × 2 grid without scrolling, with left-aligned titles and names, right-aligned actions and common parameter rows; `ui/mesh_panel/cards.rs` lays out the mesh's cards and `ui/mesh_panel/panels.rs` supplies the Avatar joint/override controls and actual Journal diagnostics inside its Advanced fold; `ui/zoom.rs` enlarges a material map, prepared on a worker at native resolution (2,048 pixels per side maximum, one large GPU cache at a time); `permissions.rs` stores per-type next-owner defaults with migration from the legacy shared preferences, frozen into each confirmed upload step; `ui/permission_panel.rs` is the Upload defaults page: Modify / Copy / Transfer for the five importable types, then the options common to every type; `animation.rs` keeps an independent clock; `preview.rs` also prepares the imported hand poses, expressions and joint positions |
 | `aurora-assets/src/import_*` | Pure validation and conversion: dimensions / alpha / JPEG2000, WAV to Vorbis, BVH to animation, RGB / ORM PBR maps, shared glTF / GLB resources, Collada / glTF geometry, LOD through meshoptimizer, spatial transfer of the weights, convex hulls and serialisation of the mesh into compressed LLSD sections. `import_mesh/vhacd.rs` and `native/vhacd/` wrap V-HACD 4.1: bounded allocations, contained exceptions, atomic cancellation / progress; each model runs on a Rust worker |
 | `aurora-assets/src/mesh_lod.rs` | Aurora's simplifier: lighter levels of detail of a mesh, a chain of them in one run (`simplify`). Quadric error metrics (Garland and Heckbert) with Hoppe's quadrics for the texture coordinates and for the normals (`Shading`, per vertex: a fine relief keeps its light, `LodOptions::normal_weight`; with `LodOptions::normal_detail` the normals are first averaged over the width a level shows as a few pixels, `smoothed_normals`, and the level draws them: a relief finer than that holds no triangle), in passes of independent collapses onto existing vertices (no attribute is blended: skin weights, texture coordinates and, without a width of detail, normals are those of a source vertex); seams and material borders are costs, open borders of faces are welded across their 16-bit grids, the two sides of a double-sided shell follow each other; bounded on hostile input. The error of a level is a fraction of the mesh's largest dimension. Measured by the `lod_bench` example, next to the meshoptimizer library |
 | `aurora-assets/src/mesh_lod/deviation.rs` | How far a level of detail stands from the high level of its mesh (`deviation`): the mean distance between the two surfaces, the larger of the two ways, as a fraction of the mesh's largest dimension (the unit of the simplifier's error). Points spread over each surface by area, exact point-triangle distances through a grid of the triangles, bounds against hostile meshes. `measure` gives that distance and the slide of the texture (`Deviation::texture`): how far, along the surface, what the level draws at a point stands from where the same face of the high level has it |
 | `aurora-assets/src/mesh_lod/repair.rs` | Which levels of a mesh are replaced by generated ones: `plan` suspects a level nearly empty (`Rebuild`, from the high level) or as heavy as the high level (`Lighten`, from its own triangles) from the sizes of the blocks in the header; `rebuild` and `lighten` make the level and confirm the fault on the decoded triangles; every generated level averages its normals over 10 times its error (`RELIEF`). Any other lower level is `Check`: `reshape` compares it with the high level (`deviation::measure`) and makes it again when its shape is wrong, whatever its triangles, or when its shape is right and its texture stands elsewhere on it (`Fault`) (a shape that resists the simplifier is drawn whole when light, and keeps its level when nothing closer can be made). A dense high level (1,536 triangles) is `Lighten` too, for the version drawn while the object does not fill the screen. Different from the Legacy Viewer, which draws every level as uploaded |
 | `aurora-net/src/inventory/{upload,mesh_upload}.rs`, `session/asset_imports.rs` | Two-step import protocol, confirmed expected cost retained when the preliminary response carries a lower base texture fee, final paid cost from the upload receipt, read-back of the created item; materials created then saved through their dedicated capability. A preliminary fee above the confirmed amount stops before transfer. The mesh transfer URLs stay private to the session, tied to a local token consumed only once and expiring after five minutes |
-| `aurora-render/src/preview.rs`, `shaders/preview.wgsl` | 3D previews in the windows: PBR rendering and skinning on the GPU thread, off-screen targets linked directly to egui, deduplication of the shared maps, no GPU readback and no wait on the GPU in the interface loop. Shared orbit, screen-space pan, zoom and camera reset; material previews use Sphere / Cube / Aurora 3D and four worker-prepared thumbnails, with a self-contained bundled GLB |
+| `aurora-render/src/preview.rs`, `shaders/preview.wgsl` | 3D previews in the windows: PBR rendering and skinning on the GPU thread, off-screen targets linked directly to egui, deduplication of the shared maps, no GPU readback and no wait on the GPU in the interface loop. Shared orbit, screen-space pan, zoom and camera reset; material previews use Sphere / Cube and four worker-prepared thumbnails |
 | `aurora-render/src/panorama.rs`, `shaders/panorama.wgsl`, `ui/panorama.rs` | The panorama viewer (360° snapshots, the inventory's 2:1 textures): a paint-callback region of `preview::Cache` drawn by the render thread into a target of its own, the image with a mip chain of 2x2 blits (gamma space, on purpose), `textureSampleGrad` with gradients from the view direction so that the longitude wrap leaves no seam, redrawn only when the view or the image changes, images and targets let go when no longer drawn; `ui/panorama.rs` is its controls (`PanoView`: drag, wheel zoom 30°-100°, double-click reset, auto-rotate, keys while focused, enlarge) |
 | `build/ui/shape_preview.rs`, `aurora-render/src/preview_mesh.rs`, `shaders/preview_mesh.wgsl` | Create thumbnails from the actual volume parameters and placement rotations, with shared studio shading and readable framing in both layouts. Cached GPU MSAA and supersampling box-filter premultiplied coverage at physical display resolution (64 samples for small tiles, bounded sampling for larger HiDPI tiles). Same-sized tiles share transient render targets; only final images remain cached until their source/size changes or the palette closes. No CPU readback or GPU wait in the frame loop. |
 | `build/new_defaults.rs`, `ui/options/pages/build.rs` | What a prim made with the Create tool starts as (FSCommon::applyDefaultBuildPreferences): colour, transparency, glow, full bright, shininess, physical, temporary and phantom, given when it arrives ours with full rights; Preferences › Build lists them with the size and material in its New objects tab, with the Create tool's options. Its Selection and editing tab holds the Build window's construction settings (selection filters, editing, the distance limits, the ruler, the clicks) and its Scripts tab the script editor's settings, with the script rows of Chat and Confirmations borrowed: the same settings as those windows |
@@ -3984,38 +3993,27 @@ avatars outside voice. `voice.rs` guarantees the entry of our avatar from the
 local microphone, even without an echo of its presence from the voice server.
 
 The configurable Import shortcut (Ctrl+U by default), toolbar and Build menu
-open one `asset_imports_v7` floater. `imports/ui/queue.rs` draws five independent
-visibility filters, local-preview mode, file/folder inputs and the mixed queue.
-The type filters use 30-point icon buttons. Queue rows align the checkbox, type
-icon and filename on one line; the ordinary Ready state stays in the tooltip,
-while progress/errors use the existing status indicator. The trash icon follows
-the sort control beside the queue count dispatches the ordinary removal path for every entry in the
-current upload/local mode, including hidden and unchecked entries, preserving
-the other mode. It waits for loading and active uploads to finish before becoming available.
-Insertion order is the default; optional name/type/path sorting never changes
-upload selection. Missing/filtered active entries reconcile to the first visible
-row, and selection switches the existing asset inspector without moving the
-window. Bounded queue/detail panes and the shared steady-size floater retain
-its geometry when the last upload retires or a payment receipt appears;
-the queue measures its footer to leave room for wrapped controls.
-The right pane has Files / Folder preview / Permissions tabs. Files retains the
-active asset inspector; `imports/ui/folder_preview.rs` combines actual UUID-based
-inventory ancestry and shared sibling order with the proposed destination
-children, preserving duplicate names and permitting subtree/file path edits.
-Both views share the saved Use default folders choice (on for existing/new
-profiles), destination and mirror/type/single-folder options. Unchecking the
-default choice unlocks the destination options; changing tabs never changes
-routing. `imports/folders.rs` applies the shared policy and retains edited paths
-when temporarily using per-type defaults. Texture dependencies follow their
-owning mesh/material destination under the custom policy. Permissions embeds
-the existing per-type rights and payment settings. `ui/footer.rs` pins price,
-quote, confirmation and cancellation controls inside Files and Folder preview;
-Permissions has no upload footer. Folder admission retains the current tab; clicking a filename in the left queue
-opens Files even when it is already active. No separate organizer switch or folder-creation action
-is exposed: confirmation schedules acknowledged folder mutations, then refreshes
-mesh quotes against the real destination UUIDs before any paid transfer, within
-the approved price ceiling. The former folder-plan popup and separate
-import-defaults floater are removed.
+open one `asset_imports_v8` floater, `imports/ui/studio.rs`: the queue on the
+left, the selected row's settings in the middle, a full-height preview on the
+right (`imports/ui/preview_column.rs`), and under the first two a footer that
+calculates the price, then uploads after an inline confirmation. The queue's top
+row is Add files and Folder, or the category strip (all and the five types,
+with their counts), which only filters the rows. Rows are grouped by where they
+came from: Live from Blender, a source folder's kit, single files, then the
+local previews ("Only in your viewer"). Clear queue asks once ("Clear all 4?")
+and removes every upload row through the ordinary removal path, unchecked and
+filtered-out rows included, never a local preview, which may be on an object or
+the avatar (`Imports::cleared_by_clear`); it waits for
+loading and active uploads. Missing or filtered active entries reconcile to the
+first visible row. The settings column holds the summary, the "Checked for you"
+tips, the type's cards (`imports/ui/type_cards.rs`, `mesh_panel/cards.rs`,
+`material_panel.rs`, `sound_panel.rs`, `animation_controls.rs`) and "In your
+inventory", with the in-world preview dock (`imports/ui/try_band.rs`) at its
+foot. Options, at the queue's foot, swaps the settings for the Upload defaults
+page (`imports/ui/permission_panel.rs`: per-type rights and payment, the options
+common to every type). Confirmation schedules acknowledged folder mutations,
+then refreshes mesh quotes against the real destination UUIDs before any paid
+transfer, within the approved price ceiling.
 `imports/ui/mesh_panel.rs` retains its structure, including its preview, LOD,
 avatar, physics and summary structure. Mixed inputs now accept BVH animations
 through the existing animation decoder/editor and upload encoder.
@@ -5413,8 +5411,9 @@ Cached bridge provisioning readiness (2026-10-17): `World::inventory_writable` s
 The import layout uses `imports/mesh/inspector.rs` for bounded actual worker
 diagnostics and cached per-model joint overrides. `imports/ui/mesh_panel/panels.rs`
 contains the Avatar dependencies/read-only position tables and Journal view;
-`mesh_panel.rs` keeps the metadata/preview header and model/fee footer fixed
-around the scrollable five-tab body. Geometry processing and fee protocol
+`mesh_panel/cards.rs` lays out the mesh's cards (levels, collision, model and
+the Advanced fold that holds those tables) and `mesh_panel/impact.rs` the Land
+impact card. Geometry processing and fee protocol
 remain on their existing worker/session paths.
 
 Native animation creation (`ik_edit/clip.rs`) is a separate mode of the same

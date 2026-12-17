@@ -147,6 +147,15 @@ fn new_objects(cx: &mut Cx) {
             &field!(build.create_closes_with_main),
         );
     });
+    // the import window's way in for files (human request, 2026-12-05):
+    // its own buttons, or the floating import bar alone
+    cx.group(tr!("ui-options-build-uploads"), |cx| {
+        cx.keywords("upload import floating bar add files folder").toggle(
+            tr!("ui-options-build-import-bar"),
+            tr!("ui-options-build-import-bar-hint"),
+            &field!(imports.use_import_bar),
+        );
+    });
 }
 
 fn editing(cx: &mut Cx) {
