@@ -129,7 +129,6 @@ struct WorkerSample {
 type WorkerReading = (Instant, Duration, Vec<GroupTime>, Option<ProcessMemory>);
 
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
-#[derive(Default)]
 pub struct Recorder {
     epoch: Option<Instant>,
     seq: u64,
@@ -164,6 +163,35 @@ pub struct Recorder {
     worker_handle: Option<std::thread::JoinHandle<()>>,
     /// Ring length (µs) when set; WINDOW_US otherwise.
     window_us: Option<u64>,
+    /// Retained-history cap in exported events (see `EVENT_CAP`).
+    event_cap: u64,
+}
+
+impl Default for Recorder {
+    fn default() -> Self {
+        Recorder {
+            epoch: None,
+            seq: 0,
+            frames: VecDeque::new(),
+            renders: VecDeque::new(),
+            gpus: VecDeque::new(),
+            workers: VecDeque::new(),
+            compiles: VecDeque::new(),
+            next_extras: Vec::new(),
+            seen_renders: std::collections::HashSet::new(),
+            seen_gpus: std::collections::HashSet::new(),
+            scalars: std::collections::HashMap::new(),
+            last_page_faults: None,
+            header_gpu: None,
+            header_fg: None,
+            header_fg_mixed: false,
+            worker_rx: None,
+            worker_stop: None,
+            worker_handle: None,
+            window_us: None,
+            event_cap: EVENT_CAP,
+        }
+    }
 }
 
 impl Drop for Recorder {
@@ -184,6 +212,74 @@ fn compile_lane_name(tid: u32) -> String {
     } else {
         format!("compile {}", tid - 5)
     }
+}
+
+/// Retained-history cap in exported events, beside the time window:
+/// a long or dense recording keeps the newest events up to this many
+/// (the exporter streams, so memory follows the recording, not the
+/// file). One 800-frame demo frame is ~150 events; 1.5M is roughly
+/// ten thousand such frames, a few minutes at 120 fps.
+pub const EVENT_CAP: u64 = 1_500_000;
+
+/// Where the exporter writes: a `String` for tests, or a file/gzip
+/// writer streamed event by event (a multi-GB JSON is never held).
+trait OutSink: std::fmt::Write {
+    fn push_char(&mut self, c: char);
+    fn push_str(&mut self, s: &str);
+}
+
+impl OutSink for String {
+    fn push_char(&mut self, c: char) {
+        self.push(c);
+    }
+    fn push_str(&mut self, s: &str) {
+        String::push_str(self, s);
+    }
+}
+
+/// A `Write` dressed as a sink: the first write error is kept and
+/// reported by `write_to`, later writes are dropped.
+struct IoSink<'w> {
+    w: &'w mut dyn std::io::Write,
+    err: Option<std::io::Error>,
+}
+
+impl std::fmt::Write for IoSink<'_> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        if self.err.is_none()
+            && let Err(e) = self.w.write_all(s.as_bytes())
+        {
+            self.err = Some(e);
+        }
+        Ok(())
+    }
+}
+
+impl OutSink for IoSink<'_> {
+    fn push_char(&mut self, c: char) {
+        let mut buf = [0u8; 4];
+        let _ = self.write_str(c.encode_utf8(&mut buf));
+    }
+    fn push_str(&mut self, s: &str) {
+        let _ = self.write_str(s);
+    }
+}
+
+/// Events one retained main frame exports (strip, counters, laps,
+/// parts, steps, marks), as counted for the event cap.
+fn frame_events(frame: &MainFrame) -> u64 {
+    16 + frame.laps.iter().filter(|&&(_, ms, _)| ms > 0.0).count() as u64
+        + frame.parts.len() as u64
+        + frame.steps.len() as u64
+        + frame.extras.len() as u64
+}
+
+fn render_events(sample: &RenderSample) -> u64 {
+    14 + sample.phases.len() as u64
+}
+
+fn gpu_events(sample: &GpuSample) -> u64 {
+    1 + sample.spans.len() as u64
 }
 
 fn us(ms: f32) -> u64 {
@@ -471,6 +567,23 @@ impl Recorder {
         self.window_us = Some(seconds.clamp(1, 3600) * 1_000_000);
     }
 
+    /// Set the retained-history cap in exported events (at least the
+    /// newest frame's worth is always kept).
+    pub fn set_event_cap(&mut self, cap: u64) {
+        self.event_cap = cap.max(1_000);
+    }
+
+    /// How many events the retained history would export, as counted
+    /// from the stored pieces (the header reports it as an estimate).
+    pub fn retained_events(&self) -> u64 {
+        self.frames.iter().map(frame_events).sum::<u64>()
+            + self.renders.iter().map(render_events).sum::<u64>()
+            + self.gpus.iter().map(gpu_events).sum::<u64>()
+            + self.workers.len() as u64 * 8
+            + self.compiles.len() as u64
+            + self.scalars.len() as u64
+    }
+
     fn prune(&mut self, latest_start_us: u64) {
         let cutoff = latest_start_us.saturating_sub(self.window_us.unwrap_or(WINDOW_US));
         while self.frames.front().is_some_and(|f| f.start_us < cutoff) {
@@ -502,6 +615,28 @@ impl Recorder {
         if let Some(front) = self.gpus.front() {
             let (generation, index) = (front.generation, front.index);
             self.seen_gpus.retain(|&(g, i)| g > generation || (g == generation && i >= index));
+        }
+        // the event cap, beside the time window: drop the oldest
+        // frames (and lane samples before them) until the retained
+        // history fits, keeping at least the newest frame
+        let mut retained = self.retained_events();
+        while retained > self.event_cap && self.frames.len() > 1 {
+            let dropped_frame = self.frames.pop_front().expect("two frames");
+            retained -= frame_events(&dropped_frame);
+            let Some(front) = self.frames.front() else {
+                break;
+            };
+            let start = front.start_us;
+            while self.renders.front().is_some_and(|r| r.start_us < start) {
+                retained -= render_events(&self.renders.pop_front().expect("checked"));
+            }
+            while self.gpus.front().is_some_and(|g| g.at_us < start) {
+                retained -= gpu_events(&self.gpus.pop_front().expect("checked"));
+            }
+            while self.workers.front().is_some_and(|w| w.at_us < start) {
+                self.workers.pop_front();
+                retained -= 8;
+            }
         }
     }
 
@@ -547,13 +682,31 @@ impl Recorder {
     /// lap, laid in order from the lap's start: their durations are
     /// exact, their start inside the lap is the order the code runs
     /// them in.
+    #[cfg(test)]
     pub fn to_json(&self) -> String {
-        let mut out = String::with_capacity((self.frames.len() + 1) * 4096);
+        let mut buf = Vec::new();
+        self.write_to(&mut buf).expect("writing to a Vec cannot fail");
+        String::from_utf8(buf).expect("the trace is UTF-8 (labels are escaped)")
+    }
+
+    /// Stream the trace JSON into `w`, one event at a time: the file
+    /// (or its gzip) is never held whole in memory. The first write
+    /// error is returned; the caller discards the partial file.
+    pub fn write_to<W: std::io::Write>(&self, w: &mut W) -> std::io::Result<()> {
+        let mut sink = IoSink { w, err: None };
+        self.write_events(&mut sink);
+        match sink.err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    fn write_events(&self, out: &mut dyn OutSink) {
         out.push_str("{\"traceEvents\":[");
         let mut first = false;
-        let event = |out: &mut String, first: &mut bool, name: &str, cat: &str, tid: u32, ts: u64, dur: u64, args: &str| {
+        let event = |out: &mut dyn OutSink, first: &mut bool, name: &str, cat: &str, tid: u32, ts: u64, dur: u64, args: &str| {
             if !*first {
-                out.push(',');
+                out.push_char(',');
             }
             *first = false;
             let _ = write!(
@@ -561,9 +714,9 @@ impl Recorder {
                 "{{\"name\":\"{name}\",\"cat\":\"{cat}\",\"ph\":\"X\",\"ts\":{ts},\"dur\":{dur},\"pid\":1,\"tid\":{tid},\"args\":{args}}}"
             );
         };
-        let meta = |out: &mut String, first: &mut bool, name: &str, tid: u32| {
+        let meta = |out: &mut dyn OutSink, first: &mut bool, name: &str, tid: u32| {
             if !*first {
-                out.push(',');
+                out.push_char(',');
             }
             *first = false;
             let _ = write!(
@@ -572,10 +725,10 @@ impl Recorder {
             );
         };
         out.push_str("{\"name\":\"process_name\",\"ph\":\"M\",\"pid\":1,\"args\":{\"name\":\"aurora-viewer\"}}");
-        meta(&mut out, &mut first, "main", 1);
-        meta(&mut out, &mut first, "aurora-render", 2);
-        meta(&mut out, &mut first, "GPU", 3);
-        meta(&mut out, &mut first, "main steps", 4);
+        meta(out, &mut first, "main", 1);
+        meta(out, &mut first, "aurora-render", 2);
+        meta(out, &mut first, "GPU", 3);
+        meta(out, &mut first, "main steps", 4);
         // compile lanes, only the workers that made something
         let mut compile_lanes: Vec<u32> = Vec::new();
         for c in &self.compiles {
@@ -586,13 +739,13 @@ impl Recorder {
         }
         compile_lanes.sort_unstable();
         for tid in compile_lanes {
-            meta(&mut out, &mut first, &compile_lane_name(tid), tid);
+            meta(out, &mut first, &compile_lane_name(tid), tid);
         }
         // one counter sample: `name` is the counter (already escaped
         // when dynamic), `value` its JSON number
-        let counter = |out: &mut String, first: &mut bool, name: &str, ts: u64, value: &str| {
+        let counter = |out: &mut dyn OutSink, first: &mut bool, name: &str, ts: u64, value: &str| {
             if !*first {
-                out.push(',');
+                out.push_char(',');
             }
             *first = false;
             let _ = write!(
@@ -601,9 +754,9 @@ impl Recorder {
             );
         };
         // one instant marker on the main lane
-        let instant = |out: &mut String, first: &mut bool, name: &str, ts: u64, args: &str| {
+        let instant = |out: &mut dyn OutSink, first: &mut bool, name: &str, ts: u64, args: &str| {
             if !*first {
-                out.push(',');
+                out.push_char(',');
             }
             *first = false;
             let _ = write!(
@@ -641,7 +794,7 @@ impl Recorder {
                 *totals.last().expect("non-empty") as f64 / 1000.0,
                 totals.len()
             );
-            instant(&mut out, &mut first, "frame_ms summary", first_frame.start_us, &args);
+            instant(out, &mut first, "frame_ms summary", first_frame.start_us, &args);
             let gpu = json_escape(self.header_gpu.as_deref().unwrap_or("unknown"));
             let frame_generation = if self.header_fg_mixed {
                 "\"mixed\""
@@ -651,12 +804,15 @@ impl Recorder {
                 "false"
             };
             let args = format!(
-                "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{}}}",
+                "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{},\"frames\":{},\"events_estimate\":{},\"gpu_dropped\":{}}}",
                 aurora_version::version(),
                 self.window_us.unwrap_or(WINDOW_US) / 1_000_000,
-                frame_generation
+                frame_generation,
+                self.frames.len(),
+                self.retained_events(),
+                aurora_render::ready_dropped()
             );
-            instant(&mut out, &mut first, "trace header", first_frame.start_us, &args);
+            instant(out, &mut first, "trace header", first_frame.start_us, &args);
         }
         // Each track is laid with a cursor that never goes backwards:
         // a frame (or packet) whose measured work overruns the next
@@ -682,7 +838,7 @@ impl Recorder {
                     c.geom_pending,
                     c.sync_backlog
                 );
-                event(&mut out, &mut first, "frame", "main", 1, frame_start, total_us, &args);
+                event(out, &mut first, "frame", "main", 1, frame_start, total_us, &args);
             }
             if total_us > slow_over_us {
                 let (slow_lap, slow_ms) = frame
@@ -698,7 +854,7 @@ impl Recorder {
                     slow_lap,
                     slow_ms.max(0.0)
                 );
-                instant(&mut out, &mut first, &name, frame.start_us, &args);
+                instant(out, &mut first, &name, frame.start_us, &args);
             }
             if total_us > 0 {
                 let pacing_us: u64 = frame
@@ -709,14 +865,14 @@ impl Recorder {
                     .sum();
                 let work_us = total_us.saturating_sub(pacing_us);
                 counter(
-                    &mut out,
+                    out,
                     &mut first,
                     "frame_ms",
                     frame.start_us,
                     &format!("{:.3}", total_us as f64 / 1000.0),
                 );
                 counter(
-                    &mut out,
+                    out,
                     &mut first,
                     "work_ms",
                     frame.start_us,
@@ -725,14 +881,14 @@ impl Recorder {
                 // clamped: a startup frame of a few hundred microseconds
                 // would otherwise read as over a thousand frames a second
                 counter(
-                    &mut out,
+                    out,
                     &mut first,
                     "fps",
                     frame.start_us,
                     &format!("{:.1}", (1_000_000.0 / total_us as f64).min(1000.0)),
                 );
                 counter(
-                    &mut out,
+                    out,
                     &mut first,
                     "pacing_ms",
                     frame.start_us,
@@ -740,7 +896,7 @@ impl Recorder {
                 );
                 let off_cpu_us: u64 = frame.laps.iter().map(|&(_, _, off)| us(off)).sum();
                 counter(
-                    &mut out,
+                    out,
                     &mut first,
                     "off_cpu_ms",
                     frame.start_us,
@@ -757,7 +913,7 @@ impl Recorder {
                     ("geom_pending", c.geom_pending),
                     ("sync_backlog", c.sync_backlog),
                 ] {
-                    counter(&mut out, &mut first, name, frame.start_us, &value.to_string());
+                    counter(out, &mut first, name, frame.start_us, &value.to_string());
                 }
             }
             let mut cursor = frame_start;
@@ -766,7 +922,7 @@ impl Recorder {
                 let lap_start = cursor;
                 if dur > 0 {
                     let args = format!("{{\"frame\":{},\"off_cpu_ms\":{:.3}}}", frame.seq, off.max(0.0));
-                    event(&mut out, &mut first, lap.key(), "main", 1, lap_start, dur, &args);
+                    event(out, &mut first, lap.key(), "main", 1, lap_start, dur, &args);
                 }
                 // parts sum past their lap sometimes (measured apart,
                 // and rounded apart): clamp to the lap so they nest
@@ -785,7 +941,7 @@ impl Recorder {
                             let ndur = us(pms).min(pdur);
                             if ndur > 0 {
                                 let args = format!("{{\"frame\":{}}}", frame.seq);
-                                event(&mut out, &mut first, part.trace_name(), "main", 1, start, ndur, &args);
+                                event(out, &mut first, part.trace_name(), "main", 1, start, ndur, &args);
                             }
                         }
                         continue;
@@ -793,7 +949,7 @@ impl Recorder {
                     let pdur = us(pms).min(lap_end.saturating_sub(part_cursor));
                     if pdur > 0 {
                         let args = format!("{{\"frame\":{}}}", frame.seq);
-                        event(&mut out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
+                        event(out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
                     }
                     laid.push((part, part_cursor, pdur));
                     part_cursor += pdur;
@@ -803,7 +959,7 @@ impl Recorder {
             // optional per-item marks, at their measured offsets
             for (off_us, name, ms) in &frame.extras {
                 let args = format!("{{\"frame\":{},\"ms\":{:.3}}}", frame.seq, ms.max(0.0));
-                instant(&mut out, &mut first, &json_escape(name), frame_start + *off_us, &args);
+                instant(out, &mut first, &json_escape(name), frame_start + *off_us, &args);
             }
             main_end = cursor;
             // named steps on their own lane, laid in order from the
@@ -813,7 +969,7 @@ impl Recorder {
                 let dur = us(ms);
                 if dur > 0 {
                     let args = format!("{{\"frame\":{}}}", frame.seq);
-                    event(&mut out, &mut first, name, "step", 4, step_cursor, dur, &args);
+                    event(out, &mut first, name, "step", 4, step_cursor, dur, &args);
                 }
                 step_cursor += dur;
             }
@@ -828,7 +984,7 @@ impl Recorder {
                 let ts = self.at(*ended).saturating_sub(dur);
                 let args = format!("{{\"ms\":{:.3}}}", ms.max(0.0));
                 event(
-                    &mut out,
+                    out,
                     &mut first,
                     &json_escape(label),
                     "compile",
@@ -885,7 +1041,7 @@ impl Recorder {
                             sample.input_ms.max(0.0)
                         );
                     }
-                    event(&mut out, &mut first, name, "render", 2, cursor, dur, &args);
+                    event(out, &mut first, name, "render", 2, cursor, dur, &args);
                 }
                 cursor += dur;
             }
@@ -894,7 +1050,7 @@ impl Recorder {
             // GPU spans' sum at the submit offset
             let render_total: f32 = sample.phases.iter().map(|s| s.1).sum();
             counter(
-                &mut out,
+                out,
                 &mut first,
                 "render_ms",
                 sample.start_us,
@@ -906,7 +1062,7 @@ impl Recorder {
                 } else {
                     sample.start_us + sample.submit_us
                 };
-                counter(&mut out, &mut first, "gpu_ms", at, &format!("{:.3}", gpu_total.max(0.0)));
+                counter(out, &mut first, "gpu_ms", at, &format!("{:.3}", gpu_total.max(0.0)));
             }
             if sample.index % 4 == 0 {
                 for (name, value) in [
@@ -915,7 +1071,7 @@ impl Recorder {
                     ("triangles", sample.triangles),
                     ("particles", u64::from(sample.particles)),
                 ] {
-                    counter(&mut out, &mut first, name, sample.start_us, &value.to_string());
+                    counter(out, &mut first, name, sample.start_us, &value.to_string());
                 }
                 for (name, bytes) in [
                     ("vram staged", scalars.staged_bytes),
@@ -924,7 +1080,7 @@ impl Recorder {
                     ("vram freed", scalars.pages_freed_bytes),
                 ] {
                     counter(
-                        &mut out,
+                        out,
                         &mut first,
                         name,
                         sample.start_us,
@@ -945,7 +1101,7 @@ impl Recorder {
                     if name == "pace_ms" && !pace_live {
                         continue;
                     }
-                    counter(&mut out, &mut first, name, sample.start_us, &format!("{:.3}", value.max(0.0)));
+                    counter(out, &mut first, name, sample.start_us, &format!("{:.3}", value.max(0.0)));
                 }
             }
         }
@@ -967,7 +1123,7 @@ impl Recorder {
                 // backlogged packet starts when the previous span ends
                 let ts = (base + us(start_ms)).max(gpu_end);
                 let dur = us(dur_ms);
-                event(&mut out, &mut first, name, "gpu", 3, ts, dur, &args);
+                event(out, &mut first, name, "gpu", 3, ts, dur, &args);
                 gpu_end = ts + dur;
             }
         }
@@ -987,25 +1143,18 @@ impl Recorder {
                     continue;
                 }
                 let esc = json_escape(group);
-                counter(&mut out, &mut first, &esc, sample.at_us, &format!("{pct:.1}"));
-                counter(
-                    &mut out,
-                    &mut first,
-                    &format!("{esc} busiest"),
-                    sample.at_us,
-                    &format!("{busiest:.1}"),
-                );
-                counter(&mut out, &mut first, &format!("{esc} threads"), sample.at_us, &threads.to_string());
+                counter(out, &mut first, &esc, sample.at_us, &format!("{pct:.1}"));
+                counter(out, &mut first, &format!("{esc} busiest"), sample.at_us, &format!("{busiest:.1}"));
+                counter(out, &mut first, &format!("{esc} threads"), sample.at_us, &threads.to_string());
             }
             if let Some((working, private, peak, faults)) = sample.memory_mb {
-                counter(&mut out, &mut first, "memory working set", sample.at_us, &format!("{working:.1}"));
-                counter(&mut out, &mut first, "memory private", sample.at_us, &format!("{private:.1}"));
-                counter(&mut out, &mut first, "memory peak", sample.at_us, &format!("{peak:.1}"));
-                counter(&mut out, &mut first, "page faults/s", sample.at_us, &format!("{faults:.1}"));
+                counter(out, &mut first, "memory working set", sample.at_us, &format!("{working:.1}"));
+                counter(out, &mut first, "memory private", sample.at_us, &format!("{private:.1}"));
+                counter(out, &mut first, "memory peak", sample.at_us, &format!("{peak:.1}"));
+                counter(out, &mut first, "page faults/s", sample.at_us, &format!("{faults:.1}"));
             }
         }
         out.push_str("]}");
-        out
     }
 }
 
@@ -1401,6 +1550,49 @@ mod tests {
         assert_eq!(rec.frame_count(), 1);
         assert!(!json.contains("\"frame\":1,"), "{json}");
         assert!(json.contains("\"frame\":2,"), "{json}");
+    }
+
+    #[test]
+    fn a_write_error_stops_the_stream() {
+        struct Broken;
+        impl std::io::Write for Broken {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "full"))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        assert!(rec.write_to(&mut Broken).is_err());
+        let mut buf = Vec::new();
+        rec.write_to(&mut buf).expect("a Vec writer works");
+        assert_eq!(String::from_utf8(buf).expect("utf8"), rec.to_json());
+    }
+
+    #[test]
+    fn the_event_cap_keeps_only_the_newest_history() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.set_event_cap(1_000);
+        let (laps, cycles) = frame(1.0, 0.0);
+        for i in 0..200u64 {
+            rec.record_main(
+                t0 + Duration::from_millis(i),
+                &laps,
+                &cycles,
+                &Parts::default(),
+                FrameCounts::default(),
+                Vec::new(),
+            );
+        }
+        assert!(rec.frame_count() < 200, "the cap dropped older frames: {}", rec.frame_count());
+        assert!(rec.retained_events() <= 1_000 + 64, "estimate {}", rec.retained_events());
+        let json = rec.to_json();
+        assert!(json.contains("\"frame\":200"), "{json}");
     }
 
     #[test]

@@ -1083,6 +1083,16 @@ fn trace_window_from_env() -> u64 {
         .unwrap_or(20)
 }
 
+/// `AURORA_PROFILE_TRACE_EVENTS`: the timeline ring's cap in exported
+/// events, beside its length in seconds (default
+/// `profile_trace::EVENT_CAP`; the recorder clamps it).
+fn trace_events_from_env() -> u64 {
+    std::env::var("AURORA_PROFILE_TRACE_EVENTS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(crate::profile_trace::EVENT_CAP)
+}
+
 /// `AURORA_PROFILE_TRACE`: a file path, or `1` for `aurora-trace.json` in
 /// the logs folder.
 fn trace_path_from_env() -> Option<std::path::PathBuf> {
@@ -1161,16 +1171,16 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
 
 /// Writes the trace JSON to `tmp`, gzipped at fast compression when
 /// `gzip` (the `.json.gz` names; Perfetto opens them directly).
-fn write_trace_json(tmp: &std::path::Path, json: &str, gzip: bool) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let file = std::fs::File::create(tmp)?;
+fn write_trace_json(tmp: &std::path::Path, rec: &crate::profile_trace::Recorder, gzip: bool) -> std::io::Result<()> {
+    // streamed through a buffer: the JSON is never held whole
+    let file = std::io::BufWriter::new(std::fs::File::create(tmp)?);
     if gzip {
         let mut z = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
-        z.write_all(json.as_bytes())?;
+        rec.write_to(&mut z)?;
         z.finish()?;
     } else {
         let mut file = file;
-        file.write_all(json.as_bytes())?;
+        rec.write_to(&mut file)?;
     }
     Ok(())
 }
@@ -1209,7 +1219,7 @@ fn write_trace_file(
     // a final name ending in .gz is written gzipped (Perfetto opens
     // .json.gz directly); a plain .json name stays plain JSON: the
     // default names are .json.gz, an explicit env path is as given
-    let written = write_trace_json(&tmp, &rec.to_json(), path.extension().is_some_and(|e| e == "gz"));
+    let written = write_trace_json(&tmp, rec, path.extension().is_some_and(|e| e == "gz"));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("writing {}: {e}", path.display()));
@@ -1343,6 +1353,7 @@ impl FrameProfile {
             if self.trace.is_none() {
                 let mut rec = crate::profile_trace::Recorder::default();
                 rec.set_window(trace_window_from_env());
+                rec.set_event_cap(trace_events_from_env());
                 rec.start_workers(crate::sys_probe::current_thread_id());
                 self.trace = Some(rec);
             }
