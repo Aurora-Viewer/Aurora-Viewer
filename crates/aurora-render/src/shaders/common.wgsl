@@ -4326,6 +4326,25 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
     cell.chop=mix(b.y,1.0,out);
     return cell;
 }
+// The swell's ray label at `p` (x: its offset from the open plane across
+// its way, m; y: the seam where its two arms cross in an island's lee),
+// both grids' mixed by the fade, bilinear (water_effects.rs SEA_LABEL_ROW:
+// new, previous, new seam, previous seam); past the grid its edge's label
+// going on (the bake brings it back to the open sea's there) and its seam
+// fading out. Read once a point, by water_fx_sea_at, for the swell's sets
+// (water_sets) and its sway on the seam (water_sea's `slide`).
+fn water_fx_sea_label(p: vec2<f32>) -> vec2<f32> {
+    let lo=water_fx.sea_area.xy;let extent=max(water_fx.sea_area.z,1.0);
+    let inside=clamp(p,lo,lo+vec2<f32>(extent));
+    let pos=clamp((inside-lo)/extent*128.0-0.5,vec2<f32>(0.0),vec2<f32>(127.0));
+    let i=vec2<i32>(floor(pos));let j=min(i+vec2<i32>(1),vec2<i32>(127));let f=fract(pos);
+    let r=vec2<i32>(0,1792);
+    let l=mix(mix(textureLoad(water_ground,i+r,0),textureLoad(water_ground,vec2<i32>(j.x,i.y)+r,0),f.x),
+        mix(textureLoad(water_ground,vec2<i32>(i.x,j.y)+r,0),textureLoad(water_ground,j+r,0),f.x),f.y);
+    let b=clamp(water_fx.sea.shore.x,0.0,1.0);
+    let out=smoothstep(0.0,120.0,distance(p,inside));
+    return vec2<f32>(mix(l.y,l.x,b),mix(mix(l.w,l.z,b),0.0,out));
+}
 // The spectrum's wind sea at `p` (water_fft.rs `OceanMaps::sample`): per
 // cascade, its maps in the bathymetry texture from row 320 (displacement
 // xyz and ∂Dx/∂y, then the slopes and ∂Dx/∂x, ∂Dy/∂y, then the lingering
@@ -4780,6 +4799,11 @@ fn water_fx_sea_at(p: vec2<f32>) -> WaterSeaAt {
         at.wave=lw.xy*lw.z;
         at.phase=lw.z*dot(p-water_fx.sea.frame.xy,lw.xy);
         at.turn=0.0;at.fade=1.0;
+    } else {
+        // the ray label the swell's sets lie along (none on the wind sea's
+        // own wave)
+        let label=water_fx_sea_label(p);
+        at.along=label.x;at.seam=label.y;
     }
     // the real bed under the fine bathymetry round the camera, the sea
     // grid's depth past it (faded over its last 12 %: the swash once
