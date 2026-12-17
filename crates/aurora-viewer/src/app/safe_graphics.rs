@@ -88,8 +88,8 @@ impl Backup {
         // profile deleted since, another saved under its name, or the same
         // saved over since, is not selected (Preferences would show it
         // changed and save over it); the values come back all the same
-        s.graphics_saved_active = saved_profile
-            .filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
+        s.graphics_saved_active =
+            saved_profile.filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
     }
 }
 
@@ -188,19 +188,16 @@ enum Forced {
 /// Stay's removal), with no bound but those saves' own (atomic_file.rs).
 /// `on_potato`: the Potato level would change nothing ([`potato_changes_nothing`]).
 fn keep_aside_in_turn(queue: &std::path::Path, path: &std::path::Path, on_potato: bool, backup: Backup) -> Forced {
-    queue_keep_aside(queue, path, on_potato, backup).recv().unwrap_or_else(|_| Forced::Failed {
-        error: std::io::Error::other("the save was dropped"),
-        kept: false,
-    })
+    queue_keep_aside(queue, path, on_potato, backup)
+        .recv()
+        .unwrap_or_else(|_| Forced::Failed {
+            error: std::io::Error::other("the save was dropped"),
+            kept: false,
+        })
 }
 
 /// [`keep_aside_in_turn`] without the wait: the receiver answers.
-fn queue_keep_aside(
-    queue: &std::path::Path,
-    path: &std::path::Path,
-    on_potato: bool,
-    backup: Backup,
-) -> std::sync::mpsc::Receiver<Forced> {
+fn queue_keep_aside(queue: &std::path::Path, path: &std::path::Path, on_potato: bool, backup: Backup) -> std::sync::mpsc::Receiver<Forced> {
     let (tx, rx) = std::sync::mpsc::channel();
     let job_path = path.to_owned();
     crate::saves::in_turn(queue, move || {
@@ -548,7 +545,12 @@ mod tests {
         assert_eq!(at_start(false, true, true, false, None), Some(SafeGraphics::Asked));
         assert_eq!(at_start(false, false, false, false, Some("older")), Some(SafeGraphics::Older));
         // after GPU losses too, whatever the card was
-        for card in [None, Some(SafeGraphics::Offer), Some(SafeGraphics::Active), Some(SafeGraphics::Asked)] {
+        for card in [
+            None,
+            Some(SafeGraphics::Offer),
+            Some(SafeGraphics::Active),
+            Some(SafeGraphics::Asked),
+        ] {
             assert_eq!(card_after_forced(card, &failed(true), true), Some(SafeGraphics::Older));
             assert_eq!(card_after_forced(card, &Forced::KeptAlready, true), Some(SafeGraphics::Older));
         }
@@ -842,14 +844,26 @@ mod tests {
         let kept = Forced::KeptAlready;
         // a Use overtaken (card hidden meanwhile), or an offer still shown
         assert_eq!(card_after_forced(None, &kept, false), Some(SafeGraphics::Active));
-        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &kept, false), Some(SafeGraphics::Active));
-        assert_eq!(card_after_forced(Some(SafeGraphics::Active), &kept, false), Some(SafeGraphics::Active));
+        assert_eq!(
+            card_after_forced(Some(SafeGraphics::Offer), &kept, false),
+            Some(SafeGraphics::Active)
+        );
+        assert_eq!(
+            card_after_forced(Some(SafeGraphics::Active), &kept, false),
+            Some(SafeGraphics::Active)
+        );
         // `--safe`'s card says it was asked
-        assert_eq!(card_after_forced(Some(SafeGraphics::Asked), &kept, false), Some(SafeGraphics::Asked));
+        assert_eq!(
+            card_after_forced(Some(SafeGraphics::Asked), &kept, false),
+            Some(SafeGraphics::Asked)
+        );
         for replaced in [false, true] {
             let written = Forced::Written { replaced };
             assert_eq!(card_after_forced(None, &written, false), Some(SafeGraphics::Active));
-            assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &written, false), Some(SafeGraphics::Active));
+            assert_eq!(
+                card_after_forced(Some(SafeGraphics::Offer), &written, false),
+                Some(SafeGraphics::Active)
+            );
         }
         // not written over settings kept before (a Use's, overtaken): they
         // stay, and so does the way back, said as older settings
