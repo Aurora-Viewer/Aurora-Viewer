@@ -15806,7 +15806,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
 | `AURORA_PROFILE_TRACE=<path>\|1` | Profile timeline file for Perfetto (see [Profiling](#profiling)) |
 | `AURORA_PROFILE_TRACE_SECONDS=<n>` | Profile timeline ring length in seconds (default 20; see [Profiling](#profiling)) |
-| `AURORA_PROFILE_EXTRA=<list>` | Optional per-item trace marks: `objects` (costliest object syncs), `avatars` (costliest avatar poses); see [Profiling](#profiling) |
+| `AURORA_PROFILE_EXTRA=<list>` | Optional per-item trace marks: `objects` (costliest object syncs), `avatars` (costliest avatar poses), `all` (both); see [Profiling](#profiling) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
@@ -19840,8 +19840,8 @@ Pipelines compiled while recording ride `compile <n>` lanes (one per
 compile worker, `compile main` for the making thread): each slice is
 named by the pipeline's label and lasts the measured make time, so a
 settings change that recompiles the scene set shows which shaders
-cost the stall. `AURORA_PROFILE_EXTRA=objects,avatars` (either or
-both) adds instant marks on the `main` lane for the three costliest
+cost the stall. `AURORA_PROFILE_EXTRA=objects,avatars` (either, both
+or `all`) adds instant marks on the `main` lane for the three costliest
 object syncs (`sync_obj <local id>`) and avatar poses
 (`pose <avatar id, first 8>`) of each frame, with the measured ms in
 their arguments; each named target times every item it covers, so it
