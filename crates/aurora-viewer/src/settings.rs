@@ -955,6 +955,13 @@ pub struct Settings {
     pub planet_curvature: bool,
     /// The planet's radius (km), the Earth's by default.
     pub planet_radius_km: f32,
+    /// Planet curvature's thin air (aurora-render curvature.rs `thin_air`):
+    /// the sky darkens to black with stars over the air's base, which grows
+    /// with the planet, and turns physical there. Off by default: the
+    /// region's sky stays the same at every height (a skybox keeps its sky),
+    /// as in the Second Life viewer; nothing changes with planet curvature
+    /// off.
+    pub thin_air: bool,
     /// Far terrain (far_terrain/, Aurora's own): the land past the draw
     /// distance, where Firestorm shows fog. Off by default, experimental.
     pub far_terrain: bool,
@@ -3015,6 +3022,7 @@ impl Default for Settings {
             bloom_strength: BLOOM_STRENGTH,
             planet_curvature: false,
             planet_radius_km: PLANET_RADIUS_KM,
+            thin_air: false,
             far_terrain: false,
             far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
             far_objects: false,

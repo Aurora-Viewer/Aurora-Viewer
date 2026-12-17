@@ -1999,6 +1999,16 @@ fn wanted_title_buttons(settings: &Settings) -> ui::widgets::title_buttons::Titl
 /// Test overrides of the settings (used by automated captures): the
 /// graphics level first, so that the single settings after it still change
 /// it. Applied at start, and again after a new profile's level is chosen.
+/// `AURORA_THIN_AIR`: 1 / on turns planet curvature's thin air on for the
+/// launch, 0 / off turns it off; anything else leaves the setting.
+fn thin_air_choice(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 fn apply_test_overrides(settings: &mut Settings) {
     if std::env::var_os("AURORA_DEMO").is_some()
         && let Some(preset) = std::env::var("AURORA_DEMO_TOOLBAR")
@@ -2020,6 +2030,10 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.volumetric_clouds,
     );
     crate::demo::horizon::apply(settings);
+    // planet curvature's thin air, on or off for this launch
+    if let Some(on) = std::env::var("AURORA_THIN_AIR").ok().and_then(|v| thin_air_choice(&v)) {
+        settings.thin_air = on;
+    }
     crate::demo::far_terrain::apply(settings);
     if std::env::var_os("AURORA_DEMO").is_some() && ui::bars::demo::get().graphics_profiles {
         crate::graphics_presets::saved::demo(settings);
@@ -14968,6 +14982,7 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
+            thin_air: self.settings.thin_air,
             far_terrain,
             look: None,
             look_thumbs: None,
@@ -29565,7 +29580,7 @@ impl App {
     fn hold_demo_sky_view(&mut self) {
         // AURORA_DEMO_HORIZON: level over the void sea, from the free camera
         // (the avatar's camera stays within reach of the avatar, and the
-        // horizon is seen from up to 3 km), held until the capture
+        // horizon is seen from up to 4 km), held until the capture
         // (AURORA_DEMO_FAR_TERRAIN: over its coast, in the same way)
         if let Some((eye, target)) = crate::demo::far_terrain::view().or_else(crate::demo::horizon::view)
             && self.camera.initialized()
@@ -29576,6 +29591,11 @@ impl App {
             if let Some(free) = self.camera.free_mut() {
                 *free = crate::camera::FreeCamera::from_view(eye, target);
             }
+            // it stands in for a sky scenario's held view (AURORA_DEMO_CLOUDS
+            // for its sky), which would otherwise pull the camera back to its
+            // own every frame
+            self.demo_sky_view = None;
+            return;
         }
         let Some(mut view) = self.demo_sky_view else { return };
         if self.capture.as_ref().is_none_or(|(frames, _)| frames.is_empty()) {

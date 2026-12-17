@@ -369,6 +369,10 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// Planet curvature's thin air (`curvature::thin_air`, common.wgsl
+    /// `air_*`): x 1 when on, y its base over the water (m), z its scale
+    /// height (m); zero: off.
+    air: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -13146,6 +13150,13 @@ impl Backend {
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
+        // and its thin air, a part of it (none on the flat regions)
+        if f.thin_air
+            && let Some(radius) = f.curvature
+        {
+            let (base, scale) = crate::curvature::thin_air(radius);
+            u.air = [1.0, base, scale, 0.0];
+        }
         // the height fog in every view; the main view may read the volume
         // instead (render_frame)
         if let Some((look, ground)) = &self.fog_terms {
@@ -16102,6 +16113,7 @@ impl Backend {
             u.fog[3] = 0.0;
             // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -16133,6 +16145,7 @@ impl Backend {
             u.sky_ll[1] = 0.0;
             u.fog[3] = 0.0;
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = crate::far_survey::PIXELS as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);

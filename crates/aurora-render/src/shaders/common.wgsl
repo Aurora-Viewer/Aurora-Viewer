@@ -251,6 +251,9 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // Planet curvature's thin air (curvature.rs `thin_air`; `air_*` below):
+    // x 1 when on, y its base over the water (m), z its scale height (m)
+    air: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -539,25 +542,26 @@ fn world_clip(p: vec3<f32>) -> vec4<f32> {
     return frame.view_proj * vec4<f32>(apply_curvature(p, frame.curvature), 1.0);
 }
 
-// ------------------------------------------------------ thin air (TEST BUILD)
+// ------------------------------------------------------------- thin air
 //
-// The air is full up to a base over the water (above the clouds, so they
-// float in a blue sky) and thins above it as the Earth's does, both
-// scaled with planet curvature's radius (curvature.rs `thin_air`): on the
-// world map globe's planet (~167 km) the base is 3 km and the scale height
-// ~220 m, so the sky goes black within a kilometre or so over the base,
-// with a bright band of air along the planet's edge; on an Earth it is all
-// out of reach. A part of planet curvature: off on the flat regions. Base and scale: curvature.rs `thin_air`, in curvature.w
-// (base + 1; 0: off, the flat cards) and cam_right.w.
-const AIR_EARTH_R: f32 = 6371000.0;
-fn air_on() -> bool { return frame.curvature.w > 0.0; }
+// Planet curvature's air (curvature.rs `thin_air`, Aurora's own, off by
+// default): full up to a base over the water, over the clouds so that they
+// float in a blue sky, and thinning above it as the Earth's does, with a
+// scale height that grows with the planet's radius. On the world map
+// globe's planet (~167 km) the base is 3 km and the scale height ~220 m:
+// the sky goes black within a kilometre or so over the base, with a bright
+// band of air along the planet's edge. On an Earth the change stays small
+// below the build limit. `frame.air`: x 1 when on (0: off, and with planet
+// curvature off), y the base over the water (m), z the scale height (m).
+fn air_on() -> bool { return frame.air.x > 0.5; }
 fn air_planet_r() -> f32 {
     if (frame.curvature.z > 0.0) { return 0.5 / frame.curvature.z; }
-    return AIR_EARTH_R;
+    return 6371000.0;
 }
-fn air_scale_h() -> f32 { return max(frame.cam_right.w, 10.0); }
+fn air_base() -> f32 { return frame.air.y; }
+fn air_scale_h() -> f32 { return max(frame.air.z, 10.0); }
 // A region height as a height in the air (0 at the base).
-fn air_height(z: f32) -> f32 { return max(z - frame.params.y - (frame.curvature.w - 1.0), 0.0); }
+fn air_height(z: f32) -> f32 { return max(z - frame.params.y - air_base(), 0.0); }
 // Mean density (1 at the base) of the air between two heights in the air.
 fn air_mean(za: f32, zb: f32) -> f32 {
     let h = air_scale_h();
@@ -569,7 +573,7 @@ fn air_mean(za: f32, zb: f32) -> f32 {
 // Air along a ray against a vertical column from the base: the Chapman
 // function, approximated as 1 / (mu + 1 / G) with G its grazing value.
 fn air_chapman(r: f32, mu: f32) -> f32 {
-    let g = sqrt(0.5 * 3.14159265 * r / air_scale_h());
+    let g = sqrt(0.5 * PI * r / air_scale_h());
     return 1.0 / (max(mu, 0.0) + 1.0 / g);
 }
 fn air_along(h: f32, mu: f32) -> f32 {

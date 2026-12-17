@@ -105,6 +105,28 @@ impl Curvature {
     }
 }
 
+/// The world map globe's radius (m): the mainland's 1,024 regions of 256 m
+/// over a quarter turn (ui/worldmap/globe.rs), ~167 km. The thin air is
+/// sized from it.
+pub const GLOBE_RADIUS: f32 = 1024.0 * 256.0 / std::f32::consts::FRAC_PI_2;
+
+/// The thin air's base over the water and its scale height (m) on a planet
+/// of radius `radius` (common.wgsl `air_*`, env.wgsl `ps_sky`). The air is
+/// full up to the base and thins above it; both grow with the planet, but
+/// slowly enough to stay within the heights one can reach (the build
+/// limit, 4,096 m). On the world map globe's planet the base is 3 km, over
+/// the clouds, so they float in a blue sky, and the scale height ~220 m, so
+/// the sky is black a kilometre or so higher; a planet twice as large is
+/// nearly black at 4 km, five times as large a deep blue, an Earth only a
+/// little darker. (Scaled as the Earth's air is, the base would leave reach
+/// past ~230 km.)
+pub fn thin_air(radius: f32) -> (f32, f32) {
+    let r = radius.clamp(RADIUS_TEST_MIN, RADIUS_MAX) / GLOBE_RADIUS;
+    let base = 3000.0 * r.powf(0.05);
+    let scale = 8500.0 * GLOBE_RADIUS / EARTH_RADIUS * r.powf(0.72);
+    (base, scale.max(10.0))
+}
+
 /// How far the horizon is (m) from `height` metres above the surface, on
 /// the drawn planet (the tangent to the parabola d² / 2R: √(2Rh)).
 pub fn horizon_distance(height: f32, radius: f32) -> f32 {
@@ -120,6 +142,28 @@ pub fn horizon_dip(height: f32, radius: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_thin_air_stays_within_reach_and_grows_with_the_planet() {
+        // the world map globe's: black a kilometre or so over a 3 km base
+        let (base, scale) = thin_air(GLOBE_RADIUS);
+        assert!((base - 3000.0).abs() < 1.0, "{base}");
+        assert!((scale - 222.8).abs() < 1.0, "{scale}");
+        // larger planets: a taller, slower air, its base under the build
+        // limit up to an Earth's
+        let mut last = (base, scale);
+        for r in [500_000.0, EARTH_RADIUS, RADIUS_MAX] {
+            let (b, s) = thin_air(r);
+            assert!(b > last.0 && s > last.1, "{r}: {b} {s}");
+            assert!(b < 4096.0 || r > EARTH_RADIUS, "{r}: {b}");
+            last = (b, s);
+        }
+        // on an Earth the sky barely darkens at the build limit
+        let (b, s) = thin_air(EARTH_RADIUS);
+        assert!(((4096.0 - b) / s) < 0.25, "{b} {s}");
+        // the demo's test planets have the floor's air
+        assert_eq!(thin_air(1.0), thin_air(RADIUS_TEST_MIN));
+    }
 
     #[test]
     fn the_sea_ends_eleven_kilometres_out_from_ten_metres() {
