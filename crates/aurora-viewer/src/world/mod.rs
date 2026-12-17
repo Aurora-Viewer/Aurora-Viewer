@@ -3,6 +3,8 @@
 //   newview/alfloaterregiontracker.cpp
 //     Copyright (C) 2014, Alchemy Viewer Project
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley and Drake Arconis (Alchemy viewer, region
+//     tracker)
 //   newview/animationexplorer.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2013, Zi Ree @ Second Life
@@ -71,6 +73,15 @@
 //   newview/llworld.h, newview/llworldmap.cpp
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, joined group
+//     invitations), Cinder Roxley (FS:CR, offline IM conversations, script
+//     dialog flash, back SLURL), PanteraPolnocy (FS:PP, return notice off,
+//     online and chat sounds, experience notice sound), Kadah Coba (FS:KC,
+//     static eyes, object IM flash), Tonya Souther (FS:TS, online notices in
+//     chat) after a patch by Peyton Menges, Kitty Barnett (SL:KB, Refresh
+//     Attachments), Arrehn Oberlander (FS:AO, always fly), Selo Jacobus
+//     (FIRE-2434, unnamed objects marked) and Oren Hurvitz (FS:Oren, var
+//     region SLURLs)
 //   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
@@ -80,6 +91,7 @@
 //   newview/fslslbridge.h
 //     Copyright (C) 2011-2026, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, keyword alerts)
 //   newview/fsslurl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
@@ -110,6 +122,11 @@
 //   [Second Life viewer] newview/llvoavatarself.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerdisplayname.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FIRE-3605, display name notices
+//     optional)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -913,6 +930,9 @@ pub struct World {
     mirror: Option<mirror::Mirror>,
     /// The AO window's preview copy of our avatar (ao_preview.rs).
     ao_preview: Option<ao_preview::AoPreview>,
+    /// The import window's animation preview copy of our avatar
+    /// (ao_preview.rs, `CopySlot::Import`).
+    import_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
     /// Interface sounds to play (drained by the app).
@@ -1434,6 +1454,7 @@ impl World {
             held_partner: Vec::new(),
             mirror: None,
             ao_preview: None,
+            import_preview: None,
             fit_lab: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),

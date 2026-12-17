@@ -1070,64 +1070,30 @@ login-accounts-forget-password = Удалить сохранённый паро�
 login-accounts-remove = Удалить аккаунт
 login-accounts-confirm = Действие затронет только { $name }. Продолжить?
 import-title = Импорт ресурсов
-import-type-title = Импорт — { $type }
 import-open-inventory = Показать в инвентаре
 import-lod-high = Высокий
 import-lod-medium = Средний
 import-lod-low = Низкий
 import-lod-lowest = Минимальный
-import-source-file = Файл
-import-lod-auto = Автоматическое создание
-import-lod-reliable = Надёжное создание
-import-lod-above = LOD уровнем выше
-import-mesh-info =
-    { $models } { $models ->
-        [one] модель
-        [few] модели
-        [many] моделей
-       *[other] модели
-    } · { $instances } { $instances ->
-        [one] экземпляр
-        [few] экземпляра
-        [many] экземпляров
-       *[other] экземпляра
-    } · { $triangles } { $triangles ->
-        [one] треугольник
-        [few] треугольника
-        [many] треугольников
-       *[other] треугольника
-    }
 import-lods = Уровни детализации (LOD)
 import-browse = Обзор…
-import-error-threshold = Порог погрешности
 import-lod-result-help = На этом уровне детализации сохраняется { $remaining }% от исходного числа треугольников ({ $original }).
-import-error-threshold-help = Ограничивает отклонение геометрии в процентах от размера модели. Меньшие значения сохраняют больше деталей, большие позволяют сильнее упростить модель. Швы и границы граней могут ограничить упрощение.
-import-triangles = Треугольники:
-import-generate-normals = Создать нормали
 import-crease-angle = Угол излома
-import-convex-only = Только выпуклая оболочка
 import-bounding-box = Ограничивающий параллелепипед
-import-decompose = Проанализировать выпуклые оболочки
-import-retain = Сохраняемые треугольники столкновений
 import-fill-surface = Только поверхность
 import-fill-flood = Заливка изнутри
 import-fill-raycast = Заполнение трассировкой лучей
 import-physics-cube = Куб
 import-physics-hex = Шестиугольник
 import-user-physics = Свой шаблон физики
-import-generated-model-limit = Дополнительные модели при разбиении
-import-mesh-upload-timeout = Время ожидания передачи меша (с)
 import-load-preset = Загрузить шаблон
 import-save-preset = Сохранить как шаблон
-import-analysis-progress = Анализ: { $percent }%
-import-animation-settings = Настройки анимации
 import-gltf-resource-limit = Внешний ресурс glTF слишком большой: { $bytes } байт; не более { $limit } байт на ресурс.
 import-mesh-fee-required = Перед загрузкой рассчитайте стоимость.
 import-hands-spread-right = Правая кисть с растопыренными пальцами
 import-local-mesh-selection = Выберите в мире прим или меш, чтобы применить локальный предпросмотр.
 import-local-mesh-scale = Использовать размеры импортированной модели
 import-local-meters = Считать единицы измерения метрами
-import-local-mesh-rez-hint = Щёлкните в мире, чтобы создать прим для локального предпросмотра.
 import-voxel-resolution = Разрешение
 import-physics-resolution-low = Низкое
 import-physics-resolution-normal = Обычное
@@ -1140,30 +1106,19 @@ import-physics-resolution-help = Точность трёхмерной сетк�
 import-max-hulls = Максимум оболочек
 import-hull-vertices = Вершин на оболочку
 import-error-tolerance = Допуск погрешности
-import-modifiers = Модификаторы
 import-scale = Масштаб импорта
 import-include-textures = Включить текстуры
-import-rigging = Привязка к скелету
 import-include-weights = Включить веса привязки
 import-include-joints = Включить положения суставов
 import-lock-scale = Зафиксировать масштаб смещённых суставов
 import-pelvis-offset = Смещение по Z (поднять или опустить аватара)
-import-calculate-fee = Рассчитать стоимость
 import-land-impact = Нагрузка на участок
-import-streaming-cost = Загрузка данных
-import-server-cost = Сервер
-import-physics-cost = Физика
 import-physics = Физика
 import-textures = Текстуры
 import-edges = Рёбра
 import-uv-guide = Сетка UV
 import-pause = Приостановить или продолжить
-import-preview-own-avatar = Воспроизвести и на моём аватаре
 import-local = Локальный предпросмотр
-import-load-settings = Загрузить настройки
-import-auto-weights = Автоматически включать веса
-import-auto-preview-weights = Автоматически показывать веса
-import-default-reliable = По умолчанию использовать надёжное создание
 import-suffix-sl = Стандарт SL
 import-suffix-games = Стандарт игровых движков
 import-suffix-words = Понятные суффиксы
@@ -1173,7 +1128,6 @@ import-preview-joints = Суставы
 import-preview-overrides = Импортированные положения суставов
 import-explode-hulls = Раздвинуть оболочки
 import-local-free = Бесплатный локальный предпросмотр
-import-local-apply = Применить к выделению
 import-local-images-only = Выберите текстуру или материал для локального предпросмотра.
 import-base-standing = Стояние
 import-base-walking = Ходьба
@@ -1186,31 +1140,14 @@ import-animation-model-remove = Убрать { $name } из списка
 import-animation-model-kept = Предыдущий предпросмотр сохранён.
 import-animation-model-help = Добавьте локальные модели DAE, glTF или GLB с привязкой к скелету один раз и выбирайте их из списка. Выбор действует для всех анимаций в очереди и запоминается для будущего импорта. Модели должны использовать кости Second Life, включая Bento. Если убрать модель из списка, её файл останется на диске. Модели используются только для предпросмотра и не загружаются на сервер.
 import-animation-model-rigged = Выберите модель с весами, привязанными к скелету Second Life.
-import-animation-base = Базовая анимация для предпросмотра
 import-animation-base-help = Эта анимация воспроизводится на манекене предпросмотра вместе с выбранной анимацией. Импортируемый файл от этого не меняется.
-import-mesh-choose-high = Загрузить модели высокого LOD…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Столкновения
-import-mesh-section-upload = Параметры
-import-lods-help = С расстоянием детализация снижается: высокий LOD нужен вблизи, минимальный — вдали. Возьмите уровни из своих файлов или создайте их здесь.
 import-lod-preview-help = Показать этот уровень детализации в предпросмотре.
-import-lod-count = Треугольников: { $count }
-import-lod-level = LOD { $level }
-import-source = Источник
-import-triangle-target = Целевое число треугольников
-import-physics-source = Форма столкновений
-import-physics-help = Задаёт твёрдые поверхности модели. Используйте упрощённый файл, один из уровней детализации или готовую форму.
-import-choose-physics = Выбрать файл формы столкновений…
 import-no-source-file = Файл не выбран
-import-upload-options-help = Задайте размеры и текстуры перед загрузкой.
 import-physics-preview = Столкновения
-import-physics-preview-help = Показать форму столкновений в предпросмотре.
 import-preview-camera-help = Перетаскивание — вращение · Shift или средняя кнопка при перетаскивании — сдвиг · колёсико — масштаб · двойной щелчок — сброс
 import-preview-reset-view = Сбросить вид
-import-preview-model = Модель для предпросмотра
 import-preview-sphere = Сфера
 import-preview-cube = Куб
-import-preview-aurora = Aurora 3D
 import-no-map = Нет
 keybinds-import-files = Открыть окно импорта
 keybinds-hide-interface = Показать или скрыть интерфейс
@@ -1223,11 +1160,8 @@ keybinds-look-at-last-chatter = Посмотреть на последнего �
 keybinds-mute-all-sound = Включить или отключить весь звук
 keybinds-double-click-teleport = Включить или отключить телепортацию двойным щелчком
 keybinds-selection-outlines = Показать или скрыть контуры выделения
-import-preview-tools = Инструменты предпросмотра
 import-local-mesh-instance = Применяемая модель
 import-local-mesh-scene = Все части по размеру прима
-import-suffix-help = Эти настройки действуют со следующей загрузки. После изменений загрузите модель заново.
-import-file-associations = Сопоставление файлов
 import-emote-none = Без выражения
 import-emote-open-mouth = Открытый рот
 import-emote-afraid = Испуг
@@ -1262,24 +1196,12 @@ import-hands-salute = Отдать честь правой рукой
 import-hands-typing = Набор текста
 import-hands-peace = Знак мира правой рукой
 import-menu = Импорт
-import-settings-title = Настройки импорта
 import-texture = Текстура
 import-sound = Звук
-import-sound-volume = Громкость при импорте
-import-sound-split = Разбить на фрагменты
-import-sound-piece-max = Макс.
-import-sound-pieces = Фрагментов: { $count } · { $first } … { $last }
 import-sound-too-long = За один импорт можно загрузить до { $limit } с. Обрежьте или разбейте выбранный фрагмент.
-import-sound-clipping = Оранжевые пики превышают предельный уровень и будут срезаны.
-import-sound-start = Начало
-import-sound-end = Конец
-import-sound-selection = Выбрано: { $duration } с
-import-sound-crop-help = Перетащите метки начала и конца, чтобы обрезать звук.
 import-sound-edit-invalid = Выберите непустой фрагмент звука.
 import-animation-hands = Поза кистей
 import-animation-expression = Выражение лица
-import-animation-seconds = Секунды
-import-animation-frame = Кадр
 import-animation = Анимация
 import-material = PBR-материал
 import-mesh = Меш
@@ -1287,8 +1209,6 @@ import-bulk = Несколько файлов
 import-choose-files = Добавить файлы…
 import-loading = Чтение файлов…
 import-files = Файлы
-import-destination = Папка назначения
-import-no-folder = Нет доступных папок
 import-empty = Выберите файлы, чтобы просмотреть их и настроить импорт.
 import-ready = Готово
 import-restore-draft = Продолжить работу с черновиком
@@ -1309,8 +1229,6 @@ import-everyone-copy = Все могут копировать
 import-total = Общая стоимость: L${ $cost }
 import-upload = Импортировать
 import-cancel-remaining = Отменить оставшиеся
-import-confirm-title = Подтверждение импорта
-import-confirm-price = Стоимость импорта: L${ $cost }.
 import-confirm-shared-textures = Общие текстуры будут загружены только один раз.
 import-price-unavailable = Стоимость неизвестна. Войдите в аккаунт перед загрузкой.
 import-insufficient-balance = На балансе недостаточно средств для импорта.
@@ -1331,13 +1249,10 @@ import-unverified = Загрузка завершилась, но не удал�
 import-price-changed = Стоимость изменилась. Проверьте новую цену, прежде чем подтвердить импорт.
 import-new-price = Новая стоимость: L${ $cost }. Загрузите файл заново и подтвердите новую цену.
 import-resume = Продолжить загрузку оставшихся файлов
-import-paid = Платёж за загрузку: L${ $cost }.
 import-local-live = Обновлять автоматически
-import-log = Журнал и предупреждения
 import-preview = Предпросмотр
 import-preview-colors = Цвета предпросмотра
 import-reset-settings = Сбросить параметры
-import-dimensions = Размеры: { $x } × { $y } × { $z } м
 import-preview-background = Фон
 import-preview-physics-fill = Заливка формы столкновений
 import-preview-physics-edges = Рёбра формы столкновений
@@ -1350,7 +1265,6 @@ import-degenerate-physics =
         [many] Нужно исправить форму столкновений: { $count } треугольников слишком малы, узки или вырождены.
        *[other] Непригодных для столкновений треугольников: { $count }. Исправьте форму столкновений.
     }
-import-physics-convex-repair = Создать выпуклые оболочки для столкновений
 import-physics-convex-help = Выпуклые оболочки приближённо описывают форму столкновений и могут закрыть отверстия. Визуальные уровни детализации сохраняются. Проверьте форму столкновений в предпросмотре перед расчётом стоимости.
 import-texture-size = Размер при загрузке: { $width } × { $height } пикс.
 import-lossless = Сжатие без потерь
@@ -1364,7 +1278,6 @@ import-animation-info =
         [many] суставов
        *[other] сустава
     }
-import-animation-frames = Кадров: { $frames } · { $rate } кадр/с
 import-priority = Приоритет
 import-loop = Повторять
 import-loop-in = Начало цикла
@@ -1385,7 +1298,6 @@ import-alpha-blend = Смешивание
 import-alpha-mask = Маска
 import-alpha-cutoff = Порог прозрачности
 import-double-sided = Двусторонний материал
-import-no-local-image = Локальное изображение не выбрано
 import-preview-image = Изображение
 import-preview-hair = Волосы
 import-preview-female-head = Женская голова
@@ -2626,16 +2538,14 @@ splash-update-installing = Установка обновления…
 splash-update-cache = Очистка кеша…
 splash-update-launching = Запуск новой версии…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: не удалось запустить Metal. " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Для Aurora Viewer не осталось свободной видеопамяти. Она занята другой программой.
 
     Что можно сделать:
     • закройте программы, использующие видеокарту, например другой клиент, игру или редактор видео или 3D, а затем снова запустите Aurora Viewer;
     • на ноутбуке с двумя видеокартами проверьте, какую из них использует Aurora Viewer.
-
-    Журнал этого запуска: { $log }
 app-graphics-start-failed-title = Не удалось запустить Aurora Viewer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer не удалось получить доступ к видеокарте для отрисовки окна.
 
     Что можно сделать:
@@ -2645,8 +2555,7 @@ app-graphics-start-failed =
     • перезагрузите компьютер.
 
     Подробности: { $e }
-
-    Журнал этого запуска: { $log }
+app-graphics-start-log = Журнал этого запуска: { $log }
 app-gpu-stall-title = Aurora Viewer: видеокарта не отвечает
 app-gpu-stall =
     Видеокарта не смогла отрисовать кадр за { $seconds } с. Мир, звук и чат продолжают работать. Изображение появится, когда видеокарта снова ответит.
@@ -10669,8 +10578,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Полученные предметы
 ui-inventory-no-received-purchases = Полученных предметов пока нет.
 import-local-settings = Настройки загрузки меша
-import-local-clear = Убрать из выделения
-import-local-rez = Разместить прим для предпросмотра
 ui-context-sit-stand = Сесть / встать
 ui-context-save-backup = Резервная копия
 ui-context-save-collada = Collada
@@ -12912,8 +12819,6 @@ demo-buy-land-plan-annual = Premium, 99,00 долл. США в год, спис�
 demo-buy-land-land-use-up = Увеличит плату за землю до 15,00 долл. США в месяц.
 demo-buy-land-land-use-same = Плата за землю сохранится прежней.
 demo-buy-land-bought = Демонстрация покупки: участок теперь ваш.
-import-permissions-tab = Права доступа
-import-permissions-help = Эти настройки применяются к загружаемым текстурам, звукам, анимациям, материалам и мешам.
 import-permissions-sharing = Общий доступ
 import-preview-enlarge = Увеличить предпросмотр
 import-preview-enlarged = Увеличенный предпросмотр · { $name }
@@ -12922,9 +12827,6 @@ import-permissions-basic-help = Задайте права для каждого 
 import-permissions-type = Тип импорта
 import-permissions-fair-use = Если копирование запрещено, передача должна быть разрешена.
 import-alpha-cutoff-short = Порог
-import-triangles-unit = треугольников
-import-lod-count-short = Треугольников: { $count }
-import-lod-retained = Сохраняется { $percent }%
 import-mesh-account-denied = У этого аккаунта нет разрешения на загрузку мешей.
 import-fix-errors-before-upload = Исправьте ошибки файла перед загрузкой.
 import-price-pending = Стоимость загрузки для этого типа ресурса недоступна.
@@ -13715,11 +13617,6 @@ texture-library-open-hint = Откройте двойным щелчком. Пе
 import-preview-settings = Параметры предпросмотра
 import-section-avatar = Аватар
 import-section-journal = Журнал
-import-collision-step-source = Уровень детализации
-import-collision-step-hulls = Создать выпуклые оболочки
-import-collision-use-triangles = Использовать сетку из треугольников
-import-collision-results = Результат · Треугольники: { $triangles } · Вершины: { $vertices } · Оболочки: { $hulls }
-import-collision-results-pending = Результат · Треугольники: н/д · Вершины: н/д · Оболочки: н/д
 import-avatar-joints = Суставы:
 import-avatar-model = Модель
 import-avatar-positions = Переопределение позиции сустава «{ $joint }»:
@@ -13748,7 +13645,6 @@ import-log-loaded =
 import-log-calculating = Расчёт данных модели.
 import-log-lod-ready = LOD { $level } · Подготовлено треугольников: { $triangles }.
 import-log-model-detail = Модель { $model }, LOD { $level } · Вершин: { $vertices }, граней: { $faces }.
-import-collision-analyze = Анализировать
 import-collision-analyzing = Анализ…
 import-fill-mode = Режим заполнения
 poser-title = Редактор поз
@@ -15305,21 +15201,11 @@ local-appearance-library = Открыть локальные предпросм�
 local-appearance-remove = Удалить все локальные текстуры и материалы…
 local-appearance-confirm-title = Удалить локальные текстуры и материалы?
 local-appearance-confirm-body = Восстановится серверный вид сохранённых объектов этой учётной записи и грида, в том числе временно отсутствующих. Всего объектов: { $count }. После переподключения эти изменения больше не восстановятся. Локальные файлы, библиотека предпросмотров и предпросмотры мешей сохранятся.
-import-folders = Папки
 import-choose-folder = Добавить папку…
-import-folders-enable = Разложить загружаемые файлы по папкам
 import-folders-arrange = Структура
 import-folders-mirror = Повторить исходную структуру
 import-folders-type = Группировать по типу
 import-folders-flat = В одну папку
-import-folders-preview = Предпросмотр структуры инвентаря
-import-folders-path = Путь к папке
-import-folders-path-help = Укажите относительный путь через /. Оставьте поле пустым для загрузки прямо в папку назначения.
-import-folders-edit-help = Измените папку назначения на вкладке «Папки».
-import-folders-summary = Папок: { $folders } · Выбрано файлов: { $files }
-import-folders-create = Создать папки
-import-folders-ready = Папки назначения готовы. Проверьте файлы и подтвердите загрузку ниже.
-import-folders-prepare-first = Создайте запланированные папки перед расчётом стоимости или загрузкой.
 import-folders-invalid-path = Используйте непустые имена папок длиной до 63 байт и разделяйте их символом /. Управляющие символы и имена |, . и .. не допускаются.
 import-folders-failed = Не удалось создать папки. Подтверждённые папки сохранены. Проверьте назначение перед повторной попыткой. Загрузка не началась.
 import-folders-empty = В этой папке нет файлов поддерживаемых форматов для массовой загрузки.
@@ -15332,22 +15218,14 @@ import-folders-materials = Материалы
 import-folders-meshes = Меши
 import-folders-other = Прочее
 import-window-title = Импорт
-import-queue = Очередь импорта
 import-queue-empty = Нет видимых файлов в очереди.
 import-queue-clear = Очистить очередь
-import-queue-resize = Перетащите, чтобы изменить ширину списка файлов. Двойной щелчок возвращает исходную ширину.
-import-tab-batch = Файлы
-import-tab-folder = Предпросмотр папок
-import-tab-permissions = Права доступа
-import-use-default-folders = Использовать папки по умолчанию
 import-folders-auto-create = Недостающие папки назначения будут созданы после подтверждения загрузки.
 import-include-source-folder = Включить исходную папку
 import-create-folder = Создать папку
 import-create-folder-help = Помещает добавленные по отдельности файлы в новую вложенную папку назначения. Папка создаётся после подтверждения импорта.
 import-folder-name = Имя папки
 import-source-folder-name-help = Название папки инвентаря для { $source }. Папка на вашем компьютере сохранит своё имя.
-import-local-stage-upload = Добавить к загрузке ({ $count })
-import-local-stage-upload-help = Сохраняет локальные предпросмотры и готовит к загрузке отмеченные файлы, в том числе скрытые. Плата за загрузку подтверждается отдельно.
 vr-view = Режим VR
 vr-unavailable = VR недоступна. Проверьте, что запущена среда OpenXR и подключена гарнитура.
 vr-restart-title = Гарнитура подключена

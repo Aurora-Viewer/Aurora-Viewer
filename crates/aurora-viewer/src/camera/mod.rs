@@ -18,6 +18,10 @@
 //   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy and Cinder Roxley (FS:CR, no camera
+//     reset on movement), Liny Odell (no camera reset on teleport) and Zi
+//     Ree (FS:Zi, view reset turns the avatar, framing an avatar's face,
+//     FIRE-5537 Ctrl / Shift wheel offsets)
 //   newview/chatbar_as_cmdline.cpp
 //     Copyright (c) 2010, Modular Systems
 //     3-clause BSD

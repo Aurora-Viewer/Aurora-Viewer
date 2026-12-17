@@ -61,6 +61,8 @@
 //   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Ansariel Hiller (OpenSim service addresses), Beq Janus
+//     (hypergrid address) and Christopher Colosi (COLOSI, OpenSim currency)
 //   [Firestorm] newview/llfloaterscriptrecover.cpp,
 //   newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett
@@ -687,6 +689,9 @@ pub enum NetEvent {
         next_server: Option<String>,
         unencrypted_server: Option<String>,
     },
+    /// The login was cancelled by hand before the login server answered
+    /// (`NetClient::cancel_login`): nothing was sent, the session is over.
+    LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
