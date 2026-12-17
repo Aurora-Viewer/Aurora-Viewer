@@ -276,6 +276,23 @@ impl WebView {
         self.gesture = None;
     }
 
+    /// The page starts a navigation to `uri`. To another origin, the page
+    /// that is leaving no longer speaks for the browser, and the press it was
+    /// given does not pass to the next one: Chromium ends the transient
+    /// activation when the frame commits another document, so the next
+    /// page's `onload` `window.open` gets nothing from the click that led
+    /// there (`take_gesture`).
+    fn navigate_begin(&mut self, uri: String) {
+        if !uri.is_empty() {
+            if origin(&uri) != self.document {
+                self.document = None;
+                self.gesture = None;
+            }
+            self.location = uri;
+        }
+        self.loading = true;
+    }
+
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
         self.plugin.as_mut()
     }
@@ -513,17 +530,7 @@ impl WebView {
                     }
                     self.loading = false;
                 }
-                MediaEvent::NavigateBegin(uri) => {
-                    if !uri.is_empty() {
-                        // a navigation to another origin: the page that is
-                        // leaving no longer speaks for the browser
-                        if origin(&uri) != self.document {
-                            self.document = None;
-                        }
-                        self.location = uri;
-                    }
-                    self.loading = true;
-                }
+                MediaEvent::NavigateBegin(uri) => self.navigate_begin(uri),
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
                     // reported when the navigation commits
                     self.document = origin(&uri);
@@ -615,6 +622,9 @@ impl WebView {
             self.token = next_token();
         }
         let pointer = read_web_pointer(ui, &resp, rect, ui.is_enabled(), self.captured, self.token);
+        // whether a press on this page was held before this frame: only its
+        // own release starts the press's window again (`pointer_gesture`)
+        let was_held = self.captured;
         self.captured = pointer.captured;
         // where the page last saw the pointer, before this frame's move
         let seen = self.last_pos;
@@ -650,14 +660,11 @@ impl WebView {
             if pointer.press {
                 self.last_pos = Some(pos);
                 p.mouse_event(MouseEvent::Down, 0, x, y, mods);
-                self.gesture = Some(Instant::now());
             }
             if pointer.release {
                 p.mouse_event(MouseEvent::Up, 0, x, y, mods);
-                // a link follows the release: the press's window starts again,
-                // without giving a second one
-                self.gesture = self.gesture.map(|_| Instant::now());
             }
+            pointer_gesture(&mut self.gesture, was_held, pointer.press, pointer.release, Instant::now());
             if pointer.double_click {
                 p.mouse_event(MouseEvent::DoubleClick, 0, x, y, mods);
             }
@@ -939,6 +946,20 @@ fn new_windows_open(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// A press on the page starts the time in which it may open one new window;
+/// its own release starts it again, a link following the release, without
+/// giving a second one. A release that ends a press made elsewhere (a drag
+/// from Inventory, a window moved over the page) gives nothing, so it never
+/// makes an old press fresh, and a spent press stays spent.
+fn pointer_gesture(gesture: &mut Option<Instant>, was_held: bool, press: bool, release: bool, now: Instant) {
+    if press {
+        *gesture = Some(now);
+    }
+    if release && (was_held || press) {
+        *gesture = gesture.map(|_| now);
+    }
+}
+
 /// How long after a press (or a key) on a page a new window it opens counts
 /// as asked for: the transient activation of the HTML standard, which
 /// Chromium keeps for 5 seconds.
@@ -1085,6 +1106,53 @@ mod tests {
     /// the keyboard while the page still says it is focused) is neither sent
     /// to the page nor counted as a press on it, so a page's `window.open`
     /// loop gets nothing from it; a key the page does get counts once.
+    /// Review of PR #5705: only the release of this page's own press starts
+    /// the press's window again; a release that ends a drag from elsewhere
+    /// never makes an old press fresh, nor gives back a spent one.
+    #[test]
+    fn only_the_pages_own_release_refreshes_its_press() {
+        let t0 = Instant::now();
+        let later = t0 + GESTURE_WINDOW + std::time::Duration::from_secs(1);
+        // a press, then its release a frame later
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, false, true, false, t0);
+        assert_eq!(gesture, Some(t0));
+        pointer_gesture(&mut gesture, true, false, true, later);
+        assert_eq!(gesture, Some(later), "its own release starts the window again");
+        // a press and its release in the same frame
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, false, true, true, t0);
+        assert_eq!(gesture, Some(t0));
+        // an old, unspent press, then a drag from elsewhere ending over the page
+        let mut gesture = Some(t0);
+        pointer_gesture(&mut gesture, false, false, true, later);
+        assert_eq!(gesture, Some(t0), "not refreshed by another press's release");
+        assert!(!take_gesture(&mut gesture, later), "too old to open a window");
+        // a spent press stays spent, even on its own release
+        let mut gesture = None;
+        pointer_gesture(&mut gesture, true, false, true, later);
+        assert_eq!(gesture, None);
+    }
+
+    /// Review of PR #5705: a click that leads to another origin does not
+    /// lend its press to the next page; a navigation within the same origin
+    /// keeps it.
+    #[test]
+    fn a_press_does_not_pass_to_a_page_of_another_origin() {
+        let mut page = WebView {
+            document: origin("https://marketplace.secondlife.com/p/1"),
+            gesture: Some(Instant::now()),
+            ..Default::default()
+        };
+        page.navigate_begin("https://marketplace.secondlife.com/p/2".into());
+        assert!(page.gesture.is_some(), "same origin: the press stays");
+        assert!(page.loading);
+        page.navigate_begin("https://example.com/".into());
+        assert_eq!(page.gesture, None, "another origin: the press is gone");
+        assert_eq!(page.document, None);
+        assert_eq!(page.location, "https://example.com/");
+    }
+
     #[test]
     fn a_key_for_another_widget_is_not_a_press_on_the_page() {
         let ctx = egui::Context::default();
