@@ -672,7 +672,10 @@ impl LoginForm {
     /// authorization of a refused read is never deleted because of it.
     /// Stricter than the reference viewers, which read the store at once.
     pub fn may_forget_mfa(&self, key: &(String, String)) -> bool {
-        self.remember_mfa_touched || (self.mfa_answered && self.mfa_for.as_ref() == Some(key))
+        // and never while the account's read is refused or still waits,
+        // the user's own choice included: the removal would open the
+        // unlock dialog again (the next login removes it)
+        self.may_forget_password(key) && (self.remember_mfa_touched || (self.mfa_answered && self.mfa_for.as_ref() == Some(key)))
     }
 
     /// Whether a login of `key` with Remember password off removes the
@@ -2790,9 +2793,14 @@ mod tests {
         sync_frame(&mut form, &alpha, &mut remember, &mut store);
         assert!(!form.may_forget_mfa(&alpha));
         assert!(!form.may_forget_password(&alpha));
-        // the user unticked Remember 2FA: their choice
+        // the user unticked Remember 2FA: their choice, once the read is
+        // answered (not while it waits)
         form.remember_mfa_touched = true;
+        assert!(!form.may_forget_mfa(&alpha));
+        store.answers = Some(false);
+        answer(&mut form, &alpha, remember, &store);
         assert!(form.may_forget_mfa(&alpha));
+        store.answers = None;
         // answered, for this account only
         let mut form = LoginForm::default();
         store.answers = Some(false);
@@ -2801,6 +2809,25 @@ mod tests {
         assert!(form.may_forget_mfa(&alpha));
         assert!(form.may_forget_password(&alpha));
         assert!(!form.may_forget_mfa(&key("synthetic.beta")));
+        // the wallet locked since, and the password read Remember password
+        // asks refused: no removal of either now
+        {
+            let mut form = LoginForm::default();
+            let mut store = Store {
+                answers: Some(false),
+                ..Store::default()
+            };
+            let mut off = false;
+            sync_frame(&mut form, &alpha, &mut off, &mut store);
+            answer(&mut form, &alpha, off, &store);
+            assert!(form.may_forget_mfa(&alpha));
+            store.answers = None;
+            let mut on = true;
+            assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), Some((true, false)));
+            answer(&mut form, &alpha, on, &store);
+            assert!(!form.may_forget_mfa(&alpha));
+            assert!(!form.may_forget_password(&alpha));
+        }
         // another account shown: its own read decides
         sync_frame(&mut form, &key("synthetic.beta"), &mut remember, &mut store);
         assert!(!form.may_forget_mfa(&key("synthetic.beta")));
