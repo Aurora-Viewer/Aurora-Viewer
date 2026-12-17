@@ -164,6 +164,10 @@ pub struct LoginForm {
     /// few): a refusal that comes after its read stopped being waited for
     /// (a login meanwhile) still marks its account (`store_answered`).
     pub store_asked: Vec<(u64, (String, String))>,
+    /// The account the screen showed last, kept when it forgets which
+    /// account it read (a login, the focus back): a read of the same account
+    /// again is not fresh (`StoreStep::fresh`).
+    pub shown: Option<(String, String)>,
     /// The account `--login` selected, while its remembered password and
     /// authorization are still being read: the login starts once they are
     /// (`auto_login_step`).
@@ -466,8 +470,10 @@ pub struct StoreStep {
     pub password: bool,
     /// The code typed stays with a read asked again (Try again).
     pub keep_code: bool,
-    /// Try again, or an account just shown: the store's thread asks the
-    /// store even for an account it saw refused (`credentials::Latch`).
+    /// Try again, or another account shown: the store's thread asks the
+    /// store even for an account it saw refused (`credentials::Latch`). The
+    /// same account read again (after a login, the focus back, Remember
+    /// password) is not.
     pub fresh: bool,
     /// Why, for the log.
     pub why: &'static str,
@@ -483,6 +489,10 @@ impl LoginForm {
     pub fn store_step(&mut self, key: &(String, String), remember_password: &mut bool) -> StoreStep {
         let was_checked = self.remember_checked;
         let changed = self.stored_for.as_ref() != Some(key);
+        // another account than the one shown last: not the same one read
+        // again after a login or the focus back
+        let other = self.shown.as_ref() != Some(key);
+        self.shown = Some(key.clone());
         let retry = std::mem::take(&mut self.store_retry);
         let focus = std::mem::take(&mut self.store_focus);
         // the refused account shown again after a login keeps its mark
@@ -545,7 +555,7 @@ impl LoginForm {
             // request, not with its answer: a code typed while the store
             // waits stays, and Try again keeps the one already typed
             keep_code: retry && !changed,
-            fresh: retry || changed,
+            fresh: retry || (changed && other),
             why,
         }
     }
@@ -2670,8 +2680,14 @@ mod tests {
             assert!(!form.focus_returned());
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None);
             assert_eq!(store.asked.len(), 2);
-            // another account reads its own, and coming back reads again
+            // another account reads its own, and coming back reads again,
+            // both fresh
             let beta = key("synthetic.beta");
+            let mut probe = LoginForm {
+                shown: form.shown.clone(),
+                ..LoginForm::default()
+            };
+            assert!(probe.store_step(&beta, &mut remember).fresh);
             assert_eq!(sync_frame(&mut form, &beta, &mut remember, &mut store), Some((remember, true)));
             answer(&mut form, &beta, remember, &store);
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((remember, true)));
@@ -2702,6 +2718,7 @@ mod tests {
             assert!(form.focus_returned());
             let step = form.store_step(&alpha, &mut remember);
             assert_eq!(step.why, "window focused again");
+            assert!(!step.fresh, "the same account");
             assert!(form.ask_store(&alpha, step.password, step.keep_code, |_, _| 9).is_some());
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "the read waits");
         }
@@ -2719,6 +2736,14 @@ mod tests {
         form.stored = None;
         form.stored_for = None;
         form.store_read = None;
+        // the screen again before the refusal comes: the same account read
+        // again is not fresh, so the store's thread answers it as refused
+        // if the first one was (`credentials::Latch`)
+        let mut probe = LoginForm {
+            shown: form.shown.clone(),
+            ..LoginForm::default()
+        };
+        assert!(!probe.store_step(&alpha, &mut remember).fresh);
         let late = crate::credentials::refused_read(id, false, true);
         assert!(form.store_answered(late, &alpha, remember).is_none(), "nothing applied");
         // the login screen again: not read
