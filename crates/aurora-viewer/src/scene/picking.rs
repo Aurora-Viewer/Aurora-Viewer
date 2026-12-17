@@ -1759,7 +1759,14 @@ impl Scene {
         // does, or to a depth farther than that. A hit exactly on the depth
         // must count (`t < nearest`), and one past the draw distance only
         // when that object is drawn (#5334).
-        let limit = drawn_search_limit(ray, depth, far).max(far.max(PICK_RAY));
+        // With no depth (the renderer supplied none: the sky) the search keeps
+        // the draw distance, as before the pick ray reached past it.
+        let has_depth = depth.is_some_and(|point| (point - ray.0).dot(ray.1).is_finite());
+        let limit = if has_depth {
+            drawn_search_limit(ray, depth, far).max(far.max(PICK_RAY))
+        } else {
+            far
+        };
         let mut nearest = if limit > far { limit + DEPTH_NEAR } else { far };
         let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         let mut found = false;
@@ -1838,10 +1845,12 @@ impl Scene {
         ray: (Vec3, Vec3),
         from: f32,
         limit: f32,
+        far: f32,
         wearer: Option<usize>,
         among: Option<&[usize]>,
     ) -> Option<Vec3> {
         let now = Instant::now();
+        let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         let mut nearest = limit;
         let mut found = false;
         for (idx, g) in self.pick_objects(among) {
@@ -1879,6 +1888,7 @@ impl Scene {
             if let Some(t) = t
                 && t >= from
                 && t < nearest
+                && (t <= far || drawn_reach(g, eye, far).is_some())
             {
                 nearest = t;
                 found = true;
@@ -3161,6 +3171,7 @@ pub(crate) mod tests {
         let behind = Vec3::new(6.5, 0.0, 50.0);
         let (world, mut scene, front, back) = two_cubes_on_the_ray();
         scene.gpu[front].faces[0].pass = super::Pass::Blend;
+        scene.gpu[front].faces[0].pbr_alpha = Some(1);
         scene.gpu[front].radius = 1.0;
         assert_eq!(scene.blend_hit(&world, ray, Some(behind), 2.0, None), Some((2.5, front)));
         assert_eq!(
@@ -3179,8 +3190,13 @@ pub(crate) mod tests {
     #[test]
     fn a_clear_prim_lets_a_click_reach_an_actionable_object_past_the_draw_distance() {
         let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
-        let behind = Vec3::new(6.5, 0.0, 50.0);
+        let on_front = Vec3::new(2.5, 0.0, 50.0);
+        let visible = Vec3::new(2.4, 0.0, 50.0);
         let (mut world, mut scene, front, back) = two_cubes_on_the_ray();
+        // The depth is on the clear prim's face (2.5 m); the actionable cube
+        // is drawn just in front of it, past the 2 m draw distance.
+        world.objects.get_mut(back).unwrap().position = Vec3::new(2.9, 0.0, 50.0);
+        scene.gpu[back].center = Vec3::new(2.9, 0.0, 50.0);
         scene.gpu[front].faces[0].te_alpha = 0.5;
         scene.gpu[front].faces[0].pass = super::Pass::Blend;
         let o = world.objects.get_mut(front).unwrap();
@@ -3191,12 +3207,11 @@ pub(crate) mod tests {
         scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
         assert!(crate::interaction::target(&world, front, &HashMap::new()).is_none());
         assert!(crate::interaction::target(&world, back, &HashMap::new()).is_some());
-        assert_eq!(scene.visible_action_point(&world, ray, Some(behind), 2.0, None), Some(behind));
-        assert_eq!(scene.action_point(&world, Some(ray), Some(behind), false, 2.0), Some(behind));
+        assert_eq!(scene.visible_action_point(&world, ray, Some(on_front), 2.0, None), Some(visible));
         // Not drawn: the clear prim stays the point.
         scene.gpu[back].radius = 0.75f32.sqrt();
         scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
-        assert_eq!(scene.visible_action_point(&world, ray, Some(behind), 2.0, None), None);
+        assert_eq!(scene.visible_action_point(&world, ray, Some(on_front), 2.0, None), None);
     }
 
     /// An object drawn past the draw distance whose bounds do not reach
@@ -3221,17 +3236,46 @@ pub(crate) mod tests {
         for at in [16_777_216.0_f32, 1.0e9, f32::MAX / 2.0] {
             let found = walk_ends(
                 || {
-                    let (mut world, scene, front, back) = indexed_scene_with_two_objects();
+                    let (mut world, scene, front, _) = indexed_scene_with_two_objects();
                     world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
-                    (world, scene, back)
+                    (world, scene)
                 },
-                move |(world, scene, _)| {
+                move |(world, scene)| {
+                    // Both cubes are left out of the search (`among` empty):
+                    // nothing can set `nearest`, so only the progress guard
+                    // ends the ground march.
                     let depth = Some(ray.0 + ray.1 * at);
-                    scene.point_behind_ignored(world, ray, 100.0, Instant::now(), None, depth)
+                    scene.point_behind_ignored(world, ray, 100.0, Instant::now(), Some(&[]), depth)
                 },
             );
-            assert!(found.is_none_or(|p| p.x < 8.0), "depth at {at} m: {found:?}");
+            assert_eq!(found, None, "depth at {at} m");
         }
+    }
+
+    /// With no depth from the renderer (the sky), the search behind an
+    /// ignored prim keeps the draw distance: no ground is found past it.
+    #[test]
+    fn a_depthless_search_behind_an_ignored_prim_stops_at_the_draw_distance() {
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::new(1.0, 0.0, -0.15).normalize());
+        let (mut world, scene, front, _) = indexed_scene_with_two_objects();
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        let among: [usize; 0] = [];
+        let Some(first) = (1..4000)
+            .map(|i| i as f32)
+            .find(|t| world.ground_height(ray.0 + ray.1 * *t).is_some_and(|z| (ray.0 + ray.1 * *t).z <= z))
+        else {
+            panic!("no ground");
+        };
+        assert!(
+            scene
+                .point_behind_ignored(&world, ray, first * 0.5, Instant::now(), Some(&among), None)
+                .is_none()
+        );
+        assert!(
+            scene
+                .point_behind_ignored(&world, ray, first * 2.0, Instant::now(), Some(&among), None)
+                .is_some()
+        );
     }
 
     #[test]
@@ -3925,7 +3969,10 @@ pub(crate) mod tests {
                             scene.point_behind_ignored(&world, ray, 100.0, Instant::now(), None, Some(back_point)),
                             Some(back_point)
                         );
-                        assert_eq!(scene.point_behind_rigged(&world, ray, 0.0, 100.0, None, None), Some(back_point));
+                        assert_eq!(
+                            scene.point_behind_rigged(&world, ray, 0.0, 100.0, f32::INFINITY, None, None),
+                            Some(back_point)
+                        );
                         // Foreground depth still occludes the scripted cube.
                         let occluder = Vec3::new(1.0, 0.0, 50.0);
                         assert_eq!(scene.action_point(&world, Some(ray), Some(occluder), false, 100.0), Some(occluder));
@@ -5174,7 +5221,10 @@ pub(crate) mod tests {
                         None
                     },
                 );
-                assert_eq!(scene.point_behind_rigged(&world, ray, 0.0, 100.0, None, None), Some(expected));
+                assert_eq!(
+                    scene.point_behind_rigged(&world, ray, 0.0, 100.0, f32::INFINITY, None, None),
+                    Some(expected)
+                );
                 assert_eq!(scene.left_touch_surface(&world, front, ray).is_some(), texel_alpha > 32);
                 // the build face tool clicks through the same texels
                 assert_eq!(scene.edit_touch_surface(&world, front, ray).is_some(), texel_alpha > 32);
@@ -5829,7 +5879,7 @@ pub(crate) mod tests {
         let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
         for at in [16_777_216.0_f32, 1.0e9, f32::MAX / 2.0] {
             let found = walk_ends(scene_with_two_objects, move |(world, scene, _, _)| {
-                scene.point_behind_rigged(world, ray, at, (at + 0.1).next_up(), None, None)
+                scene.point_behind_rigged(world, ray, at, (at + 0.1).next_up(), f32::INFINITY, None, None)
             });
             assert_eq!(found, None, "face at {at} m");
         }

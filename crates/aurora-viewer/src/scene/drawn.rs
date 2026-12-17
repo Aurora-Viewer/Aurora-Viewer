@@ -532,7 +532,7 @@ impl Scene {
             // 10 cm inside the avatar win. Use the displayed body surface,
             // so standing and seated poses share the same bounded policy.
             return self
-                .point_behind_rigged(world, ray, at, (at + 0.1).next_up(), Some(idx), among)
+                .point_behind_rigged(world, ray, at, (at + 0.1).next_up(), far, Some(idx), among)
                 .filter(|point| {
                     self.interaction_at_ray(world, *point, ray, true)
                         .and_then(|i| self.gpu.get(i))
@@ -555,17 +555,7 @@ impl Scene {
             depth_t.unwrap_or(far).max(far.max(super::picking::PICK_RAY)).max(at) + super::picking::DEPTH_NEAR
         };
         // (the drawn face is a frame younger than the CPU's poses)
-        let behind = self
-            .point_behind_rigged(world, ray, at - 0.05, limit, wearer, among)
-            .filter(|point| {
-                let t = (*point - ray.0).dot(ray.1);
-                let eye = self.last_cull.map_or(ray.0, |view| view.eye);
-                t <= far
-                    || self
-                        .interaction_at_ray(world, *point, ray, true)
-                        .and_then(|i| self.gpu.get(i))
-                        .is_none_or(|g| super::picking::drawn_reach(g, eye, far).is_some())
-            });
+        let behind = self.point_behind_rigged(world, ray, at - 0.05, limit, far, wearer, among);
         behind.or(depth)
     }
 
@@ -1531,6 +1521,32 @@ mod tests {
             .touch_depth(&world, &drawn, Some(ray), Some(on_animesh), 2.4)
             .expect("the prim behind");
         assert!(depth.x > 8.0, "behind the animesh: {depth:?}");
+        assert_eq!(scene.interaction_at_ray(&world, depth, ray, true), Some(prim));
+
+        // An object between them, past the draw distance and not drawn, is
+        // not the nearest surface the search settles on: the drawn prim is
+        // still reached.
+        let mid = world.objects.index_of_uuid(&crate::demo::action_id(972)).expect("a third object");
+        {
+            let o = world.objects.get_mut(mid).unwrap();
+            o.position = Vec3::new(6.0, 0.0, 50.0);
+            o.rotation = glam::Quat::IDENTITY;
+            o.scale = Vec3::ONE;
+            o.click_action = crate::interaction::code::TOUCH;
+            o.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        }
+        if scene.gpu.len() <= mid {
+            scene.gpu.resize_with(mid + 1, Default::default);
+        }
+        scene.gpu[mid].geom = scene.gpu[prim].geom;
+        scene.gpu[mid].faces = scene.gpu[prim].faces.clone();
+        scene.gpu[mid].center = Vec3::new(6.0, 0.0, 50.0);
+        scene.gpu[mid].radius = 0.75f32.sqrt();
+        scene.pick.set(mid, super::super::hover::PickEntry::of(&scene.gpu[mid]));
+        let depth = scene
+            .touch_depth(&world, &drawn, Some(ray), Some(on_animesh), 2.4)
+            .expect("the prim behind");
+        assert!(depth.x > 8.0, "past the undrawn object: {depth:?}");
         assert_eq!(scene.interaction_at_ray(&world, depth, ray, true), Some(prim));
 
         // The prim not drawn: the click stays on the animesh.
