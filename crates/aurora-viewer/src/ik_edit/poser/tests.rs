@@ -893,6 +893,43 @@ fn a_part_load_changes_only_that_part_of_the_pose() {
         }
     }
 }
+/// A part's load leaves the joints outside it as they are, place and turn:
+/// an elbow moved alone ("Move this joint only") keeps its move through a
+/// Face load, and its arm is not solved again.
+#[test]
+fn a_part_load_leaves_a_moved_joint_outside_it() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let session = editor.poser.sessions[&world.agent_id].clone();
+    let (jaw, elbow) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"]);
+    let mut source = session.clone();
+    Arc::make_mut(&mut source.pose).rotations[jaw] = Quat::from_rotation_z(0.5);
+    let document = document::Document::capture(rig, &source, "Jaw".into(), 4);
+
+    let mut destination = data::Session::new((*session.base).clone());
+    Arc::make_mut(&mut destination.pose).positions[elbow] += Vec3::new(0.0, 0.0, 0.03);
+    let before = (*destination.pose).clone();
+    let load = document::Load::part(document::LoadMode::All, document::Part::Face, rig, &[]);
+    assert!(document.apply(rig, &mut destination, load, Mat4::IDENTITY));
+
+    assert!(destination.edited(jaw), "the face is loaded");
+    for bone in (0..rig.len()).filter(|&bone| bone != jaw) {
+        let name = &rig.canonical_names[bone];
+        assert_eq!(destination.pose.positions[bone], before.positions[bone], "{name} moved");
+        assert_eq!(destination.pose.rotations[bone], before.rotations[bone], "{name} turned");
+    }
+}
+/// "Selected joints" with nothing selected is the whole pose again: a load
+/// that covered no joint would still take the loaded pose's name.
+#[test]
+fn selected_joints_without_a_selection_is_the_whole_pose() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    editor.poser.load_part = document::Part::Selected;
+    editor.selected = None;
+
+    assert_eq!(editor.load_choice(&rig, document::LoadMode::All).only, None);
+}
 #[test]
 fn selected_joints_load_onto_the_selection() {
     let (world, mut editor) = fixture();

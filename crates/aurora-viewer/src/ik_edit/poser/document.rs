@@ -285,7 +285,7 @@ impl Document {
         // a joint kept in a selective load keeps its lock, unless the file
         // now drives its chain (`Pose::forget_locks`)
         pose.forget_locks(rig, &released);
-        pose.keep_offsets(rig, &session.base);
+        pose.keep_offsets(rig, &session.base, |bone| load.covers(bone));
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);

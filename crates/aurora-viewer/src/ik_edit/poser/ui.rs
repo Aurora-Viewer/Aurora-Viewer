@@ -549,7 +549,19 @@ impl Editor {
     /// A Load menu's load in `mode`, on the joints chosen in "Joints to load".
     pub(super) fn load_choice(&self, rig: &Rig, mode: LoadMode) -> Load {
         let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
-        Load::part(mode, self.poser.load_part, rig, &chosen)
+        Load::part(mode, self.load_part(), rig, &chosen)
+    }
+
+    /// The part "Joints to load" loads. "Selected joints" lasts as long as
+    /// the selection: with none it is the whole pose again, since a load
+    /// that covers no joint would still take the loaded pose's name, which
+    /// Save then writes over.
+    fn load_part(&self) -> Part {
+        if self.poser.load_part == Part::Selected && self.selected.is_none() {
+            return Part::Whole;
+        }
+
+        self.poser.load_part
     }
     /// The Load menus' "Joints to load": the whole pose, or a part of it.
     pub(super) fn load_part_menu(&mut self, ui: &mut egui::Ui, p: &Palette) {
@@ -562,7 +574,7 @@ impl Editor {
                 (Part::Hands, "hand-stop", "poser-hands", true),
                 (Part::Selected, "bone-filled", "poser-load-part-selected", selection),
             ] {
-                if menu::check(ui, p, icon, aurora_i18n::text(key), self.poser.load_part == part, enabled) {
+                if menu::check(ui, p, icon, aurora_i18n::text(key), self.load_part() == part, enabled) {
                     self.poser.load_part = part;
                 }
             }
