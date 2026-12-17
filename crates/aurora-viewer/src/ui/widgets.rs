@@ -2979,6 +2979,19 @@ struct HiddenWindows {
     keep: HideKeep,
 }
 
+/// The overlay is decided before the chat floater draws. Only mouselook
+/// hiding the window should restore the lines. Manually hiding the UI
+/// takes precedence, and windows outside the viewer stay visible.
+pub(super) fn chat_hidden_by_mouselook(ctx: &egui::Context, name: &str) -> bool {
+    let id = egui::Id::unique(name);
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let hidden = ctx.data(|d| {
+        d.get_temp::<HiddenWindows>(hidden_windows_id())
+            .is_some_and(|state| state.keep == HideKeep::Mouselook && (state.capture == Some(frame) || state.ids.contains(&id)))
+    });
+    hidden && (!crate::outside::wanted(ctx, id) || super::layout::reset_pending(ctx, id))
+}
+
 fn hidden_windows_id() -> egui::Id {
     egui::Id::unique("aurora_hidden_windows")
 }
