@@ -1136,6 +1136,11 @@ struct Period {
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
     gpu_fg: f32,
+    /// Packets that brought an FG harvest into `gpu_fg`: the sum's
+    /// own divisor (a packet with no new harvest adds nothing to
+    /// either, unlike the `g_*` elements, which repeat their last
+    /// readback).
+    gpu_fg_frames: u32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
     /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
@@ -1828,9 +1833,12 @@ impl FrameProfile {
     /// writing until the process goes) and shutdown continues, so a
     /// stopped filesystem cannot hang the exit. The temp-file write
     /// keeps a cut write from leaving truncated JSON behind.
-    fn join_writer(&mut self, deadline: Option<Instant>) {
+    /// Whether the writer was joined (or none was running): false
+    /// when the deadline left it detached, still writing — its
+    /// trace may already be renamed into place, unreturned.
+    fn join_writer(&mut self, deadline: Option<Instant>) -> bool {
         let Some(handle) = self.trace_writer.take() else {
-            return;
+            return true;
         };
         loop {
             if handle.is_finished() {
@@ -1853,11 +1861,11 @@ impl FrameProfile {
                     }
                 }
                 self.apply_trace_results();
-                return;
+                return true;
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 log::warn!("profile trace: dump writer still writing at the shutdown wait bound; leaving it behind");
-                return;
+                return false;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1937,17 +1945,28 @@ impl FrameProfile {
         // settles its result the same way.
         self.queue_finished_writer();
         self.apply_trace_results();
-        self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
+        let joined = self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
         // each wait bounded on its own: the still-writing dump got
         // one bound above, and this dump a full bound of its own
         // started after it, so the first cannot eat the second's
         // time and leave it detached at the deadline; a stopped
         // filesystem still cannot hold shutdown indefinitely (the
         // waits are at most two bounds in the worst case)
-        if ((self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some()))
-            && let Err(e) = self.dump_trace_async(false)
-        {
-            log::warn!("profile trace: {e}");
+        let retry_due = (self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some());
+        // a writer left detached at the bound may already have
+        // renamed its trace into place at an explicit path without
+        // returning: retrying the older kept capture would
+        // overwrite that newer committed trace. (The default path
+        // is immune: a fresh timestamped name, written without
+        // replacing.) A writer that returned an error inside the
+        // wait was joined above and settled, so its kept recording
+        // retries here as usual.
+        if retry_due && (joined || self.trace_path.is_none()) {
+            if let Err(e) = self.dump_trace_async(false) {
+                log::warn!("profile trace: {e}");
+            }
+        } else if retry_due {
+            log::warn!("profile trace: a dump is still writing at shutdown; the older kept capture is not retried over it");
         }
         self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
     }
@@ -2267,7 +2286,10 @@ impl FrameProfile {
         p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
-        p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
+        if let Some(ms) = render.gpu_fg {
+            p.gpu_fg += ms;
+            p.gpu_fg_frames += 1;
+        }
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);
         }
@@ -2701,8 +2723,10 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
-    // DLSS frame generation's work, after the frame's and not in gpu
-    let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
+    // DLSS frame generation's work, after the frame's and not in
+    // gpu: averaged over the packets that brought an FG harvest
+    // (its sum's own sample set, not every timed frame)
+    let _ = write!(out, " g_fg={:.3}", p.gpu_fg / p.gpu_fg_frames.max(1) as f32);
     // the GPU's time outside the passes, not in gpu either (gpu_outside.rs):
     // between two frames, the streamed copies before the passes, the
     // interface after them; average and longest
@@ -3702,6 +3726,32 @@ mod tests {
         p.dump_trace_async(false).expect("the retry starts from the kept recording");
         p.join_trace_writer();
         assert!(dir.join("trace.json.gz").exists(), "the retry wrote the kept recording");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_blocked_failed_writer_is_joined_and_retried_on_exit() {
+        // the writer is still blocked when the exit dump starts,
+        // so its failure arrives through the join path rather than
+        // the queue drain: the kept recording must survive that
+        // path and become the exit retry
+        let dir = std::env::temp_dir().join(format!("aurora-trace-exit-join-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.trace_path = Some(dir.join("trace.json"));
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+        }));
+        // released well after the join path has taken the writer's
+        // handle and started waiting on it
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(release_tx);
+        });
+        p.dump_trace_on_exit();
+        assert!(dir.join("trace.json").exists(), "the joined failure's recording was retried");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
