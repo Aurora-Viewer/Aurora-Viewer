@@ -74,6 +74,8 @@ impl App {
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        // AURORA_DEMO_CRASH=start-hang: a start that never shows its window
+        crate::crash::demo_start_hang();
         let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
             self.first_graphics_level(info);
             self.photo_render_settings()

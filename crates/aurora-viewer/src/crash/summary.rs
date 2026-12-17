@@ -38,6 +38,27 @@ const RESTART_WINDOW: u64 = 180;
 /// log line, so at least that long before the end.
 const LATE_FREEZE: u64 = 60;
 
+/// The Startup step row, from the watchdog's note of how far the start
+/// went (`start_step`, `start_pipelines`, `watchdog::start_lines`): fixed
+/// words only, a value of another shape tells nothing.
+fn start_step(step: Option<&str>, pipelines: Option<&str>) -> Option<String> {
+    let made = pipelines.and_then(|pipelines| {
+        let (made, expected) = pipelines.split_once('/')?;
+        Some((made.parse::<u32>().ok()?, expected.parse::<u32>().ok()?))
+    });
+    Some(match step? {
+        "starting" => "before the renderer".to_owned(),
+        "gpu-device" => "opening the graphics card".to_owned(),
+        "pipelines" => match made {
+            // the count expected is the last start's on this card
+            Some((made, expected)) => format!("making the render pipelines ({made} of about {expected})"),
+            None => "making the render pipelines".to_owned(),
+        },
+        "ready" => "renderer ready, no frame shown yet".to_owned(),
+        _ => return None,
+    })
+}
+
 /// A state row's value as the report shows it.
 fn shown(key: &str, value: String) -> String {
     if key == "loss_cause" && value == "other" {
@@ -53,6 +74,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let native = (!native_text.trim().is_empty()).then(|| Stack::parse(&native_text));
     let freeze = threads(&freeze_text);
     let stall = threads(&text("gpu-stall.txt"));
+    // a start that showed no window, given only when the window was never
+    // shown (the Window row)
+    let start = threads(&text(super::watchdog::START_STACKS));
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
@@ -186,6 +210,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
+    let mut never_shown = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -202,7 +227,12 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             },
             None => "never shown".to_owned(),
         };
+        never_shown = window == "never shown";
         rows.push(("Window", window));
+        // where a start that never showed its window stood (#3351, #5923)
+        if never_shown && let Some(step) = start_step(value("start_step"), value("start_pipelines")) {
+            rows.push(("Startup step", step));
+        }
     }
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
@@ -381,18 +411,31 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // main thread's first: the one the triage reads).
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
     let oom = oom.map(|(_, stack)| stack);
+    let mut from_start = false;
     let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
         Some(stack) => vec![(None, stack)],
-        None => if stall.is_empty() { freeze } else { stall }
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-            .collect(),
+        None => if !stall.is_empty() {
+            stall
+        // (no freeze at the end, even one whose stacks could not be read)
+        } else if freeze_text.trim().is_empty() && never_shown {
+            // the start's, which ends where the window never showed
+            from_start = !start.is_empty();
+            start
+        } else {
+            freeze
+        }
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+        .collect(),
     };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
             Some(name) => body.push_str(&format!("\n### Stack ({name} thread)\n\n```text\n")),
+            None if from_start => {
+                body.push_str("\n### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n")
+            }
             None => body.push_str("\n### Stack\n\n```text\n"),
         }
         for (index, frame) in stack.trimmed().iter().enumerate() {
@@ -2538,6 +2581,68 @@ mod tests {
         // The watchdog's keys are no rows of their own.
         assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_never_showed_its_window_says_where_it_stood() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=pipelines\nstart_pipelines=37/140\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::START_STACKS),
+            FREEZE.replace("Freeze: no answer for 20 s", "Start: no window after 95 s"),
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown with its window never shown, as the
+        // triage groups it
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(
+            body.contains("| Window | never shown |\n| Startup step | making the render pipelines (37 of about 140) |"),
+            "{body}"
+        );
+        assert!(
+            body.contains("### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the watchdog's keys are no rows of their own
+        assert!(!body.contains("start_step") && !body.contains("start_pipelines"), "{body}");
+        // a window shown and frozen from its first frame: its freeze's
+        // stacks, even with none read, never the start's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Where the start stood"), "{body}");
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        // a window that was shown: no step and no start stacks, whatever
+        // file a stopped removal left
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nresponsive=1099\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Startup step") && !body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_startup_step_takes_only_the_watchdogs_words() {
+        assert_eq!(start_step(Some("starting"), Some("0/140")).as_deref(), Some("before the renderer"));
+        assert_eq!(start_step(Some("gpu-device"), None).as_deref(), Some("opening the graphics card"));
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/150")).as_deref(),
+            Some("making the render pipelines (12 of about 150)")
+        );
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/x")).as_deref(),
+            Some("making the render pipelines")
+        );
+        assert_eq!(
+            start_step(Some("ready"), Some("141/141")).as_deref(),
+            Some("renderer ready, no frame shown yet")
+        );
+        // a version without the note, or a value of another shape
+        assert_eq!(start_step(None, Some("1/2")), None);
+        assert_eq!(start_step(Some("C:\\Users\\someone"), None), None);
     }
 
     #[test]
