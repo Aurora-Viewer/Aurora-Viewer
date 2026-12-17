@@ -95,7 +95,7 @@ pub(crate) struct Profile {
 /// Linux a program another thread is starting holds a copy of it until it
 /// runs, so a lock let go would stay held for that moment and a sweep would
 /// leave its folder.
-struct Locked(File);
+pub struct Locked(pub File);
 
 impl Drop for Locked {
     fn drop(&mut self) {
@@ -401,6 +401,23 @@ fn process_runs(_pid: u32) -> bool {
     false
 }
 
+/// Whether the profile folder of a plugin that may still run is under
+/// `root`: its lock is held until the plugin was reaped and the folder
+/// removed. Chromium writes its files once more as it exits and makes its
+/// folders again for that, so a folder removed from under it comes back.
+pub fn in_use(root: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let is_lock = name.to_str().and_then(|n| n.strip_suffix(".lock")).is_some_and(is_profile_name);
+        let path = entry.path();
+        // a lock removed meanwhile cannot be taken either
+        is_lock && take(&path).is_none() && path.exists()
+    })
+}
+
 /// At start, off the UI thread: remove the profile folders under `root`
 /// (the browsers' shared cache path) that no running viewer holds, and the
 /// locks left without a folder.
@@ -507,6 +524,29 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         !path.exists()
+    }
+
+    #[test]
+    fn a_folder_is_in_use_until_its_plugin_has_ended() {
+        let root = root("in-use");
+        assert!(!in_use(&root), "no folder");
+        let mut p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        write_profile(&p);
+        assert!(in_use(&root));
+        let (dir, lock_path) = (p.dir.clone(), p.lock_path.clone());
+        p.ended();
+        drop(p);
+        assert!(gone(&dir) && gone(&lock_path));
+        assert!(!in_use(&root));
+        // a lock nobody holds (left by a crash), and another program's file
+        std::fs::write(&lock_path, NO_PROCESS.to_string()).expect("lock");
+        std::fs::write(root.join("in-use.lock"), b"").expect("file");
+        assert!(!in_use(&root));
+        // let go without its end seen: it may still run
+        let p = Profile::create(&cache_path(&root), NO_PROCESS).expect("profile");
+        drop(p);
+        assert!(in_use(&root));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

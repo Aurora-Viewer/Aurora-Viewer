@@ -421,3 +421,151 @@ fn a_level_limited_by_triangles_again_pulls_the_levels_under_it_down() {
         "a level limited by error keeps its saved target"
     );
 }
+
+/// The demo cube's corners mapped into `min..max`, as a separate collision
+/// file would place them with its own origin, size and units.
+fn collision_file(min: [f32; 3], max: [f32; 3], meters: f32) -> Scene {
+    let corners = "-0.5 -0.5 -0.5 0.5 -0.5 -0.5 0.5 0.5 -0.5 -0.5 0.5 -0.5 -0.5 -0.5 0.5 0.5 -0.5 0.5 0.5 0.5 0.5 -0.5 0.5 0.5";
+    let placed = corners
+        .split(' ')
+        .enumerate()
+        .map(|(i, value)| {
+            let axis = i % 3;
+            let t = value.parse::<f32>().expect("corner") + 0.5;
+            ((min[axis] + (max[axis] - min[axis]) * t) / meters).to_string()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let dae = crate::imports::demo::DAE
+        .replace(corners, &placed)
+        .replace(r#"<unit meter="1"/>"#, &format!(r#"<unit meter="{meters}"/>"#));
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
+    codec::collada::parse(dae.as_bytes(), &skeleton).expect("collision file")
+}
+
+fn span(points: impl IntoIterator<Item = [f32; 3]>) -> [glam::Vec3; 2] {
+    points
+        .into_iter()
+        .map(glam::Vec3::from_array)
+        .fold([glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN)], |[min, max], p| {
+            [min.min(p), max.max(p)]
+        })
+}
+
+fn assert_unit_box(bounds: [glam::Vec3; 2], what: &str) {
+    assert!(
+        bounds[0].abs_diff_eq(glam::Vec3::splat(-0.5), 0.001) && bounds[1].abs_diff_eq(glam::Vec3::splat(0.5), 0.001),
+        "{what} fills the visual model's unit box: {bounds:?}"
+    );
+}
+
+/// The physics_mesh and base hull actually written for upload.
+fn uploaded_collision(draft: &Draft) -> (Option<[glam::Vec3; 2]>, aurora_assets::mesh_physics::Decomposition) {
+    let resources = aurora_llsd::from_xml(&request(draft).resources).expect("resources");
+    let asset = resources["mesh_list"][0].as_binary();
+    let header = aurora_assets::parse_mesh_header(asset).expect("mesh header");
+    let section = |range: (usize, usize)| &asset[range.0..range.0 + range.1];
+    let mesh = header.physics_mesh.map(|range| {
+        let faces = aurora_assets::decode_mesh_lod(section(range)).expect("physics_mesh");
+        span(faces.into_iter().flat_map(|face| face.positions))
+    });
+    let convex = aurora_assets::mesh_physics::decode(section(header.physics_convex.expect("physics_convex"))).expect("physics_convex");
+    (mesh, convex)
+}
+
+/// The NormalizedScale written in the uploaded physics_mesh.
+fn uploaded_physics_scale(draft: &Draft) -> Option<[f32; 3]> {
+    let resources = aurora_llsd::from_xml(&request(draft).resources).expect("resources");
+    let asset = resources["mesh_list"][0].as_binary();
+    let header = aurora_assets::parse_mesh_header(asset).expect("mesh header");
+    let (offset, size) = header.physics_mesh?;
+    let faces = aurora_assets::decode_mesh_lod(&asset[offset..offset + size]).expect("physics_mesh");
+    faces.iter().find_map(|face| face.normalized_scale)
+}
+
+#[test]
+fn mesh_collision_file_fills_the_visual_box_like_the_second_life_viewer() {
+    // #5212: a collision file smaller than the visual cube and off its
+    // origin, once in metres and once authored in centimetres. The Second
+    // Life viewer keeps each loaded model in its own unit cube and uploads
+    // it as it is, so the collision shape is stretched over the prim.
+    for (min, max, meters) in [
+        ([0.1, -0.2, 0.0], [0.3, 0.2, 0.25], 1.0),
+        ([2.0, 3.0, -1.0], [2.4, 3.1, -0.5], 0.01),
+    ] {
+        let mut draft = draft();
+        draft.physics_file = Some(Arc::new(collision_file(min, max, meters)));
+        draft.options.physics_source = 5;
+        let prepared = prepare(&draft).expect("collision file");
+        let physics = prepared.physics[0].as_ref().expect("collision model");
+        // What the import preview draws for the collision display.
+        assert_unit_box(physics.normalized_bounds(), "the previewed collision model");
+        if meters == 1.0 {
+            let size = glam::Vec3::from_array(max) - glam::Vec3::from_array(min);
+            assert!(
+                physics.size.abs_diff_eq(size, 0.0001),
+                "its own normalized scale, as LLModel::writeModel writes for the physics model"
+            );
+        }
+        // the collision model's own scale goes out with it, never the
+        // visual model's (LLModel::writeModel), in metres and centimetres
+        let scale = uploaded_physics_scale(&draft).expect("NormalizedScale in physics_mesh");
+        assert!(
+            glam::Vec3::from_array(scale).abs_diff_eq(physics.size, 0.0001),
+            "uploaded NormalizedScale {scale:?}, collision model {:?}",
+            physics.size
+        );
+        let (mesh, convex) = uploaded_collision(&draft);
+        assert_unit_box(mesh.expect("triangle collision is uploaded"), "the uploaded physics_mesh");
+        assert_unit_box(
+            span(convex.base.expect("base hull").positions),
+            "the base hull built from the collision file",
+        );
+
+        draft.options.decompose = true;
+        draft.options.resolution = 1000;
+        let (mesh, convex) = uploaded_collision(&draft);
+        assert!(mesh.is_none(), "analysed hulls replace the triangle collision");
+        assert!(!convex.hulls.is_empty());
+        assert_unit_box(
+            span(convex.hulls.into_iter().flat_map(|hull| hull.positions)),
+            "the hulls analysed from the collision file",
+        );
+    }
+}
+
+#[test]
+fn mesh_collision_file_matching_the_visual_box_is_unchanged() {
+    let mut draft = draft();
+    draft.physics_file = Some(Arc::new(collision_file([-0.5; 3], [0.5; 3], 1.0)));
+    draft.options.physics_source = 5;
+    let prepared = prepare(&draft).expect("collision file");
+    let physics = prepared.physics[0].as_ref().expect("collision model");
+    let high = &draft.scene.models[0];
+    assert_eq!(physics.size, high.size);
+    assert_eq!(physics.center, high.center);
+    let positions = |model: &Model| {
+        model
+            .faces
+            .iter()
+            .flat_map(|face| face.vertices.iter().map(|vertex| vertex.position))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(positions(physics), positions(high));
+    let (mesh, _) = uploaded_collision(&draft);
+    assert_unit_box(mesh.expect("triangle collision is uploaded"), "the uploaded physics_mesh");
+}
+
+#[test]
+fn mesh_demo_collision_file_is_stretched_over_the_demo_cube() {
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
+    let mut draft = draft();
+    draft.physics_file = Some(Arc::new(
+        codec::collada::parse(crate::imports::demo::COLLISION_DAE.as_bytes(), &skeleton).expect("demo collision file"),
+    ));
+    draft.options.physics_source = 5;
+    let prepared = prepare(&draft).expect("demo collision file");
+    let physics = prepared.physics[0].as_ref().expect("collision model");
+    assert_eq!(physics.triangles(), 8, "the ramp, not the cube");
+    assert_unit_box(physics.normalized_bounds(), "the demo ramp");
+}
