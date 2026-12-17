@@ -435,12 +435,10 @@ impl App {
                 let rx = queue_backup(&queue, path, kept.clone(), move || ctx.request_repaint());
                 self.safe_graphics.pending = Some((rx, kept));
                 self.login_form.safe_graphics = None;
-                return;
             }
             Choice::Keep => {
                 log::info!("safe graphics declined");
                 self.login_form.safe_graphics = None;
-                return;
             }
             Choice::Restore => {
                 self.safe_graphics = Job::default();
