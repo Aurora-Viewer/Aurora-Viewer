@@ -270,7 +270,7 @@ mod tests {
             for action in actions {
                 bindings.set(action, 0, Some(Binding::captured(input.clone(), Mods::default())));
             }
-            // The same press/repeat path also cancels a pre-existing hold.
+            // A fresh shortcut press also cancels a stale hold. App filters movement repeats first.
             let mut down = HashSet::from([input.clone(), other.clone()]);
             for _ in 0..3 {
                 assert!(take_native_key(&key, code, mods, &mut down));
