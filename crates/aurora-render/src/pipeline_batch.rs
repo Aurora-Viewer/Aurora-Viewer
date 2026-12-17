@@ -32,6 +32,15 @@ pub fn set_compile_collect(on: bool) {
     COLLECT.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Whether the viewer is recording (the same flag [`set_compile_collect`]
+/// sets): the gate for the other recording-only timers in this crate
+/// (the staging sink's write times, a direct make's span), which the
+/// launch-only `AURORA_PROFILE` log flag must not decide — a recording
+/// switched on in the viewer (`P7`) has that flag off.
+pub(crate) fn collecting() -> bool {
+    COLLECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn note_compile(started: Instant, ended: Instant, label: &str, worker: u32) {
     if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
         return;
@@ -61,14 +70,39 @@ pub(super) fn in_batch() -> bool {
     IN_BATCH.with(Cell::get)
 }
 
+/// The next direct-compile lane index, handed out per producing
+/// thread (see [`note_direct_compile`]).
+static NEXT_DIRECT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+thread_local! {
+    /// This thread's direct-compile index (`u32::MAX` until its first
+    /// direct make).
+    static DIRECT_ID: Cell<u32> = const { Cell::new(u32::MAX) };
+}
+
 /// Note a pipeline made outside the batch (a feature's, made lazily
 /// on the thread that first draws with it): its make takes the
-/// making thread's compile lane when the viewer is recording, so a
-/// stall it causes inside a frame is visible as a compile span.
+/// producing thread's own compile lane when the viewer is recording,
+/// so a stall it causes inside a frame is visible as a compile span
+/// and two producing threads (the render thread rebuilding on a
+/// resize, the main thread reloading shaders) never cross on one
+/// lane. The lane index is `100 +` a per-thread counter encoded in
+/// the worker slot (the exporter maps it to its own track ids).
 pub(super) fn note_direct_compile(started: Instant, label: &str) {
-    if !in_batch() {
-        note_compile(started, Instant::now(), label, u32::MAX);
+    if in_batch() {
+        return;
     }
+    let worker = DIRECT_ID.with(|id| {
+        let known = id.get();
+        if known != u32::MAX {
+            known
+        } else {
+            let fresh = NEXT_DIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            id.set(fresh);
+            fresh
+        }
+    });
+    note_compile(started, Instant::now(), label, 100 + worker);
 }
 
 /// Instant marks of render-thread events worth a place in the

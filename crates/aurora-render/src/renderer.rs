@@ -2189,6 +2189,11 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// How many harvested FG durations `last_fg` sums: when two
+    /// readback slots land together their FG times accumulate (with
+    /// this count) instead of the newer overwriting the older, so
+    /// the viewer's FG average counts every harvested sample.
+    last_fg_samples: u32,
     /// AURORA_PROFILE: two timestamps around each frame's whole submit,
     /// for the GPU time outside its passes (gpu_outside.rs); with the
     /// marks, off Metal (its timestamps are read per slot, later).
@@ -2650,6 +2655,7 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            last_fg_samples: 0,
             span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
@@ -2680,10 +2686,15 @@ impl GpuTimer {
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
-                    self.last_fg = self.slot_fg[slot].get().then(|| {
+                    // slots harvested together accumulate: overwriting
+                    // here would drop the older slot's FG sample from
+                    // the average (its count travels in `gpu_fg_samples`)
+                    if self.slot_fg[slot].get() {
                         let fg = crate::readback::u64_array::<2>(&view[at..at + 16]);
-                        crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns)
-                    });
+                        let ms = crate::readback::elapsed_gpu_ms(&fg, 0, 1, self.period_ns);
+                        self.last_fg = Some(self.last_fg.unwrap_or(0.0) + ms);
+                        self.last_fg_samples += 1;
+                    }
                     if ts[1] > ts[0] {
                         let all = ms(0, 1);
                         self.last_ms = Some(all);
@@ -5749,8 +5760,10 @@ fn make_pipeline_folded(
 ) -> wgpu::RenderPipeline {
     // a make outside the batch (a lazily made feature pipeline)
     // is noted for the profile timeline at the end, so its stall
-    // is visible; batch jobs note themselves (pipeline_batch.rs)
-    let started = profile().then(Instant::now);
+    // is visible; batch jobs note themselves (pipeline_batch.rs).
+    // Gated on the recording itself, not the launch-only profile
+    // flag: a recording switched on in the viewer collects it too.
+    let started = pipeline_batch::collecting().then(Instant::now);
     let mesh_bufs = [Some(vertex_layout()), Some(skin_layout())];
     let part_bufs = [Some(particle_layout())];
     let sprite_bufs = [Some(sprite_layout())];
@@ -24116,8 +24129,13 @@ impl Backend {
         // generation switched off since), while `fg_timed` says
         // whether this packet's own FG work was timestamped, so an
         // FG-off packet cannot inherit a stale FG-on flag.
-        stats.gpu_fg = self.timer.as_mut().and_then(|t| t.last_fg.take());
-        stats.gpu_fg_samples = u32::from(stats.gpu_fg.is_some());
+        match self.timer.as_mut() {
+            Some(t) => {
+                stats.gpu_fg = t.last_fg.take();
+                stats.gpu_fg_samples = std::mem::take(&mut t.last_fg_samples);
+            }
+            None => stats.gpu_fg_samples = 0,
+        }
         stats.fg_timed = fg_timer_slot.is_some();
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);

@@ -96,8 +96,6 @@ struct RenderSample {
     input_ms: f32,
     /// Frame generation did work for this packet.
     fg: bool,
-    /// A swapchain image was presented for this packet.
-    presented: bool,
 }
 
 /// Main-side measurements of one submitted packet, by its explicit
@@ -205,6 +203,9 @@ pub struct Recorder {
     /// The window size last marked by `record_resize`, so a burst of
     /// resize events at one size marks once.
     resize_marked: Option<(u32, u32)>,
+    /// When the current stretch of packets that presented nothing
+    /// last got its marker (see `note_presentation`).
+    not_presenting_at: Option<Instant>,
     /// Extra header fields (key, value) the app seeds while
     /// recording; the last value per key wins.
     context: Vec<(String, String)>,
@@ -239,6 +240,7 @@ impl Default for Recorder {
             header_fg_mixed: false,
             marks: std::collections::VecDeque::new(),
             resize_marked: None,
+            not_presenting_at: None,
             context: Vec::new(),
             worker_rx: None,
             worker_stop: None,
@@ -283,12 +285,22 @@ fn nested_parent(name: &str) -> Option<&'static str> {
 }
 
 fn compile_tid(worker: u32) -> u32 {
-    if worker == u32::MAX { 17 } else { 5 + worker.min(11) }
+    if worker == u32::MAX {
+        17
+    } else if worker >= 100 {
+        // a direct make's producing thread: its own lane past the
+        // aggregated lane (18), one per index `aurora-render` hands out
+        20 + (worker - 100)
+    } else {
+        5 + worker.min(11)
+    }
 }
 
 fn compile_lane_name(tid: u32) -> String {
     if tid == 17 {
         "compile main".to_owned()
+    } else if tid >= 20 {
+        format!("compile direct {}", tid - 19)
     } else {
         format!("compile {}", tid - 5)
     }
@@ -606,21 +618,53 @@ impl Recorder {
         }
     }
 
+    /// A packet that presented nothing (an occluded window, a
+    /// sleeping display, a surface with no image to acquire) as a
+    /// `not presenting` mark: the first of a stretch and one a
+    /// second while it lasts, so the frames ticking on with no
+    /// draws are visible without spamming the lane. Noted here, at
+    /// recording time, so skipped packets (no start, no phases)
+    /// count too — they are the case the marker exists for.
+    fn note_presentation(&mut self, at: Instant, presented: bool, frame: u64, draws: u32) {
+        if presented {
+            self.not_presenting_at = None;
+            return;
+        }
+        if self
+            .not_presenting_at
+            .is_none_or(|since| at.saturating_duration_since(since) >= Duration::from_secs(1))
+        {
+            self.not_presenting_at = Some(at);
+            let detail = format!("frame {frame}, draws {draws}");
+            self.record_mark_at(at, "not presenting", &detail);
+        }
+    }
+
     /// The render thread's phases of one packet, by its
     /// (generation, index) key.
     pub fn record_render(&mut self, stats: &RenderStats) {
-        let (Some(started), index) = (stats.render_started, stats.frame_index) else {
-            return;
-        };
+        let index = stats.frame_index;
         // a packet that started before the capture began does not
         // belong to it (the queue is also drained unmeasured, so
         // this only catches packets finished across the boundary)
-        if self.epoch.is_some_and(|epoch| started < epoch) {
+        if stats
+            .render_started
+            .is_some_and(|started| self.epoch.is_some_and(|epoch| started < epoch))
+        {
             return;
         }
         if !self.seen_renders.insert((stats.generation, index)) {
             return;
         }
+        self.note_presentation(
+            stats.render_started.unwrap_or_else(Instant::now),
+            stats.presented,
+            index,
+            stats.draws,
+        );
+        let Some(started) = stats.render_started else {
+            return;
+        };
         let mut phases = Vec::new();
         let mut submit_us = None;
         let mut cursor = 0.0f32;
@@ -663,7 +707,6 @@ impl Recorder {
             // can be a just-finished FG packet's and must not set
             // this packet's flag)
             fg: stats.fg_timed,
-            presented: stats.presented,
         };
         self.event_estimate += render_events(&sample);
         self.renders.push_back(sample);
@@ -749,6 +792,12 @@ impl Recorder {
     /// [`Self::record_mark`] at a known instant (a render-thread
     /// event drained with the frame that followed it).
     pub fn record_mark_at(&mut self, at: Instant, name: &str, detail: &str) {
+        // a mark from before this capture (queued while unmeasured
+        // and drained late) would export at the origin: reject it,
+        // keeping marks of the capture's own first frames
+        if self.epoch.is_some_and(|epoch| at < epoch) {
+            return;
+        }
         if self.marks.len() >= 4096 {
             self.marks.pop_front();
         }
@@ -776,7 +825,17 @@ impl Recorder {
         let mut region_changed = false;
         if let Some((_, known)) = self.context.iter_mut().find(|(k, _)| k == key) {
             region_changed = key == "region" && known != value;
-            *known = value.to_string();
+            // the header's three machine fields are written at the
+            // first retained frame, so a change during the recording
+            // (a vsync switch, a move to another monitor) makes the
+            // field "mixed" (sticky, like frame generation's) rather
+            // than silently rewriting the earlier baseline
+            let mixed_key = matches!(key, "present_mode" | "screen_hz" | "gpu_timestamps");
+            if *known != "mixed" && mixed_key && known != value && self.epoch.is_some() {
+                *known = "mixed".to_string();
+            } else if *known != "mixed" {
+                *known = value.to_string();
+            }
         } else if self.context.len() < 64 {
             self.context.push((key.to_string(), value.to_string()));
         }
@@ -1352,11 +1411,6 @@ impl Recorder {
         // a flat zero track says nothing pacing_ms does not
         let pace_live = self.scalars.values().any(|&(_, s)| s.pace_ms > 0.0);
         let mut render_end = 0u64;
-        // when the current stretch of packets presented nothing last
-        // got its marker: an occluded window or a sleeping display
-        // keeps the frames ticking with no draws, and one marker per
-        // second (plus the first) says so without spamming the lane
-        let mut not_presenting_since: Option<u64> = None;
         for sample in &self.renders {
             // this packet's main-side scalars, by its explicit key
             let scalars = self
@@ -1422,13 +1476,6 @@ impl Recorder {
                 }
             }
             render_end = cursor;
-            if sample.presented {
-                not_presenting_since = None;
-            } else if not_presenting_since.is_none_or(|since| sample.start_us.saturating_sub(since) >= 1_000_000) {
-                not_presenting_since = Some(sample.start_us);
-                let args = format!("{{\"frame\":{},\"draws\":{}}}", sample.index, sample.draws);
-                instant(out, &mut first, "not presenting", sample.start_us, &args);
-            }
             // packet totals, every packet: the phases' sum here
             // (nested parts counted once, through their parent),
             // the GPU spans' sum at the submit offset
@@ -2472,7 +2519,35 @@ mod tests {
             json.contains("\"name\":\"not presenting\",\"cat\":\"main\",\"ph\":\"i\",\"s\":\"t\",\"ts\":1000"),
             "{json}"
         );
-        assert!(json.contains("\"frame\":1,\"draws\":0"), "{json}");
+        assert!(json.contains("\"detail\":\"frame 1, draws 0\""), "{json}");
+    }
+
+    #[test]
+    fn skipped_packets_mark_not_presenting() {
+        // the shape `skip` returns: no start time, no phases, nothing
+        // presented — the case the marker exists for
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let skipped = |index: u64| RenderStats {
+            frame_index: index,
+            ..Default::default()
+        };
+        rec.record_render(&skipped(9));
+        rec.record_render(&skipped(10));
+        rec.record_render(&RenderStats {
+            frame_index: 11,
+            presented: true,
+            render_started: Some(t0),
+            ..Default::default()
+        });
+        rec.record_render(&skipped(12));
+        let json = rec.to_json();
+        // the stretch's first packet and the new stretch after presenting
+        assert_eq!(json.matches("\"name\":\"not presenting\"").count(), 2, "{json}");
+        assert!(json.contains("\"detail\":\"frame 9, draws 0\""), "{json}");
+        assert!(json.contains("\"detail\":\"frame 12, draws 0\""), "{json}");
     }
 
     #[test]
@@ -2652,6 +2727,11 @@ mod tests {
         rec.record_resize(800, 600);
         rec.record_resize(800, 600);
         rec.record_resize(1024, 768);
+        // a presentation mode changed mid-recording reads "mixed"
+        // (sticky), not the newest value over the earlier baseline
+        rec.set_context("present_mode", "Fifo");
+        rec.set_context("present_mode", "Mailbox");
+        rec.set_context("present_mode", "Fifo");
         let json = rec.to_json();
         assert_eq!(json.matches("\"name\":\"region changed\"").count(), 1, "{json}");
         assert!(json.contains("\"detail\":\"Second (4, 5, 6)\""), "{json}");
@@ -2659,6 +2739,7 @@ mod tests {
         assert_eq!(json.matches("\"name\":\"window resized\"").count(), 2, "{json}");
         assert!(json.contains("\"detail\":\"800x600\""), "{json}");
         assert!(json.contains("\"detail\":\"1024x768\""), "{json}");
+        assert!(json.contains("\"present_mode\":\"mixed\""), "{json}");
     }
 
     #[test]
