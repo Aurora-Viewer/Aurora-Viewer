@@ -6200,15 +6200,17 @@ impl Scene {
             if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
                 continue;
             }
+            // (an object the simulator removed, its faces still drawn while
+            // its derez lasts, `Scene::derez_blended`: the squares' print no
+            // longer counts it, so pictured it would stay on the map)
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
             // (a temporary object, which the squares' print leaves out,
             // `App::square_prints`: pictured, it would stay on the map after
             // it is gone, its square's print unchanged; before the wait
             // below, which it must not start)
-            if world
-                .objects
-                .get(idx)
-                .is_some_and(|o| crate::far_terrain::survey::left_out(o.update_flags))
-            {
+            if crate::far_terrain::survey::left_out(object.update_flags) {
                 continue;
             }
             // what moves is left out, but for what only moved a while ago (a
