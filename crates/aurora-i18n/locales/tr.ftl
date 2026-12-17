@@ -2541,16 +2541,14 @@ splash-update-installing = Güncelleme kuruluyor…
 splash-update-cache = Önbellek temizleniyor…
 splash-update-launching = Yeni sürüm başlatılıyor…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: Metal başlatılamadı: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Grafik kartında Aurora Viewer için video belleği kalmadı: başka bir program onu tutuyor.
 
     Deneyebilecekleriniz:
     • grafik kartını kullanan programları (başka bir görüntüleyici, bir oyun, bir video veya 3D düzenleyici) kapatın, ardından Aurora Viewer'ı yeniden başlatın;
     • iki grafik kartlı bir dizüstü bilgisayarda Aurora Viewer'ın hangisinde çalıştığını kontrol edin.
-
-    Bu başlatmanın günlüğü: { $log }
 app-graphics-start-failed-title = Aurora Viewer başlatılamıyor
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer penceresini çizmek için bir grafik kartı açamadı.
 
     Deneyebilecekleriniz:
@@ -2560,8 +2558,7 @@ app-graphics-start-failed =
     • bilgisayarı yeniden başlatın.
 
     Ayrıntılar: { $e }
-
-    Bu başlatmanın günlüğü: { $log }
+app-graphics-start-log = Bu başlatmanın günlüğü: { $log }
 app-gpu-stall-title = Aurora Viewer: grafik kartı yanıt vermiyor
 app-gpu-stall =
     Grafik kartı { $seconds } saniyedir bir görüntüyü bitiremedi. Aurora hâlâ çalışıyor (dünya, ses ve sohbet devam ediyor) ama kart yeniden yanıt verene kadar hiçbir şey çizilemez.

@@ -2875,16 +2875,14 @@ splash-update-installing = Installing the update…
 splash-update-cache = Clearing the cache…
 splash-update-launching = Starting the new version…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: could not initialize Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     The graphics card has no video memory left for Aurora Viewer: another program holds it.
 
     What to try:
     • close the programs that use the graphics card (another viewer, a game, a video or 3D editor), then start Aurora Viewer again;
     • on a laptop with two graphics cards, check which one Aurora Viewer runs on.
-
-    The log of this start: { $log }
 app-graphics-start-failed-title = Could not start Aurora Viewer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer could not open a graphics card to draw its window.
 
     What to try:
@@ -2894,8 +2892,9 @@ app-graphics-start-failed =
     • restart the PC.
 
     Details: { $e }
-
-    The log of this start: { $log }
+app-graphics-start-log = The log of this start: { $log }
+app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy kept until it starts again: { $log }
+app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
 app-graphics-start-lacks =
     Aurora Viewer found { $gpu }, but can't use it: { $why }
 
@@ -2904,8 +2903,6 @@ app-graphics-start-lacks =
     • restart the PC.
 
     If the newest driver still lacks it, this card is too old for Aurora Viewer.
-
-    The log of this start: { $log }
 app-graphics-start-lacks-other =
     Aurora Viewer found { $gpu }, but can't use it: { $why }
 
@@ -2914,8 +2911,6 @@ app-graphics-start-lacks-other =
     • restart the computer.
 
     If the newest driver still lacks it, this card is too old for Aurora Viewer.
-
-    The log of this start: { $log }
 app-graphics-start-lacks-dozen =
     Aurora Viewer can't use { $gpu }: { $why }
 
@@ -2924,18 +2919,14 @@ app-graphics-start-lacks-dozen =
     What to try:
     • install the graphics driver from the card maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update may come without Vulkan;
     • restart the PC.
-
-    The log of this start: { $log }
 app-graphics-start-lacks-dozen-beside =
     Aurora Viewer can't use { $gpu } through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”): { $why }
 
-    Vulkan also sees another graphics driver on this PC, but Aurora Viewer couldn't start with it either: the log of this start says why.
+    Vulkan also sees another graphics driver on this PC, but Aurora Viewer couldn't start with it either.
 
     What to try:
     • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com);
     • restart the PC.
-
-    The log of this start: { $log }
 app-gpu-stall-title = Aurora Viewer: the graphics card is not responding
 app-gpu-stall =
     The graphics card has not finished an image for { $seconds } seconds. Aurora still works (the world, the sound, the chat go on) but nothing can be drawn until the card answers again.

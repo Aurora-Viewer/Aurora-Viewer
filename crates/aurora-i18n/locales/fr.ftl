@@ -2881,16 +2881,14 @@ splash-update-installing = Installation de la mise à jour…
 splash-update-cache = Vidage du cache…
 splash-update-launching = Lancement de la nouvelle version…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: impossible d'initialiser Metal : " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     La carte graphique n’a plus de mémoire vidéo pour Aurora Viewer : un autre programme l’occupe.
 
     À essayer :
     • fermez les programmes qui utilisent la carte graphique (un autre viewer, un jeu, un éditeur vidéo ou 3D), puis relancez Aurora Viewer ;
     • sur un portable à deux cartes graphiques, vérifiez sur laquelle Aurora Viewer tourne.
-
-    Le journal de ce démarrage : { $log }
 app-graphics-start-failed-title = Aurora Viewer ne peut pas démarrer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer n'a pu ouvrir aucune carte graphique pour dessiner sa fenêtre.
 
     À essayer :
@@ -2900,8 +2898,9 @@ app-graphics-start-failed =
     • redémarrer le PC.
 
     Détails : { $e }
-
-    Le journal de ce démarrage : { $log }
+app-graphics-start-log = Le journal de ce démarrage : { $log }
+app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie gardée jusqu'à son prochain démarrage : { $log }
+app-graphics-start-no-log = Aurora Viewer n'a pas pu écrire de journal pour ce démarrage : son dossier des journaux est peut-être en lecture seule, ou le disque plein.
 app-graphics-start-lacks =
     Aurora Viewer a trouvé { $gpu }, mais ne peut pas l'utiliser : { $why }
 
@@ -2910,8 +2909,6 @@ app-graphics-start-lacks =
     • redémarrer le PC.
 
     Si le pilote le plus récent ne l'offre toujours pas, cette carte est trop ancienne pour Aurora Viewer.
-
-    Le journal de ce démarrage : { $log }
 app-graphics-start-lacks-other =
     Aurora Viewer a trouvé { $gpu }, mais ne peut pas l'utiliser : { $why }
 
@@ -2920,8 +2917,6 @@ app-graphics-start-lacks-other =
     • redémarrer l'ordinateur.
 
     Si le pilote le plus récent ne l'offre toujours pas, cette carte est trop ancienne pour Aurora Viewer.
-
-    Le journal de ce démarrage : { $log }
 app-graphics-start-lacks-dozen =
     Aurora Viewer ne peut pas utiliser { $gpu } : { $why }
 
@@ -2930,18 +2925,14 @@ app-graphics-start-lacks-dozen =
     À essayer :
     • installer le pilote graphique depuis le site du fabricant de la carte (intel.com, amd.com ou nvidia.com) : le pilote du fabricant de l'ordinateur ou de Windows Update peut être livré sans Vulkan ;
     • redémarrer le PC.
-
-    Le journal de ce démarrage : { $log }
 app-graphics-start-lacks-dozen-beside =
     Aurora Viewer ne peut pas utiliser { $gpu } par la couche de compatibilité Vulkan de Windows (Dozen, du « Pack de compatibilité OpenCL, OpenGL et Vulkan » de Microsoft) : { $why }
 
-    Vulkan voit aussi un autre pilote graphique sur ce PC, mais Aurora Viewer n'a pas pu démarrer avec lui non plus : le journal de ce démarrage dit pourquoi.
+    Vulkan voit aussi un autre pilote graphique sur ce PC, mais Aurora Viewer n'a pas pu démarrer avec lui non plus.
 
     À essayer :
     • installer le pilote le plus récent de cette carte depuis le site de son fabricant (intel.com, amd.com ou nvidia.com) ;
     • redémarrer le PC.
-
-    Le journal de ce démarrage : { $log }
 app-gpu-stall-title = Aurora Viewer : la carte graphique ne répond plus
 app-gpu-stall =
     La carte graphique n'a pas terminé d'image depuis { $seconds } secondes. Aurora fonctionne toujours (le monde, le son, le chat continuent) mais rien ne peut être affiché tant que la carte ne répond pas.

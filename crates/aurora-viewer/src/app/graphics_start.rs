@@ -41,6 +41,12 @@
 //! (`AURORA_VULKAN_DRIVERS=keep`) and its card is the one named, the box
 //! says only that this card went through Dozen, and that the other driver
 //! failed too (`adapter_choice::Driver`).
+//!
+//! Each box ends with where this start's lines can be read ([`Log`]): the
+//! viewer's log, or, when `logging::init` could not create it (a logs
+//! folder that cannot be written), the crash session's copy, kept until the
+//! next start; with neither, the box says no log could be written rather
+//! than name a file that does not exist (#6694).
 
 use aurora_render::adapter_choice::{Driver, Lack, dozen_card};
 
@@ -72,6 +78,48 @@ impl<'a> Failure<'a> {
     }
 }
 
+/// Where this start's lines can be read, as the box names it.
+#[derive(Debug, PartialEq)]
+pub(super) enum Log {
+    /// The viewer's own log, at `logging::log_path`.
+    Own(std::path::PathBuf),
+    /// The crash session's copy (`crash::session_log`): the viewer's own
+    /// log could not be created.
+    Session(std::path::PathBuf),
+    /// Neither file could be written.
+    Unwritten,
+}
+
+impl Log {
+    /// `own_opened`: whether `logging::init` opened `own`; `session`: the
+    /// crash session's copy, when it opened and is still there.
+    fn of(own_opened: bool, own: std::path::PathBuf, session: Option<std::path::PathBuf>) -> Self {
+        match session {
+            _ if own_opened => Log::Own(own),
+            Some(copy) => Log::Session(copy),
+            None => Log::Unwritten,
+        }
+    }
+
+    /// This start's.
+    fn current() -> Self {
+        Self::of(
+            crate::logging::log_file_opened(),
+            crate::logging::log_path(),
+            crate::logging::session_copy().filter(|copy| copy.is_file()),
+        )
+    }
+
+    /// The box's last paragraph.
+    fn text(&self) -> String {
+        match self {
+            Log::Own(path) => aurora_i18n::tr!("app-graphics-start-log", log = path.display().to_string()),
+            Log::Session(path) => aurora_i18n::tr!("app-graphics-start-log-session", log = path.display().to_string()),
+            Log::Unwritten => aurora_i18n::tr!("app-graphics-start-no-log").to_string(),
+        }
+    }
+}
+
 /// What the card lacks, in the user's language (the login card's words,
 /// `ui::login::software_notice`).
 fn lack_text(lack: Lack) -> String {
@@ -85,32 +133,33 @@ fn lack_text(lack: Lack) -> String {
 }
 
 /// The message box's title and text for that failure; `windows`: the
-/// advice for a Windows PC (the card maker's website), else for Linux.
-pub(super) fn text(failure: &Failure, windows: bool, log: &std::path::Path) -> (String, String) {
-    let log = log.display().to_string();
-    let body = match failure {
-        Failure::MemoryFull => aurora_i18n::tr!("app-graphics-start-memory-full", log = log),
-        Failure::Other(error) => aurora_i18n::tr!("app-graphics-start-failed", e = error.to_string(), log = log),
+/// advice for a Windows PC (the card maker's website), else for Linux;
+/// `log`: where this start's lines are, the text's last paragraph.
+pub(super) fn text(failure: &Failure, windows: bool, log: &Log) -> (String, String) {
+    let advice = match failure {
+        Failure::MemoryFull => aurora_i18n::tr!("app-graphics-start-memory-full-advice").to_string(),
+        Failure::Other(error) => aurora_i18n::tr!("app-graphics-start-failed-advice", e = error.to_string()),
         Failure::Lacks { gpu, lack, driver } => {
             // Dozen's name for the card is "Microsoft Direct3D12 (<card>)":
             // the card's own name is the one the user knows
             let gpu = dozen_card(gpu).unwrap_or(gpu).to_string();
             let why = lack_text(*lack);
             match driver {
-                Driver::DozenOnly => aurora_i18n::tr!("app-graphics-start-lacks-dozen", gpu = gpu, why = why, log = log),
-                Driver::Dozen => aurora_i18n::tr!("app-graphics-start-lacks-dozen-beside", gpu = gpu, why = why, log = log),
-                Driver::Own if windows => aurora_i18n::tr!("app-graphics-start-lacks", gpu = gpu, why = why, log = log),
-                Driver::Own => aurora_i18n::tr!("app-graphics-start-lacks-other", gpu = gpu, why = why, log = log),
+                Driver::DozenOnly => aurora_i18n::tr!("app-graphics-start-lacks-dozen", gpu = gpu, why = why),
+                Driver::Dozen => aurora_i18n::tr!("app-graphics-start-lacks-dozen-beside", gpu = gpu, why = why),
+                Driver::Own if windows => aurora_i18n::tr!("app-graphics-start-lacks", gpu = gpu, why = why),
+                Driver::Own => aurora_i18n::tr!("app-graphics-start-lacks-other", gpu = gpu, why = why),
             }
         }
     };
-    (aurora_i18n::tr!("app-graphics-start-failed-title").to_string(), body.to_string())
+    let body = format!("{advice}\n\n{}", log.text());
+    (aurora_i18n::tr!("app-graphics-start-failed-title").to_string(), body)
 }
 
 /// Tell the user the viewer cannot start, and wait for them to close the
 /// message. Not in automated captures, which have no one to read it.
 pub(super) fn report(failure: &Failure, automated: bool) {
-    let (title, body) = text(failure, cfg!(windows), &crate::logging::log_path());
+    let (title, body) = text(failure, cfg!(windows), &Log::current());
     if automated {
         return;
     }
@@ -143,11 +192,91 @@ pub(super) fn demo_lacks(mode: &str) -> Option<aurora_render::RenderError> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Failure, demo_lacks, text};
+    use super::{Failure, Log, demo_lacks, text};
     use aurora_render::adapter_choice::{Driver, Lack};
+    use std::path::PathBuf;
 
-    fn log() -> &'static std::path::Path {
-        std::path::Path::new("C:/logs/aurora.log")
+    fn log() -> &'static Log {
+        static LOG: std::sync::OnceLock<Log> = std::sync::OnceLock::new();
+        LOG.get_or_init(|| Log::Own(PathBuf::from("C:/logs/aurora.log")))
+    }
+
+    /// Every kind of box, for the checks that hold for all of them.
+    fn every_failure() -> Vec<Failure<'static>> {
+        let lacks = |driver| Failure::Lacks {
+            gpu: "Intel(R) HD Graphics 5500",
+            lack: Lack::DescriptorIndexing,
+            driver,
+        };
+        vec![
+            Failure::Other("Vulkan lists no graphics card"),
+            Failure::MemoryFull,
+            lacks(Driver::Own),
+            lacks(Driver::DozenOnly),
+            lacks(Driver::Dozen),
+        ]
+    }
+
+    #[test]
+    fn the_log_named_is_the_one_opened() {
+        let own = || PathBuf::from("C:/logs/aurora.log");
+        let copy = || PathBuf::from("C:/logs/crashes/sessions/1/session.log");
+        assert_eq!(Log::of(true, own(), Some(copy())), Log::Own(own()));
+        assert_eq!(Log::of(true, own(), None), Log::Own(own()));
+        // the viewer's log not created: the crash session's copy, else none
+        assert_eq!(Log::of(false, own(), Some(copy())), Log::Session(copy()));
+        assert_eq!(Log::of(false, own(), None), Log::Unwritten);
+    }
+
+    #[test]
+    fn a_box_without_a_log_names_no_file() {
+        let own = Log::Own(PathBuf::from("C:/logs/aurora.log"));
+        let copy = Log::Session(PathBuf::from("C:/logs/crashes/sessions/1/session.log"));
+        let unwritten = aurora_i18n::tr!("app-graphics-start-no-log").to_string();
+        for windows in [true, false] {
+            for failure in every_failure() {
+                let with_own = text(&failure, windows, &own).1;
+                assert!(with_own.ends_with("aurora.log"), "{with_own}");
+                // the copy, said to be one, in place of the log
+                let with_copy = text(&failure, windows, &copy).1;
+                assert!(with_copy.ends_with("session.log"), "{with_copy}");
+                assert!(!with_copy.contains("aurora.log"), "{with_copy}");
+                assert_ne!(
+                    with_copy.replace("session.log", ""),
+                    with_own.replace("aurora.log", ""),
+                    "not worded as the log: {with_copy}"
+                );
+                // neither: no file named, the box says so
+                let without = text(&failure, windows, &Log::Unwritten).1;
+                assert!(!without.contains(".log"), "{without}");
+                assert!(without.ends_with(&unwritten), "{without}");
+                // the advice before it unchanged
+                let advice = with_own.rsplit_once("\n\n").expect("a last paragraph").0;
+                assert_eq!(without, format!("{advice}\n\n{unwritten}"));
+            }
+        }
+    }
+
+    #[test]
+    fn the_dozen_beside_box_names_the_log_only_at_its_end() {
+        let failure = Failure::Lacks {
+            gpu: "Intel(R) HD Graphics 5500",
+            lack: Lack::DescriptorIndexing,
+            driver: Driver::Dozen,
+        };
+        // the log is named in the last paragraph alone, when there is one:
+        // its middle paragraph no longer says "the log of this start says why"
+        let without = text(&failure, true, &Log::Unwritten).1;
+        let with_log = text(&failure, true, log()).1;
+        let advice = with_log.rsplit_once("\n\n").expect("a last paragraph").0;
+        assert_eq!(without, format!("{advice}\n\n{}", aurora_i18n::tr!("app-graphics-start-no-log")));
+        let mut args = aurora_i18n::Args::new();
+        args.set("gpu", "Intel(R) HD Graphics 5500");
+        args.set("why", "x");
+        for (language, log_word) in [("en", " log"), ("fr", "journal"), ("ja", "ログ")] {
+            let advice = aurora_i18n::format_in(language, "app-graphics-start-lacks-dozen-beside", &args);
+            assert!(!advice.to_lowercase().contains(log_word), "{language}: {advice}");
+        }
     }
 
     #[test]
