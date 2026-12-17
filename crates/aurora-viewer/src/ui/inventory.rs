@@ -1078,6 +1078,10 @@ pub struct InventoryUi {
     /// The copied folder's waiting row was drawn last frame
     /// (`forget_visible`), for `select_copied`.
     copied_shown: bool,
+    /// The user moved the list (the wheel, a press or a drag on it) while
+    /// the copied folder waits: its place is no longer held
+    /// (`pin_copied_folder`).
+    copied_free: bool,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1623,6 +1627,7 @@ impl InventoryUi {
         self.pending_select = Some(PendingSelect::of(self, id));
         self.copied_pin = None;
         self.copied_row = None;
+        self.copied_free = false;
         self.reveal_item(inv, id);
     }
 
@@ -3675,6 +3680,7 @@ fn list(
     let user = st.list_shown.is_some_and(|shown| user_on_list(ui, shown.rect));
     if user {
         st.copied_pin = None;
+        st.copied_free = true;
     }
     hold_list_scroll(st, inv.generation, key, user, ui.input(|i| i.time));
     clipboard::list_focus(ui, st, list_h);
@@ -3776,9 +3782,13 @@ fn list_end(rows: std::ops::Range<usize>, pitch: f32, spacing: f32, height: f32)
 /// only when it moved in the same list since last frame, or the list grew
 /// shorter and cuts it, its row then in sight, even in part, and nothing
 /// revealed meanwhile. A row in sight in part comes fully in sight at its
-/// new place, as LLFolderView::update keeps a pinned item on screen. While it still waits, and in every case, its row is
-/// recorded for the next frame (`CopiedRow`), searched for only when the
-/// list was rebuilt.
+/// new place, as LLFolderView::update keeps a pinned item on screen. A
+/// folder still waiting is held the same way once its row was in sight
+/// (its reveal done), as input delays its selection (`select_copied`), so
+/// that items landing meanwhile do not push it out of sight before it is
+/// selected; not once the user moved the list (`copied_free`). In every
+/// case its row is recorded for the next frame (`CopiedRow`), searched
+/// for only when the list was rebuilt.
 fn pin_copied_folder(
     st: &mut InventoryUi,
     stamp: u64,
@@ -3798,7 +3808,8 @@ fn pin_copied_folder(
     };
     let height = st.list_viewport.map(|(_, height)| height);
     st.copied_row = Some(CopiedRow { key, stamp, index, height });
-    let previous = previous.filter(|_| st.copied_pin.is_some())?;
+    let held = st.copied_pin.is_some() || (st.pending_select.is_some() && !st.copied_free);
+    let previous = previous.filter(|_| held)?;
     let (old, new) = (previous.index?, index?);
     // a list grown shorter in place (a horizontal scroll bar showing up,
     // which egui eases in over several frames, each by as little as it
@@ -5336,6 +5347,56 @@ mod tests {
         }
         let offset = st.list_shown.expect("the list").offset;
         assert!(460.0 <= offset + height + 0.01, "fully in sight: {offset} + {height}");
+    }
+
+    /// Review of PR #5711: a copied folder still waiting, its row drawn,
+    /// while input delays its selection (`select_copied`), is held in sight
+    /// as items land above it, like a selected one; not once the user moved
+    /// the list, and not before its reveal is done.
+    #[test]
+    fn a_waiting_copied_folder_drawn_keeps_its_place_until_the_user_scrolls() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let folder = Uuid::from_u128(3);
+        let key = ListKey {
+            tab: 0,
+            filtered: false,
+            root: Uuid::from_u128(1),
+        };
+        let (pitch, row) = (22.0, 20.0);
+        // drawn at row 5 (110..130) of a list 360 high at the top, pushed
+        // to row 30 (660..680) by the items landing above it
+        let held = |free: bool, revealing: bool| {
+            let mut st = InventoryUi::default();
+            st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+            if !revealing {
+                // its row drawn: the reveal is done
+                st.reveal = None;
+            }
+            st.copied_free = free;
+            st.last_list = Some((1, key));
+            st.copied_row = Some(CopiedRow {
+                key,
+                stamp: 6,
+                index: Some(5),
+                height: Some(360.0),
+            });
+            st.list_shown = Some(ListShown {
+                offset: 0.0,
+                max: 2_000.0,
+                rect: egui::Rect::NOTHING,
+            });
+            st.list_viewport = Some((0.0, 360.0));
+            let offset = pin_copied_folder(&mut st, 7, |_, _| Some(30), (pitch, row));
+            assert!(st.pending_select.is_some(), "still waiting");
+            offset
+        };
+        let offset = held(false, false).expect("held in sight");
+        assert!((offset - (660.0 - 110.0)).abs() < 0.01, "at its place on screen: {offset}");
+        assert_eq!(held(true, false), None, "the user's scroll wins");
+        assert_eq!(held(false, true), None, "its reveal brings it in sight first");
     }
 
     /// getActiveInventoryPanel: the inventory window in front gets the
