@@ -165,9 +165,9 @@ enum Forced {
 /// waited for: whether settings are kept aside already is read there too,
 /// after every write or removal of the file asked before (a Use's write, a
 /// Stay's removal), with no bound but those saves' own (atomic_file.rs).
-/// `level`: the graphics level now.
-fn keep_aside_in_turn(queue: &std::path::Path, path: &std::path::Path, level: Option<Preset>, backup: Backup) -> Forced {
-    queue_keep_aside(queue, path, level, backup).recv().unwrap_or_else(|_| Forced::Failed {
+/// `on_potato`: the Potato level would change nothing ([`potato_changes_nothing`]).
+fn keep_aside_in_turn(queue: &std::path::Path, path: &std::path::Path, on_potato: bool, backup: Backup) -> Forced {
+    queue_keep_aside(queue, path, on_potato, backup).recv().unwrap_or_else(|_| Forced::Failed {
         error: std::io::Error::other("the save was dropped"),
         kept: false,
     })
@@ -177,14 +177,14 @@ fn keep_aside_in_turn(queue: &std::path::Path, path: &std::path::Path, level: Op
 fn queue_keep_aside(
     queue: &std::path::Path,
     path: &std::path::Path,
-    level: Option<Preset>,
+    on_potato: bool,
     backup: Backup,
 ) -> std::sync::mpsc::Receiver<Forced> {
     let (tx, rx) = std::sync::mpsc::channel();
     let job_path = path.to_owned();
     crate::saves::in_turn(queue, move || {
         let kept = job_path.exists();
-        let forced = if !keeps_aside(kept, level) {
+        let forced = if !keeps_aside(kept, on_potato) {
             Forced::KeptAlready
         } else {
             match write_backup(&job_path, &backup) {
@@ -267,15 +267,26 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
     kept && level != Some(Preset::Potato)
 }
 
+/// Whether the Potato level would change nothing of what it replaces in `s`
+/// (`Preset::apply`): its values, the Weather quality and the saved profile
+/// selected, as the safe graphics left them.
+fn potato_changes_nothing(s: &crate::settings::Settings) -> bool {
+    Preset::matching(s) == Some(Preset::Potato)
+        && s.weather.quality == Preset::Potato.weather_quality()
+        && s.graphics_saved_active.is_none()
+}
+
 /// Whether the safe graphics forced (after GPU losses, or by `--safe`) keep
-/// the current settings aside (`kept`: settings are kept aside already).
-/// With none kept, always: even on the Potato level, the Weather quality and
-/// the saved profile the level changes are the user's. With some kept, only
-/// on a level other than Potato: they were left by hand since
-/// ([`left_by_hand`]), and Restore would undo that choice; on Potato they
-/// stay (the user's own, from before the safe graphics).
-fn keeps_aside(kept: bool, level: Option<Preset>) -> bool {
-    !kept || level != Some(Preset::Potato)
+/// the current settings aside (`kept`: settings are kept aside already;
+/// `on_potato`: [`potato_changes_nothing`]). With none kept, always: even on
+/// the Potato level, the Weather quality and the saved profile the level
+/// changes are the user's. With some kept, only when the Potato level would
+/// change something: a level, a Weather quality or a saved profile chosen
+/// by hand since ([`left_by_hand`]), which Restore would otherwise undo;
+/// when it would not, they stay (the user's own, from before the safe
+/// graphics).
+fn keeps_aside(kept: bool, on_potato: bool) -> bool {
+    !kept || !on_potato
 }
 
 /// The login card once the safe graphics are forced: the way back whenever
@@ -349,7 +360,7 @@ impl App {
         let forced = keep_aside_in_turn(
             &queue_path(),
             &backup_path(),
-            Preset::matching(&self.settings),
+            potato_changes_nothing(&self.settings),
             Backup::read(&self.settings),
         );
         match &forced {
@@ -549,20 +560,37 @@ mod tests {
     }
 
     /// The safe graphics forced (GPU losses, `--safe`) keep the settings
-    /// aside unless they are on Potato: a level set by hand after an earlier
+    /// aside unless the Potato level would change nothing of them: a level,
+    /// a Weather quality or a saved profile set by hand after an earlier
     /// safe session replaces the settings kept then, so that Restore gives
-    /// back the level chosen since, not the older one.
+    /// back what was chosen since, not the older one.
     #[test]
     fn forced_safe_graphics_keep_a_level_set_by_hand_aside() {
-        assert!(!keeps_aside(true, Some(Preset::Potato)), "on Potato: what was kept aside stays");
-        for level in [Preset::Low, Preset::Medium, Preset::High, Preset::Deluxe] {
-            assert!(keeps_aside(true, Some(level)), "{level:?}");
-            assert!(keeps_aside(false, Some(level)), "{level:?}");
-        }
-        assert!(keeps_aside(true, None), "a custom level is the user's own");
+        use crate::weather::WeatherQuality;
+        let on_potato = |s: &crate::settings::Settings| keeps_aside(true, potato_changes_nothing(s));
+        let mut settings = crate::settings::Settings::default();
+        Preset::Potato.apply(&mut settings);
+        assert!(!on_potato(&settings), "on Potato as it left them: what was kept aside stays");
         // nothing kept aside: the Weather quality and the saved profile
         // Potato changes are kept even on that level
-        assert!(keeps_aside(false, Some(Preset::Potato)));
+        assert!(keeps_aside(false, potato_changes_nothing(&settings)));
+        for level in [Preset::Low, Preset::Medium, Preset::High, Preset::Deluxe] {
+            let mut settings = crate::settings::Settings::default();
+            level.apply(&mut settings);
+            assert!(on_potato(&settings), "{level:?}");
+            assert!(keeps_aside(false, potato_changes_nothing(&settings)), "{level:?}");
+        }
+        // only the Weather quality chosen since, on Potato
+        let mut weather = settings.clone();
+        weather.weather.quality = WeatherQuality::High;
+        assert!(on_potato(&weather), "a Weather quality set by hand");
+        // a saved profile with the Potato level's values, selected since
+        let mut profile = settings.clone();
+        let saved = crate::graphics_presets::saved::Saved::capture(&profile);
+        profile.graphics_saved.insert("Jane Doe's light".into(), saved);
+        profile.graphics_saved_active = Some("Jane Doe's light".into());
+        assert_eq!(Preset::matching(&profile), Some(Preset::Potato));
+        assert!(on_potato(&profile), "a saved profile selected by hand");
     }
 
     /// The login card's Use: the backup is written by a save thread, which
@@ -651,7 +679,7 @@ mod tests {
         let go = held(path.clone(), older.clone());
         // the forced safe graphics' backup, asked meanwhile on a level set
         // by hand: it finds the Use's and replaces it
-        let forced = queue_keep_aside(&queue, &path, Some(Preset::High), newer.clone());
+        let forced = queue_keep_aside(&queue, &path, false, newer.clone());
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: true }), "{forced:?}");
@@ -671,13 +699,13 @@ mod tests {
         let on_potato = Backup::read(&settings);
         let go = held(path.clone(), older.clone());
         remove_backup(&queue, path.clone());
-        let forced = queue_keep_aside(&queue, &path, Some(Preset::Potato), on_potato.clone());
+        let forced = queue_keep_aside(&queue, &path, true, on_potato.clone());
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: false }), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato.clone()));
         // nothing ahead, settings kept aside on Potato: they stay
-        let forced = keep_aside_in_turn(&queue, &path, Some(Preset::Potato), newer);
+        let forced = keep_aside_in_turn(&queue, &path, true, newer);
         assert!(matches!(forced, Forced::KeptAlready), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato));
         std::fs::remove_dir_all(dir).unwrap();
