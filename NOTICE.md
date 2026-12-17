@@ -208,19 +208,16 @@ above.
 | Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
 | ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
 
-
-### Contributors to the sources
-
-The Linden files of these sources also hold changes by Firestorm's and
-Alchemy's developers and by residents, marked in the code with their tags
-(`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`, `<AW: …>`…) or credited in the
-viewers' commit messages ("patch by", "original code by", "ported from
-Phoenix by"). Their code is covered by the notices of the files it sits in
-(Firestorm's changes: Copyright © The Phoenix Firestorm Project, Inc.;
-Alchemy's: Copyright © Alchemy Viewer Project). Every Aurora file that
-follows one of their changes names them in its notice block
-("with changes by"); they are listed here with what Aurora follows of their
-work and the files that follow it.
+**Contributors to the sources.** The Linden files of these sources also hold
+changes by Firestorm's and Alchemy's developers and by residents, marked in
+the code with their tags (`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`, `<AW: …>`…)
+or credited in the viewers' commit messages ("patch by", "original code by",
+"ported from Phoenix by"). Their code is covered by the notices of the files
+it sits in (Firestorm's changes: Copyright © The Phoenix Firestorm Project,
+Inc.; Alchemy's: Copyright © Alchemy Viewer Project). Every Aurora file that
+follows one of their changes names them in its notice block ("with changes
+by"); they are listed here with what Aurora follows of their work and the
+files that follow it.
 
 | Original code's contributor and the changes Aurora follows | Followed in (`crates/`) | Licence |
 |---|---|---|
