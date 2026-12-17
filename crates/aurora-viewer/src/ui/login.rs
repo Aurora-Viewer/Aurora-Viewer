@@ -2728,6 +2728,26 @@ mod tests {
     }
 
     #[test]
+    fn remember_password_turned_off_by_a_refused_save_removes_nothing() {
+        // `App::password_not_remembered`: the setting and the mark of the
+        // switch go off together, so the next frame sees no switch
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        answer(&mut form, &alpha, remember, &store);
+        remember = false;
+        form.remember_checked = false;
+        let step = form.store_step(&alpha, &mut remember);
+        assert!(!step.forget_password);
+        // the user switching it off still removes it
+        let mut on = true;
+        form.store_step(&alpha, &mut on);
+        assert!(form.store_step(&alpha, &mut remember).forget_password);
+    }
+
+    #[test]
     fn a_refusal_that_comes_after_its_read_was_dropped_still_keeps_the_account_from_the_store() {
         let alpha = key("synthetic.alpha");
         // the user logs in while the read waits on the dialog, then cancels it

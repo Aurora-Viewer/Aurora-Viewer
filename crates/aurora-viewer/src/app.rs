@@ -5156,10 +5156,16 @@ impl App {
                 if mfa_required {
                     // A server challenge invalidates this account's authorization only.
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-                    self.login_form.mfa_forgotten(key);
+                    self.login_form.mfa_forgotten(key.clone());
                     // only the authorization this login sent is stale: one
-                    // the store refused or had not given yet was not sent
-                    if std::mem::take(&mut self.login_form.mfa_sent) {
+                    // the store refused or had not given yet was not sent;
+                    // and none is removed while the account's read is
+                    // refused or waits (the removal would open the unlock
+                    // dialog again; a later challenge removes it)
+                    let sent = std::mem::take(&mut self.login_form.mfa_sent);
+                    if sent && !self.login_form.may_forget_password(&key) {
+                        log::info!("credential store: stale 2FA authorization not removed now, the store refused this account's read");
+                    } else if sent {
                         if !self.demo {
                             crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
                         }
@@ -20338,6 +20344,9 @@ impl App {
     /// Legacy Viewer's bin_conf.dat file has no store to miss.
     fn password_not_remembered(&mut self) {
         self.settings.remember_password = false;
+        // not the user switching it off: nothing to remove, the store kept
+        // nothing (`LoginForm::store_step` removes on a switch it sees)
+        self.login_form.remember_checked = false;
         self.world.system_notice(
             aurora_i18n::tr!("app-password-not-remembered"),
             crate::world::notice_topics::Topic::Warning,
