@@ -3392,8 +3392,20 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     *open = !*open;
     if !*open {
         forget_keyboard(ctx, id);
+        // the close itself, for a window whose closing does something
+        // (`take_toggled_closed`): a toggle opening it again before its
+        // next frame leaves no trace in its open flag
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
     }
     unminimize_quietly(ctx, id);
+}
+
+/// `toggle_floater` closed the floater `id` since the last call: true once,
+/// even when a later toggle opened it again (the toolbar button, the menu
+/// entry or a shortcut pressed twice between two frames).
+pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(TOGGLED_CLOSED)))
+        .unwrap_or(false)
 }
 
 /// The toolbar button of a floater the app opens itself (its opening loads
@@ -3569,6 +3581,10 @@ pub(crate) const EXPAND: &str = "expand";
 
 /// Temporary frame of a floater asked to close (`close_floater`).
 const CLOSE: &str = "close";
+
+/// Temporary flag of a floater closed by `toggle_floater`
+/// (`take_toggled_closed`).
+const TOGGLED_CLOSED: &str = "toggled_closed";
 
 /// Temporary flag of a floater shown by a button or a link (`show_floater`).
 const SHOWN: &str = "shown";

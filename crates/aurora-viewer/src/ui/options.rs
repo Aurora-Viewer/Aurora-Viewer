@@ -2261,17 +2261,29 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
 /// Preferences are saved once each time they close, whatever closed them:
 /// their cross or Close (inside `show`), or the toolbar button, the menu
 /// entry and Ctrl+P, which close them between two frames
-/// (`widgets::toggle_floater`). The app gives it the window's state at the
-/// end of each frame (#3239, #5166).
+/// (`widgets::toggle_floater`) (#3239, #5166). Each close is recorded where
+/// it happens, so a close followed by an opening before the next frame is
+/// saved too: the toggle's in egui's memory (`widgets::take_toggled_closed`),
+/// the window's own by the app (`note_close`). Any other close (RLVa, a
+/// logout) is found by the app's per-frame look at the window's state.
 #[derive(Default)]
 pub struct SaveOnClose {
     shown: bool,
+    closed: bool,
 }
 
 impl SaveOnClose {
-    /// True on the one frame the window is found closed after being open.
-    pub fn closed(&mut self, open: bool) -> bool {
-        let closed = self.shown && !open;
+    /// The window closed itself (its cross or Close), at the moment it did.
+    pub fn note_close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Once per frame, with the window's state: true when it closed since
+    /// the last call (a close recorded, or the window found closed after
+    /// being open), once for any number of closes.
+    pub fn closed(&mut self, ctx: &egui::Context, open: bool) -> bool {
+        let toggled = super::widgets::take_toggled_closed(ctx, WINDOW);
+        let closed = std::mem::take(&mut self.closed) | toggled | (self.shown && !open);
         self.shown = open;
         closed
     }

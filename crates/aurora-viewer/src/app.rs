@@ -15816,9 +15816,10 @@ impl App {
         self.demo_gains_tick(Instant::now());
         // Preferences saved once per closing, whatever closed them (their
         // cross or Close in `draw_options`, or the toolbar button, the menu
-        // entry and Ctrl+P through toggle_floater), followed here on every
-        // frame, whether they are drawn or not (Loading, interface hidden)
-        if self.options_close_save.closed(self.panels.settings) {
+        // entry and Ctrl+P through toggle_floater, each recorded as it
+        // happens), followed here on every frame, whether they are drawn or
+        // not (Loading, interface hidden)
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings) {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
@@ -20669,6 +20670,9 @@ impl App {
             self.uninstall_asked();
         }
         self.uninstall_window(ctx, p);
+        if self.panels.settings && !open {
+            self.options_close_save.note_close();
+        }
         self.panels.settings = open;
     }
 

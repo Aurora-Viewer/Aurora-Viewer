@@ -3645,7 +3645,7 @@ fn preferences_save_once_whatever_closes_them() {
     let mut watch = SaveOnClose::default();
     let mut panel = false;
     let mut saves = 0;
-    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(panel));
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(&ctx, panel));
     for _ in 0..3 {
         saves += frame(panel, &mut watch);
     }
@@ -3667,10 +3667,40 @@ fn preferences_save_once_whatever_closes_them() {
     panel = true;
     saves += frame(panel, &mut watch);
     panel = false;
+    watch.note_close();
     for _ in 0..3 {
         saves += frame(panel, &mut watch);
     }
     assert_eq!(saves, 2, "the cross's closing saves once too");
+}
+
+/// #3239, #5166: a close followed by an opening before the next frame (the
+/// toolbar button or Ctrl+P pressed twice between two frames, the cross then
+/// a link) still saves once: the close is recorded where it happens, not
+/// read from the window's state, which is open at both frames.
+#[test]
+fn a_close_and_an_opening_between_two_frames_save_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!watch.closed(&ctx, panel));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel, "open again before the frame");
+    assert!(watch.closed(&ctx, panel), "the toggle's closing saves");
+    assert!(!watch.closed(&ctx, panel), "once");
+    // the cross, then an opening before the app's look at the state
+    watch.note_close();
+    assert!(watch.closed(&ctx, panel), "the cross's closing saves");
+    assert!(!watch.closed(&ctx, panel), "once");
+    // two closes between two frames: one save holds every change
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(watch.closed(&ctx, panel));
+    assert!(!watch.closed(&ctx, panel));
 }
 
 /// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
@@ -3685,17 +3715,17 @@ fn a_close_while_preferences_are_not_drawn_saves_once() {
     let mut saves = 0;
     // drawn and open
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
-    saves += usize::from(watch.closed(panel));
+    saves += usize::from(watch.closed(&ctx, panel));
     // not drawn from now on: Ctrl+P closes, the frames go on
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
     for _ in 0..3 {
-        saves += usize::from(watch.closed(panel));
+        saves += usize::from(watch.closed(&ctx, panel));
     }
     assert_eq!(saves, 1, "closed while not drawn: saved once");
     // opened and closed again, a frame apart, still not drawn
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
-    saves += usize::from(watch.closed(panel));
+    saves += usize::from(watch.closed(&ctx, panel));
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
-    saves += usize::from(watch.closed(panel));
+    saves += usize::from(watch.closed(&ctx, panel));
     assert_eq!(saves, 2);
 }
