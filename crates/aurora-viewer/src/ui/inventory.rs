@@ -1274,6 +1274,9 @@ pub struct InventoryUi {
     /// A single folder window opened from a narrow Aurora window: it opens
     /// narrow too (`single_window_size`).
     spawn_compact: bool,
+    /// The Aurora window was narrower than its explorer's width when last
+    /// drawn, whatever it drew there (`aurora::contents`).
+    narrow_width: bool,
     /// Its last tab went to another window: the window closes.
     tabs_emptied: bool,
     /// In the split view (the dual-panel layout), the folder the other
@@ -1396,7 +1399,7 @@ impl InventoryUi {
                 browse: folder,
                 single_folder: Some(single_folder::Nav::at(folder)),
                 fresh: true,
-                spawn_compact: self.aurora.is_some_and(|frame| frame.layout == aurora::Layout::Compact),
+                spawn_compact: self.aurora.is_some() && self.narrow_width,
                 ..InventoryUi::default()
             }),
             open: true,
@@ -8069,14 +8072,20 @@ mod tests {
             single_window_size(true, true),
             "the Legacy style has one width"
         );
+        // a narrow single folder window or split pane draws the explorer
+        // (`Layout::Medium`): its width counts, not what it draws
         st.aurora = Some(aurora::Frame {
-            layout: aurora::Layout::Compact,
+            layout: aurora::Layout::Medium,
             rights: Default::default(),
             columns: Default::default(),
             explorer: false,
         });
+        st.narrow_width = true;
         st.open_single_folder_window(Uuid::from_u128(20));
         assert!(st.windows.pop().expect("the second").state.spawn_compact, "from the narrow window");
+        st.narrow_width = false;
+        st.open_single_folder_window(Uuid::from_u128(20));
+        assert!(!st.windows.pop().expect("the third").state.spawn_compact, "from the wide window");
         st.aurora = None;
         assert!(single.root.is_nil() && !single.additional);
         assert!(single.lists_inventory(), "a single folder");

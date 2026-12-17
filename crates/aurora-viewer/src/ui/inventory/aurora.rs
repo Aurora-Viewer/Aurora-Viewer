@@ -3,7 +3,8 @@
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
 //   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
 //   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
-//   newview/llinventorypanel.cpp
+//   newview/llinventorypanel.cpp, newview/llpanelmaininventory.cpp,
+//   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -407,8 +408,10 @@ pub(super) fn contents(
     // the medium width (Dolphin's split view keeps its places panel aside).
     // A single folder window ("Open in a new window") is the explorer at
     // every width, and never has the column: it shows one folder, as the
-    // single folder mode of LLPanelMainInventory, which has no tree (#6210).
+    // single folder mode of the Second Life viewer's LLPanelMainInventory
+    // (indra/newview/llpanelmaininventory.cpp), which has no tree (#6210).
     let width = Layout::for_width(ui.available_width());
+    st.narrow_width = width == Layout::Compact;
     let single = st.single_folder.is_some();
     let narrow = (st.other_pane.is_some() || single) && width == Layout::Compact;
     let layout = if narrow { Layout::Medium } else { width };
