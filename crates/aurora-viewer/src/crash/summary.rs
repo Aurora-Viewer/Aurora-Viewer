@@ -54,7 +54,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let freeze = threads(&freeze_text);
     // the last freeze the window came out of, shown only when Windows ended
     // the window soon after (the Window row) and only for the freeze that
-    // row tells (the time it answered again)
+    // row tells (its number in the session), with no later one begun
     let answered_text = text(super::watchdog::FREEZE_ANSWERED);
     let answered_freeze = threads(&answered_text);
     let stall_text = text("gpu-stall.txt");
@@ -193,7 +193,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
     // with its stacks: they show what held the window (#5718)
-    let mut answered_late_at = None;
+    let mut answered_late = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -203,7 +203,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             ),
             Some(_) => match answered {
                 Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => {
-                    answered_late_at = Some(at);
+                    answered_late = true;
                     format!(
                         "answering again {} s before the end, after not answering for about {after_s} s",
                         end - at
@@ -400,12 +400,15 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 stall
             // only with no live freeze nor stall, even one whose stacks
             // could not be read (its file holds its header then), and
-            // for the freeze the Window row tells: an earlier one's, left
-            // by a viewer ended between the two files or by a file that
-            // could not be replaced, never shows as a later one's
+            // for the freeze the Window row tells, by its number, while no
+            // later one began: an earlier one's, left by a viewer ended
+            // between the two files or by a file that could not be
+            // replaced or removed, never shows as a later one's
             } else if freeze_text.trim().is_empty()
                 && stall_text.trim().is_empty()
-                && answered_late_at.is_some_and(|at| super::watchdog::answered_at(&answered_text) == Some(at))
+                && answered_late
+                && number("answered_freeze")
+                    .is_some_and(|id| number("freezes") == Some(id) && super::watchdog::freeze_number(&answered_text) == Some(id))
             {
                 from_answered = !answered_freeze.is_empty();
                 answered_freeze
@@ -2584,10 +2587,12 @@ mod tests {
         let (dir, record) = session();
         std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
         std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
-        let kept = |answered_at: u64| format!("Answered at: {answered_at}\n{FREEZE}");
-        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(1083)).unwrap();
-        let alive = |answered_at: u64| format!("tick=1099\nresponsive=1099\nanswered_at={answered_at}\nanswered_after_s=12\n");
-        std::fs::write(dir.join("alive.txt"), alive(1083)).unwrap();
+        let kept = |id: u64| format!("Freeze number: {id}\n{FREEZE}");
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        let alive = |begun: u64, id: u64, answered_at: u64| {
+            format!("tick=1099\nresponsive=1099\nfreezes={begun}\nanswered_freeze={id}\nanswered_at={answered_at}\nanswered_after_s=12\n")
+        };
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
         let summary = build_at(&record, &dir, None);
         let body = summary.body;
         // still an unexpected shutdown, grouped as one by the triage
@@ -2599,22 +2604,72 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the freeze numbers are no rows of their own
+        assert!(!body.contains("freezes") && !body.contains("answered_freeze"), "{body}");
         // stacks of another freeze than the one the Window row tells (an
         // earlier one left in place, or a later one `alive.txt` could not
-        // tell yet), or with no time: not shown
-        for other in [kept(1070), kept(1090), FREEZE.to_owned()] {
+        // tell yet), or with no number (an earlier version's time): not
+        // shown
+        for other in [kept(1), kept(3), FREEZE.to_owned(), format!("Answered at: 1083\n{FREEZE}")] {
             std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), other).unwrap();
             let body = build_at(&record, &dir, None).body;
             assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
             assert!(!body.contains("### Stack"), "{body}");
         }
+        // a later freeze began (and saved no stacks of its own): the stacks
+        // of the one the Window row tells are not shown as its
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        std::fs::write(dir.join("alive.txt"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // an older viewer's `alive.txt`, with no numbers: none shown
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1083\nanswered_after_s=12\n",
+        )
+        .unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("### Stack"));
         // a freeze the window came out of long before the end is past
         // history: its stacks are not shown
-        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(1030)).unwrap();
-        std::fs::write(dir.join("alive.txt"), alive(1030)).unwrap();
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1030)).unwrap();
         let body = build_at(&record, &dir, None).body;
         assert!(body.contains("| Window | answering until the end |"), "{body}");
         assert!(!body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6627: two freezes the window came out of in the same
+    /// second (the clock stepped back between them) share their
+    /// `answered_at`; the numbers still tell their stacks apart.
+    #[test]
+    fn two_freezes_answered_in_the_same_second_are_told_apart() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        // freeze 1's stacks left in place (their removal failed), freeze 2
+        // answered in the same second with none of its own
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 1\n{FREEZE}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nfreezes=2\nanswered_freeze=2\nanswered_at=1083\nanswered_after_s=6\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // freeze 2's own stacks, same second: shown
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 2\n{FREEZE}"),
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("At the freeze the window came out of before the end"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2626,14 +2681,14 @@ mod tests {
         std::fs::write(
             dir.join(super::super::watchdog::FREEZE_ANSWERED),
             format!(
-                "Answered at: 1080\n{}",
+                "Freeze number: 1\n{}",
                 FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
             ),
         )
         .unwrap();
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1094\nresponsive=1090\nanswered_at=1080\nanswered_after_s=7\n",
+            "tick=1094\nresponsive=1090\nfreezes=2\nanswered_freeze=1\nanswered_at=1080\nanswered_after_s=7\n",
         )
         .unwrap();
         let summary = build_at(&record, &dir, None);
@@ -2646,13 +2701,13 @@ mod tests {
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
         let body = build_at(&record, &dir, None).body;
         assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
-        // nor under a GPU stall with no stack, even when their time is the
+        // nor under a GPU stall with no stack, even when their number is the
         // Window row's
         std::fs::remove_file(dir.join("freeze.txt")).unwrap();
         std::fs::write(
             dir.join(super::super::watchdog::FREEZE_ANSWERED),
             format!(
-                "Answered at: 1090\n{}",
+                "Freeze number: 1\n{}",
                 FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
             ),
         )
@@ -2660,7 +2715,7 @@ mod tests {
         std::fs::write(dir.join("gpu-stall.txt"), "GPU stall: no frame for 8 s\n").unwrap();
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1099\nresponsive=1099\nanswered_at=1090\nanswered_after_s=7\n",
+            "tick=1099\nresponsive=1099\nfreezes=1\nanswered_freeze=1\nanswered_at=1090\nanswered_after_s=7\n",
         )
         .unwrap();
         let body = build_at(&record, &dir, None).body;
