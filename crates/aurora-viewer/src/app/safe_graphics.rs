@@ -72,7 +72,10 @@ impl Backup {
 /// that restores nothing. The write flushes the file to the disk, and on
 /// Windows waits up to 2 s for a file another program holds: the login
 /// card's Use writes it on a save thread ([`queue_backup`]); the forced
-/// safe graphics write it in place (`safe_graphics_forced` says why).
+/// safe graphics wait for it (`safe_graphics_forced` says why). Every
+/// write and removal of the file goes through its save queue (saves.rs),
+/// so they land in the order they were asked: a Use's write still under
+/// way never brings back a file removed after it.
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
     crate::atomic_file::write(path, &bytes)
@@ -113,6 +116,23 @@ fn use_after_backup(settings: &mut crate::settings::Settings, written: std::io::
             false
         }
     }
+}
+
+/// [`queue_backup`], waited for: after a write of the file still under way
+/// (a Use's), with no bound but the write's own (atomic_file.rs).
+fn write_backup_in_turn(path: &std::path::Path, backup: Backup) -> std::io::Result<()> {
+    queue_backup(path.to_owned(), backup, || {})
+        .recv()
+        .unwrap_or_else(|_| Err(std::io::Error::other("the save was dropped")))
+}
+
+/// The file removed on its save queue: after a write of it still under way.
+fn remove_backup(path: std::path::PathBuf) {
+    crate::saves::replace(path.clone(), move || match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("{FILE} not removed ({e})"),
+    });
 }
 
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
@@ -209,7 +229,7 @@ impl App {
     /// after graphics that leave it black), and the user has no card to
     /// decline them.
     ///
-    /// The backup is written here, not on a save thread like the Use
+    /// The backup is waited for here, not answered later like the Use
     /// choice's: no frame is drawn meanwhile (`--safe` runs before the
     /// renderer opens; after GPU losses, between the lost renderer and the
     /// new one, while the old window stays on screen), and it must be on the
@@ -219,11 +239,14 @@ impl App {
     /// Potato level and nothing to restore.
     fn safe_graphics_forced(&mut self, why: &str) {
         let path = backup_path();
-        // a Use still writing its backup: what it writes is taken as kept
+        // a Use still waiting for its backup is overtaken: its answer would
+        // apply the level again and bring its card back after a Restore
+        self.safe_graphics.0 = None;
+        // (a write still under way: what it writes is taken as kept)
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
         let kept = path.exists();
         if keeps_aside(kept, Preset::matching(&self.settings)) {
-            match write_backup(&path, &Backup::read(&self.settings)) {
+            match write_backup_in_turn(&path, Backup::read(&self.settings)) {
                 Ok(()) if kept => {
                     // the level was set by hand since they were kept aside:
                     // they are stale, the level chosen since is what Restore
@@ -267,18 +290,18 @@ impl App {
                 return;
             }
             Choice::Restore => {
+                self.safe_graphics.0 = None;
                 crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
                 if let Some(backup) = read_backup(&path) {
                     backup.write(&mut self.settings);
                     log::info!("graphics settings restored from {FILE}");
                 }
-                let _ = std::fs::remove_file(&path);
+                remove_backup(path);
                 self.login_form.safe_graphics = None;
             }
             Choice::Stay => {
-                // (a backup still being written would come back after it)
-                crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-                let _ = std::fs::remove_file(&path);
+                self.safe_graphics.0 = None;
+                remove_backup(path);
                 log::info!("safe graphics kept; the settings kept aside dropped");
                 self.login_form.safe_graphics = None;
                 return;
@@ -463,6 +486,51 @@ mod tests {
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the save thread answers");
         assert!(refused.is_err(), "no such folder");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A Use's write still under way when the safe graphics are forced, or
+    /// when the card's Restore or Stay removes the file: what is asked after
+    /// it lands after it, so the older backup never replaces the newer one
+    /// nor comes back once removed.
+    #[test]
+    fn the_backup_writes_and_removals_land_in_the_order_asked() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
+        let mut settings = crate::settings::Settings::default();
+        Preset::Deluxe.apply(&mut settings);
+        let older = Backup::read(&settings);
+        Preset::High.apply(&mut settings);
+        let newer = Backup::read(&settings);
+        // a Use's write under way, held until the test lets it go
+        let held = |path: std::path::PathBuf, backup: Backup| {
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+            crate::saves::replace(path.clone(), move || {
+                let _ = started_tx.send(());
+                let _ = go_rx.recv_timeout(Duration::from_secs(10));
+                write_backup(&path, &backup).expect("written");
+            });
+            started_rx.recv_timeout(Duration::from_secs(10)).expect("under way");
+            go_tx
+        };
+        let go = held(path.clone(), older.clone());
+        // the forced safe graphics' write, asked meanwhile
+        let forced = queue_backup(path.clone(), newer.clone(), || {});
+        go.send(()).unwrap();
+        forced.recv_timeout(Duration::from_secs(10)).expect("answered").expect("written");
+        assert_eq!(read_backup(&path), Some(newer.clone()), "the newer backup lands last");
+        // waited for (`write_backup_in_turn`) with nothing ahead of it
+        write_backup_in_turn(&path, older.clone()).expect("written");
+        assert_eq!(read_backup(&path), Some(older.clone()));
+        // Restore or Stay while a write is under way: the file stays removed
+        let go = held(path.clone(), newer);
+        remove_backup(path.clone());
+        go.send(()).unwrap();
+        assert!(crate::saves::wait_for(&path, Duration::from_secs(10)));
+        assert!(!path.exists(), "a removed backup does not come back");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
