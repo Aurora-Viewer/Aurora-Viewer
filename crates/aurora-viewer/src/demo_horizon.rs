@@ -8,8 +8,9 @@
 //! 0.56° from 300 m on the Earth), with the sky below.
 //!
 //! `AURORA_DEMO_PLANET=<radius km>` puts the demo on a test planet of that
-//! radius, down to 1 km (the setting stops at 150 km), and keeps the demo's
-//! own view: things 100 m away are drawn 5 m low on a 1 km planet, so the
+//! radius, down to 1 km (the setting stops at 150 km), without touching the
+//! setting (`Settings::planet_radius` gives it), and keeps the demo's own
+//! view: things 100 m away are drawn 5 m low on a 1 km planet, so the
 //! name tags, picks, gizmos and culling show whether they follow the bend.
 
 use glam::Vec3;
@@ -80,10 +81,10 @@ pub fn apply(settings: &mut crate::settings::Settings) {
             settings.planet_radius_km = r;
         }
     }
+    // (the test planet stays out of the settings: `Settings::planet_radius`
+    // gives it, and the renderer is let draw it)
     if let Some(r) = test_planet_km() {
         aurora_render::curvature::allow_test_radius(r * 1000.0);
-        settings.planet_curvature = true;
-        settings.planet_radius_km = r;
     }
 }
 

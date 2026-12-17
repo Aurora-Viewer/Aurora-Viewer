@@ -25,9 +25,10 @@ pub const EARTH_RADIUS: f32 = 6_371_000.0;
 /// map's globe (167 km: the mainland's 1,024 regions of 256 m over a quarter
 /// turn) to a gas giant. The name tags, hover text and beacons
 /// (`ui::hud::Projector`, the labels' depth), the build gizmos and the
-/// rectangle select (`build::geom::Cam`), the cursor rays and the GPU
-/// culling follow the bend, so they stay on what is drawn however small
-/// the planet.
+/// rectangle select (`build::geom::Cam`), the cursor rays and the main
+/// view's GPU culling follow the bend, so they stay on what is drawn. What
+/// still keeps the flat region (TASKS.md, planet curvature) strays by under
+/// a metre within 1 km at this size.
 pub const RADIUS_MIN: f32 = 150_000.0;
 pub const RADIUS_MAX: f32 = 100_000_000.0;
 

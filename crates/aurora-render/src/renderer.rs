@@ -16532,7 +16532,8 @@ impl Backend {
                 cull.extend(l.iter().map(|c| {
                     let [x, y, z, r] = c.bounds;
                     CullDraw {
-                        sphere: [x, y, z, r + bend.drop_at(glam::Vec2::new(x, y))],
+                        // (a sphere of no radius is never hidden: hiz_test.wgsl)
+                        sphere: [x, y, z, if r > 0.0 { r + bend.drop_at(glam::Vec2::new(x, y)) } else { r }],
                         kind,
                         _pad: [0; 3],
                     }

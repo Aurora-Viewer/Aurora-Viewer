@@ -5952,12 +5952,13 @@ both open states and the selection count. Capture at frame 620.
   water. What to look at: flat, the sea runs out to the middle of the
   picture; curved, it ends at a sharp horizon just under the middle, with
   the sky below it (from 10 m on the Earth only ~0.1°, 2 px at 1080p; from
-  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
+  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 150 km are raised to it; `AURORA_DEMO_PLANET` goes smaller). The sea
   has no seam or step where the region's cells meet the far slabs, and
   nothing in the region moves. Capture from `AURORA_CAPTURE_FRAMES=800`.
-- **`AURORA_DEMO_PLANET=<radius km>`**: turns on planet curvature for this
-  launch (in memory) with that radius, down to 1 km, under the setting's
-  150 km (`demo_horizon.rs`), and keeps the demo's own view and scenarios.
+- **`AURORA_DEMO_PLANET=<radius km>`**: draws the demo on a planet of that
+  radius for this launch, down to 1 km, under the setting's 150 km
+  (`demo_horizon.rs`); the setting itself is left as it is (never saved),
+  and the demo's own view and scenarios are kept.
   On a 2 km planet a thing 100 m away is drawn 2.5 m low, so whatever does
   not follow the bend shows on the plaza: with `AURORA_DEMO_TAGS=1` the
   far avatars' name tags sit on their heads, not over them;

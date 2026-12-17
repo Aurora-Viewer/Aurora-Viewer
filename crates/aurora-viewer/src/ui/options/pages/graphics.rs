@@ -122,21 +122,21 @@ fn environment(cx: &mut Cx) {
                 tr!("ui-options-planet-radius-help"),
                 &field!(planet_radius_km),
                 |ui, s| {
-                    let changed = ui
-                        .add(
-                            egui::Slider::new(&mut s.planet_radius_km, crate::settings::PLANET_RADIUS_KM_RANGE)
-                                .logarithmic(true)
-                                .step_by(1.0)
-                                .custom_parser(aurora_i18n::parse_number)
-                                .suffix(" km")
-                                .trailing_fill(true),
-                        )
-                        .changed();
-                    // drawn near a quick size, it settles on it
-                    if changed {
+                    let slider = ui.add(
+                        egui::Slider::new(&mut s.planet_radius_km, crate::settings::PLANET_RADIUS_KM_RANGE)
+                            .logarithmic(true)
+                            .step_by(1.0)
+                            .custom_parser(aurora_i18n::parse_number)
+                            .suffix(" km")
+                            .trailing_fill(true),
+                    );
+                    // dragged near a quick size, it settles on it; a typed
+                    // radius or a step of the arrow keys stays as it is (a
+                    // snapped step would never leave the quick size)
+                    if slider.changed() && slider.dragged() {
                         s.planet_radius_km = crate::settings::snap_planet_radius(s.planet_radius_km);
                     }
-                    changed
+                    slider.changed()
                 },
             );
             // the quick sizes (neither lit between them; a link of its own,
