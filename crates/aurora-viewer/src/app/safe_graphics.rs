@@ -118,12 +118,46 @@ fn use_after_backup(settings: &mut crate::settings::Settings, written: std::io::
     }
 }
 
-/// [`queue_backup`], waited for: after a write of the file still under way
-/// (a Use's), with no bound but the write's own (atomic_file.rs).
-fn write_backup_in_turn(path: &std::path::Path, backup: Backup) -> std::io::Result<()> {
-    queue_backup(path.to_owned(), backup, || {})
+/// What the forced safe graphics did with the settings ([`keep_aside_in_turn`]).
+#[derive(Debug)]
+enum Forced {
+    /// Settings were kept aside already, and stay ([`keeps_aside`]).
+    KeptAlready,
+    /// Kept aside now; `replaced`: over settings kept before.
+    Written {
+        replaced: bool,
+    },
+    Failed(std::io::Error),
+}
+
+/// The forced safe graphics' backup, on the file's save queue and waited
+/// for: whether settings are kept aside already is read there too, after
+/// every write or removal of the file asked before (a Use's write, a
+/// Stay's removal), with no bound but those saves' own (atomic_file.rs).
+/// `level`: the graphics level now.
+fn keep_aside_in_turn(path: &std::path::Path, level: Option<Preset>, backup: Backup) -> Forced {
+    queue_keep_aside(path, level, backup)
         .recv()
-        .unwrap_or_else(|_| Err(std::io::Error::other("the save was dropped")))
+        .unwrap_or_else(|_| Forced::Failed(std::io::Error::other("the save was dropped")))
+}
+
+/// [`keep_aside_in_turn`] without the wait: the receiver answers.
+fn queue_keep_aside(path: &std::path::Path, level: Option<Preset>, backup: Backup) -> std::sync::mpsc::Receiver<Forced> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job_path = path.to_owned();
+    crate::saves::change(path.to_owned(), move || {
+        let kept = job_path.exists();
+        let forced = if !keeps_aside(kept, level) {
+            Forced::KeptAlready
+        } else {
+            match write_backup(&job_path, &backup) {
+                Ok(()) => Forced::Written { replaced: kept },
+                Err(e) => Forced::Failed(e),
+            }
+        };
+        let _ = tx.send(forced);
+    });
+    rx
 }
 
 /// The file removed on its save queue: after a write of it still under way.
@@ -197,10 +231,8 @@ impl App {
         let path = backup_path();
         let mut kept = path.exists();
         if left_by_hand(kept, Preset::matching(&self.settings)) {
-            match std::fs::remove_file(&path) {
-                Ok(()) => log::info!("safe graphics left by hand: the settings kept aside dropped"),
-                Err(e) => log::warn!("{FILE} not removed ({e})"),
-            }
+            log::info!("safe graphics left by hand: the settings kept aside dropped");
+            remove_backup(path);
             kept = false;
         }
         let demo = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var("AURORA_DEMO_SAFE_GRAPHICS").ok());
@@ -238,30 +270,23 @@ impl App {
     /// two (this path follows two GPU losses within minutes) would leave the
     /// Potato level and nothing to restore.
     fn safe_graphics_forced(&mut self, why: &str) {
-        let path = backup_path();
         // a Use still waiting for its backup is overtaken: its answer would
         // apply the level again and bring its card back after a Restore
         self.safe_graphics.0 = None;
-        // (a write still under way: what it writes is taken as kept)
-        crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
-        let kept = path.exists();
-        if keeps_aside(kept, Preset::matching(&self.settings)) {
-            match write_backup_in_turn(&path, Backup::read(&self.settings)) {
-                Ok(()) if kept => {
-                    // the level was set by hand since they were kept aside:
-                    // they are stale, the level chosen since is what Restore
-                    // gives back
-                    log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
-                    self.login_form.safe_graphics = Some(SafeGraphics::Active);
-                }
-                Ok(()) => {
-                    log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
-                    self.login_form.safe_graphics = Some(SafeGraphics::Active);
-                }
-                Err(e) => log::warn!("safe graphics {why}: {FILE} not written ({e}), the Potato level applied all the same"),
+        match keep_aside_in_turn(&backup_path(), Preset::matching(&self.settings), Backup::read(&self.settings)) {
+            Forced::Written { replaced: true } => {
+                // the level was set by hand since they were kept aside:
+                // they are stale, the level chosen since is what Restore
+                // gives back
+                log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
+                self.login_form.safe_graphics = Some(SafeGraphics::Active);
             }
-        } else {
-            log::info!("safe graphics on {why} (settings kept aside already)");
+            Forced::Written { replaced: false } => {
+                log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
+                self.login_form.safe_graphics = Some(SafeGraphics::Active);
+            }
+            Forced::Failed(e) => log::warn!("safe graphics {why}: {FILE} not written ({e}), the Potato level applied all the same"),
+            Forced::KeptAlready => log::info!("safe graphics on {why} (settings kept aside already)"),
         }
         Preset::Potato.apply(&mut self.settings);
         self.settings.save();
@@ -522,15 +547,30 @@ mod tests {
         go.send(()).unwrap();
         forced.recv_timeout(Duration::from_secs(10)).expect("answered").expect("written");
         assert_eq!(read_backup(&path), Some(newer.clone()), "the newer backup lands last");
-        // waited for (`write_backup_in_turn`) with nothing ahead of it
-        write_backup_in_turn(&path, older.clone()).expect("written");
-        assert_eq!(read_backup(&path), Some(older.clone()));
         // Restore or Stay while a write is under way: the file stays removed
-        let go = held(path.clone(), newer);
+        let go = held(path.clone(), newer.clone());
         remove_backup(path.clone());
         go.send(()).unwrap();
         assert!(crate::saves::wait_for(&path, Duration::from_secs(10)));
         assert!(!path.exists(), "a removed backup does not come back");
+        // the safe graphics forced on Potato while a Stay's removal waits:
+        // the file is found removed, and the settings are kept aside again
+        // (the Weather quality and profile Potato changes), not lost to the
+        // removal that lands after the check
+        write_backup(&path, &older).expect("written");
+        Preset::Potato.apply(&mut settings);
+        let on_potato = Backup::read(&settings);
+        let go = held(path.clone(), older.clone());
+        remove_backup(path.clone());
+        let forced = queue_keep_aside(&path, Some(Preset::Potato), on_potato.clone());
+        go.send(()).unwrap();
+        let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
+        assert!(matches!(forced, Forced::Written { replaced: false }), "{forced:?}");
+        assert_eq!(read_backup(&path), Some(on_potato.clone()));
+        // nothing ahead, settings kept aside on Potato: they stay
+        let forced = keep_aside_in_turn(&path, Some(Preset::Potato), newer);
+        assert!(matches!(forced, Forced::KeptAlready), "{forced:?}");
+        assert_eq!(read_backup(&path), Some(on_potato));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
