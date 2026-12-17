@@ -6943,12 +6943,12 @@ impl World {
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
         // a friendship offer: its card too (friend_offers.rs)
-        let friend_outcome = self
+        let friend_accepted = self
             .notifications
             .list
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Friend { .. }))
-            .map(|n| notifications::outcome_of(n, &r));
+            .map(|_| matches!(r, notifications::Response::Accept));
         let mut out = self.notifications.respond(
             id,
             r,
@@ -6963,8 +6963,8 @@ impl World {
         if let Some(outcome) = offer_outcome {
             self.inventory_offer_answered(id, outcome);
         }
-        if let Some(outcome) = friend_outcome {
-            self.friend_offer_answered(id, outcome);
+        if let Some(accepted) = friend_accepted {
+            self.friend_offer_answered(id, accepted);
         }
         if let Some((object, task)) = kept {
             self.reveal_kept_offer(object, task);

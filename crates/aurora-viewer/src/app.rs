@@ -8389,6 +8389,10 @@ impl App {
                 restart: self.restart_after_exit,
                 restart_into_vr: self.restart_into_vr,
             });
+            // the restart goes with the held exit: "Answer now" leaves none
+            // for a later quit (a VR restart's caller does not reset it)
+            self.restart_after_exit = false;
+            self.restart_into_vr = false;
             self.exit_prompt.open = false;
             return;
         }

@@ -1,9 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/llimprocessing.cpp
+//   [Firestorm] newview/fschathistory.cpp, newview/llimprocessing.cpp
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/llnotificationofferhandler.cpp
+//   [Second Life viewer] newview/llnotificationofferhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -230,6 +230,7 @@ mod tests {
                     compact_automated: false,
                     compact_notices: false,
                     menu: None,
+                    usernames: true,
                     bubbles: Some(false),
                     previews: None,
                     moderators: None,

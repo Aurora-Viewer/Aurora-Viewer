@@ -1,14 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llnotificationofferhandler.cpp,
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/llnotificationofferhandler.cpp,
 //   newview/llnotificationhandlerutil.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/notifications.xml
+//   [Second Life viewer] newview/skins/default/xui/en/notifications.xml
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Translated to Rust and modified by the Aurora Viewer
 // contributors from December 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -20,13 +19,14 @@
 //! spawnIMSession and addNotifPanelToIM open the conversation on a card,
 //! next to the entry of the notification centre. Whichever answers first
 //! (the card, the entry, the friendship prompt in the middle of the screen)
-//! closes the entry and leaves the card with its answer.
+//! closes the entry and leaves the card with its answer. Firestorm and
+//! Alchemy keep the Second Life viewer's handler as it is, so the three
+//! behave the same.
 //!
 //! An offer waits only while the viewer runs: the entry is not kept across
 //! a logout, so the exit dialog names the offers still waiting
 //! (`World::waiting_friend_offers`).
 
-use super::notification_history::Outcome;
 use super::notifications::{Data, Response};
 use super::{ChatKind, World};
 use aurora_net::{InstantMessage, NetCommand};
@@ -97,6 +97,9 @@ impl World {
             format!("{title}\n{}", im.message)
         };
         self.add_card(im, ChatKind::FriendOffer(offer), text);
+        // the service keeps the offer: its copy pairs with the card, so the
+        // offer shows once (#4891)
+        self.direct_offer_received(im, ChatKind::FriendOffer(offer));
     }
 
     /// Answer an offer from its card: through its entry, as its Accept or
@@ -116,20 +119,18 @@ impl World {
         out
     }
 
-    /// The entry `notification` of a friendship offer was answered with
-    /// `outcome`: its card says so.
-    pub(super) fn friend_offer_answered(&mut self, notification: u64, outcome: Outcome) {
+    /// The entry `notification` of a friendship offer was answered:
+    /// `accepted` only when AcceptFriendship was sent (every other answer,
+    /// closing included, declines it, `Notifications::respond`). Its card
+    /// says so.
+    pub(super) fn friend_offer_answered(&mut self, notification: u64, accepted: bool) {
         if let Some(v) = self
             .friend_offers
             .list
             .iter_mut()
             .find(|v| v.notification == notification && v.answer == Answer::Pending)
         {
-            v.answer = if outcome == Outcome::Answered {
-                Answer::Accepted
-            } else {
-                Answer::Declined
-            };
+            v.answer = if accepted { Answer::Accepted } else { Answer::Declined };
         }
     }
 
@@ -264,11 +265,13 @@ mod tests {
         assert!(w.answer_friend_offer(id, false).is_empty());
     }
 
-    /// Answered from the bell (or the prompt), the card follows: Decline
-    /// and closing both decline.
+    /// Answered from the bell (or the prompt), the card follows: every
+    /// answer but Accept sends DeclineFriendship, and the card never says
+    /// "accepted" for it (Decline, closing, an Open no friendship
+    /// entry offers).
     #[test]
     fn an_answer_from_the_bell_reaches_the_card() {
-        for r in [Response::Decline, Response::Dismiss] {
+        for r in [Response::Decline, Response::Dismiss, Response::Open] {
             let mut w = world();
             offer(&mut w, 0x10);
             let id = card(&w);

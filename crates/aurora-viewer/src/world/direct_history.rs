@@ -1130,8 +1130,8 @@ impl World {
         }
     }
 
-    /// A resident's offer (a teleport offer or request, an inventory offer)
-    /// just showed as its card `card` in their conversation (#4891): the
+    /// A resident's offer (a teleport offer or request, an inventory or a
+    /// friendship offer) just showed as its card `card` in their conversation (#4891): the
     /// capture of its service copy, the raw body the server keeps on the
     /// receipt clock (the send time offline), as an IM's
     /// ([`World::direct_incoming`]), and the resident's activity. An offer
