@@ -311,6 +311,22 @@ fn keyed_calling_cards_take_their_residents_user_name_locally() {
 }
 
 #[test]
+fn the_demo_calling_card_keeps_its_key_in_the_prepared_views() {
+    // `seed_view` runs right after `seed` for the prepared inventory views
+    // (`AURORA_DEMO_INVENTORY=aurora-explorer`…) and rewrites the description
+    // of the personal folder's items: the calling card keeps its resident's
+    // key, so it still takes the name.
+    let mut inv = fixture();
+    demo::seed_view(&mut inv, id(2), false);
+    let wolf = crate::demo::DEMO_LOUP;
+    assert_eq!(inv.items[&id(8114)].desc, wolf.to_string());
+    assert!(inv.name_calling_cards(|id| (id == wolf).then(|| "Jane Doe".to_owned())));
+    assert_eq!(inv.items[&id(8114)].name, "Jane Doe");
+    // the other items still take the filter text
+    assert_ne!(inv.items[&id(8100)].desc, inv.items[&id(8114)].desc);
+}
+
+#[test]
 fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal() {
     let mut inv = fixture();
     inv.items.insert(

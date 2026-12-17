@@ -866,7 +866,10 @@ pub fn seed_view(inv: &mut Inventory, agent: Uuid, large: bool) {
         .collect();
     for it in &mut items {
         it.created_at = time - (it.id.as_u128() as i64 - 8100) * 3600;
-        it.desc = aurora_i18n::tr!("world-inventory-demo-demo-item-for-inventory-filters").into();
+        // A calling card keeps its resident's key, which names it (#3473).
+        if it.asset_type != 2 {
+            it.desc = aurora_i18n::tr!("world-inventory-demo-demo-item-for-inventory-filters").into();
+        }
         if it.id == Uuid::from_u128(8109) {
             it.creator = Uuid::from_u128(100);
             it.flags |= 0x200000;
