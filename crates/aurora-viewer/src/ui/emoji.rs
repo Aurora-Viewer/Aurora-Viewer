@@ -1177,17 +1177,22 @@ mod tests {
     }
 
     /// A double click on a word or a symbol drawn as text selects it with
-    /// the selector after it, from either half of its characters, never the
-    /// selector alone.
+    /// the selector after it, from either half of its characters: never the
+    /// selector alone, nor the word before a punctuation mark.
     #[test]
     fn a_double_click_selects_a_word_with_its_selector() {
         use crate::ui::chat::select;
-        for (text, whole) in [("hello\u{FE0E}", 0..6), ("\u{25BA}\u{FE0F}", 0..2)] {
+        // the text, what its first and its last character select
+        for (text, first, last) in [
+            ("hello\u{FE0E}", 0..6, 0..6),
+            ("\u{25BA}\u{FE0F}", 0..2, 0..2),
+            ("a!\u{FE0E}", 0..1, 1..3),
+        ] {
             let rows = [drawn(text, false).0];
             let r = rows[0].rect;
-            for x in [r.left() + 1.0, r.right() - 0.5] {
+            for (x, whole) in [(r.left() + 1.0, first), (r.right() - 0.5, last)] {
                 let (_, range, _) = select::word_at(&rows, egui::pos2(x, r.center().y)).expect("the word");
-                assert_eq!(range, whole, "{text:?} and its selector, at {x}");
+                assert_eq!(range, whole, "{text:?} at {x}");
             }
         }
     }

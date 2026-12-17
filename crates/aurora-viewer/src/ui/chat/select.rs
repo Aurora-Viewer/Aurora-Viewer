@@ -790,16 +790,14 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
         Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.past_hidden(piece.start + piece.len),
         // the word under the drawn caret, then the characters it hides; at
         // the drawn end of a piece that hides some, the character after the
-        // caret is hidden: the last one drawn is looked at instead
+        // caret is hidden: the last one drawn is the one clicked
         Shape::Galley { .. } => {
             let caret = piece.drawn_at(pos);
-            let end = piece.start + piece.len;
-            let caret = if piece.hidden > 0 && caret == end {
-                caret.saturating_sub(1).max(piece.start)
+            let word = if piece.hidden > 0 && caret == piece.start + piece.len && caret > piece.start {
+                clicked_before(&row.text, caret - 1)?
             } else {
-                caret
+                word_range(&row.text, caret)?
             };
-            let word = word_range(&row.text, caret)?;
             word.start..piece.past_hidden(word.end)
         }
     };
@@ -854,6 +852,19 @@ fn word_range(text: &str, at: usize) -> Option<Range<usize>> {
     let start = chars[..i].iter().rposition(|c| !part_of_word(*c)).map_or(0, |p| p + 1);
     let end = chars[i..].iter().position(|c| !part_of_word(*c)).map_or(chars.len(), |p| i + p);
     Some(start..end)
+}
+
+/// What a double click on character `at` of `text` selects when the caret
+/// after it is hidden (a selector nothing draws): its word, else the
+/// character alone; nothing on a space. Unlike [`word_range`], the character
+/// before it never counts: it is not the one under the pointer.
+fn clicked_before(text: &str, at: usize) -> Option<Range<usize>> {
+    let c = text.chars().nth(at)?;
+    if part_of_word(c) {
+        word_range(text, at)
+    } else {
+        (!c.is_whitespace()).then_some(at..at + 1)
+    }
 }
 
 /// The piece on the pointer's row of text, else the nearest one above or
