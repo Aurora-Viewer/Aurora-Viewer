@@ -371,11 +371,14 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     if searching && st.search.trim().is_empty() && !st.result_view() {
         st.plain_scroll_restore = Some(st.plain_scroll);
     }
-    if searching
-        && st.search.trim().is_empty()
-        && let Some(id) = st.selected.filter(|id| st.selection.contains(id))
-    {
-        st.reveal_item(inv, id);
+    if searching && st.search.trim().is_empty() {
+        // "Copy to inventory"'s folder selected in this very frame gives the
+        // selection it replaced back on a change of the view
+        // (`drop_stale_pending`): that one is revealed, not the folder
+        st.drop_stale_pending();
+        if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
+            st.reveal_item(inv, id);
+        }
     }
 }
 
