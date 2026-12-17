@@ -14,9 +14,30 @@
 
 use super::{PipeDesc, make_pipeline_folded};
 use std::cell::RefCell;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// Pipelines made since the last drain, for the profile timeline
+/// (`RenderStats::pipeline_compiles`): (when it finished, its label,
+/// ms it took to make, worker slot). Drained every frame the viewer
+/// renders; capped so a viewer that never asks cannot grow it.
+static COMPILES: Mutex<Vec<(Instant, String, f32, u32)>> = Mutex::new(Vec::new());
+
+fn note_compile(ended: Instant, label: &str, ms: f32, worker: u32) {
+    let mut compiles = COMPILES.lock().unwrap_or_else(|e| e.into_inner());
+    if compiles.len() > 16_384 {
+        compiles.drain(..8_192);
+    }
+    compiles.push((ended, label.to_owned(), ms, worker));
+}
+
+/// Every compile noted since the last drain: (when it finished, its
+/// label, ms it took, worker slot; `u32::MAX` on the making thread).
+/// The viewer drains this each frame for the profile timeline.
+pub fn drain_compiles() -> Vec<(Instant, String, f32, u32)> {
+    std::mem::take(&mut COMPILES.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 /// At most this many workers: drivers compile in parallel, but each
 /// compile holds memory of its own.
@@ -204,7 +225,10 @@ impl<'a> Batch<'a> {
                         crate::gpu_alloc::on_worker(device, parent, || {
                             while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                                 let (job, slot) = (&jobs[i], &made[i]);
-                                let _ = slot.set(job.make(device));
+                                let started = Instant::now();
+                                let pipeline = job.make(device);
+                                note_compile(Instant::now(), &job.desc.label, started.elapsed().as_secs_f32() * 1000.0, n as u32);
+                                let _ = slot.set(pipeline);
                             }
                         });
                     });
@@ -219,7 +243,10 @@ impl<'a> Batch<'a> {
         });
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
-                let _ = slot.set(job.make(device));
+                let started = Instant::now();
+                let pipeline = job.make(device);
+                note_compile(Instant::now(), &job.desc.label, started.elapsed().as_secs_f32() * 1000.0, u32::MAX);
+                let _ = slot.set(pipeline);
             }
         }
         log::info!(

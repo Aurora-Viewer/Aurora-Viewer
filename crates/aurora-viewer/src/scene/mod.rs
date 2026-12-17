@@ -1495,6 +1495,13 @@ pub struct Scene {
     /// Streaming time of the frame by part (AURORA_PROFILE `s_*`), taken by
     /// the frame profile at the end of the frame.
     pub parts: crate::frame_profile::Parts,
+    /// Costliest object syncs of the frame (`AURORA_PROFILE_EXTRA=objects`):
+    /// (when it started, its local id's name, ms it took), taken by the
+    /// frame profile at the end of the frame.
+    pub slow_syncs: Vec<(Instant, String, f32)>,
+    /// Costliest avatar poses of the frame (`AURORA_PROFILE_EXTRA=avatars`):
+    /// (when it started, the avatar's short id, ms it took).
+    pub slow_poses: Vec<(Instant, String, f32)>,
     /// Rest skeleton (shape + joint offsets of worn meshes) per skeleton owner.
     skeletons: FastMap<Uuid, AvatarSkeleton>,
     /// Rigged extents per joint of each animated object (anim_box.rs).
@@ -2531,6 +2538,8 @@ impl Scene {
             geom_waiting_spare: Vec::new(),
             geom_delayed: VecDeque::new(),
             parts: Default::default(),
+            slow_syncs: Vec::new(),
+            slow_poses: Vec::new(),
             skeletons: Default::default(),
             rig_extents: Default::default(),
             anim_boxes: Default::default(),
@@ -4205,6 +4214,9 @@ impl Scene {
                         if avatar {
                             self.parts.add(Part::SyncAvatars, took);
                         }
+                        if crate::frame_profile::extra().objects {
+                            self.note_slow_object(world, idx, started);
+                        }
                         if let Some(s) = &mut slow {
                             let kind = if avatar { sync_slow::Full::Avatar } else { sync_slow::Full::Listed };
                             s.full(kind, idx, started);
@@ -4247,6 +4259,9 @@ impl Scene {
             let started = Instant::now();
             self.sync_object(renderer, world, idx, now, view, None);
             self.after_full_sync(world, idx, mat_gen);
+            if crate::frame_profile::extra().objects {
+                self.note_slow_object(world, idx, started);
+            }
             synced.push(idx);
             if let Some(s) = &mut slow {
                 s.full(sync_slow::Full::Backlog, idx, started);
@@ -4760,7 +4775,11 @@ impl Scene {
                 let Some(idx) = self.sets.arrivals.pop() else {
                     break;
                 };
+                let timed = crate::frame_profile::extra().objects.then(Instant::now);
                 self.sync_object(renderer, world, idx, now, view, None);
+                if let Some(started) = timed {
+                    self.note_slow_object(world, idx, started);
+                }
                 self.after_full_sync(world, idx, mat_gen);
                 synced.push(idx);
             }
@@ -4820,6 +4839,13 @@ impl Scene {
         }
         let rigged = g.moves_with_skeleton(self.anchors.of(idx));
         self.sets.synced(&world.objects, world.agent_id, idx, rigged);
+    }
+
+    /// Note one timed full sync among this frame's costliest
+    /// (`AURORA_PROFILE_EXTRA=objects`).
+    fn note_slow_object(&mut self, world: &World, idx: usize, started: Instant) {
+        let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
+        crate::frame_profile::note_slow(&mut self.slow_syncs, format!("sync_obj {local}"), started);
     }
 
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
@@ -7924,10 +7950,16 @@ impl Scene {
             Some((id, model.inverse() * shift * model))
         });
         let support_rays = hover::SupportRays::new(&self.pick, &self.gpu, self.anchors.members().len());
+        // (per-avatar pose times, only when asked for: one timer per
+        // pose on the workers, gathered into the frame's slowest below)
+        let pose_times: Option<std::sync::Arc<std::sync::Mutex<Vec<(Instant, String, f32)>>>> = crate::frame_profile::extra()
+            .avatars
+            .then(|| std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
         frame_par::for_each_mut(
             &mut jobs,
             POSES_GRAIN,
             |(chunk, (_, motions, base, owner, pose_now, physics), dst)| {
+                let pose_started = pose_times.as_ref().map(|_| Instant::now());
                 // (the anchors after the joints are the sync's)
                 for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                     *m = Mat4::IDENTITY.to_cols_array_2d();
@@ -7973,8 +8005,21 @@ impl Scene {
                         .zip(&rig.default_world_inv)
                         .map(|(m, inv)| skin_binds::checked_pose(m) * *inv),
                 );
+                if let (Some(times), Some(started)) = (&pose_times, pose_started) {
+                    let short: String = owner.simple().to_string().chars().take(8).collect();
+                    times.lock().unwrap_or_else(|e| e.into_inner()).push((
+                        started,
+                        format!("pose {short}"),
+                        started.elapsed().as_secs_f32() * 1000.0,
+                    ));
+                }
             },
         );
+        if let Some(times) = pose_times {
+            for (started, name, ms) in times.lock().unwrap_or_else(|e| e.into_inner()).drain(..) {
+                crate::frame_profile::note_slow_ms(&mut self.slow_poses, name, started, ms);
+            }
+        }
         drop(jobs);
         drop(chunks);
         self.palettes = pal;

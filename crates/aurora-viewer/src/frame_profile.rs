@@ -21,7 +21,58 @@ use aurora_render::gpu_outside::GpuOutside;
 use aurora_render::light_tiles::LightCulling;
 use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
 use std::fmt::Write;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Optional per-item profiler targets, each a timer per item (an
+/// object synced, an avatar posed): their cost is why they are off
+/// unless named in `AURORA_PROFILE_EXTRA` (comma list: `objects`,
+/// `avatars`). Their marks ride the trace only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Extra {
+    pub objects: bool,
+    pub avatars: bool,
+}
+
+fn parse_extra(value: Option<&str>) -> Extra {
+    let mut extra = Extra::default();
+    for token in value.unwrap_or("").split(',').map(str::trim) {
+        match token {
+            "objects" => extra.objects = true,
+            "avatars" => extra.avatars = true,
+            _ => {}
+        }
+    }
+    extra
+}
+
+/// The optional targets named for this run.
+pub(crate) fn extra() -> Extra {
+    static EXTRA: OnceLock<Extra> = OnceLock::new();
+    *EXTRA.get_or_init(|| parse_extra(std::env::var("AURORA_PROFILE_EXTRA").ok().as_deref()))
+}
+
+/// Note a timed item in a top-3-by-cost list: (when it started, its
+/// name, ms it took). The cheapest kept entry is replaced only by a
+/// costlier one, so the list stays at three however many were timed.
+pub(crate) fn note_slow(list: &mut Vec<(Instant, String, f32)>, name: String, started: Instant) {
+    note_slow_ms(list, name, started, started.elapsed().as_secs_f32() * 1000.0);
+}
+
+/// [`note_slow`] with the cost already measured (by a pose worker,
+/// whose result is gathered after the fact).
+pub(crate) fn note_slow_ms(list: &mut Vec<(Instant, String, f32)>, name: String, started: Instant, ms: f32) {
+    if ms <= 0.0 {
+        return;
+    }
+    if list.len() < 3 {
+        list.push((started, name, ms));
+    } else if let Some((slot, &(_, _, cheapest))) = list.iter().enumerate().min_by(|a, b| a.1.2.total_cmp(&b.1.2))
+        && ms > cheapest
+    {
+        list[slot] = (started, name, ms);
+    }
+}
 
 /// Steps of `App::frame`, in order. Each lap ends one step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -973,6 +1024,9 @@ pub struct FrameProfile {
     /// P7), while it records; the frames' first lap boundary.
     trace: Option<crate::profile_trace::Recorder>,
     frame_began: Option<Instant>,
+    /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), handed
+    /// over by the app before the frame ends.
+    frame_extras: Vec<(Instant, String, f32)>,
     /// Where a dump goes (the env path; none is the timestamped
     /// default in the logs folder).
     trace_path: Option<std::path::PathBuf>,
@@ -1202,6 +1256,7 @@ impl FrameProfile {
             frame_off_reserved: 0,
             trace: None,
             frame_began: None,
+            frame_extras: Vec::new(),
             trace_path: None,
             trace_dumped: false,
             trace_writer: None,
@@ -1234,6 +1289,13 @@ impl FrameProfile {
         self.trace.is_some()
     }
 
+    /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), timed by
+    /// the scene: (when each started, its name, ms it took). They ride
+    /// the trace as instant markers on the main lane.
+    pub fn note_extras(&mut self, marks: Vec<(Instant, String, f32)>) {
+        self.frame_extras.extend(marks);
+    }
+
     /// Reports the GPU's name and frame generation for the trace
     /// header marker (called per frame while recording; ignored when
     /// recording is off).
@@ -1251,6 +1313,7 @@ impl FrameProfile {
     /// over the whole stopped interval.
     fn abandon_frame(&mut self) {
         self.frame_began = None;
+        self.frame_extras.clear();
         self.last = None;
         self.last_cycles = 0;
         self.frame = [0.0; LAPS];
@@ -1486,6 +1549,7 @@ impl FrameProfile {
         self.trace_dumped = other.trace_dumped;
         self.live = other.live;
         self.frame_began = other.frame_began.take();
+        self.frame_extras = std::mem::take(&mut other.frame_extras);
         if self.measuring() {
             // the frame being measured crosses with its accumulators
             // and its timing baseline: the toggle runs mid-frame, and
@@ -1642,7 +1706,19 @@ impl FrameProfile {
         } else {
             Vec::new()
         };
+        // this frame's per-item marks, at their offsets from its start
+        let marks: Vec<(u64, String, f32)> = std::mem::take(&mut self.frame_extras)
+            .iter()
+            .filter_map(|(at, name, ms)| at.checked_duration_since(began).map(|d| (d.as_micros() as u64, name.clone(), *ms)))
+            .collect();
+        // pipelines compiled since the last frame (drained even
+        // while not recording, so a later recording starts clean)
+        let compiles = aurora_render::drain_pipeline_compiles();
         if let Some(rec) = &mut self.trace {
+            if !compiles.is_empty() {
+                rec.record_compiles(compiles);
+            }
+            rec.record_extras(marks);
             rec.record_main(
                 began,
                 &frame,
@@ -2823,6 +2899,45 @@ mod tests {
         assert_eq!(p95(&v), 10.0);
         assert_eq!(p95(&[]), 0.0);
         assert_eq!(p95(&[3.0]), 3.0);
+    }
+
+    #[test]
+    fn extra_targets_parse_from_the_env_list() {
+        assert_eq!(parse_extra(None), Extra::default());
+        assert_eq!(parse_extra(Some("")), Extra::default());
+        assert_eq!(
+            parse_extra(Some("objects")),
+            Extra {
+                objects: true,
+                avatars: false
+            }
+        );
+        assert_eq!(
+            parse_extra(Some("avatars,objects")),
+            Extra {
+                objects: true,
+                avatars: true
+            }
+        );
+        assert_eq!(
+            parse_extra(Some(" objects , shaders ")),
+            Extra {
+                objects: true,
+                avatars: false
+            }
+        );
+    }
+
+    #[test]
+    fn note_slow_keeps_the_three_costliest() {
+        let mut list: Vec<(Instant, String, f32)> = Vec::new();
+        let at = Instant::now();
+        for (name, ms) in [("a", 1.0), ("b", 5.0), ("c", 3.0), ("d", 2.0), ("e", 0.5)] {
+            note_slow_ms(&mut list, name.to_string(), at, ms);
+        }
+        let mut kept: Vec<(&str, f32)> = list.iter().map(|(_, n, ms)| (n.as_str(), *ms)).collect();
+        kept.sort_by(|x, y| x.0.cmp(y.0));
+        assert_eq!(kept, vec![("b", 5.0), ("c", 3.0), ("d", 2.0)]);
     }
 
     #[test]

@@ -55,6 +55,9 @@ struct MainFrame {
     counts: FrameCounts,
     /// Named steps over the shown threshold, costliest first.
     steps: Vec<(&'static str, f32)>,
+    /// Optional per-item marks (`AURORA_PROFILE_EXTRA`): (offset from
+    /// the frame's start in µs, name, ms it took).
+    extras: Vec<(u64, String, f32)>,
 }
 
 struct RenderSample {
@@ -138,6 +141,11 @@ pub struct Recorder {
     renders: VecDeque<RenderSample>,
     gpus: VecDeque<GpuSample>,
     workers: VecDeque<WorkerSample>,
+    /// Pipeline compiles (when finished, label, ms, worker slot),
+    /// in finish order.
+    compiles: VecDeque<(Instant, String, f32, u32)>,
+    /// Marks for the next recorded frame, set by `record_extras`.
+    next_extras: Vec<(u64, String, f32)>,
     last_render: Option<u64>,
     last_gpu: Option<u64>,
     /// Threaded mode's main-side scalars of the packet being built
@@ -163,6 +171,20 @@ pub struct Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.stop_workers();
+    }
+}
+
+/// Track id of a compile worker's lane (the batch makes pipelines on
+/// at most 12 workers; `u32::MAX` is the making thread's fallback).
+fn compile_tid(worker: u32) -> u32 {
+    if worker == u32::MAX { 17 } else { 5 + worker.min(11) }
+}
+
+fn compile_lane_name(tid: u32) -> String {
+    if tid == 17 {
+        "compile main".to_owned()
+    } else {
+        format!("compile {}", tid - 5)
     }
 }
 
@@ -341,6 +363,7 @@ impl Recorder {
             parts,
             counts,
             steps,
+            extras: std::mem::take(&mut self.next_extras),
         });
         self.prune(start_us);
     }
@@ -470,6 +493,31 @@ impl Recorder {
         while self.workers.front().is_some_and(|w| w.at_us < cutoff) {
             self.workers.pop_front();
         }
+        let epoch = self.epoch;
+        self.compiles.retain(|c| {
+            epoch
+                .and_then(|e| c.0.checked_duration_since(e))
+                .map_or(0, |d| d.as_micros() as u64)
+                >= cutoff
+        });
+    }
+
+    /// Per-item marks for the next recorded frame (`AURORA_PROFILE_EXTRA`):
+    /// (offset from the frame's start in µs, name, ms it took).
+    pub fn record_extras(&mut self, marks: Vec<(u64, String, f32)>) {
+        self.next_extras.extend(marks);
+    }
+
+    /// Pipeline compiles drained from the renderer's stats: (when each
+    /// finished, its label, ms it took, worker slot).
+    pub fn record_compiles(&mut self, compiles: Vec<(Instant, String, f32, u32)>) {
+        if self.epoch.is_none()
+            && let Some(&(earliest, _, _, _)) = compiles.iter().min_by_key(|c| c.0)
+        {
+            self.epoch = Some(earliest);
+        }
+        self.compiles.extend(compiles);
+        self.compiles.make_contiguous().sort_unstable_by_key(|c| c.0);
     }
 
     pub fn frame_count(&self) -> usize {
@@ -525,6 +573,18 @@ impl Recorder {
         meta(&mut out, &mut first, "aurora-render", 2);
         meta(&mut out, &mut first, "GPU", 3);
         meta(&mut out, &mut first, "main steps", 4);
+        // compile lanes, only the workers that made something
+        let mut compile_lanes: Vec<u32> = Vec::new();
+        for c in &self.compiles {
+            let tid = compile_tid(c.3);
+            if !compile_lanes.contains(&tid) {
+                compile_lanes.push(tid);
+            }
+        }
+        compile_lanes.sort_unstable();
+        for tid in compile_lanes {
+            meta(&mut out, &mut first, &compile_lane_name(tid), tid);
+        }
         // one counter sample: `name` is the counter (already escaped
         // when dynamic), `value` its JSON number
         let counter = |out: &mut String, first: &mut bool, name: &str, ts: u64, value: &str| {
@@ -737,6 +797,11 @@ impl Recorder {
                 }
                 cursor += dur;
             }
+            // optional per-item marks, at their measured offsets
+            for (off_us, name, ms) in &frame.extras {
+                let args = format!("{{\"frame\":{},\"ms\":{:.3}}}", frame.seq, ms.max(0.0));
+                instant(&mut out, &mut first, &json_escape(name), frame_start + *off_us, &args);
+            }
             main_end = cursor;
             // named steps on their own lane, laid in order from the
             // frame's start (their lap is not recorded; durations exact)
@@ -750,6 +815,26 @@ impl Recorder {
                 step_cursor += dur;
             }
             steps_end = step_cursor;
+        }
+        // pipeline compiles, on their workers' lanes: each ends when
+        // noted and lasted its measured ms (a worker's own compiles
+        // never overlap: it makes them one at a time)
+        for (ended, label, ms, worker) in &self.compiles {
+            let dur = us(*ms);
+            if dur > 0 {
+                let ts = self.at(*ended).saturating_sub(dur);
+                let args = format!("{{\"ms\":{:.3}}}", ms.max(0.0));
+                event(
+                    &mut out,
+                    &mut first,
+                    &json_escape(label),
+                    "compile",
+                    compile_tid(*worker),
+                    ts,
+                    dur,
+                    &args,
+                );
+            }
         }
         let gpu_totals: HashMap<u64, f32> = self.gpus.iter().map(|g| (g.index, g.spans.iter().map(|s| s.2).sum())).collect();
         // pace_ms counts only the wait of the GPU frame pacing (and a
@@ -1093,6 +1178,42 @@ mod tests {
         );
         assert!(
             json.contains("\"name\":\"s_maintain\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":4000,\"dur\":1000"),
+            "{json}"
+        );
+    }
+
+    #[test]
+    fn compiles_and_extras_reach_the_trace() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.record_extras(vec![(1500, "sync_obj 42".to_string(), 1.25)]);
+        let (laps, cycles) = frame(5.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        // compiles on two workers at once, and one on the making thread
+        rec.record_compiles(vec![
+            (t0 + Duration::from_millis(10), "scene_a".to_string(), 8.0, 0),
+            (t0 + Duration::from_millis(10), "scene_b".to_string(), 5.0, 1),
+            (t0 + Duration::from_millis(20), "blend".to_string(), 2.0, u32::MAX),
+        ]);
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"compile 0\""), "{json}");
+        assert!(json.contains("\"name\":\"compile 1\""), "{json}");
+        assert!(json.contains("\"name\":\"compile main\""), "{json}");
+        assert!(
+            json.contains("\"name\":\"scene_a\",\"cat\":\"compile\",\"ph\":\"X\",\"ts\":2000,\"dur\":8000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"scene_b\",\"cat\":\"compile\",\"ph\":\"X\",\"ts\":5000,\"dur\":5000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"blend\",\"cat\":\"compile\",\"ph\":\"X\",\"ts\":18000,\"dur\":2000"),
+            "{json}"
+        );
+        // the extra rides the main lane as an instant at its offset
+        assert!(
+            json.contains("\"name\":\"sync_obj 42\",\"cat\":\"main\",\"ph\":\"i\",\"s\":\"t\",\"ts\":1500"),
             "{json}"
         );
     }
