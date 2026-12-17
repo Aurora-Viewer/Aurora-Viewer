@@ -33,8 +33,9 @@ pub(super) fn candidates(path: &Path, prefs: &Preferences) -> Vec<(usize, PathBu
 /// The file a companion slot (0 to 2 the lower levels, 4 the physics) is
 /// looked for under, beside a High file of `stem`: the High file's name
 /// without its own ending, then the slot's. None when the slot's ending is
-/// empty or not a plain name: that slot is not looked for. The window's
-/// File names card shows the same names.
+/// empty or not a plain name, or when it names the High file itself (two
+/// slots sharing an ending): that slot is not looked for. The window's File
+/// names card shows the same names.
 pub(crate) fn companion_name(stem: &str, extension: &str, suffixes: &[String; 5], slot: usize) -> Option<String> {
     let high = &suffixes[3];
     let base = if high.is_empty() {
@@ -46,7 +47,8 @@ pub(crate) fn companion_name(stem: &str, extension: &str, suffixes: &[String; 5]
     if suffix.is_empty() || suffix.contains(['/', '\\', ':']) {
         return None;
     }
-    Some(format!("{base}_{suffix}.{extension}"))
+    let name = format!("{base}_{suffix}");
+    (name != stem).then(|| format!("{name}.{extension}"))
 }
 
 pub(super) fn identity(path: &Path) -> PathBuf {
@@ -105,6 +107,24 @@ mod tests {
         let mut none = sl.clone();
         none[0] = String::new();
         assert_eq!(companion_name("Chair", "dae", &none, 0), None, "not looked for");
+        // High and Low sharing LOD0: the High file is not its own companion,
+        // for the File names card as for discovery
+        let shared = ["LOD0", "LOD1", "LOD2", "LOD0", "PHYS"].map(String::from);
+        assert_eq!(companion_name("Chair_LOD0", "dae", &shared, 0), None, "the High file itself");
+        assert_eq!(
+            companion_name("Chair_LOD0", "dae", &shared, 1).as_deref(),
+            Some("Chair_LOD1.dae"),
+            "the other slots still are"
+        );
+        let shared_prefs = Preferences {
+            mesh_suffixes: shared,
+            ..Default::default()
+        };
+        assert!(
+            candidates(Path::new("Chair_LOD0.dae"), &shared_prefs)
+                .iter()
+                .all(|(level, _)| *level != 0)
+        );
         let prefs = Preferences {
             mesh_suffixes: games,
             ..Default::default()

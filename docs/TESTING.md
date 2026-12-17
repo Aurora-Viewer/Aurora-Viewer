@@ -8753,8 +8753,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   you" card of the selected row, with any `AURORA_DEMO_IMPORTS` flow:
   `answered` presses the fix of every open tip once, so the answered tips
   show as their one quiet group of single lines with Undo; `analyzing` shows
-  the shape as still being checked (the spinner row in the card, "checking
-  the shape…" in its header, the spinner beside Calculate price). With
+  the shape as still being checked (the spinner row in the card and
+  "checking the shape…" in its header; the footer's spinner beside
+  Calculate price is for work on another row, so a single mesh shows none
+  there). With
   `mesh-degenerate`, the bad triangles' tip shows without either.
 - **`AURORA_DEMO_IMPORTS=launcher|settings`** opens the empty import
   window or its Upload defaults page. Build > Import and its Preferences shortcut

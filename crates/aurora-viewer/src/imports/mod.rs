@@ -477,6 +477,18 @@ pub struct Entry {
     pub local_scene: bool,
     pub local_scene_size: Option<glam::Vec3>,
     pub watch: Option<local::Watch>,
+    /// The files its source was made from as they were read (taken on the
+    /// worker, the row's own file before its read): what a watch built on
+    /// the frame loop starts from, so a save made since is still noticed
+    /// and no file is asked about there (`local::Watch::new`).
+    pub read_stamp: local::Stamp,
+    /// The load preferences a mesh of the queue was first loaded with
+    /// (level file endings, model limit, weights, Reliable): what Reset
+    /// settings loads it with again, whatever they are now.
+    pub loaded_with: Option<Arc<Preferences>>,
+    /// Reset settings is loading this mesh again: its cards wait, since the
+    /// draft they edit is about to be replaced.
+    pub resetting: bool,
     /// The other files its source reads (a glTF material's maps and
     /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
     pub dependencies: Vec<std::path::PathBuf>,
@@ -628,6 +640,9 @@ impl Entry {
             local_scene,
             local_scene_size: None,
             watch: None,
+            read_stamp: Vec::new(),
+            loaded_with: None,
+            resetting: false,
             dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
@@ -653,7 +668,9 @@ pub(super) enum Worker {
     LiveUpdated(Uuid, Uuid, Box<Entry>, u64, bool),
     Encoded(Uuid, Result<Vec<u8>, String>),
     Preview(Uuid, u64, egui::ColorImage, Option<egui::ColorImage>),
-    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>),
+    /// A preview model made, with its floor as the worker measured it
+    /// (`ui::preview_column::lowest`).
+    Model(Uuid, u64, Arc<aurora_render::preview::Model>, Option<Arc<mesh::Prepared>>, f32),
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
@@ -678,9 +695,20 @@ pub(super) enum Worker {
             String,
         >,
     ),
+    /// The file saved as My preset was not there when its load ran: the
+    /// draft and the request's number. Nothing loads, as Firestorm's user
+    /// preset, with no error line.
+    PresetMissing(Uuid, u64),
+    /// A file was chosen in the picker for a level or the collision shape:
+    /// the draft, the level and the number of its request, sent before its
+    /// reply, so that the draft knows it is asked (a reply to an earlier
+    /// pick is then left, and a reset carries a collision file's shape).
+    FileAsked(Uuid, usize, u64),
     Local(Uuid, u64, Result<local::Prepared, String>),
     Watch(Uuid, local::Stamp),
-    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>),
+    /// A map file read for a material slot: the draft, the request, the
+    /// slot, the image, and the file's stamp from before its read.
+    Map(Uuid, Uuid, usize, Result<Option<LocalImage>, String>, local::Stamp),
     Remote(Uuid, LocalImage),
     Audio(Uuid, Uuid, aurora_audio::SoundClip, f32),
     /// A sound preview that could not be made: Play is free again.
@@ -772,6 +800,13 @@ pub struct Imports {
     rx: Receiver<Worker>,
     /// Numbers the file requests of every draft (`Worker::MeshFile`).
     file_requests: Arc<std::sync::atomic::AtomicU64>,
+    /// For each row being reset (Reset settings), the last file request
+    /// numbered when the reset started: a reply to one of those, still on
+    /// its way, is dropped by the draft the reset installs.
+    reset_cutoffs: HashMap<Uuid, u64>,
+    /// Level and collision file replies asked after a reset started and
+    /// back before it ended: applied to the draft the reset installs.
+    after_reset: Vec<Worker>,
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
@@ -782,6 +817,9 @@ pub struct Imports {
     only: Option<Vec<Uuid>>,
     uploaded: HashMap<Uuid, Receipt>,
     pub play_request: Option<Uuid>,
+    /// The row `play_request` was made for: while its bind runs the row's
+    /// player does not hold the request yet, and Stop still cancels it.
+    pub play_owner: Option<Uuid>,
     pub sound_playing: Option<Uuid>,
     pub playback: Vec<Playback>,
     pub local_uploads: Vec<local::Prepared>,
@@ -832,10 +870,6 @@ pub struct Imports {
     /// The world frame's origin the anchors' places above are in
     /// (`crate::build::follow_origin`).
     pub anchor_frame: Option<(u32, u32)>,
-    /// The watched files' stamps taken as a reload started, before they are
-    /// read: what that reload loaded (a save during the reload is then
-    /// still seen as a change).
-    reload_stamps: HashMap<Uuid, local::Stamp>,
     pub anchors_claimed: HashSet<Uuid>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
@@ -873,6 +907,8 @@ impl Default for Imports {
             tx,
             rx,
             file_requests: Default::default(),
+            reset_cutoffs: HashMap::new(),
+            after_reset: Vec::new(),
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
@@ -880,6 +916,7 @@ impl Default for Imports {
             only: None,
             uploaded: HashMap::new(),
             play_request: None,
+            play_owner: None,
             sound_playing: None,
             playback: Vec::new(),
             local_uploads: Vec::new(),
@@ -914,7 +951,6 @@ impl Default for Imports {
             anchors_dropped: Vec::new(),
             anchor_confirm: None,
             anchor_frame: None,
-            reload_stamps: HashMap::new(),
             anchors_claimed: HashSet::new(),
             persistence: Default::default(),
             local_status: Default::default(),
@@ -1677,9 +1713,24 @@ impl Imports {
                     }
                 }
                 Worker::Reloaded(id, result) => {
-                    let read = self.reload_stamps.remove(&id);
+                    let cutoff = self.reset_cutoffs.remove(&id);
+                    // the files chosen during the reset, for the new draft
+                    let (replay, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.after_reset)
+                        .into_iter()
+                        .partition(|reply| matches!(reply, Worker::MeshFile(row, ..) if *row == id));
+                    self.after_reset = kept;
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                        entry.resetting = false;
                         entry.reloading = false;
+                        // the files asked before the reset stay left, on the
+                        // draft it installs and on the one kept when it fails
+                        if let Some(cutoff) = cutoff
+                            && let Some(Source::Mesh(draft)) = &mut entry.source
+                        {
+                            for done in &mut draft.file_done {
+                                *done = (*done).max(cutoff);
+                            }
+                        }
                         // a reload the watch started (not the Reload button)
                         let auto = entry.watch.as_mut().is_some_and(|watch| std::mem::take(&mut watch.auto));
                         match result {
@@ -1690,12 +1741,53 @@ impl Imports {
                                     entry.material_index
                                 };
                                 let mut updated = loaded.remove(index);
+                                // the file requests the old draft numbered go
+                                // on in the new one: a reply it would have
+                                // dropped stays dropped, and after a reset so
+                                // does every reply asked before it
+                                let mut counters = None;
+                                let mut shape = None;
                                 if let Some(Source::Mesh(draft)) = &mut entry.source {
                                     draft.invalidate_quote();
                                     self.discarded_quotes.append(&mut draft.discarded_quotes);
+                                    counters = Some((draft.file_asked, draft.file_done));
+                                    // a collision file chosen during the reset
+                                    // brings its shape to the new draft (it has
+                                    // the default one), whether its reply came
+                                    // already, comes later or fails; another
+                                    // shape chosen since leaves it behind
+                                    let slot = mesh::Draft::file_slot(4);
+                                    if cutoff.is_some_and(|cutoff| draft.file_asked[slot] > cutoff)
+                                        && matches!(draft.options.physics_source, 5 | 8)
+                                    {
+                                        shape = Some(draft.options.physics_source);
+                                    }
+                                }
+                                if let Some(Source::Mesh(draft)) = &mut updated.source {
+                                    if let Some((asked, done)) = counters {
+                                        for slot in 0..asked.len() {
+                                            draft.file_asked[slot] = draft.file_asked[slot].max(asked[slot]);
+                                            draft.file_done[slot] = draft.file_done[slot].max(done[slot]);
+                                        }
+                                    }
+                                    if let Some(cutoff) = cutoff {
+                                        for done in &mut draft.file_done {
+                                            *done = (*done).max(cutoff);
+                                        }
+                                    }
+                                    if let Some(shape) = shape {
+                                        draft.options.physics_source = shape;
+                                    }
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();
+                                // a row whose first load failed takes the
+                                // preferences of its first good one for
+                                // Reset settings; a row loaded before keeps
+                                // its own
+                                if entry.loaded_with.is_none() {
+                                    entry.loaded_with = updated.loaded_with.take();
+                                }
                                 entry.material_map_requests = [None; 4];
                                 entry.sound = std::mem::take(&mut updated.sound);
                                 entry.status = Status::Ready;
@@ -1709,23 +1801,30 @@ impl Imports {
                                 // the files the source reads now (a map
                                 // renamed in the document)
                                 entry.dependencies = std::mem::take(&mut updated.dependencies);
+                                // what it was made from, stamped on the
+                                // worker before the read
+                                entry.read_stamp = std::mem::take(&mut updated.read_stamp);
                                 let old = entry.watch.take();
-                                let seen = old.as_ref().map(|watch| watch.stamp.clone());
-                                // an ordinary row's loader gives no watch:
-                                // Refresh keeps one, over the files the
-                                // reloaded source reads (stamped below)
-                                let paths = files::watch_paths(entry);
-                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths)));
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
                                 // files were read: never one taken after,
                                 // which would hide a save made meanwhile. A
-                                // file new to the watch has no stamp of its
-                                // read: the next check loads it again
-                                // (Watch::baseline).
-                                let kept = if auto { seen } else { read };
-                                if let (Some(watch), Some(kept)) = (&mut entry.watch, &kept) {
-                                    watch.baseline(kept);
+                                // file found while reading has a stamp only
+                                // if saved well before the read
+                                // (`local::stamp_since`), else the next check
+                                // loads it again. Nothing is asked of the disk
+                                // here.
+                                let kept = match &old {
+                                    Some(watch) if auto => watch.stamp.clone(),
+                                    _ => entry.read_stamp.clone(),
+                                };
+                                // an ordinary row's loader gives no watch:
+                                // Refresh keeps one, over the files the
+                                // reloaded source reads
+                                let paths = files::watch_paths(entry);
+                                entry.watch = updated.watch.take().or_else(|| old.map(|_| local::Watch::new(paths, &kept)));
+                                if let Some(watch) = &mut entry.watch {
+                                    watch.baseline(&kept);
                                 }
                                 entry.sync_image_size(self.load_preferences.limit_texture_size);
                             }
@@ -1746,6 +1845,9 @@ impl Imports {
                             }
                             Err(error) => entry.status = Status::Error(error),
                         }
+                    }
+                    for reply in replay {
+                        let _ = self.tx.send(reply);
                     }
                 }
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
@@ -1802,8 +1904,9 @@ impl Imports {
                 Worker::AnimationModel(generation, result) => {
                     self.complete_animation_model(generation, result);
                 }
-                Worker::Model(id, generation, model, prepared) => {
+                Worker::Model(id, generation, model, prepared, floor) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
+                        ui::remember_floor(ctx, &model, floor);
                         entry.preview_pending = false;
                         entry.model = Some(model);
                         entry.model_generation = Some(generation);
@@ -1874,7 +1977,7 @@ impl Imports {
                     }
                 }
                 Worker::Remote(asset, image) => self.cached_map(asset, image),
-                Worker::Map(id, request, slot, result) => {
+                Worker::Map(id, request, slot, result, read) => {
                     if let Some(entry) = self
                         .entries
                         .iter_mut()
@@ -1887,12 +1990,14 @@ impl Imports {
                         };
                         match result {
                             Ok(Some(image)) => {
-                                if entry.local
-                                    && let Some(path) = &image.path
-                                {
-                                    let mut paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-                                    paths.push(path.clone());
-                                    entry.watch = Some(local::Watch::new(paths));
+                                if let Some(path) = &image.path {
+                                    // a row of the queue keeps what it read,
+                                    // for Refresh turned on later
+                                    if entry.local || entry.watch.is_some() {
+                                        local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                                    } else {
+                                        entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                                    }
                                 }
                                 images[slot] = Some(image);
                                 maps::set(value, slot, None);
@@ -1946,6 +2051,18 @@ impl Imports {
                     }
                 }
                 Worker::MeshFile(id, level, request, result) => {
+                    // while a reset runs, a file asked before it is left (it
+                    // would change the draft about to be replaced, its path
+                    // included) and one asked since waits for the draft it
+                    // installs
+                    if let Some(cutoff) = self.reset_cutoffs.get(&id).copied() {
+                        if request > cutoff {
+                            self.after_reset.push(Worker::MeshFile(id, level, request, result));
+                        } else {
+                            log::info!("import: a file asked before Reset settings dropped");
+                        }
+                        continue;
+                    }
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                     {
@@ -1956,9 +2073,11 @@ impl Imports {
                         }
                         match result {
                             // another collision shape chosen while the file
-                            // loaded (Hull meanwhile): the late file is left
-                            Ok(_) if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
-                                log::info!("import: collision file dropped, another shape is chosen now");
+                            // loaded (Hull meanwhile): the late file is left,
+                            // and so is its failure, which is about a shape
+                            // no longer used
+                            _ if level >= 4 && draft.options.physics_source != if level == 8 { 8 } else { 5 } => {
+                                log::info!("import: collision file reply dropped, another shape is chosen now");
                             }
                             Ok((scene, images, path, read)) => {
                                 draft.invalidate();
@@ -2010,6 +2129,11 @@ impl Imports {
                                 {
                                     self.message.clear();
                                 }
+                                // the new file as it was before its read, and
+                                // the files it reads in turn; one the row also
+                                // read with another stamp is held in two
+                                // versions (`local::merge`)
+                                entry.read_stamp = local::merge(&entry.read_stamp, &read);
                                 if entry.local {
                                     let live = entry.local_live;
                                     let kept = entry.watch.as_ref().map(|watch| watch.stamp.clone());
@@ -2018,9 +2142,8 @@ impl Imports {
                                     // the files watched before keep their
                                     // stamps, the new one the stamp taken
                                     // before its read
-                                    if let (Some(watch), Some(mut kept)) = (&mut entry.watch, kept) {
-                                        kept.extend(read);
-                                        watch.baseline(&kept);
+                                    if let (Some(watch), Some(kept)) = (&mut entry.watch, kept) {
+                                        watch.baseline(&local::merge(&kept, &read));
                                     }
                                 } else {
                                     // a queued row's Refresh watches the new file too
@@ -2036,6 +2159,25 @@ impl Imports {
                                 self.message = error;
                             }
                         }
+                    }
+                }
+                Worker::FileAsked(id, level, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                    {
+                        let slot = mesh::Draft::file_slot(level);
+                        draft.file_asked[slot] = draft.file_asked[slot].max(request);
+                    }
+                }
+                Worker::PresetMissing(id, request) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
+                        && let Some(Source::Mesh(draft)) = &mut entry.source
+                        && draft.takes_file(8, request)
+                    {
+                        // the file kept (one loaded before) is not My
+                        // preset's: it was retired when the load was asked
+                        log::info!("import: no file saved as My preset to load");
+                        draft.physics_preset = false;
                     }
                 }
                 Worker::Audio(request, entry, clip, duration) if self.play_request == Some(request) => {
@@ -2197,6 +2339,7 @@ impl Imports {
             entry.player.resume_at = None;
         }
         self.play_request = Some(request);
+        self.play_owner = Some(id);
         if let Some(entry) = self.entries.iter().find(|entry| entry.id == id)
             && let (Some(Source::Animation { animation, .. }), Some(bound)) = (&entry.source, &entry.player.bound)
             && animation::metadata(animation) == animation::metadata(&bound.anim)

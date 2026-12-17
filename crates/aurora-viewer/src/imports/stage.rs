@@ -117,6 +117,10 @@ impl Imports {
             copy.source_folders.clone_from(&original.source_folders);
             copy.material_index = original.material_index;
             copy.loose_maps.clone_from(&original.loose_maps);
+            // what it was read from and first loaded with: Refresh and Reset
+            // settings on the row it becomes
+            copy.read_stamp.clone_from(&original.read_stamp);
+            copy.loaded_with.clone_from(&original.loaded_with);
             copy.folder = if prefs.use_default_folders {
                 Self::default_folder(world, inventory, kind)
             } else {
