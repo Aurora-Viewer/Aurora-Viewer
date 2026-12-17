@@ -1,7 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm and Alchemy sources (indra/):
-//   [Firestorm] llcommon/llstring.cpp, llrender/llfontfreetype.cpp
+//   [Firestorm] llcommon/llstring.cpp, llrender/llfontfreetype.cpp,
+//   newview/lltoastnotifypanel.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/lltextbase.cpp
+//     Copyright (C) 2009-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Alchemy] llcommon/llstring.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -286,27 +290,36 @@ impl Emoji {
 
     /// Is `c`, followed by `next`, drawn as a color emoji (#6686)?
     ///
-    /// From U+1F000 on, every character the font draws is a picture, like
-    /// Firestorm's "genuine" emoji (`LLStringOps::isEmoji`,
-    /// indra/llcommon/llstring.cpp; `LLFontFreetype::addGlyph`,
-    /// indra/llrender/llfontfreetype.cpp, tries the text fonts first for the
-    /// rest). Below, only those Unicode presents as
-    /// emoji by default (Emoji_Presentation: ⌚ ☕ ✅ ✨ ⭐) or that U+FE0F asks
-    /// for (❤️, ▶️), like Alchemy's `LLStringOps::isEmoji` (same file): the
-    /// symbols that are text by default (▶ ◀ ✔ ♥) stay text, as Firestorm and
-    /// Alchemy draw them on scripts' dialog buttons. Firestorm draws even ▶️
-    /// as text, ignoring the selector; Alchemy honours it, and so does Aurora:
-    /// the sender asked for the picture. U+FE0E always asks for text.
+    /// Alchemy's rule, in every text (`LLStringOps::isEmoji`,
+    /// indra/llcommon/llstring.cpp, and its shaping of the variation
+    /// selectors): the characters Unicode presents as emoji by default
+    /// (Emoji_Presentation: 😀 ⌚ ✅ ✨ ⭐) and those U+FE0F asks for (❤️, ▶️,
+    /// ©️) are pictures; the symbols that are text by default (▶ ◀ ✔ ♥ ©) stay
+    /// text, and U+FE0E always asks for text. From U+1F000 on, a character
+    /// the font draws is a picture even when Unicode makes it text by default
+    /// (🕊 🌡), like Firestorm's "genuine" emoji (same function).
+    ///
+    /// Firestorm has two rules. Script dialogs (`setUseEmoji(!mIsScriptDialog)`,
+    /// kept from the Second Life viewer, indra/newview/lltoastnotifypanel.cpp),
+    /// and on the grid its nearby chat toasts, draw a symbol below U+1F000 as
+    /// text whenever a text font has it (`LLFontFreetype::addGlyph`,
+    /// indra/llrender/llfontfreetype.cpp), ignoring both selectors; its chat
+    /// window draws every character of its emoji list as a picture, ▶ and ©
+    /// included (`LLTextBase` emoji segments, indra/llui/lltextbase.cpp).
+    /// Alchemy's one rule was chosen by the human on 2026-12-17: a script's ▶
+    /// stays a triangle, as in Firestorm's dialogs, and a sender's selector
+    /// is honoured.
     fn picture(&self, c: char, next: Option<char>) -> bool {
-        if (c as u32) < 0x2190 || next == Some(TEXT_PRESENTATION) || !self.in_font(c) {
+        // below ©, nothing is an emoji (digits, # and * only with a keycap)
+        if (c as u32) < 0xA9 || next == Some(TEXT_PRESENTATION) || !self.in_font(c) {
             return false;
         }
         (c as u32) >= 0x1F000 || next == Some(EMOJI_PRESENTATION) || egui::epaint::text::has_emoji_presentation(c.encode_utf8(&mut [0; 4]))
     }
 
-    /// Can the picker and the recent row draw it? Wider than [`Emoji::any_picture`],
-    /// whose lower bound keeps text like ™ out of the messages: the Symbols
-    /// tab offers it as a picture.
+    /// Can the picker and the recent row draw it? Wider than [`Emoji::any_picture`]
+    /// for the symbols that are text by default (™, ©): the Symbols tab
+    /// offers them as pictures.
     fn in_font(&self, c: char) -> bool {
         self.face.as_ref().is_some_and(|f| f.glyph_index(c).is_some())
     }
@@ -959,10 +972,11 @@ mod tests {
     /// The Symbols tab offers them, so they can become favourites: they must
     /// stay reachable, or a favourite could never be removed.
     #[test]
-    fn symbols_under_the_message_bound_stay_in_the_favorites() {
+    fn text_default_symbols_stay_in_the_favorites() {
         let emoji = Emoji::load();
         for c in ['©', '®', '™', '‼', '⁉', 'ℹ'] {
             assert!(!emoji.any_picture(c.encode_utf8(&mut [0; 4])), "{c} is text in a message");
+            assert!(emoji.any_picture(&format!("{c}\u{FE0F}")), "{c} with U+FE0F is a picture");
             assert!(emoji.in_font(c), "{c} is a picture in the picker");
         }
     }
