@@ -701,8 +701,7 @@ fn emoji_picker(
                     starred = true;
                 }
                 if let Some(c) = picked.chosen {
-                    // with its selector (❤️), or it shows as text (#6686)
-                    chat.input.push_str(&crate::ui::emoji::recent::written(c));
+                    chat.input.push(c);
                     close = !ui.input(|i| i.modifiers.shift);
                 }
                 escape = picked.escape;

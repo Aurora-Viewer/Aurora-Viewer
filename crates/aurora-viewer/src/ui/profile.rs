@@ -2821,10 +2821,7 @@ mod tests {
         let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let p = crate::theme::Theme::default().palette();
         let mut emoji = super::super::emoji::Emoji::load();
-        assert!(
-            emoji.any_picture("😀") && emoji.any_picture("🐺"),
-            "the colour emoji font is loaded"
-        );
+        assert!(emoji.has('😀') && emoji.has('🐺'), "the colour emoji font is loaded");
         for text in ["Before 😀 after 🐺 end", "Before 😀 after\n\nAnother 🐺 line"] {
             let mut frames = Frames::new();
             let mut names = HashSet::new();

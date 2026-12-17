@@ -8218,10 +8218,11 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
         });
         return ev;
     }
-    // `symbols` (#6686): a script's triangles, text by default like
-    // Firestorm's and Alchemy's, with each variation selector; the message:
-    // symbols that are text by default, the same asking for emoji (U+FE0F),
-    // then characters drawn as emoji by default.
+    // `symbols` (#6686): a script's triangles, text as in Alchemy's dialogs,
+    // with each variation selector (which change nothing there); the
+    // message: symbols Alchemy's text fonts have, the same with U+FE0F (still
+    // text), then emoji its text fonts have (text) and those they lack and
+    // from U+1F000 (pictures).
     if menu == "symbols" {
         let labels = [
             "▶ 25B6",
@@ -8243,7 +8244,7 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
             object_name: aurora_i18n::tr!("demo-fountain").into(),
             owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
             owner_id: Uuid::nil(),
-            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ✅ ✨ ⭐ 🔥 🌡".into(),
+            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ⭐ ☕ ⚡ ✅ ✨ ❌ 🔥 🌡".into(),
             channel: -4243,
             buttons: labels.iter().map(|l| (*l).to_owned()).collect(),
         });

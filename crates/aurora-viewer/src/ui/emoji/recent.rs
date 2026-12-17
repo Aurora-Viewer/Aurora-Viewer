@@ -72,16 +72,15 @@ fn is_emoji(c: char, next: Option<char>) -> bool {
     }
     let text = c.to_string();
     // the list also answers for the bare form of what wants the selector;
-    // from U+2600 the picker wrote them without it before #6686 (❤)
+    // from U+2600 the picker itself writes them without it (❤)
     emojis::get(&text).is_some_and(|e| e.as_str() == text || next == Some(VARIATION) || c >= '\u{2600}')
 }
 
 /// `c` as text: with its selector when it is only an emoji with one (⏱,
-/// ©, ❤), so that it reads as an emoji again when sent, and shows as one
-/// here: a symbol that is text by default is drawn as text alone (#6686).
-pub(crate) fn written(c: char) -> String {
+/// ©), so that it reads as an emoji again when sent.
+fn written(c: char) -> String {
     let mut text = c.to_string();
-    if emojis::get(&text).is_some_and(|e| e.as_str() != text) {
+    if c < '\u{2600}' && emojis::get(&text).is_some_and(|e| e.as_str() != text) {
         text.push(VARIATION);
     }
     text
@@ -493,7 +492,7 @@ mod tests {
         assert!(remember(&mut list, &text));
         assert_eq!(list, ['⏱', '©', '↔']);
         assert_eq!(written('😂'), "😂");
-        assert_eq!(written('❤'), "❤\u{FE0F}");
+        assert_eq!(written('❤'), "❤");
     }
 
     #[test]
