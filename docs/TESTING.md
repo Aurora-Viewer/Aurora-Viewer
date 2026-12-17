@@ -19825,9 +19825,11 @@ describes its own machine and settings. The packet's thread scalars
 beside its draws and, like its video-memory work (staged, moved, new
 and freed bytes, MB), also ride counters every fourth packet. The ring holds the last 20 seconds, or
 `AURORA_PROFILE_TRACE_SECONDS` seconds (1 to 3600) when set. Named steps (`inventory::show` and the like, over
-0.1 ms) ride their own `main steps` lane, laid in order from the
-frame's start: their durations are exact; which lap each ran in is not
-recorded. Search a slice name in Perfetto to sum it over a
+0.1 ms) ride their own `main steps (packed)` lane, laid in order from
+the frame's start and marked `"packed":true`: their durations are
+exact (a summary packing); which lap each ran in is not recorded. An
+`fg` counter gives frame generation per packet (1 when it did
+measured work). Search a slice name in Perfetto to sum it over a
 selection. Within a lane the placement is exact; between lanes it is
 approximate: parts are laid in running order inside their lap (their
 durations clamped to the lap), a frame or packet whose measured work
