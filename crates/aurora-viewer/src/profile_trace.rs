@@ -84,6 +84,8 @@ struct RenderSample {
     thread_ms: f32,
     thread_idle_ms: f32,
     input_ms: f32,
+    /// Frame generation did work for this packet.
+    fg: bool,
 }
 
 /// Main-side measurements of one submitted packet, by its explicit
@@ -502,6 +504,9 @@ impl Recorder {
             // the presented packet's own input delay, not a main-side
             // scalar: the renderer sets it on that packet's stats
             input_ms: stats.input_ms.unwrap_or(0.0),
+            // frame generation did work for this packet (its GPU time
+            // was measured; without timestamps this reads false)
+            fg: stats.gpu_fg.is_some(),
         });
     }
 
@@ -728,7 +733,7 @@ impl Recorder {
         meta(out, &mut first, "main", 1);
         meta(out, &mut first, "aurora-render", 2);
         meta(out, &mut first, "GPU", 3);
-        meta(out, &mut first, "main steps", 4);
+        meta(out, &mut first, "main steps (packed)", 4);
         // compile lanes, only the workers that made something
         let mut compile_lanes: Vec<u32> = Vec::new();
         for c in &self.compiles {
@@ -962,13 +967,14 @@ impl Recorder {
                 instant(out, &mut first, &json_escape(name), frame_start + *off_us, &args);
             }
             main_end = cursor;
-            // named steps on their own lane, laid in order from the
-            // frame's start (their lap is not recorded; durations exact)
+            // named steps on their own lane, packed in order from the
+            // frame's start (their lap is not recorded; durations
+            // exact, placement a summary packing, labelled as such)
             let mut step_cursor = frame.start_us.max(steps_end);
             for &(name, ms) in &frame.steps {
                 let dur = us(ms);
                 if dur > 0 {
-                    let args = format!("{{\"frame\":{}}}", frame.seq);
+                    let args = format!("{{\"frame\":{},\"packed\":true}}", frame.seq);
                     event(out, &mut first, name, "step", 4, step_cursor, dur, &args);
                 }
                 step_cursor += dur;
@@ -1056,6 +1062,8 @@ impl Recorder {
                 sample.start_us,
                 &format!("{:.3}", render_total.max(0.0)),
             );
+            // frame generation, per packet (1 when it did work)
+            counter(out, &mut first, "fg", sample.start_us, if sample.fg { "1" } else { "0" });
             if let Some(&gpu_total) = gpu_totals.get(&(sample.generation, sample.index)) {
                 let at = if sample.submit_us == u64::MAX {
                     sample.start_us
@@ -1608,6 +1616,46 @@ mod tests {
         assert!(rec.retained_events() <= 1_000 + 64, "estimate {}", rec.retained_events());
         let json = rec.to_json();
         assert!(json.contains("\"frame\":200"), "{json}");
+    }
+
+    #[test]
+    fn fg_track_and_packed_steps_are_labelled() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        rec.record_render(&RenderStats {
+            frame_index: 1,
+            generation: 1,
+            render_started: Some(t0),
+            cpu_phases: phases,
+            gpu_fg: Some(2.0),
+            ..Default::default()
+        });
+        rec.record_render(&RenderStats {
+            frame_index: 2,
+            generation: 1,
+            render_started: Some(t0 + Duration::from_millis(2)),
+            cpu_phases: phases,
+            ..Default::default()
+        });
+        let (mut laps, cycles) = frame(1.0, 0.0);
+        laps[Lap::Events as usize] = 1.0;
+        rec.record_main(
+            t0,
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            vec![("some_step", 0.5)],
+        );
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"main steps (packed)\""), "{json}");
+        assert!(json.contains("\"packed\":true"), "{json}");
+        assert!(json.contains("\"name\":\"fg\",\"ph\":\"C\""), "{json}");
+        assert!(json.contains("\"fg\":1"), "{json}");
+        assert!(json.contains("\"fg\":0"), "{json}");
     }
 
     #[test]
