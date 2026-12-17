@@ -14313,6 +14313,7 @@ impl App {
                     weeds.append(&mut self.scene.lists);
                     self.scene.tumbleweeds = weeds;
                 }
+                t_part = self.scene.parts.lap(Part::ListsWeeds, t_part);
             } else {
                 // nothing of the last lists is kept (what a view adds to
                 // them each frame, the Avatar Studio's podium, would pile
@@ -14320,8 +14321,8 @@ impl App {
                 // mode and the pause behind give their memory back there
                 self.scene.lists.clear();
                 self.scene.paused_texture_wants();
+                t_part = self.scene.parts.lap(Part::ListsPaused, t_part);
             }
-            t_part = self.scene.parts.lap(Part::ListsWeeds, t_part);
             // after the display, which may release a mesh the Features tab
             // still needs (and while it is paused: the tab is still shown)
             self.build.mesh_physics.apply(&mut self.scene.meshes);
@@ -14726,6 +14727,10 @@ impl App {
             }
             let wind = self.sea_wind();
             let tune = self.settings.sea.tune();
+            self.scene.parts.lap(Part::ParamsWater, t_part);
+            // the effects measured their own parts inside; the parts
+            // travel apart for the call and merge back after it
+            let mut water_parts = std::mem::take(&mut self.scene.parts);
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
@@ -14737,7 +14742,10 @@ impl App {
                 tune,
                 // the sea grid's shore maps made since (water_shore.rs)
                 std::mem::take(&mut gfx.renderer.shore_maps),
+                &mut water_parts,
             );
+            self.scene.parts.merge(&water_parts);
+            t_part = Instant::now();
             // the avatars get wet in it (scene/avatar_wet.rs, run as the
             // anchors are written)
             self.scene.avatar_wet.settings = Some(self.settings.water_effects.render());
@@ -14747,7 +14755,7 @@ impl App {
             self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
             // floating objects ride the same sea (scene/water_ride.rs)
             let held = self.held_for_water();
-            self.scene.parts.lap(Part::ParamsWater, t_part);
+            self.scene.parts.lap(Part::ParamsWaterHeld, t_part);
             crate::scene::water_ride::update(
                 &mut self.world,
                 self.settings.water_effects.render(),
