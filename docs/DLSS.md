@@ -524,17 +524,18 @@ Windows.
   with it on. Before that present, the video memory free must cover NVIDIA's
   estimate for the window's size (272 MB at 1080p, 489 MB at 1440p, 725 MB
   at 4K), in a reading of the driver's budget and usage begun after the
-  upscaler was made, or the last one after 2 seconds without;
+  upscaler was made, or the last one after 2 seconds without (it is made
+  unchecked where the driver gave no reading at all in that time);
   until then the drawn frames are shown alone, the log says `not made for
   <W>x<H>` and Preferences that it is not running for now. It is not checked
   again while it runs, but is once its memory was let go: after the window
   was behind, the setting off and on, or its try again after failures.
   Linux's feature outlives an upscaler; Windows' does not.
 - **Off after failures in a row.** Ten frames in a row with a failed
-  Streamline call (its tags, its options or its state) turn it off as on
-  Linux: tried once more 5 seconds later with the window in front, then at
-  another window size or once its setting is off and on; Preferences says
-  so.
+  Streamline call (its tags, its options, asked on or off, or its state)
+  turn it off as on Linux: tried once more 5 seconds later with the window
+  in front, then at another window size or once its setting is off and on;
+  Preferences says so.
 - **Vsync is not applied** while it is on: NVIDIA supports vsync with frame
   generation on Direct3D 12 only (DLSS-G guide §22.5), so the window
   presents in the vsync-off mode until it is turned off, the window is

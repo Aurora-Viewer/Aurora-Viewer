@@ -7613,10 +7613,13 @@ mod imp {
                 }
                 Some(Err(e)) => {
                     self.fg_failed(&e);
+                    // (asked off too: still on from the frame before, its
+                    // state read after the present would count as a
+                    // generation, `fg_end`)
+                    self.fg_win.outcome.get_or_insert(Err(e));
                     if on {
                         // (the room was there: no longer held for it)
                         FG_HELD.store(false, Ordering::Relaxed);
-                        self.fg_win.outcome.get_or_insert(Err(e));
                         // (still on from the frame before, this present
                         // would generate from images not tagged for it)
                         self.fg_off();
@@ -7628,8 +7631,9 @@ mod imp {
         }
 
         /// What this frame's calls for Windows' frame generation gave, once
-        /// a frame, after its present ([`Dlss::fg_end`]): None where it was
-        /// not asked on. The renderer turns it off after failures in a row
+        /// a frame, after its present ([`Dlss::fg_end`]): the first failure,
+        /// asked on or off, else Ok where it was on, None where it was off.
+        /// The renderer turns it off after failures in a row
         /// (dlss_fg.rs `GaveUp`); a status other than OK is no failed call
         /// and has its own rule (`bad`).
         #[cfg(windows)]
