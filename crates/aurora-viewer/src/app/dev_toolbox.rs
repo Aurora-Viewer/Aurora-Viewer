@@ -307,7 +307,9 @@ impl App {
             "P4" => self.scene.still.is_some(),
             "P5" => self.scene.sync_check_on(),
             "P6" => self.frame_profile.enabled(),
-            "P7" => self.frame_profile.trace_on(),
+            // on while recording, and while a failed write's kept
+            // recording waits for the retry a click on it dumps
+            "P7" => self.frame_profile.trace_on() || self.frame_profile.trace_snapshot_pending(),
             "M1" => crate::media::debug_on(),
             _ => false,
         }
@@ -357,7 +359,13 @@ impl App {
                 // a fresh profile for the log summaries, but the P7
                 // recording (and live measuring) carries over: P6 is
                 // not a dump switch
-                let mut profile = crate::frame_profile::FrameProfile::new(on);
+                // while a recording carries over, the frame's named
+                // steps gathered so far are kept with it
+                let mut profile = if self.frame_profile.trace_on() || self.frame_profile.trace_snapshot_pending() {
+                    crate::frame_profile::FrameProfile::new_keep_steps(on)
+                } else {
+                    crate::frame_profile::FrameProfile::new(on)
+                };
                 profile.adopt_recording_from(&mut self.frame_profile);
                 self.frame_profile = profile;
                 self.net_profile = crate::net_profile::NetProfile::new(on);

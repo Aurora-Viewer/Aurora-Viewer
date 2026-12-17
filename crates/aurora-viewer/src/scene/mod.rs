@@ -4570,7 +4570,7 @@ impl Scene {
             std::time::Duration::ZERO,
             &mut synced,
         );
-        self.parts.add(Part::SyncArrivals, started.elapsed().as_secs_f32() * 1000.0);
+        self.parts.add(Part::SyncArrivalsAfter, started.elapsed().as_secs_f32() * 1000.0);
         if let Some(s) = &mut slow {
             s.fulls(sync_slow::Full::Arrival, synced.len() - before, started);
         }

@@ -21,6 +21,7 @@ use aurora_render::gpu_outside::GpuOutside;
 use aurora_render::light_tiles::LightCulling;
 use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
 use std::fmt::Write;
+use std::io::Write as _;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -286,6 +287,9 @@ pub enum Part {
     /// `Scene::sync`: the waiting full syncs served from the backlog
     /// (accumulated).
     SyncBacklog,
+    /// `Scene::sync`: the second arrival pass, after the backlog
+    /// (kept apart so the trace keeps the measured order).
+    SyncArrivalsAfter,
     /// `Scene::sync`: the sync checker sweep (accumulated).
     SyncCheck,
     /// `Scene::sync`: the avatars' full syncs (part of `SyncFulls`).
@@ -331,6 +335,11 @@ pub enum Part {
     /// Water dripping off the wet avatars (`Params`, inside
     /// `Scene::update_water_effects`).
     ParamsWaterDrip,
+    /// The rest of the effects' update before `WaterEffects::update`
+    /// proper: the sea log lines and shore maps taken, measured to
+    /// its start (`Params`, inside `Scene::update_water_effects`).
+    /// It runs first, so it stands first in the lap.
+    ParamsWaterUpdate,
     /// Water effects: the contact ground resampled (the periodic
     /// ground grid walk, `WaterEffects::update`).
     ParamsWaterGround,
@@ -356,10 +365,6 @@ pub enum Part {
     /// Water effects: contacts and splashes processed (the candidate
     /// scan, the body samples, the events emitted).
     ParamsWaterContacts,
-    /// The rest of the effects' update around those parts: the sea
-    /// log lines and shore maps taken before it, measured to its
-    /// start (`Params`, inside `Scene::update_water_effects`).
-    ParamsWaterUpdate,
     /// The linksets held for the water and the wetness settings
     /// (`Params`).
     ParamsWaterHeld,
@@ -495,7 +500,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 102] = [
+    pub const ALL: [Part; 103] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -519,6 +524,7 @@ impl Part {
         Part::SyncFulls,
         Part::SyncArrivals,
         Part::SyncBacklog,
+        Part::SyncArrivalsAfter,
         Part::SyncCheck,
         Part::SyncAvatars,
         Part::SyncAnchors,
@@ -536,6 +542,7 @@ impl Part {
         Part::ParamsWaterAdvance,
         Part::ParamsWaterCrash,
         Part::ParamsWaterDrip,
+        Part::ParamsWaterUpdate,
         Part::ParamsWaterGround,
         Part::ParamsWaterShelter,
         Part::ParamsWaterShore,
@@ -544,7 +551,6 @@ impl Part {
         Part::ParamsWaterCollect,
         Part::ParamsWaterBakeWorker,
         Part::ParamsWaterContacts,
-        Part::ParamsWaterUpdate,
         Part::ParamsWaterHeld,
         Part::ParamsWaterScan,
         Part::ParamsWaterRide,
@@ -613,7 +619,9 @@ impl Part {
             i if i < Part::AgentSetup as usize => "l_",
             i if i < Part::UiBars as usize => "a_",
             i if i < Part::RenderPre as usize => "u_",
-            i if i < Part::PoseSetup as usize => "r_",
+            // `m_` (main thread), not `r_`: the render thread's own
+            // `post` phase already prints as `r_post` in the summary
+            i if i < Part::PoseSetup as usize => "m_",
             i if i < Part::EventsDrain as usize => "v_",
             _ => "n_",
         }
@@ -644,6 +652,7 @@ impl Part {
             Part::SyncFulls => "sync_fulls",
             Part::SyncArrivals => "sync_arrivals",
             Part::SyncBacklog => "sync_backlog",
+            Part::SyncArrivalsAfter => "sync_arrivals_after",
             Part::SyncCheck => "sync_check",
             Part::SyncAvatars => "sync_avatars",
             Part::SyncAnchors => "sync_anchors",
@@ -755,6 +764,7 @@ impl Part {
             Part::SyncFulls => "s_sync_fulls",
             Part::SyncArrivals => "s_sync_arrivals",
             Part::SyncBacklog => "s_sync_backlog",
+            Part::SyncArrivalsAfter => "s_sync_arrivals_after",
             Part::SyncCheck => "s_sync_check",
             Part::SyncAvatars => "s_sync_avatars",
             Part::SyncAnchors => "s_sync_anchors",
@@ -822,10 +832,10 @@ impl Part {
             Part::UiOptions => "u_options",
             Part::UiRest => "u_rest",
             Part::UiPass => "u_pass",
-            Part::RenderPre => "r_pre",
-            Part::RenderPacket => "r_packet",
-            Part::RenderWait => "r_wait",
-            Part::RenderPost => "r_post",
+            Part::RenderPre => "m_pre",
+            Part::RenderPacket => "m_packet",
+            Part::RenderWait => "m_wait",
+            Part::RenderPost => "m_post",
             Part::PoseSetup => "v_pose_setup",
             Part::PosePrep => "v_pose_prep",
             Part::PoseEval => "v_pose_eval",
@@ -861,6 +871,7 @@ impl Part {
             | Part::SyncFulls
             | Part::SyncArrivals
             | Part::SyncBacklog
+            | Part::SyncArrivalsAfter
             | Part::SyncCheck
             | Part::SyncAvatars
             | Part::SyncAnchors
@@ -1395,15 +1406,20 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
 /// Writes the trace JSON to `tmp`, gzipped at fast compression when
 /// `gzip` (the `.json.gz` names; Perfetto opens them directly).
 fn write_trace_json(tmp: &std::path::Path, rec: &crate::profile_trace::Recorder, gzip: bool) -> std::io::Result<()> {
-    // streamed through a buffer: the JSON is never held whole
+    // streamed through a buffer: the JSON is never held whole; the
+    // final flush is checked either way, so a filesystem rejecting
+    // the last bytes fails the write instead of publishing a
+    // truncated trace (a BufWriter's drop ignores flush errors)
     let file = std::io::BufWriter::new(std::fs::File::create(tmp)?);
     if gzip {
         let mut z = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
         rec.write_to(&mut z)?;
-        z.finish()?;
+        let mut file = z.finish()?;
+        file.flush()?;
     } else {
         let mut file = file;
         rec.write_to(&mut file)?;
+        file.flush()?;
     }
     Ok(())
 }
@@ -1471,6 +1487,19 @@ impl FrameProfile {
         // between
         COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
         STEPS.with_borrow_mut(Vec::clear);
+        Self::blank(enabled)
+    }
+
+    /// Like [`Self::new`] without forgetting the named steps gathered
+    /// so far in the frame being measured: a replacement profile
+    /// whose recording carries over (Dev Toolbox P6 during P7) keeps
+    /// the steps the frame already took.
+    pub(crate) fn new_keep_steps(enabled: bool) -> Self {
+        COLLECTING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+        Self::blank(enabled)
+    }
+
+    fn blank(enabled: bool) -> Self {
         FrameProfile {
             enabled,
             live: false,
@@ -1527,12 +1556,23 @@ impl FrameProfile {
         self.trace.is_some()
     }
 
+    /// A recording whose write failed is kept for a retry (the next
+    /// dump, by toggle or at exit, writes it).
+    pub fn trace_snapshot_pending(&self) -> bool {
+        self.trace_snapshot.is_some()
+    }
+
     /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), timed by
     /// the scene and already cut to the costliest few: object syncs by
     /// their formatted name, avatar poses by owner (named here, for
     /// the retained entries only, by the first 8 of the id). They ride
     /// the trace as instant markers on the main lane.
     pub fn note_extras(&mut self, syncs: Vec<(Instant, String, f32)>, poses: Vec<(Instant, uuid::Uuid, f32)>) {
+        // trace-only marks: dropped while no recording is on, so a
+        // stopped stretch cannot pile them up undrained
+        if self.trace.is_none() {
+            return;
+        }
         self.frame_extras.extend(syncs);
         self.frame_extras.extend(poses.into_iter().map(|(at, owner, ms)| {
             let short: String = owner.simple().to_string().chars().take(8).collect();
@@ -1596,8 +1636,10 @@ impl FrameProfile {
     pub fn set_trace(&mut self, on: bool) {
         if on {
             if self.trace.is_none() {
-                // a new recording supersedes a failed write's kept one
-                self.trace_snapshot = None;
+                // a failed write's kept recording stays pending
+                // beside the new one: it is superseded only when a
+                // later dump succeeds (see `take_finished_trace`),
+                // so starting again cannot silently discard it
                 let mut rec = crate::profile_trace::Recorder::default();
                 rec.set_window(trace_window_from_env());
                 rec.set_event_cap(trace_events_from_env());
@@ -1654,23 +1696,34 @@ impl FrameProfile {
                 None => return Err("profile trace is not recording".to_string()),
             },
         };
-        let (path, is_default) = resolve_trace_path(
-            self.trace_path.as_deref(),
-            &crate::logging::logs_dir(),
-            &crate::snapshot::local_stamp(),
-        );
-        let open_after = open_folder && is_default;
+        // the final name is chosen on the worker: the default-name
+        // lookup stats the folder per candidate, which must not
+        // stall this frame; the returned path is the expected name
+        // (an explicit path is exact, the default one gains a `-2`
+        // suffix only when the base name is taken in the same second)
+        let explicit = self.trace_path.clone();
+        let stamp = crate::snapshot::local_stamp();
+        let dir = crate::logging::logs_dir();
+        let shown = match &explicit {
+            Some(path) => path.clone(),
+            None => dir.join(format!("aurora-trace-{stamp}.json.gz")),
+        };
         let frames = rec.frame_count();
-        let shown = path.clone();
         // receiver first: the recorder crosses only once the thread
         // exists, so a spawn failure leaves it here for a retry (or
         // the exit dump) instead of dropping the ring
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = std::thread::Builder::new().name("profile-trace".to_string()).spawn(move || {
-            let rec = match rx.recv() {
+            let mut rec: crate::profile_trace::Recorder = match rx.recv() {
                 Ok(rec) => rec,
                 Err(_) => return (Err("profile trace recorder channel closed".to_string()), None),
             };
+            // the probe belongs to the recording: stop it before the
+            // write, so a recorder kept for a retry does not sample
+            // on with tracing off
+            rec.stop_workers();
+            let (path, is_default) = resolve_trace_path(explicit.as_deref(), &dir, &stamp);
+            let open_after = open_folder && is_default;
             let written = write_trace_file(&rec, &path, frames, is_default);
             if written.is_ok() {
                 if is_default && let Some(parent) = path.parent() {
@@ -1757,9 +1810,12 @@ impl FrameProfile {
     pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
         self.queue_finished_writer();
         let (result, kept) = self.trace_results.pop_front()?;
-        // a failed write's recording is kept for the retry
+        // a failed write's recording is kept for the retry; a
+        // successful one supersedes any kept recording
         if let Some(rec) = kept {
             self.trace_snapshot = Some(rec);
+        } else if result.is_ok() {
+            self.trace_snapshot = None;
         }
         Some(result)
     }
@@ -1795,7 +1851,7 @@ impl FrameProfile {
         // second's time and leave it detached at the deadline; a
         // stopped filesystem still cannot hold shutdown indefinitely
         // (the waits are at most two bounds in the worst case)
-        if self.trace.is_some() && !self.trace_dumped {
+        if (self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some()) {
             // finish a manual dump still writing first, so this dump
             // is never refused for it
             self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
@@ -1953,8 +2009,16 @@ impl FrameProfile {
     /// End the frame (after the `Tail` lap); logs the summary once a
     /// second, and tells when it did.
     pub fn end_frame(&mut self, render: &RenderStats, scene: &SceneCounts, parts: &Parts) -> bool {
-        if self.measuring()
-            && let Some(line) = self.end_frame_at(render, scene, parts, Instant::now())
+        if !self.measuring() {
+            // keep the queues drained while unmeasured: compiles,
+            // finished packets and per-item marks from this stretch
+            // must not surface in a later recording
+            let _ = aurora_render::drain_pipeline_compiles();
+            let _ = aurora_render::drain_ready_packets();
+            self.frame_extras.clear();
+            return false;
+        }
+        if let Some(line) = self.end_frame_at(render, scene, parts, Instant::now())
             && self.enabled
         {
             log::info!("perf summary: {line}{}", self.mark);
@@ -2011,9 +2075,6 @@ impl FrameProfile {
                 rec.record_compiles(compiles);
             }
             rec.record_extras(marks);
-            // the packet build and wait in these statistics belong
-            // to the frame that built the packet (the previous one)
-            rec.amend_render_parts(render.packet_ms, render.wait_render_ms);
             rec.record_main(
                 began,
                 &frame,
@@ -2034,6 +2095,10 @@ impl FrameProfile {
                 },
                 trace_steps,
             );
+            // the packet build and wait in these statistics are this
+            // frame's render call (the packet it just submitted, by
+            // its stamped identity): they amend this frame's record
+            rec.amend_render_parts(render.packet_ms, render.wait_render_ms);
             for packet in &ready {
                 rec.record_render(&packet.stats);
                 rec.record_gpu(&packet.stats, now);
@@ -3017,7 +3082,7 @@ mod tests {
         // the parts of the scene sync are listed with the streaming ones
         assert!(
             l.contains(
-                " s_sync_prep=0.00 s_sync_materials=0.00 s_sync_lod=0.00 s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_moves=0.50 s_sync_fulls=0.00 s_sync_arrivals=0.00 s_sync_backlog=0.00 s_sync_check=0.00 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_tables=0.00 s_sync_geom_gc=0.00 s_sync_alpha=0.00 "
+                " s_sync_prep=0.00 s_sync_materials=0.00 s_sync_lod=0.00 s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_moves=0.50 s_sync_fulls=0.00 s_sync_arrivals=0.00 s_sync_backlog=0.00 s_sync_arrivals_after=0.00 s_sync_check=0.00 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_tables=0.00 s_sync_geom_gc=0.00 s_sync_alpha=0.00 "
             ),
             "{l}"
         );
@@ -3174,7 +3239,7 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
         assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
@@ -3183,7 +3248,7 @@ mod tests {
         assert!(l.contains("p_water_scan=2.00"), "{l}");
         assert!(l.contains("l_huds=3.00"), "{l}");
         assert!(
-            l.contains(" u_pass=0.85 | r_pre=0.00 r_packet=0.00 r_wait=0.00 r_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
+            l.contains(" u_pass=0.85 | m_pre=0.00 m_packet=0.00 m_wait=0.00 m_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
         );
         let segment = |name: &str| l.split(name).nth(1).and_then(|s| s.split(" |").next()).unwrap_or_default();
@@ -3465,14 +3530,18 @@ mod tests {
         // a writer still running refuses the dump without taking the
         // recorder, so switching off again (or exiting) can retry
         let mut p = FrameProfile::new(false);
-        p.trace_writer = Some(std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(150));
+        // the fake writer stays open until the refusal is checked,
+        // however long the test thread is descheduled for
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
             (Ok((0, std::path::PathBuf::new())), None)
         }));
         p.set_trace(true);
         let err = p.dump_trace_async(false).expect_err("the busy writer refuses");
         assert!(err.contains("still writing"), "{err}");
         assert!(p.trace_on(), "the recording is still on");
+        drop(release_tx);
         p.join_trace_writer();
         let dir = std::env::temp_dir().join(format!("aurora-trace-refused-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
