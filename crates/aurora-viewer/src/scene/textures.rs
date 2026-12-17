@@ -2105,13 +2105,17 @@ impl TextureStreamer {
     /// name (`PreviewSource::with_files`): thousands of names take a while.
     pub fn preview_source_unnamed(&self, id: &Uuid) -> PreviewSource {
         let entry = self.entries.get(id);
+        let cache_pending = entry.is_some_and(|e| e.refresh) || self.cache_writes.invalidating.contains_key(id);
+        // The GPU can still show the old level. Bakes and exports must wait
+        // for a readable source, but can use new bytes before disk cleanup ends.
+        let readable = entry.filter(|e| !e.refresh && (!cache_pending || !e.data.is_empty()));
         PreviewSource {
             local: self.local_images.get(id).cloned(),
-            bytes: entry.filter(|e| !e.refresh).map(|e| e.data.clone()).unwrap_or_default(),
+            bytes: readable.map(|e| e.data.clone()).unwrap_or_default(),
             jpeg: PathBuf::new(),
             blocks: PathBuf::new(),
-            cache_pending: entry.is_some_and(|e| e.refresh) || self.cache_writes.invalidating.contains_key(id),
-            decoded: entry.and_then(|e| e.decoded),
+            cache_pending,
+            decoded: readable.and_then(|e| e.decoded),
             size: entry.and_then(|e| e.info).map(|i| (i.width, i.height)),
             procedural: self.local_slots.contains_key(id),
         }
@@ -8475,6 +8479,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_withholds_the_old_level_until_a_source_is_readable() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        b.loaded(id);
+        b.s.entries.get_mut(&id).unwrap().decoded = Some(0);
+        assert_eq!(b.s.preview_source(&id).decoded, Some(0));
+        assert!(b.s.refresh(&id));
+        let waiting = b.s.preview_source_unnamed(&id);
+        assert!(waiting.cache_pending && waiting.bytes.is_empty());
+        assert!(waiting.decoded.is_none() && !waiting.bake_ready(id));
+
+        // Disk removal is still pending. A cache-only level is unusable,
+        // but fresh data in memory can already supply bakes and exports.
+        let _pending = b.s.cache_writes.invalidate(id);
+        let e = b.s.entries.get_mut(&id).unwrap();
+        e.refresh = false;
+        e.data = Arc::default();
+        assert!(b.s.preview_source(&id).decoded.is_none());
+        b.s.entries.get_mut(&id).unwrap().data = Arc::new(vec![4, 5, 6]);
+        let fresh = b.s.preview_source(&id);
+        assert!(fresh.cache_pending && fresh.bake_ready(id));
+        assert_eq!(fresh.decoded, Some(0));
+        assert_eq!(&fresh.bytes[..], &[4, 5, 6]);
+        assert!(fresh.jpeg.as_os_str().is_empty() && fresh.blocks.as_os_str().is_empty());
+    }
+
+    #[test]
     fn a_refresh_waits_for_the_download_under_way() {
         let mut b = RefreshBench::new();
         let id = Uuid::from_u128(0x7e58);
@@ -8489,6 +8520,7 @@ mod tests {
         assert_eq!(b.s.entries[&id].data.len(), 3);
         let source = b.s.preview_source(&id);
         assert!(source.cache_pending && source.bytes.is_empty());
+        assert!(source.decoded.is_none() && !source.bake_ready(id));
         assert!(source.jpeg.as_os_str().is_empty() && source.blocks.as_os_str().is_empty());
         assert!(b.files(id).iter().all(|f| f.exists()));
         b.s.on_fetch(FetchResult {

@@ -6,6 +6,9 @@
 //   newview/app_settings/shaders/class1/deferred/materialV.glsl
 //     Copyright (C) 2007-2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -917,8 +920,9 @@ fn reference_texture_alpha(rgba: &[u8]) -> (AlphaKind, bool) {
 
 /// Return the render class and whether BC7 must encode alpha. An alpha of
 /// 250..=254 is classed opaque, but a Mask material with cutoff 255 still
-/// discards it (#2276, LLVOVolume's mAlphaMaskCutoff / 255). The RGB encoder
-/// cannot preserve that distinction. Track it in the same pass.
+/// discards it (#2276). Firestorm's LLVolumeGeometryManager::registerFace
+/// (indra/newview/llvovolume.cpp) divides the material cutoff by 255.
+/// The RGB encoder cannot preserve that distinction. Track it in the same pass.
 pub(super) fn classify_texture_alpha(rgba: &[u8], alpha_channel: bool) -> (AlphaKind, bool) {
     if !alpha_channel {
         return (AlphaKind::Opaque, false);
