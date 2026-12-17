@@ -217,12 +217,18 @@ fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> 
     Ok(())
 }
 
-/// What this viewer last saw of the file, on its save thread ([`see`]): the
-/// write it made or found at start, none, or a file it could not read
-/// then. Stay and a level set back by hand remove only that write
-/// ([`remove_now`]): another viewer of the user may have kept its own
-/// settings aside since, while the removal waited on the save queue (Codex
-/// on #6669). Restore's read never changes it (CodeRabbit on #6669): a
+/// The write of the file the login card is about, on the save thread's
+/// side ([`see`]), so that a removal queued after a decision targets what
+/// that decision read: the write found by the read the start decides from
+/// (`App::safe_graphics_at_start`, handed over by [`note_found`]) or by
+/// the forced safe graphics' check ([`check_and_keep_aside`]), then the
+/// writes this viewer makes, in the order asked; none, or a file that
+/// could not be read then. Stay and a level set back by hand remove only
+/// that write ([`remove_now`]): another viewer of the user may have kept its
+/// own settings aside since the decision, while the removal waited on the
+/// save queue (Codex and CodeRabbit on #6669: the target was read again on
+/// the save queue after the start had decided). Restore's read never
+/// changes it (CodeRabbit on #6669): a
 /// read refused for a moment would lose the write the card is about, and
 /// a read whose Restore is not applied (the settings changed meanwhile,
 /// forced safe graphics overtook it) would point Stay at another viewer's
@@ -257,10 +263,12 @@ fn read_seen(path: &std::path::Path) -> Seen {
     }
 }
 
-/// At start, on the save queue ([`queue_path`]): what this viewer finds of
-/// the file, the write its card is about, before any removal it asks.
-fn learn_backup(queue: &std::path::Path, path: std::path::PathBuf) {
-    crate::saves::in_turn(queue, move || see(&path, read_seen(&path)));
+/// At start, on the save queue ([`queue_path`]), before any removal it
+/// asks: the write the start's read found (`found`), which its decision
+/// and its card are about. Never read again there: another viewer may
+/// have written the file since.
+fn note_found(queue: &std::path::Path, path: std::path::PathBuf, found: Seen) {
+    crate::saves::in_turn(queue, move || see(&path, found));
 }
 
 /// The file as written: the settings kept aside, and which write of the
@@ -317,6 +325,13 @@ struct Waiting {
 
 /// A step of [`Waiting`].
 enum Step {
+    /// A Use on settings the Potato level would not change: whether
+    /// settings are kept aside, read on the save queue ([`queue_check`]);
+    /// `asked`: `--safe` started this session ([`use_on_potato`]).
+    Check {
+        answer: std::sync::mpsc::Receiver<bool>,
+        asked: bool,
+    },
     /// The forced safe graphics' backup of the settings before their Potato
     /// level, which is applied already and stays whatever the answer
     /// ([`keep_aside`]).
@@ -403,7 +418,7 @@ impl Job {
         if forced {
             for earlier in &mut waiting.steps {
                 match earlier {
-                    Step::KeepAside { .. } => {}
+                    Step::KeepAside { .. } | Step::Check { .. } => {}
                     Step::Use { overtaken, .. } | Step::Restore { overtaken, .. } => *overtaken = true,
                 }
             }
@@ -446,6 +461,14 @@ impl Job {
         };
         while let Some(step) = waiting.steps.front() {
             match step {
+                Step::Check { answer, asked } => {
+                    let kept = match answer.try_recv() {
+                        Ok(kept) => kept,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return settled,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+                    };
+                    waiting.card = use_on_potato(kept, *asked, self.older && kept);
+                }
                 Step::KeepAside { answer } => {
                     let outcome = match answer.try_recv() {
                         Ok(outcome) => outcome,
@@ -612,8 +635,11 @@ fn queue_keep_aside(
                 // nothing written without the lock: a write refused, the
                 // settings kept before (if any) stay, older ones; their
                 // mark needs the lock too, so the card says so for this
-                // session only
-                let kept = job_path.exists();
+                // session only; the card is then about the write this read
+                // found, which Stay removes once the lock is free
+                let found = read_seen(&job_path);
+                let kept = found != Seen::None;
+                see(&job_path, found);
                 if kept {
                     log::warn!("{OLDER} not written ({error}): the card says the settings kept aside are older for this session only");
                 }
@@ -630,7 +656,11 @@ fn queue_keep_aside(
 /// [`queue_keep_aside`]'s step, on its save thread, under the lock between
 /// the viewers ([`locked`]): the check of the file and its write or mark.
 fn check_and_keep_aside(job_path: &std::path::Path, on_potato: bool, backup: &Backup) -> Forced {
-    let kept = job_path.exists();
+    // the read this check decides from is the write the card is then
+    // about, unless it writes its own
+    let found = read_seen(job_path);
+    let kept = found != Seen::None;
+    see(job_path, found);
     // the Potato level changes nothing: what is kept stays (a level,
     // Weather quality or saved profile chosen by hand since an earlier
     // safe session makes it change something, and replaces it, so that
@@ -889,12 +919,31 @@ fn offered(trouble: bool, on_potato: bool) -> bool {
 /// Preferences while the offer was shown, or an offer forced in demo):
 /// nothing is written, since the backup would hold the Potato level as the
 /// user's settings, over the ones kept before if any, for Restore to give
-/// back. The card it leaves (`Some`): the way back while settings are kept
-/// aside (`kept`), as the start says it (`asked`: `--safe`; `older`), else
-/// none: nothing was tried, so nothing failed to be kept. `None`: the
-/// Potato level changes something, and Use goes on.
-fn use_on_potato(settings: &crate::settings::Settings, kept: bool, asked: bool, older: bool) -> Option<Option<SafeGraphics>> {
-    potato_changes_nothing(settings).then(|| if kept { at_start(false, true, asked, older, None) } else { None })
+/// back. Whether settings are kept aside (`kept`) comes from one read on the
+/// save queue, which is also the write the card is about ([`queue_check`]).
+/// The card it leaves: the way back while settings are kept aside, as the
+/// start says it (`asked`: `--safe`; `older`), else none: nothing was
+/// tried, so nothing failed to be kept.
+fn use_on_potato(kept: bool, asked: bool, older: bool) -> Option<SafeGraphics> {
+    if kept { at_start(false, true, asked, older, None) } else { None }
+}
+
+/// The Use choice on settings the Potato level would not change
+/// ([`use_on_potato`]): one read of the file on the save queue
+/// ([`queue_path`]), after the writes and removals asked before it, says
+/// whether settings are kept aside and is the write the card is then about
+/// ([`Seen`]; Codex on #6669: the card came from `exists()` on the frame,
+/// and Stay had no write to remove). `done` runs once it answered.
+fn queue_check(queue: &std::path::Path, path: std::path::PathBuf, done: impl FnOnce() + Send + 'static) -> std::sync::mpsc::Receiver<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::saves::in_turn(queue, move || {
+        let found = read_seen(&path);
+        let kept = found != Seen::None;
+        see(&path, found);
+        let _ = tx.send(kept);
+        done();
+    });
+    rx
 }
 
 /// Settings are kept aside, but the level is no longer Potato: the user set
@@ -1009,8 +1058,6 @@ fn start_card(trouble: bool, kept: bool, older: bool, unchanged: bool) -> Option
 
 impl App {
     pub(super) fn safe_graphics_at_start(&mut self) {
-        // the write the start's card is about, before any removal asked
-        learn_backup(&queue_path(), backup_path());
         let trouble = crate::crash::take_gpu_trouble();
         if trouble {
             log::warn!("the last session ended with the graphics card in trouble");
@@ -1024,7 +1071,11 @@ impl App {
             return;
         }
         let path = backup_path();
-        let mut kept = path.exists();
+        // the one read the start decides from (as the settings' own load
+        // reads its file), and the write its cleanup and card are about
+        let found = read_seen(&path);
+        let mut kept = found != Seen::None;
+        note_found(&queue_path(), path.clone(), found);
         if left_by_hand(kept, Preset::matching(&self.settings)) {
             log::info!("safe graphics left by hand: the settings kept aside to be dropped");
             remove_backup(&queue_path(), path.clone());
@@ -1099,12 +1150,12 @@ impl App {
         let repaint = move || ctx.request_repaint();
         match choice {
             Choice::Use => {
-                // (the file's removals are all asked with the card hidden,
-                // long before a click: read here, not on the queue)
-                let card = use_on_potato(&self.settings, path.exists(), crate::cli::get().safe, self.safe_graphics.older);
-                if let Some(card) = card {
+                if potato_changes_nothing(&self.settings) {
                     log::info!("safe graphics not applied: the Potato level would change nothing, the settings kept aside stay");
-                    self.login_form.safe_graphics = card;
+                    let answer = queue_check(&queue, path, repaint);
+                    let asked = crate::cli::get().safe;
+                    self.safe_graphics
+                        .queued(Step::Check { answer, asked }, &mut self.login_form.safe_graphics);
                     return;
                 }
                 // the settings as they are at the click, written on the save
@@ -2236,7 +2287,7 @@ mod tests {
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert_eq!(load_kept(&path).ok(), Some(other), "the other viewer's backup stays");
         // once this viewer has seen it (the next start), it goes
-        learn_backup(&queue, path.clone());
+        note_found(&queue, path.clone(), read_seen(&path));
         remove_backup(&queue, path.clone());
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
@@ -2244,10 +2295,74 @@ mod tests {
         // still so: two failed reads do not make it the same write, so it
         // stays
         std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
-        learn_backup(&queue, path.clone());
+        note_found(&queue, path.clone(), read_seen(&path));
         remove_backup(&queue, path.clone());
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(path.exists(), "an unreadable file is kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: the start read the file and decided, then the
+    /// save queue read it again for the target of the start's cleanup and
+    /// of Stay: a write another viewer made in between was removed. The
+    /// target is the write the start's own read found.
+    #[test]
+    fn the_start_removes_only_the_write_it_read() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        // the start reads X and decides to drop it (a level set back by
+        // hand); another viewer publishes Y before the queued steps run
+        let go = hold(&queue);
+        let found = read_seen(&path);
+        assert!(matches!(found, Seen::Write(_)));
+        let mut low = crate::settings::Settings::default();
+        Preset::Low.apply(&mut low);
+        let other = Kept {
+            backup: Backup::read(&low),
+            id: Some(7),
+        };
+        crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+        note_found(&queue, path.clone(), found);
+        remove_backup(&queue, path.clone());
+        go.send(()).unwrap();
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(load_kept(&path).ok(), Some(other.clone()), "Y stays");
+        // Stay on the card the start showed: the same target, Y stays
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(load_kept(&path).ok(), Some(other), "Y still stays");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6669: forced safe graphics that could not have the lock
+    /// decided from `exists()` and recorded nothing, so the card's Stay had
+    /// no target and the backup came back at the next start. The card is
+    /// about the write that read found.
+    #[test]
+    fn forced_safe_graphics_without_the_lock_still_let_stay_drop_the_backup() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        // a backup from an earlier session: this viewer has seen nothing
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        let earlier = Kept {
+            backup: Backup::read(&high),
+            id: Some(9),
+        };
+        crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&earlier).unwrap()).unwrap();
+        let held = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
+        let mut medium = crate::settings::Settings::default();
+        Preset::Medium.apply(&mut medium);
+        let forced = keep_aside_now(&queue, &path, false, Backup::read(&medium));
+        assert!(matches!(forced, Forced::Failed { kept: true, .. }), "{forced:?}");
+        drop(held);
+        // Stay on the card that says so, once the lock is free
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists(), "the backup the card was about is dropped");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2518,22 +2633,53 @@ mod tests {
     fn use_on_the_potato_level_keeps_nothing_aside() {
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
-        assert_eq!(use_on_potato(&settings, true, false, false), None, "Use goes on");
+        assert!(!potato_changes_nothing(&settings), "Use goes on");
         Preset::Low.apply(&mut settings);
-        assert_eq!(use_on_potato(&settings, false, false, false), None, "Use goes on");
+        assert!(!potato_changes_nothing(&settings), "Use goes on");
         Preset::Potato.apply(&mut settings);
-        assert_eq!(use_on_potato(&settings, true, false, false), Some(Some(SafeGraphics::Active)));
-        assert_eq!(use_on_potato(&settings, true, false, true), Some(Some(SafeGraphics::Older)));
-        assert_eq!(use_on_potato(&settings, true, true, false), Some(Some(SafeGraphics::Asked)));
-        assert_eq!(use_on_potato(&settings, false, false, false), Some(None), "nothing kept: no card");
-        assert_eq!(
-            use_on_potato(&settings, false, false, true),
-            Some(None),
-            "no older word without a file"
-        );
+        assert!(potato_changes_nothing(&settings));
+        assert_eq!(use_on_potato(true, false, false), Some(SafeGraphics::Active));
+        assert_eq!(use_on_potato(true, false, true), Some(SafeGraphics::Older));
+        assert_eq!(use_on_potato(true, true, false), Some(SafeGraphics::Asked));
+        assert_eq!(use_on_potato(false, false, false), None, "nothing kept: no card");
+        assert_eq!(use_on_potato(false, false, true), None, "no older word without a file");
         // a Weather quality the level would change: Use goes on
         settings.weather.quality = crate::weather::WeatherQuality::High;
-        assert_eq!(use_on_potato(&settings, true, false, false), None);
+        assert!(!potato_changes_nothing(&settings));
+    }
+
+    /// Codex on #6669: a Use on settings the Potato level would not change
+    /// decided its card from `exists()` on the frame and recorded nothing,
+    /// so Stay on that card had no write to remove and the backup another
+    /// viewer had kept aside came back at the next start. One read on the
+    /// save queue decides the card and is the write Stay removes.
+    #[test]
+    fn use_on_the_potato_level_then_stay_drops_the_backup_it_found() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        // another viewer kept settings aside; this one has seen nothing
+        let mut high = crate::settings::Settings::default();
+        Preset::High.apply(&mut high);
+        let other = Kept {
+            backup: Backup::read(&high),
+            id: Some(11),
+        };
+        crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        Preset::Potato.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+        let (done, woke) = woken();
+        let answer = queue_check(&queue, path.clone(), done);
+        job.queued(Step::Check { answer, asked: false }, &mut card);
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
+        assert_eq!(card, Some(SafeGraphics::Active), "the way back to what was found");
+        assert_eq!(read_backup(&path), Some(Backup::read(&high)), "nothing written");
+        // Stay on that card: the write the check found goes
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Codex on #6669: forced safe graphics on settings the Potato level
