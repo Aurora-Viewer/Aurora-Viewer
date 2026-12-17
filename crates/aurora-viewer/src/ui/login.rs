@@ -447,10 +447,11 @@ impl LoginForm {
     /// `key`: nothing while its reads wait (`None`), then the login with
     /// the password found (`Some(true)`) or, without one, the account left
     /// waiting for a typed password (`Some(false)`). Another account shown
-    /// meanwhile drops it.
+    /// meanwhile drops it, and so does a password typed meanwhile: the user
+    /// logs in when it is whole.
     pub fn auto_login_step(&mut self, key: &(String, String)) -> Option<bool> {
         let waiting = self.auto_login.as_ref()?;
-        if waiting != key {
+        if waiting != key || !self.password.is_empty() {
             self.auto_login = None;
             return None;
         }
@@ -2267,6 +2268,13 @@ mod tests {
         form.stored = None;
         form.auto_login = Some(alpha.clone());
         assert_eq!(form.auto_login_step(&alpha), Some(false));
+        // a password being typed: the user logs in, not the store's answer
+        form.auto_login = Some(alpha.clone());
+        form.stored = Some("$1$00000000000000000000000000000000".into());
+        form.password = "par".into();
+        assert_eq!(form.auto_login_step(&alpha), None);
+        assert!(form.auto_login.is_none());
+        form.password.clear();
         // another account shown meanwhile: dropped
         form.auto_login = Some(alpha.clone());
         assert_eq!(form.auto_login_step(&key("synthetic.beta")), None);
