@@ -9837,7 +9837,6 @@ update-mode-disabled = 仅必需更新
 update-mode-ask = 下载前询问
 update-mode-auto = 自动下载
 update-channel = 版本
-update-channel-help = Beta 版比稳定版早几天获得改动，每日构建两次：新功能更早，但问题更多。切回稳定版会保留此 Beta 直到下一个稳定版。
 update-channel-stable = 稳定版
 update-channel-beta = Beta（每日构建两次）
 update-interval = 检查新版本

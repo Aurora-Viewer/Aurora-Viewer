@@ -20588,6 +20588,9 @@ impl App {
             self.far_regions_ui.listing.refresh();
             ui::widgets::open_floater(&self.egui_ctx, ui::far_regions::WINDOW, &mut self.panels.far_regions);
         }
+        if res.back_to_stable {
+            self.updater.ask_back_to_stable();
+        }
         if res.clear_cache {
             self.disk_cache.clear();
             self.net.send(NetCommand::ClearObjectCache);

@@ -9864,7 +9864,6 @@ update-mode-disabled = Bare påkrevde oppdateringer
 update-mode-ask = Spør før nedlasting
 update-mode-auto = Last ned automatisk
 update-channel = Versjoner
-update-channel-help = Beta gir deg endringene noen dager før den stabile versjonen, bygget to ganger om dagen: nye funksjoner først, men flere feil. Går du tilbake til Stabil, beholdes denne betaen til neste stabile versjon.
 update-channel-stable = Stabil
 update-channel-beta = Beta (bygget to ganger om dagen)
 update-interval = Se etter nye versjoner

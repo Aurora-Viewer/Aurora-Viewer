@@ -67,6 +67,9 @@ pub struct UpdateDemo {
     blocked: Option<aurora_updater::Failure>,
     /// `packaged`: one whose package manager installs the updates.
     packaged: bool,
+    /// `back`: a beta whose tester chose Stable, offered the stable version
+    /// below it (`Release::downgrade`).
+    downgrade: bool,
 }
 
 impl UpdateDemo {
@@ -77,11 +80,12 @@ impl UpdateDemo {
         settings.username.clear();
         settings.remember_username = false;
         settings.remember_password = false;
-        // `beta`: the offer a viewer on the Beta channel gets for a nightly
-        let versions = if mode == "beta" {
-            ("0.7.6", "0.7.7-beta.20261025.1")
-        } else {
-            ("0.2.0", "0.3.0")
+        // `beta`: the offer a viewer on the Beta channel gets for a nightly;
+        // `back`: going back from that nightly to the stable version
+        let versions = match mode.as_str() {
+            "beta" => ("0.7.6", "0.7.7-beta.20261025.1"),
+            "back" => ("0.7.7-beta.20261025.1", "0.7.6"),
+            _ => ("0.2.0", "0.3.0"),
         };
         let phase = match mode.as_str() {
             "progress" => Phase::Downloading(0.42),
@@ -100,6 +104,7 @@ impl UpdateDemo {
             grace_hours: (mode == "grace").then_some(12),
             blocked: matches!(mode.as_str(), "protected" | "packaged").then_some(aurora_updater::Failure::Protected),
             packaged: mode == "packaged",
+            downgrade: mode == "back",
         })
     }
 
@@ -137,14 +142,18 @@ impl UpdateDemo {
         let width = window_width(ctx);
         // the newest built-in news stands for the release's own; a nightly
         // has none, its notes show instead
-        let news = version_parts(self.versions.1).1.is_none().then(|| self.info.news.first()).flatten();
+        let news = (version_parts(self.versions.1).1.is_none() && !self.downgrade)
+            .then(|| self.info.news.first())
+            .flatten();
         let state = match self.phase {
+            Phase::Available if self.downgrade => aurora_i18n::tr!("update-back-title"),
             Phase::Available if self.grace_hours.is_some() => aurora_i18n::tr!("update-required-title"),
             Phase::Available => aurora_i18n::tr!("update-title"),
             Phase::Downloading(_) => aurora_i18n::tr!("update-downloading-title"),
             Phase::Ready => aurora_i18n::tr!("update-ready-title"),
         };
         let text = match (self.grace_hours, news) {
+            _ if self.downgrade => (aurora_i18n::tr!("update-back-intro", version = self.versions.1), p.ink),
             (Some(hours), _) => (aurora_i18n::tr!("update-grace", hours = hours), p.muted),
             (None, Some(news)) if !news.summary.is_empty() => (news.summary.clone(), p.ink),
             _ => (aurora_i18n::tr!("update-intro").to_owned(), p.muted),
@@ -164,7 +173,7 @@ impl UpdateDemo {
                 layout(ui, p, logo, width, &heading, |ui, width| {
                     match self.phase {
                         Phase::Available => {
-                            if news.is_none() {
+                            if news.is_none() && !self.downgrade {
                                 notes_card(ui, p, width, DEMO_NOTES);
                             }
                             if self.packaged {
@@ -174,7 +183,9 @@ impl UpdateDemo {
                             }
                             // offline preview: the real window opens the
                             // release's news or its page
-                            let _ = whats_new(ui, p, icons);
+                            if !self.downgrade {
+                                let _ = whats_new(ui, p, icons);
+                            }
                         }
                         Phase::Downloading(fraction) => {
                             ui.label(RichText::new(aurora_i18n::tr!("update-downloading")).size(13.0).color(p.ink));
@@ -201,15 +212,22 @@ impl UpdateDemo {
                     ui.add_space(4.0);
                     // what Aurora's own install does: nothing of it happens
                     // where it cannot install
-                    if self.blocked.is_none() {
-                        maintenance_summary(ui, p, self.maintenance);
+                    match (self.blocked, self.downgrade) {
+                        (Some(_), _) => {}
+                        (None, true) => back_summary(ui, p),
+                        (None, false) => maintenance_summary(ui, p, self.maintenance),
                     }
                     ui.label(RichText::new(aurora_i18n::tr!("update-demo-safe")).size(11.0).color(p.muted_dim));
                     ui.add_space(BEFORE_BUTTONS);
                     let full = Vec2::new(width, BUTTON_HEIGHT);
                     match self.phase {
                         Phase::Available => {
-                            if self.blocked.is_none() && primary_button_sized(ui, p, aurora_i18n::tr!("update-install"), full).clicked() {
+                            let install = if self.downgrade {
+                                aurora_i18n::tr!("update-back-install", version = self.versions.1)
+                            } else {
+                                aurora_i18n::tr!("update-install").to_owned()
+                            };
+                            if self.blocked.is_none() && primary_button_sized(ui, p, &install, full).clicked() {
                                 self.phase = Phase::Downloading(0.0);
                                 self.started = Some(Instant::now());
                             }
@@ -221,7 +239,11 @@ impl UpdateDemo {
                             {
                                 self.open = false;
                             }
-                            if let Some(hours) = self.grace_hours {
+                            if self.downgrade {
+                                if flat_button_sized(ui, p, aurora_i18n::tr!("update-back-keep"), full).clicked() {
+                                    self.open = false;
+                                }
+                            } else if let Some(hours) = self.grace_hours {
                                 if flat_button_sized(ui, p, &aurora_i18n::tr!("update-grace-later", hours = hours), full)
                                     .on_hover_text(aurora_i18n::tr!("update-grace-later-hint"))
                                     .clicked()
@@ -611,18 +633,28 @@ pub fn show_real(
     // below the minimum, still in its grace period: signing in stays
     // possible, in whole hours rounded up (#3014)
     let grace_hours = updater.grace_left().map(|left| left.as_secs().div_ceil(3600).max(1));
-    let own_news = updater.release.as_ref().and_then(|r| release_news(news, &r.version));
+    // going back from a beta to the stable version (`Release::downgrade`):
+    // its own words and buttons, no notes, never skipped
+    let back = updater.release.as_ref().filter(|r| r.downgrade).map(|r| r.version.clone());
+    let own_news = updater
+        .release
+        .as_ref()
+        .filter(|r| !r.downgrade)
+        .and_then(|r| release_news(news, &r.version));
     let state = match updater.state {
         State::Checking => aurora_i18n::tr!("ui-login-checking"),
         State::Downloading(_) | State::Handoff => aurora_i18n::tr!("update-downloading-title"),
         State::Ready => aurora_i18n::tr!("update-ready-title"),
         State::Error(_) | State::Rollback => aurora_i18n::tr!("update-error-title"),
         State::Current => aurora_i18n::tr!("ui-login-up-to-date"),
+        State::Offer if back.is_some() => aurora_i18n::tr!("update-back-title"),
         _ if required || grace_hours.is_some() => aurora_i18n::tr!("update-required-title"),
         _ => aurora_i18n::tr!("update-title"),
     };
     let text = updater.release.as_ref().map(|_| {
-        if let Some(hours) = grace_hours {
+        if let Some(version) = &back {
+            (aurora_i18n::tr!("update-back-intro", version = version.clone()), p.ink)
+        } else if let Some(hours) = grace_hours {
             (aurora_i18n::tr!("update-grace", hours = hours), p.muted)
         } else if required {
             (aurora_i18n::tr!("update-required").to_owned(), p.muted)
@@ -653,7 +685,7 @@ pub fn show_real(
                     .to_owned();
                 match updater.state {
                     State::Offer => {
-                        if own_news.is_none() {
+                        if own_news.is_none() && back.is_none() {
                             let notes = updater.release.as_ref().map_or("", |r| r.notes.as_str());
                             notes_card(ui, p, width, notes);
                         }
@@ -666,7 +698,7 @@ pub fn show_real(
                         // the news in the user's language when the release
                         // has some, else its page; an installation that
                         // cannot update itself has the page on a button
-                        if !(updater.blocked.is_some() && !updater.packaged) && whats_new(ui, p, icons) {
+                        if back.is_none() && !(updater.blocked.is_some() && !updater.packaged) && whats_new(ui, p, icons) {
                             let page = own_news
                                 .map(|news| news.url.as_str())
                                 .filter(|url| !url.is_empty())
@@ -730,14 +762,33 @@ pub fn show_real(
                 // what Aurora's own install does (cache, settings, restart):
                 // none of it happens on an installation that cannot update
                 // itself
-                if let Some(release) = updater.release.as_ref().filter(|_| updater.blocked.is_none()) {
-                    maintenance_summary(ui, p, release.maintenance);
+                if let Some(release) = updater.release.as_ref() {
+                    if release.downgrade {
+                        // after a failed download only the release page is
+                        // left: what the viewer's own install does no
+                        // longer applies
+                        let by_hand = updater.blocked.is_some() || matches!(updater.state, State::Error(_));
+                        if !by_hand {
+                            back_summary(ui, p);
+                        }
+                        // the release page offered instead: the older
+                        // version installed by hand gets no copy and no clear
+                        if by_hand {
+                            ui.label(RichText::new(aurora_i18n::tr!("update-back-manual")).size(12.0).color(p.amber));
+                        }
+                    } else if updater.blocked.is_none() {
+                        maintenance_summary(ui, p, release.maintenance);
+                    }
                 }
                 ui.add_space(BEFORE_BUTTONS);
                 let full = Vec2::new(width, BUTTON_HEIGHT);
                 match updater.state {
                     State::Offer => {
-                        if updater.blocked.is_none() && primary_button_sized(ui, p, aurora_i18n::tr!("update-install"), full).clicked() {
+                        let install = match &back {
+                            Some(version) => aurora_i18n::tr!("update-back-install", version = version.clone()),
+                            None => aurora_i18n::tr!("update-install").to_owned(),
+                        };
+                        if updater.blocked.is_none() && primary_button_sized(ui, p, &install, full).clicked() {
                             updater.download(runtime);
                         }
                         // an installation that cannot update itself: the
@@ -749,7 +800,13 @@ pub fn show_real(
                         {
                             ctx.open_url(egui::OpenUrl::new_tab(&release_page));
                         }
-                        if required {
+                        if back.is_some() {
+                            // no "Skip this version": the offer comes only
+                            // when the tester asks for it
+                            if flat_button_sized(ui, p, aurora_i18n::tr!("update-back-keep"), full).clicked() {
+                                updater.keep_beta();
+                            }
+                        } else if required {
                             if flat_button_sized(ui, p, aurora_i18n::tr!("common-quit"), full).clicked() {
                                 quit = true;
                             }
@@ -804,7 +861,8 @@ pub fn show_real(
                             if required {
                                 quit = true;
                             } else {
-                                updater.open = false;
+                                // a failed offer to go back goes with it
+                                updater.keep_beta();
                             }
                         }
                     }
@@ -818,7 +876,8 @@ pub fn show_real(
             });
         });
     if response.should_close() && !required && !updater.busy() {
-        updater.open = false;
+        // closing the offer to go back keeps the beta, as its button does
+        updater.keep_beta();
     }
     quit
 }
@@ -863,6 +922,32 @@ fn maintenance_summary(ui: &mut egui::Ui, p: &Palette, effects: aurora_updater::
         .size(12.0)
         .color(if effects.reset_settings { p.amber } else { p.muted }),
     );
+    ui.label(
+        RichText::new(aurora_i18n::tr!("update-effects-restart"))
+            .size(11.0)
+            .color(p.muted_dim),
+    );
+}
+
+/// What going back from a beta to the stable version does
+/// (`aurora_updater::Downgrade`): the settings stay, with a copy of the
+/// folder as the beta left it; the cache is emptied; the other windows must
+/// close, since they share the settings.
+fn back_summary(ui: &mut egui::Ui, p: &Palette) {
+    ui.label(
+        RichText::new(aurora_i18n::tr!("update-effects-title"))
+            .size(12.0)
+            .strong()
+            .color(p.ink),
+    );
+    for (key, color) in [
+        (aurora_i18n::tr!("update-back-settings"), p.muted),
+        (aurora_i18n::tr!("update-back-lost"), p.amber),
+        (aurora_i18n::tr!("update-cache-clear"), p.amber),
+        (aurora_i18n::tr!("update-back-close"), p.amber),
+    ] {
+        ui.label(RichText::new(key).size(12.0).color(color));
+    }
     ui.label(
         RichText::new(aurora_i18n::tr!("update-effects-restart"))
             .size(11.0)
@@ -977,6 +1062,7 @@ mod tests {
             minimum: Some("0.3.0".into()),
             grace: std::time::Duration::ZERO,
             maintenance: Default::default(),
+            downgrade: false,
         });
         updater.state = crate::updater::State::Offer;
         updater.open = true;
@@ -1046,6 +1132,7 @@ mod tests {
                 minimum: required.then(|| "0.3.0".into()),
                 grace: std::time::Duration::ZERO,
                 maintenance: Default::default(),
+                downgrade: false,
             });
             updater.blocked = Some(aurora_updater::Failure::Protected);
             updater.packaged = packaged;
@@ -1098,6 +1185,7 @@ mod tests {
             minimum: Some("0.3.0".into()),
             grace: std::time::Duration::from_secs(12 * 3600),
             maintenance: Default::default(),
+            downgrade: false,
         });
         updater.start_grace_for_test(std::time::Duration::from_secs(12 * 3600));
         updater.blocked = Some(aurora_updater::Failure::Protected);
@@ -1133,6 +1221,101 @@ mod tests {
     }
 
     #[test]
+    fn the_offer_to_go_back_says_what_it_does_and_cannot_be_skipped() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = crate::updater::Updater::new(runtime.handle(), aurora_updater::feed::Channel::Stable);
+        updater.release = Some(aurora_updater::feed::Release {
+            tag: "v0.9.14".into(),
+            version: "0.9.14".into(),
+            notes: "Synthetic notes".into(),
+            url: aurora_updater::feed::RELEASE_PAGE.into(),
+            archive: None,
+            sha256: None,
+            required: false,
+            minimum: None,
+            grace: std::time::Duration::ZERO,
+            maintenance: Default::default(),
+            downgrade: true,
+        });
+        updater.state = crate::updater::State::Offer;
+        updater.open = true;
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut settings = Settings::default();
+        let mut warmup = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+        });
+        warmup.textures_delta.clear();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+            },
+        );
+        output.textures_delta.clear();
+        let shown = |label: &str| output.shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+        let install = aurora_i18n::tr!("update-back-install", version = "0.9.14");
+        for label in [
+            install.as_str(),
+            aurora_i18n::tr!("update-back-keep"),
+            aurora_i18n::tr!("update-back-title"),
+            aurora_i18n::tr!("update-back-close"),
+        ] {
+            assert!(shown(label), "expected: {label}");
+        }
+        // no notes, no skipping, no other version's wording
+        for label in [
+            aurora_i18n::tr!("update-skip"),
+            aurora_i18n::tr!("update-later"),
+            aurora_i18n::tr!("update-install"),
+            aurora_i18n::tr!("update-settings-migrate"),
+        ] {
+            assert!(!shown(label), "forbidden: {label}");
+        }
+        assert!(!shown(aurora_i18n::tr!("update-back-manual")));
+        assert!(!settings.ignored_update.contains("0.9.14"));
+        // an installation that cannot update itself: the release page, and
+        // what installing by hand leaves to the tester
+        updater.blocked = Some(aurora_updater::Failure::Protected);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+            },
+        );
+        output.textures_delta.clear();
+        let shown = |label: &str| output.shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+        assert!(shown(aurora_i18n::tr!("update-back-manual")));
+        assert!(shown(aurora_i18n::tr!("update-open-release")));
+        assert!(!shown(aurora_i18n::tr!("update-back-close")) && !shown(install.as_str()));
+        // a failed download leaves only the release page: the window says
+        // what installing by hand does, never what the viewer's install does
+        updater.blocked = None;
+        updater.state = crate::updater::State::Error(aurora_updater::Failure::Network);
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1600.0, 900.0))),
+                ..Default::default()
+            },
+            |ui| {
+                show_real(ui.ctx(), &p, &icons, None, &[], &mut updater, &mut settings, runtime.handle());
+            },
+        );
+        output.textures_delta.clear();
+        let shown = |label: &str| output.shapes.iter().any(|s| label_position(&s.shape, label).is_some());
+        assert!(shown(aurora_i18n::tr!("update-back-manual")));
+        assert!(shown(aurora_i18n::tr!("update-open-release")));
+        assert!(!shown(aurora_i18n::tr!("update-back-settings")) && !shown(aurora_i18n::tr!("update-cache-clear")));
+    }
+
+    #[test]
     fn a_required_offer_in_its_grace_period_lets_the_user_sign_in() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         let mut updater = crate::updater::Updater::new(runtime.handle(), aurora_updater::feed::Channel::Stable);
@@ -1147,6 +1330,7 @@ mod tests {
             minimum: Some("0.3.0".into()),
             grace: std::time::Duration::from_secs(12 * 3600),
             maintenance: Default::default(),
+            downgrade: false,
         });
         updater.start_grace_for_test(std::time::Duration::from_secs(11 * 3600 + 60));
         updater.state = crate::updater::State::Offer;
@@ -1199,6 +1383,7 @@ mod tests {
                 started: None,
                 open: true,
                 maintenance: Default::default(),
+                downgrade: false,
                 grace_hours: None,
                 blocked: None,
                 packaged: false,
@@ -1261,6 +1446,7 @@ mod tests {
             minimum: None,
             grace: std::time::Duration::ZERO,
             maintenance: Default::default(),
+            downgrade: false,
         });
         updater.state = crate::updater::State::Offer;
         updater.open = true;

@@ -302,3 +302,41 @@ fn the_printed_report_names_every_part_and_place() {
     assert!(text.contains(aurora_i18n::tr!("uninstall-dry-run")), "{text}");
     assert!(!report.failed());
 }
+
+#[test]
+fn the_settings_copies_kept_by_going_back_are_left_for_the_user_too() {
+    let root = std::env::temp_dir().join(format!("aurora-uninstall-copies-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let settings = root.join("AuroraViewer");
+    for dir in [
+        settings.clone(),
+        root.join(format!("AuroraViewer{}", aurora_updater::BEFORE_DOWNGRADE)),
+        root.join(format!(
+            "AuroraViewer{}-1b4e28ba-2fa1-11d2-883f-0016d3cca427",
+            aurora_updater::BEFORE_DOWNGRADE
+        )),
+        root.join("AuroraViewerOther"),
+        root.join(format!("AuroraViewer{}-personal", aurora_updater::BEFORE_DOWNGRADE)),
+    ] {
+        std::fs::create_dir_all(dir).expect("fixture");
+    }
+    // a file of the user's that only starts the same
+    std::fs::write(
+        root.join(format!("AuroraViewer{}.zip", aurora_updater::BEFORE_DOWNGRADE)),
+        b"archive",
+    )
+    .expect("fixture");
+    let names: Vec<String> = settings_copies(&settings)
+        .iter()
+        .map(|p| p.file_name().expect("name").to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "AuroraViewer.aurora-before-downgrade",
+            "AuroraViewer.aurora-before-downgrade-1b4e28ba-2fa1-11d2-883f-0016d3cca427"
+        ]
+    );
+    assert!(settings_copies(&root.join("absent")).is_empty());
+    std::fs::remove_dir_all(&root).expect("cleanup");
+}

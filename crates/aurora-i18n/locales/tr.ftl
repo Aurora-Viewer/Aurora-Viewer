@@ -9878,7 +9878,6 @@ update-mode-disabled = Yalnızca zorunlu
 update-mode-ask = İndirmeden önce sor
 update-mode-auto = Otomatik indir
 update-channel = Sürümler
-update-channel-help = Beta sürümleri günde iki kez derlenir. Yeni özellikler kararlı sürümden birkaç gün önce gelir, ancak daha fazla hata olabilir. Kararlı kanala dönerseniz bir sonraki kararlı sürüme kadar bu betayı kullanırsınız.
 update-channel-stable = Kararlı
 update-channel-beta = Beta (günde iki derleme)
 update-interval = Yeni sürümleri denetle

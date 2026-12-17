@@ -340,14 +340,43 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
     }
 }
 
+/// The copies of the settings folder that going back to a stable version
+/// keeps beside it (`aurora_updater::BEFORE_DOWNGRADE`): the last one, and
+/// any a failed restoration left with its token. Only folders of those
+/// exact names: anything else that starts the same is not the viewer's.
+pub fn settings_copies(settings: &Path) -> Vec<PathBuf> {
+    let (Some(parent), Some(name)) = (settings.parent(), settings.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}{}", name.to_string_lossy(), aurora_updater::BEFORE_DOWNGRADE);
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut copies: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let ours = name
+                .strip_prefix(&prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.strip_prefix('-').is_some_and(|token| uuid::Uuid::parse_str(token).is_ok()));
+            // a link is never followed, nor offered for removal
+            ours && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|e| e.path())
+        .collect();
+    copies.sort();
+    copies
+}
+
 /// Where the viewer keeps its files, from the path helpers the viewer
 /// itself uses (the demo's subfolders are inside them). `chosen_cache` and
 /// `transcripts`: the folders the user chose in the preferences.
 pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
-    let mut out = vec![
-        (Kind::Settings, crate::settings::default_config_root()),
-        (Kind::Cache, crate::settings::default_cache_root()),
-    ];
+    let settings = crate::settings::default_config_root();
+    let copies = settings_copies(&settings);
+    let mut out = vec![(Kind::Settings, settings)];
+    out.extend(copies.into_iter().map(|copy| (Kind::Settings, copy)));
+    out.push((Kind::Cache, crate::settings::default_cache_root()));
     out.extend(chosen_cache.iter().map(|dir| (Kind::ChosenCache, dir.clone())));
     out.push((Kind::Logs, crate::logging::logs_dir()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));

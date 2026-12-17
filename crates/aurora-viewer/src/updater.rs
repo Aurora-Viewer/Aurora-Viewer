@@ -180,12 +180,23 @@ pub struct Updater {
     pub blocked: Option<Failure>,
     /// A package manager installs this viewer's updates (`packaged`).
     pub packaged: bool,
+    /// The tester chose Stable in the preferences while this beta runs: the
+    /// check that follows the change of channel may offer to go back to the
+    /// stable version now (`Release::downgrade`). A settings file restored,
+    /// or the preferences reset, changes the channel without asking it.
+    back_to_stable_asked: bool,
 }
 
 pub fn checks_enabled() -> bool {
     std::env::var_os("AURORA_DEMO").is_none()
         && (aurora_updater::test_environment().is_some()
             || (env!("AURORA_BUILD_PROFILE") == "release" && published_version(aurora_version::version())))
+}
+
+/// A beta of the Release workflow (`0.9.15-beta.20261213.1`), not a
+/// development build of one: the only version offered to go back.
+fn runs_a_beta(version: &str) -> bool {
+    aurora_updater::feed::version(version).is_some_and(|v| aurora_updater::feed::is_beta(&v) && v.build.is_empty())
 }
 
 /// A version the Release workflow published: a stable one, or a beta. A
@@ -226,6 +237,7 @@ impl Updater {
             grace_until: None,
             blocked: None,
             packaged: packaged(),
+            back_to_stable_asked: false,
         };
         // Disabled still checks the minimum supported version, as Firestorm does.
         if enabled {
@@ -316,38 +328,87 @@ impl Updater {
         self.notice.take()
     }
 
+    /// Whether a check also looks for a stable version below this beta:
+    /// asked by the tester, on the Stable channel, never for a package
+    /// manager's installation (it chooses the version it installs).
+    fn looks_back(asked: bool, channel: Channel, packaged: bool) -> bool {
+        asked && channel == Channel::Stable && !packaged
+    }
+
+    /// The tester chose Stable in the preferences (`OptionsResult`): the
+    /// check of the new channel offers to go back from this beta now, once
+    /// it finds no stable version above it. Only a beta asks it.
+    pub fn ask_back_to_stable(&mut self) {
+        self.back_to_stable_asked = runs_a_beta(aurora_version::version());
+    }
+
+    /// A check the user asked for (`manual`) also offers to go back from a
+    /// beta to the stable version on the Stable channel.
     pub fn check(&mut self, runtime: &tokio::runtime::Handle, manual: bool) {
+        self.check_with(runtime, manual, manual);
+    }
+
+    /// `back_to_stable`: the check may offer a stable version below this
+    /// beta (`feed::Source::back_to_stable`), asked by the user only: a check
+    /// at launch or a periodic one never offers it.
+    fn check_with(&mut self, runtime: &tokio::runtime::Handle, manual: bool, back_to_stable: bool) {
         if !self.enabled || self.busy() {
             return;
         }
         self.manual = manual;
         self.policy_pending = true;
-        if manual {
+        // a check the tester asked for answers them, not an earlier
+        // install's failure (still in the log)
+        if manual || back_to_stable {
             self.rollback_notice = false;
         }
         self.prepared.take();
+        // an offer to go back is the answer to one question: a later check,
+        // even one that fails, never shows it again unasked
+        if self.release.as_ref().is_some_and(|r| r.downgrade) {
+            self.release = None;
+        }
         self.quiet_download = false;
         self.state = State::Checking;
         self.open = manual;
         self.quiet_check = false;
-        self.spawn_check(runtime);
+        self.spawn_check(runtime, back_to_stable);
     }
 
-    fn spawn_check(&mut self, runtime: &tokio::runtime::Handle) {
+    fn spawn_check(&mut self, runtime: &tokio::runtime::Handle, back_to_stable: bool) {
         self.generation += 1;
         let generation = self.generation;
         let source = self.source.clone();
         let channel = self.channel;
         let tx = self.tx.clone();
         let packaged = self.packaged;
+        let back_to_stable = Self::looks_back(back_to_stable, channel, packaged);
         runtime.spawn(async move {
-            let result =
-                async { tokio::time::timeout(std::time::Duration::from_secs(8), source.check(aurora_version::version(), channel)).await? }
-                    .await
-                    .map_err(|e: anyhow::Error| {
-                        log::warn!("release check: {e:#}");
-                        Failure::Network
-                    });
+            let current = aurora_version::version();
+            let result = async {
+                let newer = tokio::time::timeout(Duration::from_secs(8), source.check(current, channel)).await??;
+                if newer.is_some() || !back_to_stable {
+                    return Ok(newer);
+                }
+                // the check itself answered: a failure to look further back
+                // only means nothing is offered, not a failed check
+                match tokio::time::timeout(Duration::from_secs(8), source.back_to_stable(current)).await {
+                    Ok(Ok(back)) => Ok(back),
+                    Ok(Err(e)) => {
+                        log::warn!("back to stable: {e:#}");
+                        Ok(None)
+                    }
+                    Err(_) => {
+                        log::warn!("back to stable: timed out");
+                        Ok(None)
+                    }
+                }
+            }
+            .await
+            .map_err(|e: anyhow::Error| {
+                log::warn!("release check: {e:#}");
+                Failure::Network
+            });
             // Only a release found needs the answer, and only Linux can
             // answer Protected: the probe writes beside the installation. A
             // package manager's viewer, or a system with no package to
@@ -412,6 +473,23 @@ impl Updater {
 
     pub fn poll(&mut self, settings: &mut Settings, info: &mut LoginInfo, runtime: &tokio::runtime::Handle) -> bool {
         info.can_check_updates = self.enabled;
+        // Stable chosen and given up again while a check ran: nothing was
+        // asked, and a settings file restored or reset later asks nothing.
+        // Beta then Stable again during a check leaves the updater on
+        // Stable: the question it asked runs once the check is over, unless
+        // that check found a newer stable version, which answers it (and a
+        // download of it is kept).
+        if settings.update_channel == self.channel && self.back_to_stable_asked {
+            if self.channel != Channel::Stable {
+                self.back_to_stable_asked = false;
+            } else if !self.busy() {
+                self.back_to_stable_asked = false;
+                let newer_found = matches!(self.state, State::Offer | State::Ready) && self.release.as_ref().is_some_and(|r| !r.downgrade);
+                if !newer_found {
+                    self.check_with(runtime, false, true);
+                }
+            }
+        }
         // Joining the Beta channel shows its newest beta now; leaving it
         // forgets an offered beta (a stable newer than the installed one
         // comes at the next check).
@@ -423,11 +501,12 @@ impl Updater {
                 self.state = State::Idle;
                 self.open = false;
             }
-            self.check(runtime, false);
+            let back_to_stable = std::mem::take(&mut self.back_to_stable_asked);
+            self.check_with(runtime, false, back_to_stable);
         }
         if self.periodic_due(settings, Instant::now()) {
             self.quiet_check = true;
-            self.spawn_check(runtime);
+            self.spawn_check(runtime, false);
         }
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -448,7 +527,14 @@ impl Updater {
                     self.follow_blocked(blocked);
                     self.follow_grace(settings);
                     self.state = if self.release.is_some() { State::Offer } else { State::Current };
-                    if let Some(r) = &self.release {
+                    if let Some(r) = self.release.as_ref().filter(|r| r.downgrade) {
+                        // asked by the user: the window says what going
+                        // back does, nothing downloads before they confirm,
+                        // and the login screen still says no newer version
+                        log::info!("update: {} offered to go back from this beta", r.tag);
+                        info.version = VersionState::UpToDate;
+                        self.open = true;
+                    } else if let Some(r) = &self.release {
                         info.version = VersionState::Available {
                             version: r.version.clone(),
                             url: String::new(),
@@ -655,11 +741,28 @@ impl Updater {
     pub fn cancel(&mut self) {
         self.cancel.cancel();
     }
+
+    /// "Keep this beta" on the offer to go back, or its window closed (after
+    /// a failed download too): the beta stays until a newer stable version
+    /// is out, and the offer goes until the tester asks again (a check, or
+    /// Stable chosen again).
+    pub fn keep_beta(&mut self) {
+        if matches!(self.state, State::Offer | State::Ready | State::Error(_)) && self.release.as_ref().is_some_and(|r| r.downgrade) {
+            self.release = None;
+            self.prepared.take();
+            self.state = State::Current;
+        }
+        self.open = false;
+    }
     pub fn restart(&mut self) {
         let Some(work) = self.prepared.take() else { return };
         let Some(release) = &self.release else { return };
         let version = release.version.clone();
         let maintenance = release.maintenance;
+        // the cache this run uses, which may be one chosen in the preferences
+        let downgrade = release.downgrade.then(|| aurora_updater::Downgrade {
+            cache: crate::settings::cache_dir(),
+        });
         let tx = self.tx.clone();
         self.state = State::Handoff;
         std::thread::spawn(move || {
@@ -672,7 +775,7 @@ impl Updater {
                     windows_sys::Win32::UI::WindowsAndMessaging::ASFW_ANY,
                 );
             }
-            let result = work.handoff(&version, maintenance).map_err(|e| {
+            let result = work.handoff(&version, maintenance, downgrade).map_err(|e| {
                 log::warn!("update handoff: {e:#}");
                 Failure::Startup
             });
@@ -819,6 +922,7 @@ mod tests {
     fn release(tag: &str, required: bool) -> Release {
         Release {
             maintenance: Default::default(),
+            downgrade: false,
             tag: tag.into(),
             version: tag.trim_start_matches('v').into(),
             notes: String::new(),
@@ -1053,6 +1157,216 @@ mod tests {
         updater.poll(&mut settings, &mut info, rt.handle());
         assert!(updater.open && matches!(updater.state, State::Offer));
         assert!(updater.take_notice().is_none());
+    }
+
+    #[test]
+    fn going_back_to_stable_is_asked_offered_in_the_window_and_never_downloaded_unasked() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        // the Automatic mode and a skipped version change nothing for it
+        let mut settings = Settings {
+            update_mode: Mode::Automatic,
+            ignored_update: "v0.9.14".into(),
+            ..Default::default()
+        };
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Beta);
+        updater.enabled = true;
+        // Stable chosen in the preferences: the check of the new channel
+        // carries the question, once
+        updater.back_to_stable_asked = true;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked);
+        assert!(matches!(updater.state, State::Checking));
+        let back = Release {
+            downgrade: true,
+            ..release("v0.9.14", false)
+        };
+        checked(&updater, Ok(Some(back)));
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.open && matches!(updater.state, State::Offer));
+        // no newer version for the login screen, no notice, no download
+        assert!(matches!(info.version, VersionState::UpToDate));
+        assert!(updater.take_notice().is_none() && updater.announced.is_empty());
+        // "Keep this beta": the offer goes until asked again
+        updater.keep_beta();
+        assert!(!updater.open && updater.release.is_none() && matches!(updater.state, State::Current));
+        // only a beta of the Release workflow asks it
+        assert!(runs_a_beta("0.9.15-beta.20261213.1"));
+        for version in ["0.9.14", "0.9.15-beta.20261213.1+3.gabc123", "0.9.15-rc.1", "dev"] {
+            assert!(!runs_a_beta(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn stable_chosen_and_given_up_during_a_check_leaves_nothing_asked() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Beta);
+        updater.enabled = true;
+        settings.update_channel = Channel::Beta;
+        // a check runs: the change of channel waits for it
+        updater.state = State::Checking;
+        updater.back_to_stable_asked = true;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.back_to_stable_asked, "still Stable: the question waits for the check");
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked, "Beta again: nothing is asked");
+        // a settings file restored or reset to Stable later asks nothing
+        updater.state = State::Idle;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked && !updater.open);
+    }
+
+    #[test]
+    fn beta_then_stable_again_during_a_download_keeps_the_newer_stable_it_found() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        settings.update_channel = Channel::Stable;
+        updater.release = Some(release("v0.9.16", false));
+        // Beta, then Stable again, while the newer stable downloads
+        updater.state = State::Downloading(Progress::default());
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        settings.update_channel = Channel::Stable;
+        updater.back_to_stable_asked = true;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        // downloaded: the newer stable answers the question, no check drops it
+        updater.state = State::Ready;
+        let generation = updater.generation;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked);
+        assert_eq!(updater.generation, generation, "no check started");
+        assert!(matches!(updater.state, State::Ready) && updater.release.as_ref().is_some_and(|r| r.version == "0.9.16"));
+    }
+
+    #[test]
+    fn beta_then_stable_again_during_a_check_still_looks_back_once_it_is_over() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings::default();
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        settings.update_channel = Channel::Stable;
+        // Beta, then Stable again, while the check at launch runs
+        updater.state = State::Checking;
+        settings.update_channel = Channel::Beta;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        settings.update_channel = Channel::Stable;
+        updater.back_to_stable_asked = true;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.back_to_stable_asked, "the question waits for the check");
+        // the check is over: the question starts its own
+        updater.state = State::Current;
+        let generation = updater.generation;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(!updater.back_to_stable_asked);
+        assert!(updater.generation > generation, "a check that looks back started");
+    }
+
+    #[test]
+    fn going_back_asked_after_a_failed_install_shows_the_offer_not_the_failure() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_channel: Channel::Beta,
+            ..Default::default()
+        };
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Beta);
+        updater.enabled = true;
+        // the notice of an earlier failed install, its window closed
+        updater.rollback_notice = true;
+        updater.state = State::Current;
+        updater.back_to_stable_asked = true;
+        settings.update_channel = Channel::Stable;
+        updater.poll(&mut settings, &mut info, rt.handle());
+        checked(
+            &updater,
+            Ok(Some(Release {
+                downgrade: true,
+                ..release("v0.9.14", false)
+            })),
+        );
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.open && matches!(updater.state, State::Offer));
+    }
+
+    #[test]
+    fn only_a_check_the_tester_asked_on_stable_looks_back_and_never_for_a_package() {
+        assert!(Updater::looks_back(true, Channel::Stable, false));
+        assert!(
+            !Updater::looks_back(false, Channel::Stable, false),
+            "a check at launch or a periodic one"
+        );
+        assert!(!Updater::looks_back(true, Channel::Beta, false));
+        assert!(
+            !Updater::looks_back(true, Channel::Stable, true),
+            "a package manager's installation"
+        );
+        // the check the user asks asks it too, the one at launch never
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        updater.back_to_stable_asked = false;
+        updater.check(rt.handle(), false);
+        assert!(!updater.open, "a check nobody asked for opens nothing");
+    }
+
+    #[test]
+    fn closing_the_offer_to_go_back_keeps_the_beta_once_downloaded_or_failed() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        for state in [State::Ready, State::Error(Failure::Network)] {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.release = Some(Release {
+                downgrade: true,
+                ..release("v0.9.14", false)
+            });
+            updater.state = state;
+            updater.open = true;
+            updater.keep_beta();
+            assert!(!updater.open && updater.release.is_none() && updater.prepared.is_none());
+            assert!(matches!(updater.state, State::Current));
+        }
+        // an update's failure stays to be told
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.release = Some(release("v0.9.16", false));
+        updater.state = State::Error(Failure::Network);
+        updater.open = true;
+        updater.keep_beta();
+        assert!(!updater.open && updater.release.is_some() && matches!(updater.state, State::Error(_)));
+    }
+
+    #[test]
+    fn a_failed_download_of_the_offer_to_go_back_is_not_shown_by_a_later_check() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut settings = Settings {
+            update_channel: Channel::Stable,
+            ..Default::default()
+        };
+        let mut info = LoginInfo::preview_release("0.9.14");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.enabled = true;
+        // the stable version's download failed, and its window was closed
+        updater.release = Some(Release {
+            downgrade: true,
+            ..release("v0.9.14", false)
+        });
+        updater.state = State::Error(Failure::Network);
+        updater.open = false;
+        // a later check fails too: its window tells of that check alone
+        updater.check(rt.handle(), true);
+        assert!(updater.release.is_none());
+        checked(&updater, Err(Failure::Network));
+        updater.poll(&mut settings, &mut info, rt.handle());
+        assert!(updater.open && matches!(updater.state, State::Error(Failure::Network)));
+        assert!(updater.release.is_none(), "no offer to go back shown unasked");
     }
 
     #[test]
