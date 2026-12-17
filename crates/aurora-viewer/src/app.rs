@@ -20733,6 +20733,8 @@ impl App {
         });
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();
+        // Preferences › Chat › Notifications › Script dialogs
+        self.emoji.set_color_dialogs(self.settings.script_dialog_color_emoji);
         let mut a = UiActions::default();
         let p = self.palette;
         let ctx = ui.ctx().clone();
@@ -25042,6 +25044,10 @@ impl ApplicationHandler for App {
                 self.world.anti_spam.configure(self.settings.anti_spam);
                 self.panels.settings = true;
                 self.options_ui.open(ui::options::Page::Protections, 0);
+            }
+            // the demo's own profile: Preferences shows the switch on too
+            if crate::demo::dialog_color_emoji() {
+                self.settings.script_dialog_color_emoji = true;
             }
             if std::env::var_os("AURORA_DEMO_OPTIONS").is_some() {
                 self.panels.settings = true;
