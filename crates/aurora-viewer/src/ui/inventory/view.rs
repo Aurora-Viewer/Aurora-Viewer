@@ -1263,10 +1263,12 @@ impl ViewCache {
 
     /// Build every entry again, then sort them.
     fn rebuild(&mut self, inv: &Inventory, sort: Sort) {
+        let timed = std::time::Instant::now();
         // Trash and outfits by folder, once each; an item is where its folder is.
         let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
         self.trash = within(inv, &roots(&[14]));
         self.outfits = within(inv, &roots(&[46, 48]));
+        let timed = crate::frame_profile::step("view_scopes", timed);
         // A folder has no server creation date: the Legacy Viewer uses its
         // newest descendant. Each folder's newest item climbs its ancestors
         // until one is already as new (they are then all as new above it).
@@ -1295,6 +1297,7 @@ impl ViewCache {
         }
         self.newest = newest;
         self.folder_dates = dates;
+        let timed = crate::frame_profile::step("view_dates", timed);
         let this = &*self;
         let list: Vec<Entry> = inv
             .folders
@@ -1302,10 +1305,12 @@ impl ViewCache {
             .map(|(id, f)| this.folder_entry(inv, *id, f))
             .chain(inv.items.par_iter().map(|(id, it)| this.item_entry(inv, *id, it)))
             .collect();
+        let timed = crate::frame_profile::step("view_entries", timed);
         self.shapes = inv.folders.iter().map(|(id, f)| (*id, FolderShape::of(f))).collect();
         self.folders = inv.folders.keys().copied().collect();
         self.items_revision = inv.items.revision();
         self.entries = IdMap::default();
+        crate::frame_profile::step("view_shapes", timed);
         self.order_entries(inv, sort, list);
     }
 
@@ -1319,11 +1324,14 @@ impl ViewCache {
     /// folder's children and the index by id. The list is sorted where it
     /// lies, then indexed: sorting through the index was twice as slow.
     fn order_entries(&mut self, inv: &Inventory, sort: Sort, mut list: Vec<Entry>) {
+        let timed = std::time::Instant::now();
         if let Some(column) = sort.column {
             let this = &*self;
             list.par_iter_mut().for_each(|e| this.sort_key(inv, column, e));
         }
+        let timed = crate::frame_profile::step("view_keys", timed);
         list.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        let timed = crate::frame_profile::step("view_sort", timed);
         self.order = list.iter().map(|e| e.id).collect();
         // Keep the lists' memory: a folder gone keeps an empty list.
         self.children.values_mut().for_each(Vec::clear);
@@ -1337,6 +1345,7 @@ impl ViewCache {
         self.entries = entries;
         self.library_last(inv);
         self.query = None;
+        crate::frame_profile::step("view_index", timed);
     }
 
     /// The library stays last, without modifying its server parent or

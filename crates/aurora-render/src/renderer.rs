@@ -365,6 +365,10 @@ struct FrameU {
     /// texel offset to the map before, z the factor its depths are scaled
     /// by; w unused.
     snow_trail_carry: [f32; 4],
+    /// The sand snakes' wind frame (env.wgsl `sand_snakes`, types.rs
+    /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
+    /// (m), w the angle of the wind's steady way (rad).
+    wind_frame: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -1161,6 +1165,17 @@ pub enum RenderError {
     DeviceLost,
     #[error("the graphics card's video memory is full")]
     VideoMemoryFull,
+    /// Every card failed to open, and one lacks a feature Aurora needs
+    /// (`adapter_choice::Lack`): the first such card in the order tried,
+    /// the one the user most likely wants, so that the start's message
+    /// names it and says what it lacks (#6148). `driver`: the Vulkan driver
+    /// that showed it, its own or Microsoft's Dozen, alone or beside another.
+    #[error("device request failed: {gpu}: {}", .lack.message())]
+    Lacks {
+        gpu: String,
+        lack: crate::adapter_choice::Lack,
+        driver: crate::adapter_choice::Driver,
+    },
 }
 
 /// A device lost while the backend is being made: the error, at the points
@@ -2723,6 +2738,11 @@ struct FrameGroups {
     /// whether they lie on the surface it was made for (common.wgsl
     /// `on_occlusion_surface`).
     blend: wgpu::BindGroup,
+    /// The blended texels solid to the eye, drawn into the lighting depth
+    /// before the solid depth is made of it: `a` with the prepass's depth,
+    /// against which they are measured (object.wgsl `texel_lies`), and
+    /// without the solid depth, which one of their passes draws into.
+    solid: wgpu::BindGroup,
     /// Own uniforms: [0] water reflection, [1] mirror, [2] probe,
     /// [3]/[4] impostor pictures, [5] HUD, [6] drawn pick, [7] water exterior,
     /// [8] probe irradiance capture, [9] far survey.
@@ -2736,10 +2756,22 @@ struct FrameGroups {
 const SURFACE_SHARED: &str = "the second camera holds the window";
 
 /// How long a frame handed to sl-ngx's presenter waits for the frame
-/// before it to be taken up: past it, the frame is not shown. Under Fifo
-/// the presenter takes one every two refreshes (33 ms at 60 Hz).
+/// before it to be taken up, at most (less where one waited in vain just
+/// before, `dlss_fg::Backlog::patience`): past it, the frame is not shown.
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-const FG_HAND_OVER_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+const FG_HAND_OVER_WAIT: Duration = crate::dlss_fg::KEEPS_UP;
+
+/// What a frame draws into with sl-ngx's presenter (`Backend::fg_slot`).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FgSlot {
+    /// no presenter: the window's image
+    None,
+    /// its slot of the ring
+    Draw,
+    /// nothing: the presenter has no room for it, and holds the window
+    Skip,
+}
 
 /// How long after sl-ngx's presenter first stalled (a frame's images not
 /// released in time) it is tried once more: a stall from a moment's
@@ -3182,6 +3214,15 @@ pub(crate) struct Backend {
     /// (`snapshot_rr_refused`). The model itself changes at once
     /// (`remodel_dlss`), as any setting does.
     rr_latched: bool,
+    /// The photo, film or 360° capture under way, a film's from its first
+    /// frame to its last, the window's between them included
+    /// (`FrameParams::film_job`): what decided its Ray Reconstruction
+    /// (`dlss::snapshot_begins`).
+    capture_open: crate::dlss::CaptureOpen,
+    /// When the last capture ended: one that begins within `DLSS_ASIDE`
+    /// follows it, and keeps the super resolution it drew with
+    /// (`dlss::snapshot_begins`).
+    capture_ended: Option<Instant>,
     /// The settings were applied once: the first apply moves from
     /// `RenderSettings::default`, which is no change of the user's
     /// (`rr_retry` waits for a real one).
@@ -4754,6 +4795,20 @@ impl RainWet {
     /// not dry or melt at once).
     fn restart_texels(&mut self) {
         self.origin = None;
+    }
+
+    /// The Weather window's buttons. `clean`: the memory starts again,
+    /// every cell new, as dry and bare as the open is now. `fill`: started
+    /// again with the open's snow whole, which every cell takes as new (its
+    /// share of it in the lee). The app sends each with one frame only, so a
+    /// frame whose scene is not drawn applies them too.
+    fn restart(&mut self, clean: bool, fill: bool) {
+        if clean || fill {
+            *self = RainWet::default();
+        }
+        if fill {
+            self.snow = 1.0;
+        }
     }
 
     /// One frame of a rain of `rain` and a snow of `snow` with the camera at
@@ -7506,6 +7561,8 @@ impl Backend {
             pipeline_build: None,
             capturing: false,
             rr_latched: false,
+            capture_open: crate::dlss::CaptureOpen::default(),
+            capture_ended: None,
             settings_applied: false,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
@@ -9034,7 +9091,7 @@ impl Backend {
                 samples: 1,
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
-                constants: &[("DEPTH_FACE_CULL", 1.0)],
+                constants: &[("DEPTH_FACE_CULL", 1.0), ("LAYER_BEHIND", 2.0)],
                 ..base("prepass contact", depth_vs, "fs_opaque")
             })
         });
@@ -9049,6 +9106,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid", depth_vs, "fs_opaque")
             })
@@ -9127,6 +9185,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_BLEND_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 2.0),
                 ],
                 ..base("prepass contact normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -9157,6 +9216,7 @@ impl Backend {
                     ("DEPTH_CONTACT_ALPHA", SCREEN_SOLID_ALPHA),
                     ("TRACE_RECEIVER_PASS", 1.0),
                     ("DEPTH_FACE_CULL", 1.0),
+                    ("LAYER_BEHIND", 1.0),
                 ],
                 ..base("prepass solid normals", depth_normal_vs, "fs_depth_contact_normal")
             })
@@ -10233,7 +10293,8 @@ impl Backend {
         // writes it
         let snow_mark = t.snow_mask.as_ref().map_or(&dummies.black, |(_, view)| view);
         // the solid surfaces of the depth the occlusion and the contact
-        // shadows read (a dummy without either: nothing reads it)
+        // shadows read (a dummy without either, cleared to 0, the far end:
+        // object.wgsl `texel_lies` then finds no surface behind a texel)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
         FrameGroups {
             mask: mk(
@@ -10281,6 +10342,24 @@ impl Backend {
                 &dummies.black,
                 &dummies.depth,
                 occlusion,
+                contact,
+                glass,
+                il,
+                open,
+                false,
+                true,
+                soft,
+                &dummies.black,
+            ),
+            solid: mk(
+                "frame solid",
+                frame_buffer,
+                ao,
+                water,
+                mirror,
+                &dummies.black,
+                &t.depth_ss,
+                &dummies.depth,
                 contact,
                 glass,
                 il,
@@ -12745,11 +12824,12 @@ impl Backend {
 
     /// Linux: with sl-ngx's presenter, this frame's slot of the ring (made
     /// or made again at the window's size), once the presenter has read
-    /// what it held. False without the presenter, or when it stopped.
+    /// what it held. [`FgSlot::None`] without the presenter, or when it
+    /// stopped; [`FgSlot::Skip`] while it has no room for a frame.
     #[cfg(all(feature = "dlss", target_os = "linux"))]
-    fn fg_slot(&mut self) -> bool {
+    fn fg_slot(&mut self) -> FgSlot {
         let Some(presenter) = &self.fg_presenter else {
-            return false;
+            return FgSlot::None;
         };
         let (size, format) = ((self.config.width, self.config.height), self.config.format);
         if self.fg.as_ref().is_none_or(|fg| !fg.fits(size, format, true)) {
@@ -12772,18 +12852,23 @@ impl Backend {
                     FgRefusal::Stalled
                 };
                 self.stop_fg_presenter(Some(why));
-                return false;
+                return FgSlot::None;
             }
         }
-        let (Some(presenter), Some(fg)) = (&self.fg_presenter, &mut self.fg) else {
-            return false;
+        let (Some(presenter), Some(fg)) = (&mut self.fg_presenter, &mut self.fg) else {
+            return FgSlot::None;
         };
-        let wait = fg.advance();
-        if wait != 0 && !presenter.wait_released(wait) {
-            self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
-            return false;
+        match presenter.turn(fg.waits_for()) {
+            crate::dlss_fg::Turn::Draw => {
+                fg.advance();
+                FgSlot::Draw
+            }
+            crate::dlss_fg::Turn::Skip => FgSlot::Skip,
+            crate::dlss_fg::Turn::Stalled => {
+                self.stop_fg_presenter(Some(crate::dlss_fg::FgRefusal::Stalled));
+                FgSlot::None
+            }
         }
-        true
     }
 
     /// Linux: this frame handed to sl-ngx's presenter, once submitted:
@@ -13097,6 +13182,16 @@ impl Backend {
             .rain_look
             .tint
             .uniform(f.rain_look.gust, f.rain_look.fall_speed, f.rain_look.flutter, f.rain_look.sand);
+        // (the ribbons run at an eighth of the wind)
+        let run = if f.rain_look.run.is_finite() {
+            f.rain_look.run * 0.125
+        } else {
+            0.0
+        };
+        let [cx, cy] = f.rain_look.wind_frame.map(|v| if v.is_finite() { v } else { 0.0 });
+        u.wind_frame = [cx, cy, run, f.rain_look.heading_angle()];
+        // how much of what falls the camera sees (env.wgsl `fall_seen`)
+        u.weather_tint[3][2] = f.rain_look.fall_seen.clamp(0.0, 1.0);
         if let Some(d) = &f.debris {
             for (k, list) in d.pictures.iter().enumerate() {
                 u.debris_pictures[k * 2] = [list[0], list[1], list[2], list[3]];
@@ -13150,7 +13245,7 @@ impl Backend {
         // w: the distant rain is drawn this frame (`fs_rain_far`, the same
         // test as its draw), so the blended faces take its veil
         // (env.wgsl `rain_far_drawn`)
-        let rain_far = !f.cutout && !f.scene_paused && rain_drops(f.rain, f.rain_look.quality) > 0;
+        let rain_far = !f.cutout && !f.scene_paused && f.rain_look.fall_seen > 0.0 && rain_drops(f.rain, f.rain_look.quality) > 0;
         u.cam_right = right.extend(f32::from(u8::from(rain_far))).to_array();
         u.cam_up = up.extend(f.water_height).to_array();
         // water
@@ -13701,6 +13796,7 @@ impl Backend {
             drawn: Vec::new(),
             drawn_forgotten: Vec::new(),
             capture: None,
+            memory_free: None,
             equirect: None,
             histogram: None,
             thumbnail: None,
@@ -13735,7 +13831,8 @@ impl Backend {
             p.params.photo_tile = Mat4::IDENTITY;
             p.params.photo_scale = 1.0;
             p.params.photo_context = crate::types::PhotoContext::None;
-            p.params.photo_job = false;
+            p.params.photo_job = None;
+            p.params.film_job = None;
             p.surface.width = world.session.width;
             p.surface.height = world.session.height;
             if let Some(gpu) = &mut p.lists.gpu {
@@ -14187,6 +14284,7 @@ impl Backend {
             drawn,
             drawn_forgotten,
             capture: wanted,
+            memory_free,
             // (taken by `render` before the frame)
             equirect: _,
             histogram,
@@ -14268,12 +14366,46 @@ impl Backend {
         // settings ask for without changing them: the pipelines follow
         // `rr_wanted` either way)
         self.end_snapshot_rr_off();
+        let was_held = self.capturing || self.snapshot_window.is_some();
         self.capturing = cube_face
-            || params.photo_job
+            || params.photo_job.is_some()
             || params.photo_context != crate::types::PhotoContext::None
             || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
         let held = self.capturing || self.snapshot_window.is_some();
-        self.rr_latched = (held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
+        // a capture's first frame decides for all of it whether a refused
+        // Ray Reconstruction is tried again (an external renderer has none)
+        if !self.external {
+            let pixels = |s: &SnapshotSpec| Some(u64::from(s.width) * u64::from(s.height)).filter(|pixels| *pixels > 0);
+            let (drawn, film) = match &wanted {
+                Some(Capture::Snapshot(s)) => (pixels(s), None),
+                Some(Capture::Film(_, Some(s), _)) => (None, pixels(s)),
+                _ => (None, None),
+            };
+            // (a photo's job gives its largest part with each of its frames)
+            let photo = params
+                .photo_job
+                .map(|job| (Some(job.id), job.pixels.max(drawn.unwrap_or(0))))
+                .or(drawn.map(|pixels| (None, pixels)));
+            // (nor while the window's pipelines are still compiled back: it
+            // would draw without the guides)
+            let follows =
+                !self.rr_compiled || self.capture_open.is_open() || self.capture_ended.is_some_and(|at| at.elapsed() <= DLSS_ASIDE);
+            let was = self.capture_open.drawing();
+            let turn = self
+                .capture_open
+                .turn(photo, film, params.film_job, memory_free.map(|(room, _)| room));
+            let now = self.capture_open.drawing();
+            match (turn, now) {
+                (Some(crate::dlss::CaptureTurn::Begins), Some(now)) => crate::dlss::snapshot_begins(memory_free, now.pixels, follows),
+                (Some(crate::dlss::CaptureTurn::Ends), _) => {
+                    crate::dlss::snapshot_ends();
+                    self.capture_ended = Some(Instant::now());
+                }
+                (None, Some(now)) if was != Some(now) => crate::dlss::snapshot_draws(now),
+                _ => {}
+            }
+        }
+        self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         if settings != self.settings
@@ -14482,13 +14614,20 @@ impl Backend {
         // and handed over at its end, no window image acquired (never on a
         // lost device: the ring is not made or waited on; nor while
         // minimised, where the window has no image to give: the frame is
-        // skipped, as the desktop's)
+        // skipped, as the desktop's, and as one the presenter has no room
+        // for)
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_presented = !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() && self.fg_slot();
+        let fg_slot = if !self.lost.get() && !surface.minimised && output.is_none() && snapshot.is_none() {
+            self.fg_slot()
+        } else {
+            FgSlot::None
+        };
+        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        let fg_presented = fg_slot == FgSlot::Draw;
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_presented = false;
         #[cfg(all(feature = "dlss", target_os = "linux"))]
-        let fg_window_held = self.fg_presenter_left.is_some();
+        let fg_window_held = fg_slot == FgSlot::Skip || self.fg_presenter_left.is_some();
         #[cfg(not(all(feature = "dlss", target_os = "linux")))]
         let fg_window_held = false;
         let surface_tex = if self.lost.get() {
@@ -14541,8 +14680,9 @@ impl Backend {
         } else if fg_presented {
             self.fg.as_ref().map(|fg| FrameTarget::Offscreen(fg.real().clone()))
         } else if fg_window_held {
-            // (sl-ngx's presenter could not be stopped: its swapchain may
-            // still hold the window, which is not the viewer's to draw to)
+            // (sl-ngx's presenter has no room for a frame, or could not be
+            // stopped: its swapchain holds the window, which is not the
+            // viewer's to draw to)
             None
         } else if !self.external && !self.first_configuration.configured() {
             // (its surface made again, and refused by wgpu: an image asked
@@ -14666,6 +14806,11 @@ impl Backend {
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
         stats.window_refused = self.first_configuration.given_up();
+        // (nor the Weather window's buttons, sent with this frame alone: the
+        // window may be outside, in use, while the viewer's takes no frames)
+        if surface_tex.is_none() || self.oom.targets {
+            self.rain_wet.restart(params.rain_look.clean, params.rain_look.fill);
+        }
         let Some(surface_tex) = surface_tex else {
             if let Some(faces) = &rt_faces {
                 faces.hand_back();
@@ -15125,18 +15270,9 @@ impl Backend {
         // blowing sand gathers in drifts as snow does (its colour the snow's
         // tint, from the viewer), slowly; and stays while it blows
         let snow = snow.max(f.rain_look.sand * 0.35);
-        // cleaned up (the Weather window): the memory starts again, every
-        // cell new, as dry and bare as the open is now (a region's snow so
-        // far, given below, is still the region's)
-        if f.rain_look.clean {
-            self.rain_wet = RainWet::default();
-        }
-        // filled with snow: started again with the open's snow whole, which
-        // every cell takes as new (its share of it in the lee)
-        if f.rain_look.fill {
-            self.rain_wet = RainWet::default();
-            self.rain_wet.snow = 1.0;
-        }
+        // cleaned up or filled with snow (a region's snow so far, given
+        // below, is still the region's)
+        self.rain_wet.restart(f.rain_look.clean, f.rain_look.fill);
         // the memory's square, as far as the weather is drawn, while there
         // is weather to keep (falling, or still on the ground); the
         // smallest while it is empty, which loses nothing. A new size makes
@@ -15514,6 +15650,12 @@ impl Backend {
         });
         if light_skip_off_now(depth_face_cull, std::time::SystemTime::now()) {
             main.light_sets.mode[3] |= 0x1000;
+        }
+        // `AURORA_RT_AB`'s `lying` taken out: a blended layer lying on the
+        // surface behind it stands in the lighting depth, as it did
+        // (common.wgsl LAYER_LYING_OFF, object.wgsl `texel_lies`)
+        if crate::rt_shadows::ab_lying_off() {
+            main.light_sets.mode[3] |= 0x8000;
         }
         // the traced reflections take the place of the shading's reflection
         // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
@@ -15981,7 +16123,7 @@ impl Backend {
             .far_terrain
             .as_ref()
             .and_then(|far| far.survey.clone())
-            .filter(|_| !f.photo_job)
+            .filter(|_| f.photo_job.is_none())
             .filter(|survey| {
                 self.far_survey
                     .as_mut()
@@ -16227,12 +16369,31 @@ impl Backend {
         // casters that can shadow what the view samples in it
         // (shadow_cull.rs); opaque ones are drawn depth only.
         let shadow_path = self.shadow_path;
+        let gpu = lists.gpu.filter(|_| self.gpu_cull);
+        let mut receivers = None;
         let caster_planes = if f.shadows && shadow_path & crate::shadow_cull::path::TIGHT != 0 {
             let (near, far) = crate::shadow_cull::cascade_reach(splits, shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0);
             // the receivers of the whole photo, which every tile's cascades
             // cover: the view's volume is centred on its axis, a tile's
             // frustum is not
             let proj = whole_proj(f.proj, f.photo_tile);
+            // Orthographic: the first row is the light's right axis over
+            // the half extent of the cascade.
+            let texel = cascades.map(|m| 2.0 / (crate::shadow_cull::cascade_scale(&m).max(1e-6) * self.shadow_size as f32));
+            let reach = crate::soft_shadows::reach(self.soft_now, f.shadow_softness);
+            // Only a flat perspective view with per-pixel splits can use
+            // the distance to the nearest receiver. A mirror can read the
+            // same maps outside the camera's view, as can a frozen cull eye.
+            if shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0
+                && mirror.is_none()
+                && main.curvature[2] == 0.0
+                && proj.w_axis.w == 0.0
+                && gpu
+                    .as_ref()
+                    .is_some_and(|g| g.shadows && g.eye.distance(Vec3::from_slice(&main.camera_pos)) < 0.01)
+            {
+                receivers = Some(crate::shadow_cull::receiver_cone(proj * f.view, near, texel, reach));
+            }
             crate::shadow_cull::cascade_caster_planes(
                 &crate::shadow_cull::ReceiverView {
                     inv_view: f.view.inverse(),
@@ -16243,10 +16404,8 @@ impl Backend {
                 -f.sun_dir.normalize_or(Vec3::Z),
                 near,
                 far,
-                // (orthographic: the first row of a cascade's matrix is the
-                // light's right axis over its half extent)
-                cascades.map(|m| 2.0 / (m.row(0).truncate().length().max(1e-6) * self.shadow_size as f32)),
-                crate::soft_shadows::reach(self.soft_now, f.shadow_softness),
+                texel,
+                reach,
             )
         } else {
             [crate::shadow_cull::CASTER_PLANES_ALL; CASCADES]
@@ -16367,8 +16526,6 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
-        // GPU draw lists this frame (gpu_cull.rs)
-        let gpu = lists.gpu.filter(|_| self.gpu_cull);
         // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let occl = self.settings.occlusion
@@ -16432,6 +16589,10 @@ impl Backend {
                 flags,
             );
             frame.groups[3] = self.shelter_slot as u32;
+            if let Some((planes, limits)) = receivers {
+                frame.shadow_cone = planes;
+                frame.shadow_reach = limits;
+            }
             if let Some(c) = &capture {
                 frame.probe_eye = c.origin.extend(c.reach).to_array();
             }
@@ -17713,10 +17874,14 @@ impl Backend {
                 });
                 // With AO, FSR or contact shadows, keep the solid texels
                 // apart for fading layers below. RT alone only needs the
-                // nearest receiver opaque to the eye (alpha >= 0.88).
+                // nearest receiver opaque to the eye (alpha >= 0.88): no
+                // solid depth is kept, and a layer lying on the surface
+                // behind it stands in this depth (object.wgsl `texel_lies`
+                // measures against nothing), which the occlusion and the
+                // contact shadows alone would show.
                 let (group, pipeline) = match (self.targets.solid_depth.is_some(), normals.is_some()) {
-                    (true, true) => (&self.groups.a, &self.pipelines.pre_solid_normal),
-                    (true, false) => (&self.groups.a, &self.pipelines.pre_solid),
+                    (true, true) => (&self.groups.solid, &self.pipelines.pre_solid_normal),
+                    (true, false) => (&self.groups.solid, &self.pipelines.pre_solid),
                     (false, true) => (&self.groups.a, &self.pipelines.pre_contact_normal),
                     (false, false) => (&self.groups.blend, &self.pipelines.pre_contact),
                 };
@@ -17742,7 +17907,9 @@ impl Backend {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    bind_mesh(&mut pass, &self.groups.a);
+                    // (with the solid depth, against which they are
+                    // measured: object.wgsl `texel_lies`)
+                    bind_mesh(&mut pass, &self.groups.blend);
                     draw_receivers(&mut pass, &self.pipelines.pre_contact_normal);
                 }
                 // and the fainter ones that rise out of a solid surface,
@@ -17842,7 +18009,7 @@ impl Backend {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    bind_mesh(&mut pass, &self.groups.a);
+                    bind_mesh(&mut pass, &self.groups.solid);
                     draw_sided(&mut pass, &self.pipelines.pre_solid, rg.blend, 0);
                     draw_under(&mut pass, &self.pipelines.pre_solid, rg.blend_under);
                 }
@@ -18831,7 +18998,7 @@ impl Backend {
                             curvature: Curvature::new(f.camera_pos, f.curvature).inv_2r,
                             jitter,
                         },
-                        f.photo_job,
+                        f.photo_job.is_some(),
                     );
             }
             None => {
@@ -18840,7 +19007,7 @@ impl Backend {
             }
         }
         // ---- a square of the land around, from above (not on a photo)
-        if f.far_terrain.is_some() && !f.photo_job {
+        if f.far_terrain.is_some() && f.photo_job.is_none() {
             let surveyor = self
                 .far_survey
                 .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));
@@ -19127,7 +19294,11 @@ impl Backend {
         } else {
             self.water_effects.crest_mist
         };
-        let rain_drops = if f.cutout || f.scene_paused {
+        // (none once the camera is too far from my avatar to see them,
+        // `RainLook::fall_seen`: the drops' box goes with the camera, and
+        // kilometres up it drew a snowfall in the sky, its far layers and
+        // veil a grey band over the horizon, at a full downpour's cost)
+        let rain_drops = if f.cutout || f.scene_paused || f.rain_look.fall_seen <= 0.0 {
             0
         } else {
             rain_drops(f.rain, f.rain_look.quality)
@@ -21006,6 +21177,9 @@ impl Backend {
             FrameTarget::Surface(t)
                 if fg_on
                     && self.fg_hold == 0
+                    // (wanted again since `apply_surface`, as after its
+                    // failures: the next frame's turns vsync off first)
+                    && !self.vsync
                     && dlss_cmds.is_some()
                     && self.ui_blur.is_none()
                     && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) =>
@@ -21607,15 +21781,7 @@ impl Backend {
                         // may end before they say it, the render targets
                         // short of video memory)
                         crate::dlss_fg::set_running(false);
-                        log::error!(
-                            "DLSS frame generation: turned off after failures in a row ({}): {}",
-                            failed.error,
-                            if self.fg_gave_up.will_retry() {
-                                "tried once more in a few seconds"
-                            } else {
-                                "tried again at another window size, or once its setting is turned off and on"
-                            }
-                        );
+                        log::error!("{}", self.fg_gave_up.off_line(&failed.error));
                     }
                     // (what the evaluate recorded, the feature's creation
                     // among it: `dlss::FgFailed`)
@@ -21882,6 +22048,13 @@ impl Backend {
             #[cfg(windows)]
             if let Some(dlss) = fg_dlss {
                 dlss.fg_end();
+                // (off from the next frame after failures in a row, as
+                // Linux's: `fg_on`)
+                match dlss.fg_outcome() {
+                    Some(Ok(())) => self.fg_gave_up.ran(),
+                    Some(Err(e)) if self.fg_gave_up.failed() => log::error!("{}", self.fg_gave_up.off_line(&e)),
+                    _ => {}
+                }
             }
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
@@ -22821,6 +22994,33 @@ mod tests {
         assert!(wet.soak >= soak && wet.level >= level);
         assert_eq!(wet.step[3], wet.soak);
         assert_eq!(wet.uniform[2], 256.0);
+    }
+
+    /// The Weather window's buttons on a frame that is not drawn: what they
+    /// ask for is there at the next one drawn, every cell new to it.
+    #[test]
+    fn the_weather_buttons_hold_until_the_next_drawn_frame() {
+        let at = Vec2::new(10.0, 20.0);
+        let mut wet = RainWet::default();
+        for _ in 0..3 {
+            wet.advance(0.0, 1.0, at, false, false, 128.0);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wet.snow = 0.5;
+        // neither pressed: the memory goes on
+        wet.restart(false, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert!(wet.step[2] >= 0.0 && wet.snow >= 0.5);
+        // filled on a frame not drawn, then one drawn in clear weather
+        wet.restart(false, true);
+        wet.advance(0.0, 0.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow > 0.99);
+        // cleaned up on a frame not drawn, then one drawn while it snows
+        wet.restart(true, false);
+        wet.advance(0.0, 1.0, at, false, false, 128.0);
+        assert_eq!(wet.step[2], -1.0);
+        assert!(wet.snow < 0.01);
     }
 
     /// The 3D drawing paused (`FrameParams::scene_paused`) does not step

@@ -237,7 +237,8 @@ fn forced_budget() -> Option<u64> {
     })
 }
 
-/// The budget frame generation's gate admits by: AURORA_VRAM_BUDGET_MB
+/// The budget frame generation's gate and the captures' Ray Reconstruction
+/// admit by: AURORA_VRAM_BUDGET_MB
 /// (`forced`) when it is lower than the driver's, to test the refusal, never
 /// when it is higher (its feature would be made where the driver has no room).
 fn gate_budget(forced: Option<u64>, driver: u64) -> u64 {
@@ -298,7 +299,7 @@ struct Sample {
     /// counts in its usage
     began: std::time::Instant,
     /// wgpu's bytes allocated as that query ran ([`baseline`]), for frame
-    /// generation's gate; None where not read (all but Linux with DLSS)
+    /// generation's gate; None where not read (builds without DLSS)
     allocated: Option<u64>,
 }
 
@@ -308,8 +309,8 @@ struct Sample {
 /// the usage and since (twice, never not at all). Only a release and an
 /// allocation both inside one query escape it. None without both.
 #[cfg_attr(
-    not(any(test, all(feature = "dlss", target_os = "linux"))),
-    allow(dead_code, reason = "Linux builds with DLSS only")
+    not(any(test, all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))),
+    allow(dead_code, reason = "builds with DLSS only")
 )]
 fn baseline(before: Option<u64>, after: Option<u64>) -> Option<u64> {
     before.zip(after).map(|(b, a)| b.min(a))
@@ -337,11 +338,11 @@ pub struct VideoMemoryProbe {
     /// emptied as the probe goes, before the thread stops, so a thread left
     /// to a stuck driver keeps no device alive, and the device is never
     /// dropped on it.
-    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
     device: Arc<parking_lot::Mutex<Option<wgpu::Device>>>,
 }
 
-#[cfg(all(feature = "dlss", target_os = "linux"))]
+#[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 impl Drop for VideoMemoryProbe {
     fn drop(&mut self) {
         drop(self.device.lock().take());
@@ -573,17 +574,17 @@ fn plausible(budget: u64, usage: u64) -> bool {
 
 impl VideoMemoryProbe {
     #[cfg_attr(
-        not(all(feature = "dlss", target_os = "linux")),
-        allow(unused_variables, reason = "frame generation's baseline: Linux builds with DLSS only")
+        not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+        allow(unused_variables, reason = "frame generation's baseline: builds with DLSS only")
     )]
     pub fn new(adapter: wgpu::Adapter, device: &wgpu::Device) -> Self {
         #[cfg(not(target_os = "macos"))]
         let card = adapter.clone();
         #[cfg(not(target_os = "macos"))]
         let roles = std::sync::OnceLock::new();
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let device = Arc::new(parking_lot::Mutex::new(Some(device.clone())));
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         let held = device.clone();
         #[cfg(not(target_os = "macos"))]
         let sampler = BudgetSampler::start(
@@ -595,12 +596,12 @@ impl VideoMemoryProbe {
                 let roles = roles?;
                 // (wgpu's bytes around the query, for frame generation's
                 // gate: read under the lock, the device never taken out)
-                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
                 let before = held.lock().as_ref().map(allocated);
                 let reading = Self::query(&adapter, roles)?;
-                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
                 let allocated = baseline(before, held.lock().as_ref().map(allocated));
-                #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+                #[cfg(not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))))]
                 let allocated = None;
                 Some((reading, allocated))
             },
@@ -612,7 +613,7 @@ impl VideoMemoryProbe {
             sampler,
             #[cfg(not(target_os = "macos"))]
             adapter: card,
-            #[cfg(all(feature = "dlss", target_os = "linux"))]
+            #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
             device,
         }
     }
@@ -630,10 +631,18 @@ impl VideoMemoryProbe {
         })
     }
 
+    /// The video memory free in that sample, in bytes, negative past the
+    /// budget (`gate_budget`), and when its driver query began. No driver
+    /// call.
+    pub fn free(&self) -> Option<(i64, std::time::Instant)> {
+        let (budget, usage, _, began, _) = self.sampler.read_began()?;
+        Some((gate_budget(forced_budget(), budget) as i64 - usage as i64, began))
+    }
+
     /// Frame generation's gate's reading (dlss.rs `fg_memory`): the budget
     /// (`gate_budget`), the usage, when the driver query of the sample
-    /// began and wgpu's bytes allocated as it ran (None without them: but on
-    /// Linux with DLSS). No driver call.
+    /// began and wgpu's bytes allocated as it ran (None without them: a
+    /// build without DLSS). No driver call.
     pub fn fg_reading(&self) -> Option<(u64, u64, std::time::Instant, u64)> {
         let (budget, usage, _, began, then) = self.sampler.read_began()?;
         Some((gate_budget(forced_budget(), budget), usage, began, then?))

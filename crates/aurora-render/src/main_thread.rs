@@ -670,6 +670,11 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        // Vulkan showed the cards only once Dozen was let back in: no driver
+        // of the card's maker at this start (the start's message says so,
+        // #6148)
+        #[allow(unused_mut)] // set only by the Windows retries below
+        let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -737,6 +742,7 @@ impl Renderer {
                     );
                 } else {
                     log::info!("Vulkan adapter enumeration recovered after allowing Dozen");
+                    dozen_only = true;
                 }
             }
         }
@@ -795,7 +801,10 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
-            crate::adapter_choice::hint(&candidates)
+            // (the loader asked only on Windows, where Optimus is)
+            crate::adapter_choice::hint(&candidates, || {
+                cfg!(windows) && crate::vulkan_layers::installed(crate::adapter_choice::OPTIMUS_LAYER)
+            })
         };
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
@@ -831,7 +840,14 @@ impl Renderer {
                 }
             }
         }
-        let (index, o) = opened.ok_or(failure)?;
+        // no card opened: the first one tried that lacks a feature Aurora
+        // needs, for the start's message (#6148), else the last error
+        let Some((index, o)) = opened else {
+            return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
+                Some((gpu, lack, driver)) => RenderError::Lacks { gpu, lack, driver },
+                None => failure,
+            });
+        };
         let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
         if let Some(s) = &software {
             // a warning, so the crash report's GPU row skips it and its
@@ -2241,16 +2257,20 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
-        // the video memory free, for Linux's frame generation to be made
-        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // the video memory free, for frame generation to be made only with
+        // room for it (dlss.rs `fg_room_for`): the last complete
         // sample, when its query began and wgpu's bytes allocated as it ran
         // (none without them), no driver call here. Each frame,
         // not only once frame generation is ready: DLSS turned on makes it
         // on its first frame
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
+            .then(|| self.video_memory.free())
+            .flatten();
         let packet = FramePacket {
             output,
             index,
@@ -2274,6 +2294,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),

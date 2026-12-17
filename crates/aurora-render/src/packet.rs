@@ -147,6 +147,12 @@ pub(crate) struct FramePacket {
     /// drawn for if they still wait.
     pub drawn_forgotten: Vec<u64>,
     pub capture: Option<Capture>,
+    /// The video memory free, in bytes, negative past the budget, and when
+    /// it was read, with a capture or a photo under way (none without a
+    /// reading): what a Ray
+    /// Reconstruction refused for one is tried again by (dlss.rs
+    /// `snapshot_begins`).
+    pub memory_free: Option<(i64, std::time::Instant)>,
     /// The panorama to project from the cube of the six faces, before the
     /// frame is drawn (equirect.rs); answered by a later result.
     pub equirect: Option<Box<crate::EquirectJob>>,

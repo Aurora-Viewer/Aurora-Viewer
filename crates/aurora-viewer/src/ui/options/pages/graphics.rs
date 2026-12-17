@@ -1593,7 +1593,8 @@ fn image(cx: &mut Cx) {
             // memory freed); not when Streamline said it is not available here
             let refused = aurora_render::dlss_rr_refused();
             // refused for a photo or film frame alone: the window keeps
-            // it, the captures draw super resolution until a retry
+            // it, the captures draw super resolution until more video
+            // memory is free, or a retry
             let capture_refused = aurora_render::dlss_rr_snapshot_refused();
             let blocked = (!aurora_render::dlss_rr_ready()).then(|| {
                 if refused {
@@ -1625,7 +1626,11 @@ fn image(cx: &mut Cx) {
                 // it, which it does not then
                 cx.note(tr!("ui-options-dlss-rr-idle"));
             } else if on && capture_refused {
-                cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                if aurora_render::dlss_rr_snapshot_waits() {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));
+                } else {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                }
             }
             // Try again whenever Streamline refused it for the window, chosen or
             // not: off, the switch is greyed until a retry. Refused for the
@@ -2335,9 +2340,9 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
-        // (Linux: its feature not made for want of video memory)
+        // (its feature not made for want of video memory)
         DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
-        // (Linux: the viewer turned it off after failures in a row, its
+        // (the viewer turned it off after failures in a row, its
         // one try again still to come or used)
         DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
         DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),
