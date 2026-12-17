@@ -4759,6 +4759,7 @@ impl Settings {
     }
 
     /// Write `self`, a copy from `to_saved`, as the file at `path`, once.
+    #[cfg(test)]
     fn write_saved(&self, path: &Path) {
         if let Some(bytes) = self.saved_bytes()
             && let Err(e) = crate::atomic_file::write(path, &bytes)
@@ -8043,7 +8044,8 @@ mod tests {
 
     /// A settings write refused (a file stands where the folder should be)
     /// keeps the latest state owed, the file left as it was; once the
-    /// folder is free, the retry writes that latest state. A save blocked
+    /// folder is free, the retry writes that latest state, and so does the
+    /// last try when the viewer closes. A save blocked
     /// (settings.json unreadable at start) owes nothing.
     #[test]
     fn a_refused_settings_write_is_kept_and_written_later() {
@@ -8072,6 +8074,16 @@ mod tests {
         let read = Settings::load_from(&path);
         assert!(read.glow);
         assert_eq!(read.draw_distance, 96.0);
+        // refused again: the viewer closing tries it once more
+        std::fs::remove_file(&path).expect("file removed");
+        std::fs::remove_dir(&folder).expect("folder removed");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        older.to_saved().write_owed(&OWED, &path);
+        assert!(OWED.owed(&path).is_some());
+        std::fs::remove_file(&folder).expect("blocker removed");
+        OWED.finish();
+        assert_eq!(OWED.owed(&path), None, "written at exit");
+        assert!(!Settings::load_from(&path).glow);
         // blocked: nothing to write, nothing owed
         let blocked_path = dir.join("blocked").join("settings.json");
         Settings {
