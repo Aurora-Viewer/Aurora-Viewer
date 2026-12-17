@@ -546,7 +546,7 @@ impl Journal {
         if self
             .removals
             .iter()
-            .any(|removal| removal.is_for(service, written) && removal.asked > at)
+            .any(|removal| removal.is_for(service, written) && removal.asked > at && !self.cancels(removal))
         {
             return Some(Newer::Removal);
         }
@@ -560,6 +560,10 @@ impl Journal {
     /// while the file would be too large to be read back, the oldest
     /// records leave too; the removals to do always stay.
     fn prune(&mut self) {
+        // a removal goes before the record that cancels it can
+        let cancelled: Vec<bool> = self.removals.iter().map(|removal| self.cancels(removal)).collect();
+        let mut cancelled = cancelled.into_iter();
+        self.removals.retain(|_| !cancelled.next().unwrap_or(false));
         let oldest = self.latest().saturating_sub(RETENTION);
         self.last.retain(|last| last.at >= oldest);
         while !self.last.is_empty() && serde_json::to_vec(self).map_or(0, |bytes| bytes.len() as u64) > JOURNAL_LIMIT {
@@ -610,9 +614,10 @@ impl Journal {
     }
 
     /// The store kept a save of `written` (its service and account) asked
-    /// at `at`: the removals of the entry asked before it go.
+    /// at `at`: the removals of the entry asked before it go, and one asked
+    /// at the same time in another viewer (the save wins a tie, `cancels`).
     fn kept(&mut self, service: &str, written: &str, at: u64) {
-        self.drop_removals(service, written, at.saturating_sub(1));
+        self.drop_removals(service, written, at);
         self.record(service, written, at, false);
     }
 
@@ -705,6 +710,40 @@ fn store_order(path: &std::path::Path) -> Option<std::fs::File> {
 /// another viewer's change made in between. An emptied file is removed.
 /// With a `deadline` (the exit), the lock is waited for until then only.
 fn change_journal(path: &std::path::Path, deadline: Option<std::time::Instant>, update: impl FnOnce(&mut Journal)) -> std::io::Result<()> {
+    let _lock = journal_lock(path, deadline)?;
+    // a file that cannot be read is not written over with what it lacks
+    let mut journal = read_journal(path)?;
+    let before = journal.clone();
+    update(&mut journal);
+    journal.prune();
+    if journal == before {
+        return Ok(());
+    }
+    if journal.removals.is_empty() && journal.last.is_empty() {
+        return match std::fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(err),
+        };
+    }
+    let bytes = serde_json::to_vec(&journal).map_err(std::io::Error::other)?;
+    // only removals left, and too many to read back: the file stays as it is
+    if bytes.len() as u64 > JOURNAL_LIMIT {
+        return Err(std::io::Error::other("the credential removals would not fit in the file"));
+    }
+    crate::atomic_file::write(path, &bytes)
+}
+
+/// The file as it is, read under its lock: one set aside as unreadable is
+/// never another viewer's newer file (`read_journal`).
+fn read_locked(path: &std::path::Path) -> std::io::Result<Journal> {
+    let _lock = journal_lock(path, None)?;
+    read_journal(path)
+}
+
+/// The OS lock every viewer of this computer takes to read or change the
+/// file, waited for until `deadline` only when there is one (the exit).
+fn journal_lock(path: &std::path::Path, deadline: Option<std::time::Instant>) -> std::io::Result<std::fs::File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -729,27 +768,7 @@ fn change_journal(path: &std::path::Path, deadline: Option<std::time::Instant>, 
             }
         },
     }
-    // a file that cannot be read is not written over with what it lacks
-    let mut journal = read_journal(path)?;
-    let before = journal.clone();
-    update(&mut journal);
-    journal.prune();
-    if journal == before {
-        return Ok(());
-    }
-    if journal.removals.is_empty() && journal.last.is_empty() {
-        return match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
-        };
-    }
-    let bytes = serde_json::to_vec(&journal).map_err(std::io::Error::other)?;
-    // only removals left, and too many to read back: the file stays as it is
-    if bytes.len() as u64 > JOURNAL_LIMIT {
-        return Err(std::io::Error::other("the credential removals would not fit in the file"));
-    }
-    crate::atomic_file::write(path, &bytes)
+    Ok(lock)
 }
 
 /// The removals the earlier sessions could not finish, queued again (at
@@ -810,8 +829,9 @@ fn resumed(journal: &Journal, removals: &mut Vec<Pending>) -> Vec<Job> {
     jobs
 }
 
-/// The file, or an empty one when it is missing (its size is checked
-/// before anything is read). One that cannot be opened or read is an
+/// The file, read under its lock (`change_journal`, `read_locked`), or an
+/// empty one when it is missing (its size is checked before anything is
+/// read). One that cannot be opened or read is an
 /// error: nothing is decided, nor written, on what it may hold. One whose
 /// content is not a list of removals (damaged, or larger than any this
 /// viewer writes, `Journal::prune`) is set aside beside it, and the list
@@ -1083,7 +1103,7 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
             // a newer save or removal was asked meanwhile, by any viewer:
             // kept, as far as the user is concerned, only after a save; a
             // file that cannot be read says nothing, and nothing is written
-            let newer = read_journal(path).map(|journal| journal.newer_than(written.service, &written.account, written.at));
+            let newer = read_locked(path).map(|journal| journal.newer_than(written.service, &written.account, written.at));
             let kept = match newer {
                 Ok(None) => None,
                 Ok(Some(newer)) => Some(newer == Newer::Save),
@@ -1701,6 +1721,26 @@ mod tests {
         let names: Vec<_> = journal.last.iter().map(|last| last.account.as_str()).collect();
         assert_eq!(names, ["test-grid|synthetic.recent", "test-grid|synthetic.newest"]);
         assert_eq!(journal.removals.len(), 1);
+        // a removal and a save of the same time in two viewers: the save
+        // wins, the removal leaves at once and does not outdate older saves
+        let mut tie = Journal {
+            removals: vec![removal(SERVICE, "synthetic.tie", 7_000)],
+            ..Default::default()
+        };
+        tie.record(SERVICE, &account("test-grid", "synthetic.tie"), 7_000, false);
+        assert_eq!(
+            tie.newer_than(SERVICE, &account("test-grid", "synthetic.tie"), 6_000),
+            Some(Newer::Save)
+        );
+        // and pruning drops that removal before the save's record, however old
+        tie.record(SERVICE, "test-grid|synthetic.later", 7_000 + RETENTION + day, false);
+        tie.prune();
+        assert!(tie.removals.is_empty());
+        assert!(tie.last.iter().all(|last| last.account != account("test-grid", "synthetic.tie")));
+        let mut kept = Journal::default();
+        kept.merge(removal(SERVICE, "synthetic.tie", 300));
+        kept.kept(SERVICE, &account("test-grid", "synthetic.tie"), 300);
+        assert!(kept.removals.is_empty(), "the save kept at the removal's time drops it");
         // more records than the file holds: the oldest go, the removal stays
         let base = journal.latest();
         for n in 0..4_000u64 {
