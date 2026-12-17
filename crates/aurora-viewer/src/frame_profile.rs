@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 /// Optional per-item profiler targets, each a timer per item (an
 /// object synced, an avatar posed): their cost is why they are off
 /// unless named in `AURORA_PROFILE_EXTRA` (comma list: `objects`,
-/// `avatars`). Their marks ride the trace only.
+/// `avatars`, `all` for both). Their marks ride the trace only.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Extra {
     pub objects: bool,
@@ -40,6 +40,10 @@ fn parse_extra(value: Option<&str>) -> Extra {
         match token {
             "objects" => extra.objects = true,
             "avatars" => extra.avatars = true,
+            "all" => {
+                extra.objects = true;
+                extra.avatars = true;
+            }
             _ => {}
         }
     }
@@ -2924,6 +2928,13 @@ mod tests {
             Extra {
                 objects: true,
                 avatars: false
+            }
+        );
+        assert_eq!(
+            parse_extra(Some("all")),
+            Extra {
+                objects: true,
+                avatars: true
             }
         );
     }
