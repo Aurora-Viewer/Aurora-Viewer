@@ -8681,13 +8681,40 @@ struct FgReading {
     then: u64,
 }
 
-/// The last reading ([`fg_memory`]); None without one.
-static FG_READING: std::sync::Mutex<Option<FgReading>> = std::sync::Mutex::new(None);
+/// What the main thread last published for the gate ([`fg_memory`]).
+#[derive(Clone, Copy, Debug)]
+struct FgMemory {
+    /// the last reading; None without one
+    reading: Option<FgReading>,
+    /// since when there has been no reading: the sampler's first query,
+    /// begun with the device, has not answered yet. None once a reading
+    /// came, and in a build that sends none
+    no_reading_since: Option<std::time::Instant>,
+}
 
-/// Since when the main thread has had no reading ([`fg_memory`]): the
-/// sampler's first query, begun with the device, has not answered yet.
-/// None once a reading came, and in a build that sends none.
-static FG_NO_READING_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+impl FgMemory {
+    /// Nothing published yet.
+    const NONE: Self = Self {
+        reading: None,
+        no_reading_since: None,
+    };
+
+    /// The reading of a frame at `now`, or none: waited for from the first
+    /// frame without one, never moved by what is made, so a sampler that
+    /// never answers holds frame generation only that long.
+    fn publish(&mut self, reading: Option<FgReading>, now: std::time::Instant) {
+        self.no_reading_since = match reading {
+            None => self.no_reading_since.or(Some(now)),
+            Some(_) => None,
+        };
+        self.reading = reading;
+    }
+}
+
+/// The reading and its wait under one lock: the render thread never sees
+/// the wait ended without the reading that ended it, which would be no
+/// reading to wait for ([`FgRoom::Unknown`]).
+static FG_MEMORY: std::sync::Mutex<FgMemory> = std::sync::Mutex::new(FgMemory::NONE);
 
 /// When render targets, a DLSS feature or frame generation's images were
 /// last made ([`fg_allocated`]): the driver's usage counts them only from
@@ -8712,22 +8739,16 @@ const FG_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
     allow(dead_code, reason = "builds with DLSS only")
 )]
 pub(crate) fn fg_memory(reading: Option<(u64, u64, std::time::Instant, u64)>) {
-    // (from the first frame without one, never moved by what is made, so
-    // a sampler that never answers holds frame generation only that long)
-    let mut since = FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match reading {
-        None => {
-            since.get_or_insert_with(std::time::Instant::now);
-        }
-        Some(_) => *since = None,
-    }
-    drop(since);
-    *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reading.map(|(budget, usage, began, then)| FgReading {
+    let reading = reading.map(|(budget, usage, began, then)| FgReading {
         began,
         budget,
         usage,
         then,
     });
+    FG_MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .publish(reading, std::time::Instant::now());
 }
 
 /// Render targets, a DLSS feature or frame generation's images were made
@@ -9060,10 +9081,15 @@ fn fg_room_now(budget: u64, usage: u64, allocated: u64, then: u64) -> i64 {
     allow(dead_code, reason = "builds with DLSS only")
 )]
 fn fg_room(device: &wgpu::Device) -> FgRoom {
-    let reading = *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memory = *FG_MEMORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let made_at = *FG_MADE_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let since = *FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    fg_room_at(reading, made_at, since, std::time::Instant::now(), crate::vram::allocated(device))
+    fg_room_at(
+        memory.reading,
+        made_at,
+        memory.no_reading_since,
+        std::time::Instant::now(),
+        crate::vram::allocated(device),
+    )
 }
 
 /// The video memory frame generation's feature takes at a display size,
@@ -10065,7 +10091,7 @@ mod snapshot_rr_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgMemory, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
         fg_fail_range, fg_fits, fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused,
         render_size, unavailable_of,
     };
@@ -10203,6 +10229,44 @@ mod tests {
             fg_room_at(reading(at(0)), None, None, at(1), 2_000 * MB),
             FgRoom::Free(800 * MB as i64)
         );
+    }
+
+    /// What the main thread publishes always holds a reading or since when
+    /// one is waited for, so the gate never takes it for a build without a
+    /// sampler: at the first reading, and at the first after they stopped
+    /// (a new device, whose sampler has not answered yet).
+    #[test]
+    fn a_published_reading_ends_its_wait_and_none_starts_it() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let room = |m: &FgMemory, now| fg_room_at(m.reading, None, m.no_reading_since, now, 2_000 * MB);
+        let reading = |began| FgReading {
+            began,
+            budget: 10_000 * MB,
+            usage: 9_200 * MB,
+            then: 2_000 * MB,
+        };
+        let free = FgRoom::Free(800 * MB as i64);
+        let mut memory = FgMemory::NONE;
+        // nothing published: no sampler to wait for
+        assert_eq!(room(&memory, at(0)), FgRoom::Unknown);
+        // waited for from the first frame without one, not from the last
+        memory.publish(None, at(0));
+        memory.publish(None, at(16));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(0))));
+        assert_eq!(room(&memory, at(16)), FgRoom::Waiting);
+        assert_eq!(room(&memory, at(0) + FG_SAMPLE_WAIT), FgRoom::Unknown);
+        // the first reading ends the wait and decides
+        memory.publish(Some(reading(at(20))), at(32));
+        assert_eq!((memory.reading, memory.no_reading_since), (Some(reading(at(20))), None));
+        assert_eq!(room(&memory, at(32)), free);
+        // readings stopped: a wait of its own, then the next one decides
+        memory.publish(None, at(5_000));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(5_000))));
+        assert_eq!(room(&memory, at(5_016)), FgRoom::Waiting);
+        memory.publish(Some(reading(at(5_020))), at(5_032));
+        assert_eq!(room(&memory, at(5_032)), free);
     }
 
     #[test]
