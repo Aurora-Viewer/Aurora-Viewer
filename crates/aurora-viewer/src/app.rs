@@ -28800,7 +28800,14 @@ impl ApplicationHandler for App {
                     // Like Firestorm's toggle_run, Ctrl+R changes speed without
                     // interrupting a walk. Do not let a repeating W turn into
                     // Close Window (or S into Resync) when Ctrl goes down.
-                    if pressed && self.settings.keybinds.direction_repeat(&self.down, code, mods, ke.repeat) {
+                    // A page can take focus while the direction is still held.
+                    // Let its keyboard handler below receive the repeats.
+                    if pressed
+                        && self.settings.keybinds.direction_repeat(&self.down, code, mods, ke.repeat)
+                        && self.in_world()
+                        && !self.web_has_focus()
+                        && self.media.focus.is_none()
+                    {
                         return;
                     }
                     // The spinning cat watches for its code (crate::oiia):
