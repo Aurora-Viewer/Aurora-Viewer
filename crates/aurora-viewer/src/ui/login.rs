@@ -522,8 +522,13 @@ impl LoginForm {
         let retry = retry_password || retry_mfa;
         let focus = std::mem::take(&mut self.store_focus);
         // the refused account shown again after a login keeps its mark
-        if retry || (changed && self.refused_for.as_ref() != Some(key)) {
+        if retry_password || (changed && self.refused_for.as_ref() != Some(key)) {
             self.store_refused = false;
+            self.store_dismissed = false;
+            self.refused_for = None;
+        } else if retry_mfa {
+            // the password is not read again: its refusal, and its Try
+            // again once the typed password is erased, stay
             self.store_dismissed = false;
             self.refused_for = None;
         } else if changed {
@@ -3294,8 +3299,11 @@ mod tests {
         both.store_retry_mfa = true;
         assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((false, true)));
         assert_eq!(both.password, "synthetic-typed");
-        // the password's own Try again still reads both
         answer(&mut both, &alpha, remember, &store);
+        // the password was not read again: erased, its Try again is offered
+        both.password.clear();
+        assert!(both.store_refused, "the password's refusal stays");
+        // the password's own Try again still reads both
         both.store_retry = true;
         assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((true, true)));
     }
