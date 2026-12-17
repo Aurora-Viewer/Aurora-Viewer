@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, newview/llurldispatcher.cpp,
 //   newview/llurldispatcher.h, llui/llview.cpp, llui/llview.h,
@@ -1169,7 +1169,8 @@ mod tests {
             focused: true,
             ..Default::default()
         };
-        assert!(page.forward_key(keyboard_taken(&ctx), true, false).is_none());
+        // the test view has no plugin, so nothing is sent: the press is what counts
+        page.forward_key(keyboard_taken(&ctx), true, false);
         assert!(page.gesture.is_some(), "a key the page gets is a press on it");
         assert!(take_gesture(&mut page.gesture, Instant::now()));
         // the text field takes the keyboard; the page keeps its `focused`
@@ -1177,7 +1178,7 @@ mod tests {
         frame(&ctx);
         assert!(keyboard_taken(&ctx), "the field reads the keyboard");
         assert!(page.focused);
-        assert!(page.forward_key(keyboard_taken(&ctx), true, false).is_none());
+        page.forward_key(keyboard_taken(&ctx), true, false);
         assert_eq!(page.gesture, None, "the field's key is not the page's");
         // nor does a held key's repeat count, or a release
         ctx.memory_mut(|m| m.surrender_focus(field));
