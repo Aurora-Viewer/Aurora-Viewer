@@ -2802,7 +2802,14 @@ fn prepare_result_tree(st: &mut InventoryUi, inv: &Inventory, root: Uuid) {
             st.scroll_restore = Some(rows::top_after_collapse(st));
         }
     }
-    if let Some(id) = st.reveal {
+    // "Copy to inventory"'s waiting folder opens its path only once the
+    // results list it: left out by the search, it would open its parents
+    // again every frame while it waits, the user's folding of them undone
+    // (LLInventoryPanel::setSelectionByID keeps it until it passes the
+    // filter, Firestorm, indra/newview/llinventorypanel.cpp)
+    if let Some(id) = st.reveal
+        && (!st.pending_select.as_ref().is_some_and(|pending| pending.id == id) || st.view.lists(inv, root, id))
+    {
         st.result_tree.reveal(inv, id, st.tab);
     }
     if st.result_tree.prepare(
@@ -5305,6 +5312,107 @@ mod tests {
                 assert_eq!(st.selection, HashSet::from([before]), "Delete still acts on the user's selection");
             }
         }
+    }
+
+    /// #5646 on Recent Items with a search that lists other items: the
+    /// copied folder the search leaves out opens none of its parents while
+    /// it waits, so My Inventory folded by the user stays folded; once an
+    /// item that matches lands in it, its path opens and it is selected.
+    #[test]
+    fn a_copied_folder_the_search_leaves_out_opens_no_parent_until_it_matches() {
+        let ctx = egui::Context::default();
+        let mut inv = view_inventory(false);
+        let root = inv.root;
+        let agent = Uuid::from_u128(2);
+        let (folder, elsewhere) = (Uuid::from_u128(7_000_001), Uuid::from_u128(7_000_003));
+        inv.created_folders(vec![
+            aurora_net::inventory::InvFolder {
+                id: folder,
+                parent: root,
+                name: "Copied object".into(),
+                ..Default::default()
+            },
+            aurora_net::inventory::InvFolder {
+                id: elsewhere,
+                parent: root,
+                name: "Hats".into(),
+                ..Default::default()
+            },
+        ]);
+        let recent = |id: u128, parent: Uuid, name: &str| aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(id),
+            parent,
+            name: name.into(),
+            asset_type: 7,
+            inv_type: 7,
+            owner: agent,
+            created_at: view::now(),
+            ..Default::default()
+        };
+        // the search's other match, outside the copied folder
+        inv.add_items(vec![recent(7_000_004, elsewhere, "Red hat")]);
+        inv.generation += 1;
+        let facts = Facts {
+            agent,
+            ..Default::default()
+        };
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.search = "hat".into();
+        let palette = crate::theme::Theme::default().palette();
+        let icons = Icons::default();
+        let mut frame = |inv: &mut Inventory, st: &mut InventoryUi| {
+            st.take_visible();
+            let (search, filters) = (st.search.clone(), st.filters.clone());
+            st.view
+                .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+            headless_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    list(
+                        ui,
+                        &palette,
+                        &icons,
+                        inv,
+                        st,
+                        &mut prefs,
+                        &facts,
+                        &mut vec![],
+                        360.0,
+                        root,
+                        true,
+                        true,
+                    );
+                },
+            ));
+        };
+        st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+        frame(&mut inv, &mut st);
+        assert!(st.visible.contains(&Uuid::from_u128(7_000_004)), "the search lists its other match");
+        assert!(!st.view.lists(&inv, root, folder), "and leaves the copied folder out");
+        // the user folds My Inventory while the folder waits
+        st.result_tree.set_open(root, RECENT_TAB, false);
+        for _ in 0..3 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(!st.result_tree.is_open(root, RECENT_TAB), "My Inventory stays folded");
+        assert!(!st.visible.contains(&Uuid::from_u128(7_000_004)));
+        assert_eq!(st.reveal, Some(folder), "the folder still waits");
+        assert!(st.selected.is_none(), "nothing hidden is selected");
+        // an item that matches lands in the folder: its path opens
+        inv.add_items(vec![recent(7_000_002, folder, "Copied hat")]);
+        inv.generation += 1;
+        for _ in 0..3 {
+            frame(&mut inv, &mut st);
+        }
+        assert!(st.result_tree.is_open(root, RECENT_TAB), "My Inventory opens for the folder");
+        assert!(st.visible.contains(&folder), "the folder shows");
+        assert_eq!(st.selected, Some(folder));
+        assert_eq!(st.reveal, None, "the reveal done");
     }
 
     /// #5646 in the Legacy style, its rows 20 points high, with a name wide

@@ -2126,6 +2126,13 @@ impl ViewCache {
     pub fn result_folders(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.result_children.keys().copied()
     }
+
+    /// Whether the result tree lists `id`: under its parent, or at the top
+    /// (`root`, where Favorites' flat list and Received Items put theirs).
+    pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
+        let under = |parent: Uuid| self.result_children.get(&parent).is_some_and(|children| children.contains(&id));
+        rules::parent(inv, id).is_some_and(under) || under(root)
+    }
 }
 
 #[derive(Clone, Copy)]
