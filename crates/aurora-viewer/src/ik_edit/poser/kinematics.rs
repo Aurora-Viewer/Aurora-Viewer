@@ -83,6 +83,13 @@ impl SubjectPose {
                 for &bone in &rig.order {
                     if let Some(target) = self.locks.get(&bone) {
                         let (_, q, p) = (inverse * *target).to_scale_rotation_translation();
+                        // a pin that already holds is left alone: solving
+                        // it again drifts, and a pose kept as shown
+                        // (`Session::set_starting_point`) must stay put
+                        if self.pin_holds(rig, &pose, bone, q, p) {
+                            continue;
+                        }
+
                         let root = ik::default_root(rig, bone);
                         let mode = if rig.parent[bone].is_none() { Mode::Direct } else { Mode::Ik };
                         solve(rig, &mut pose, &self.scales, bone, p, Some(q), root, mode);
@@ -92,6 +99,17 @@ impl SubjectPose {
         }
         pose
     }
+    /// Whether `bone` is where its pin wants it under `pose`, turn and
+    /// place, within what a solve cannot improve.
+    fn pin_holds(&self, rig: &Rig, pose: &LocalPose, bone: usize, turn: Quat, place: Vec3) -> bool {
+        const PLACE: f32 = 1e-5;
+        const TURN: f32 = 1.0 - 1e-6;
+
+        let joints = rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales);
+        let (_, q, p) = joints[bone].to_scale_rotation_translation();
+        p.distance(place) < PLACE && q.dot(turn).abs() > TURN
+    }
+
     pub(super) fn move_joint(&mut self, rig: &Rig, bone: usize, position: Vec3, only: bool) -> bool {
         let mut pose = LocalPose {
             rotations: self.rotations.clone(),

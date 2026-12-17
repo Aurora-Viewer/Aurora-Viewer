@@ -4300,6 +4300,46 @@ fn a_starting_point_is_the_pose_a_pin_shows() {
     let moved = place(&session.pose).distance(shown);
     assert!(moved < 1e-3, "the wrist moved {moved} m");
 }
+/// Pins on the same arm can leave their solve short of a fixed point: the
+/// starting point keeps every joint where it is shown, at the click and
+/// after a reset, with the pins or without any.
+#[test]
+fn a_starting_point_moves_no_joint_under_overlapping_pins() {
+    for pinned in [true, false] {
+        let (world, mut editor) = fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = Frame::new(&world).unwrap();
+        let (shoulder, elbow, wrist) = (rig.names["mShoulderLeft"], rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+        let apart = |a: &[Mat4], b: &[Mat4]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (*a - *b).to_cols_array().iter().fold(0.0_f32, |most, x| most.max(x.abs())))
+                .fold(0.0_f32, f32::max)
+        };
+
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        session.enabled = true;
+        let pose = Arc::make_mut(&mut session.pose);
+        if pinned {
+            let at = pose.matrices(&rig, frame.model);
+            pose.locks.insert(elbow, at[elbow]);
+            pose.locks.insert(wrist, at[wrist]);
+        }
+        pose.rotations[shoulder] = Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.3) * pose.rotations[shoulder];
+        let shown = session.pose.matrices(&rig, frame.model);
+
+        editor.set_starting_point(&rig, &frame);
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert_eq!(session.pose.locks.len(), if pinned { 2 } else { 0 }, "the pins stay");
+        let moved = apart(&session.pose.matrices(&rig, frame.model), &shown);
+        assert!(moved < 1e-4, "pinned {pinned}: the click moved a joint by {moved}");
+
+        editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+        let session = &editor.poser.sessions[&world.agent_id];
+        let moved = apart(&session.pose.matrices(&rig, frame.model), &shown);
+        assert!(moved < 1e-4, "pinned {pinned}: the reset moved a joint by {moved}");
+    }
+}
 #[test]
 fn a_reset_is_offered_for_what_only_an_export_shows() {
     let (world, mut editor) = fixture();
