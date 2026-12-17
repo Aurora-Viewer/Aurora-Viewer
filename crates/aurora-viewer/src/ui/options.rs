@@ -868,8 +868,8 @@ impl OptionsUi {
     /// is changed: a search only shows rows. A search hides the rows a
     /// waiting key or joystick assignment, a game control binding or a
     /// calibration is drawn in, which ends an assignment (`cancel_capture`)
-    /// while the app keeps the game control ones going. A link may come
-    /// from outside the viewer and never ends any of them: it is refused
+    /// while the app keeps the game control ones going. A search link may
+    /// come from outside the viewer and ends none of them: it is refused
     /// (false) and the resident finishes or cancels them first.
     pub fn open_search(&mut self, query: String) -> bool {
         if self.game_control_busy() || self.capture.is_some() || self.joystick_capture.is_some() {
