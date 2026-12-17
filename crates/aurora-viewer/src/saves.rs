@@ -28,10 +28,18 @@
 //!   holds the saves of the others back;
 //! - [`wait`] before the viewer ends, [`wait_for`] before a file is read
 //!   back, each with a bound: a disk that does not answer never keeps the
-//!   viewer from closing.
+//!   viewer from closing;
+//! - a file whose thread cannot start (the system refuses one: out of
+//!   memory or of threads) keeps its saves, in their order, and its thread
+//!   is tried again at the next save asked and while a wait runs: the
+//!   caller, often the frame thread, never writes them. Only the exit's
+//!   [`wait`], as a last resort, writes them itself, within its bound.
 //!
 //! A save reports its own failure (a log line, or a message it hands back
 //! to the frame through a channel of its own): the queue only orders them.
+//! A save held for want of a thread answers late, once a thread starts (or
+//! never, when the exit writes it): every caller polls its answer without
+//! blocking (`try_recv`, `login_accounts::answer`), none waits for it.
 //! Aurora's own: the Legacy Viewer writes these files on its main thread
 //! (LLControlGroup::saveToFile, indra/llxml/llcontrol.cpp;
 //! LLInventoryModel::saveToFile, indra/newview/llinventorymodel.cpp). The
@@ -50,12 +58,21 @@ type Job = Box<dyn FnOnce() + Send>;
 /// reads the files back.
 pub const BEFORE_READ: Duration = Duration::from_secs(3);
 
+/// How often a wait tries again to start the thread of a file that has
+/// none.
+const RETRY: Duration = Duration::from_millis(50);
+
 #[derive(Default)]
 struct State {
     /// The files with saves left, each the saves not started yet. A file is
     /// listed for as long as its thread runs: until its last save is
     /// written.
     files: HashMap<PathBuf, VecDeque<Job>>,
+    /// The files listed whose thread is not started: just asked, or refused
+    /// by the system and kept until one starts.
+    no_thread: Vec<PathBuf>,
+    /// The last thread asked was refused (logged once until one starts).
+    refused: bool,
 }
 
 #[derive(Default)]
@@ -63,6 +80,9 @@ struct Saves {
     state: Mutex<State>,
     /// A file's last save was written.
     done: Condvar,
+    /// The tests' stand-in for a system that refuses threads.
+    #[cfg(test)]
+    refuse_threads: std::sync::atomic::AtomicBool,
 }
 
 /// Write the whole file at `path` with `job`, after its saves under way;
@@ -78,9 +98,10 @@ pub fn change(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
 }
 
 /// Until every save asked is written, `timeout` at most: before the viewer
-/// ends. The files left are logged.
+/// ends. The saves of a file with no thread are written here, the last
+/// resort, while the time lasts. The files left are logged.
 pub fn wait(timeout: Duration) -> bool {
-    let left = saves().wait(None, timeout);
+    let left = saves().wait(None, timeout, true);
     if !left.is_empty() {
         log::warn!("saves: not written within {timeout:?}: {}", names(&left));
     }
@@ -89,9 +110,10 @@ pub fn wait(timeout: Duration) -> bool {
 
 /// Until `path` has no save left, `timeout` at most: before it is read
 /// back. Nothing to wait for when it has none. Never from one of its own
-/// saves, which would wait for itself.
+/// saves, which would wait for itself. A save with no thread is never
+/// written here: its thread is only tried again.
 pub fn wait_for(path: &Path, timeout: Duration) -> bool {
-    let left = saves().wait(Some(path), timeout);
+    let left = saves().wait(Some(path), timeout, false);
     if !left.is_empty() {
         log::warn!("saves: {} read before its save was written", names(&left));
     }
@@ -99,14 +121,13 @@ pub fn wait_for(path: &Path, timeout: Duration) -> bool {
 }
 
 fn names(paths: &[PathBuf]) -> String {
-    let names: Vec<_> = paths
-        .iter()
-        .map(|p| {
-            p.file_name()
-                .map_or_else(|| p.display().to_string(), |n| n.to_string_lossy().into_owned())
-        })
-        .collect();
+    let names: Vec<_> = paths.iter().map(|p| name(p)).collect();
     names.join(", ")
+}
+
+fn name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
 fn saves() -> &'static Arc<Saves> {
@@ -117,25 +138,17 @@ fn saves() -> &'static Arc<Saves> {
 fn queue(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job) {
     let mut state = saves.lock();
     if let Some(waiting) = state.files.get_mut(&path) {
-        // its thread runs and takes it
+        // its thread (running, or to be started) takes it
         if whole {
             waiting.clear();
         }
         waiting.push_back(job);
-        return;
+    } else {
+        state.files.insert(path.clone(), VecDeque::from([job]));
+        state.no_thread.push(path);
     }
-    state.files.insert(path.clone(), VecDeque::from([job]));
-    drop(state);
-    let worker = Arc::clone(saves);
-    let thread_path = path.clone();
-    let spawned = std::thread::Builder::new()
-        .name("aurora-save".into())
-        .spawn(move || worker.run(&thread_path));
-    if let Err(e) = spawned {
-        // written here, as before the save threads
-        log::warn!("saves: no thread, written on the caller: {e}");
-        saves.run(&path);
-    }
+    // this file's thread, and those refused before
+    drop(saves.start(state));
 }
 
 impl Saves {
@@ -143,11 +156,73 @@ impl Saves {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Write the saves of `path` until none is left.
-    fn run(&self, path: &Path) {
+    /// A thread for each file that has none; the files the system refuses
+    /// one keep their saves for the next try. Never writes them here.
+    fn start<'a>(self: &'a Arc<Self>, mut state: MutexGuard<'a, State>) -> MutexGuard<'a, State> {
+        if state.no_thread.is_empty() {
+            return state;
+        }
+        // taken out of the list while their threads start: nothing else
+        // starts one for them meanwhile, and a save asked meanwhile joins
+        // its file's queue
+        let mut pending = std::mem::take(&mut state.no_thread);
+        drop(state);
+        let mut refusal = None;
+        while let Some(path) = pending.pop() {
+            if let Err(e) = self.spawn(path.clone()) {
+                pending.push(path);
+                refusal = Some(e);
+                // the next ones would be refused too
+                break;
+            }
+        }
+        let mut state = self.lock();
+        match refusal {
+            Some(e) => {
+                if !state.refused {
+                    log::warn!(
+                        "saves: no thread for {}, kept until one starts (not written on the caller): {e}",
+                        names(&pending)
+                    );
+                }
+                state.refused = true;
+                state.no_thread.append(&mut pending);
+                // a wait that saw them starting tries again (or, at exit,
+                // writes them)
+                self.done.notify_all();
+            }
+            None if state.refused => {
+                log::info!("saves: save threads start again");
+                state.refused = false;
+            }
+            None => {}
+        }
+        state
+    }
+
+    fn spawn(self: &Arc<Self>, path: PathBuf) -> std::io::Result<()> {
+        #[cfg(test)]
+        if self.refuse_threads.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(std::io::Error::other("refused by the test"));
+        }
+        let worker = Arc::clone(self);
+        std::thread::Builder::new()
+            .name("aurora-save".into())
+            .spawn(move || worker.run(&path, None))
+            .map(drop)
+    }
+
+    /// Write the saves of `path` until none is left, or until `until`
+    /// passes: the saves left then wait for a thread again.
+    fn run(&self, path: &Path, until: Option<Instant>) {
         loop {
             let job = {
                 let mut state = self.lock();
+                let waiting = state.files.get(path).is_some_and(|waiting| !waiting.is_empty());
+                if waiting && until.is_some_and(|until| Instant::now() >= until) {
+                    state.no_thread.push(path.to_path_buf());
+                    return;
+                }
                 match state.files.get_mut(path).and_then(VecDeque::pop_front) {
                     Some(job) => job,
                     None => {
@@ -163,8 +238,9 @@ impl Saves {
     }
 
     /// Until `path` (or every file) has no save left, `timeout` at most:
-    /// the files still waiting.
-    fn wait(&self, path: Option<&Path>, timeout: Duration) -> Vec<PathBuf> {
+    /// the files still waiting. The threads refused before are tried again
+    /// meanwhile; `at_exit`, a file still refused one is written here.
+    fn wait(self: &Arc<Self>, path: Option<&Path>, timeout: Duration, at_exit: bool) -> Vec<PathBuf> {
         let deadline = Instant::now() + timeout;
         let mut state = self.lock();
         loop {
@@ -176,9 +252,23 @@ impl Saves {
             if left.is_empty() || time.is_zero() {
                 return left;
             }
+            state = self.start(state);
+            let stalled = state.no_thread.iter().position(|p| left.contains(p));
+            if let Some(at) = stalled
+                && at_exit
+            {
+                // the last resort: no thread will write it before the end
+                let stalled = state.no_thread.swap_remove(at);
+                drop(state);
+                log::warn!("saves: no thread at exit, {} written on the caller", name(&stalled));
+                self.run(&stalled, Some(deadline));
+                state = self.lock();
+                continue;
+            }
+            let nap = if stalled.is_some() { time.min(RETRY) } else { time };
             state = self
                 .done
-                .wait_timeout(state, time)
+                .wait_timeout(state, nap)
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .0;
         }
@@ -189,8 +279,10 @@ impl Saves {
 mod tests {
     use super::{Saves, queue};
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Barrier, Mutex};
-    use std::time::Duration;
+    use std::thread::ThreadId;
+    use std::time::{Duration, Instant};
 
     const LONG: Duration = Duration::from_secs(10);
 
@@ -228,7 +320,7 @@ mod tests {
             queue(&saves, file("a"), true, note(&written, n));
         }
         gate.wait();
-        assert!(saves.wait(None, LONG).is_empty());
+        assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 3]);
     }
 
@@ -243,7 +335,7 @@ mod tests {
             queue(&saves, file("a"), false, note(&written, n));
         }
         gate.wait();
-        assert!(saves.wait(None, LONG).is_empty());
+        assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 1, 2, 3]);
     }
 
@@ -258,7 +350,7 @@ mod tests {
         queue(&saves, file("a"), true, note(&written, 2));
         queue(&saves, file("a"), false, note(&written, 3));
         gate.wait();
-        assert!(saves.wait(None, LONG).is_empty());
+        assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 2, 3]);
     }
 
@@ -270,31 +362,31 @@ mod tests {
         queue(&saves, file("slow"), true, first);
         started.wait();
         queue(&saves, file("quick"), true, note(&written, 1));
-        assert!(saves.wait(Some(&file("quick")), LONG).is_empty());
+        assert!(saves.wait(Some(&file("quick")), LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![1]);
         // the held one is still left, and named
-        assert_eq!(saves.wait(None, Duration::from_millis(20)), vec![file("slow")]);
+        assert_eq!(saves.wait(None, Duration::from_millis(20), false), vec![file("slow")]);
         gate.wait();
-        assert!(saves.wait(None, LONG).is_empty());
+        assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![1, 0]);
     }
 
     #[test]
     fn wait_returns_at_once_with_nothing_to_write_and_gives_up_after_its_timeout() {
         let saves = Arc::new(Saves::default());
-        assert!(saves.wait(None, Duration::ZERO).is_empty());
-        assert!(saves.wait(Some(&file("a")), Duration::ZERO).is_empty());
+        assert!(saves.wait(None, Duration::ZERO, false).is_empty());
+        assert!(saves.wait(Some(&file("a")), Duration::ZERO, false).is_empty());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
         queue(&saves, file("a"), true, first);
         started.wait();
-        assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(20)), vec![file("a")]);
+        assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(20), false), vec![file("a")]);
         assert!(
-            saves.wait(Some(&file("b")), Duration::ZERO).is_empty(),
+            saves.wait(Some(&file("b")), Duration::ZERO, false).is_empty(),
             "another file has nothing to wait for"
         );
         gate.wait();
-        assert!(saves.wait(Some(&file("a")), LONG).is_empty());
+        assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0]);
     }
 
@@ -308,7 +400,117 @@ mod tests {
         queue(&saves, file("a"), false, Box::new(|| panic!("a save that fails")));
         queue(&saves, file("a"), false, note(&written, 1));
         gate.wait();
-        assert!(saves.wait(None, LONG).is_empty());
+        assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 1]);
+    }
+
+    /// A save that notes `n` and the thread that wrote it.
+    fn note_on(written: &Arc<Mutex<Vec<(u32, ThreadId)>>>, n: u32) -> Box<dyn FnOnce() + Send> {
+        let written = Arc::clone(written);
+        Box::new(move || written.lock().expect("written").push((n, std::thread::current().id())))
+    }
+
+    fn numbers(written: &Arc<Mutex<Vec<(u32, ThreadId)>>>) -> Vec<u32> {
+        written.lock().expect("written").iter().map(|(n, _)| *n).collect()
+    }
+
+    fn on_caller(written: &Arc<Mutex<Vec<(u32, ThreadId)>>>, n: u32) -> bool {
+        let caller = std::thread::current().id();
+        written.lock().expect("written").iter().any(|&(m, on)| m == n && on == caller)
+    }
+
+    fn refuse(saves: &Saves, refused: bool) {
+        saves.refuse_threads.store(refused, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_save_refused_a_thread_is_not_written_on_the_caller_and_the_next_save_starts_it() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), true, note_on(&written, 1));
+        assert!(numbers(&written).is_empty(), "written on the caller");
+        // a read's wait only tries the thread again, it never writes it
+        assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(120), false), vec![file("a")]);
+        assert!(numbers(&written).is_empty(), "written by a read's wait");
+        // the next save asked, of another file, starts the thread kept
+        refuse(&saves, false);
+        queue(&saves, file("b"), true, note_on(&written, 2));
+        assert!(saves.wait(None, LONG, false).is_empty());
+        let mut all = numbers(&written);
+        all.sort_unstable();
+        assert_eq!(all, vec![1, 2]);
+        assert!(!on_caller(&written, 1) && !on_caller(&written, 2));
+    }
+
+    #[test]
+    fn a_wait_starts_the_thread_once_the_system_gives_one() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), false, note_on(&written, 1));
+        let later = Arc::clone(&saves);
+        let freed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            refuse(&later, false);
+        });
+        assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
+        freed.join().expect("freed");
+        assert_eq!(numbers(&written), vec![1]);
+        assert!(!on_caller(&written, 1), "written on the caller");
+    }
+
+    #[test]
+    fn the_exit_writes_the_saves_with_no_thread_itself_within_its_bound() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), false, note_on(&written, 1));
+        queue(&saves, file("a"), false, note_on(&written, 2));
+        assert!(numbers(&written).is_empty());
+        // the last resort: the exit's wait writes them, in their order
+        assert!(saves.wait(None, LONG, true).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2]);
+        assert!(on_caller(&written, 1) && on_caller(&written, 2));
+
+        // a save longer than the bound: it ends, the next one is left
+        let w = Arc::clone(&written);
+        queue(
+            &saves,
+            file("a"),
+            false,
+            Box::new(move || {
+                std::thread::sleep(Duration::from_millis(100));
+                w.lock().expect("written").push((3, std::thread::current().id()));
+            }),
+        );
+        queue(&saves, file("a"), false, note_on(&written, 4));
+        let began = Instant::now();
+        assert_eq!(saves.wait(None, Duration::from_millis(20), true), vec![file("a")]);
+        assert!(began.elapsed() < Duration::from_secs(2), "held past its bound");
+        assert_eq!(numbers(&written), vec![1, 2, 3]);
+        // still kept for a thread, which writes it once one starts
+        refuse(&saves, false);
+        assert!(saves.wait(None, LONG, false).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2, 3, 4]);
+        assert!(!on_caller(&written, 4));
+    }
+
+    #[test]
+    fn the_saves_kept_for_a_thread_keep_their_order() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), false, note(&written, 1));
+        queue(&saves, file("a"), false, note(&written, 2));
+        // a whole-file save still drops those not started
+        queue(&saves, file("a"), true, note(&written, 3));
+        queue(&saves, file("a"), false, note(&written, 4));
+        queue(&saves, file("a"), false, note(&written, 5));
+        assert!(written.lock().expect("written").is_empty());
+        refuse(&saves, false);
+        queue(&saves, file("a"), false, note(&written, 6));
+        assert!(saves.wait(None, LONG, false).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![3, 4, 5, 6]);
     }
 }
