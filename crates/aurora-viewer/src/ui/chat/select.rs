@@ -242,6 +242,9 @@ struct Piece {
     /// Its first character in the line's text.
     start: usize,
     len: usize,
+    /// The characters after it that nothing draws ([`hidden`]): its end
+    /// is after them, so a drag over the piece copies them with it.
+    hidden: usize,
     shape: Shape,
 }
 
@@ -280,8 +283,14 @@ impl Piece {
         }
     }
 
-    /// The character of the piece nearest to `pos`.
+    /// The character of the piece nearest to `pos`: its end is after the
+    /// characters it hides.
     fn at(&self, pos: Pos2) -> usize {
+        let at = self.drawn_at(pos);
+        if at == self.start + self.len { at + self.hidden } else { at }
+    }
+
+    fn drawn_at(&self, pos: Pos2) -> usize {
         match &self.shape {
             Shape::Galley { pos: origin, visual } => self.start + visual.cursor_at(pos - *origin).min(self.len),
             Shape::Atom(r) => self.start + if pos.x < r.center().x { 0 } else { self.len },
@@ -479,6 +488,7 @@ fn label_placed(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, f
             c.pieces.push(Piece {
                 start,
                 len,
+                hidden: 0,
                 shape: Shape::Galley { pos, visual },
             });
         }
@@ -660,13 +670,20 @@ pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &st
 
 /// Text of the line that nothing draws (a variation selector after a symbol
 /// drawn as text: no text font has a glyph for it): copied with the line, so
-/// that its text stays the message's and the copy keeps every character.
+/// that its text stays the message's and the copy keeps every character,
+/// and with the piece just before it, whose end it moves.
 pub fn hidden(text: &str) {
     CURRENT.with_borrow_mut(|c| {
-        if let Some(c) = c.as_mut() {
-            c.chars += text.chars().count();
-            c.text.push_str(text);
+        let Some(c) = c.as_mut() else {
+            return;
+        };
+        let len = text.chars().count();
+        let end = c.chars;
+        if let Some(p) = c.pieces.last_mut().filter(|p| p.start + p.len + p.hidden == end) {
+            p.hidden += len;
         }
+        c.chars += len;
+        c.text.push_str(text);
     });
 }
 
@@ -695,6 +712,7 @@ fn atom_end_shaped(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: 
         c.pieces.push(Piece {
             start,
             len,
+            hidden: 0,
             shape: shape.clone(),
         });
         let s = c.selected.clone()?;
@@ -764,7 +782,7 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
-        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len,
+        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len + piece.hidden,
         Shape::Galley { .. } => word_range(&row.text, piece.at(pos))?,
     };
     Some((row.seq, range, &row.text))

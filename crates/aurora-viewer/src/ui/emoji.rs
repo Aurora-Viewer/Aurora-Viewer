@@ -533,8 +533,14 @@ impl Emoji {
             if i < taken {
                 continue;
             }
-            // variation selector / zero-width joiner after a letter: drawn by
-            // nothing, copied with the line
+            // after a letter, the zero-width joiner stays in the run: egui
+            // draws none, and the letters on each side keep their shaping
+            if c == '\u{200D}' {
+                run.push(c);
+                continue;
+            }
+            // a variation selector after a letter: no text font has a glyph
+            // for it, so nothing draws it; copied with the letter before it
             if joins_previous(c) {
                 flush(ui, &mut run);
                 super::chat::select::hidden(c.encode_utf8(&mut [0; 4]));
@@ -1117,29 +1123,31 @@ mod tests {
         assert_eq!(with_joiners(text, text.len()), text.len());
     }
 
-    /// The text a conversation's line records for its copy (`inline`, in a
-    /// script's dialog or not): every character of the message, the
-    /// selectors and joiners nothing draws included, after a picture or a
-    /// letter.
-    fn recorded(text: &str, script: bool) -> String {
+    /// A conversation's line drawn by `inline`, in a script's dialog or not:
+    /// what it records for the selection and the copy, and the texts it
+    /// paints.
+    fn drawn(text: &str, script: bool) -> (crate::ui::chat::select::Row, Vec<String>) {
         let mut frames = Frames::new();
         let mut emoji = Emoji::load();
         let draw = |frames: &mut Frames, emoji: &mut Emoji| {
-            frames.shapes(Vec::new(), |ui| {
+            let texts = frames.run(Vec::new(), |ui| {
                 crate::ui::chat::select::row(ui, 1, None, true, |ui| {
                     let mut line = |emoji: &mut Emoji| emoji.inline(ui, text, 13.0, egui::Color32::WHITE, false);
                     if script { emoji.script_dialog(line) } else { line(emoji) }
                 });
             });
-            crate::ui::chat::select::take_drawn()
+            (crate::ui::chat::select::take_drawn(), texts)
         };
         // two passes: a picture's texture is only ready for the second one
         draw(&mut frames, &mut emoji);
-        let rows = draw(&mut frames, &mut emoji);
+        let (mut rows, texts) = draw(&mut frames, &mut emoji);
         assert_eq!(rows.len(), 1, "one line drawn");
-        rows[0].text.clone()
+        (rows.remove(0), texts.into_iter().map(|t| t.source).collect())
     }
 
+    /// A line records every character of the message for its copy, the
+    /// selectors and joiners nothing draws included, after a picture or a
+    /// letter.
     #[test]
     fn a_line_records_its_selectors_for_the_copy() {
         for text in [
@@ -1147,9 +1155,36 @@ mod tests {
             "\u{2764}\u{FE0F}\u{200D}\u{1F525} and 1\u{FE0F}\u{20E3}",
             "\u{25B6}\u{FE0E} next \u{25C0}\u{FE0F} back",
         ] {
-            assert_eq!(recorded(text, false), text, "in chat");
-            assert_eq!(recorded(text, true), text, "in a script's dialog");
+            assert_eq!(drawn(text, false).0.text, text, "in chat");
+            assert_eq!(drawn(text, true).0.text, text, "in a script's dialog");
         }
+    }
+
+    /// A drag over a symbol drawn as text copies the selector after it,
+    /// which nothing draws: the symbol's end is after it.
+    #[test]
+    fn a_drag_over_a_symbol_copies_its_selector() {
+        use crate::ui::chat::select;
+        let rows = [drawn("\u{25B6}\u{FE0E}", true).0];
+        let (start, text) = select::hit(&rows, rows[0].rect.left_center()).expect("the symbol's start");
+        let end_pos = rows[0].rect.right_center() - egui::vec2(0.5, 0.0);
+        let (end, _) = select::hit(&rows, end_pos).expect("the symbol's end");
+        assert_eq!((start.at, end.at), (0, 2), "the selector is inside the drag");
+        let mut selection = select::Selection::default();
+        selection.start_at(start, text);
+        selection.extend_to(end, text);
+        assert_eq!(selection.copy_text([1], |_| (String::new(), String::new())), "\u{25B6}\u{FE0E}");
+    }
+
+    /// A zero-width joiner between two letters stays in their run, which
+    /// egui shapes whole and draws no joiner in, even on a line that has a
+    /// picture.
+    #[test]
+    fn a_joiner_between_letters_stays_in_their_run() {
+        let text = "\u{0628}\u{200D}\u{0628} \u{1F600}";
+        let (row, texts) = drawn(text, false);
+        assert_eq!(row.text, text);
+        assert!(texts.iter().any(|t| t.contains("\u{0628}\u{200D}\u{0628}")), "one run: {texts:?}");
     }
 
     fn escape() -> egui::Event {
