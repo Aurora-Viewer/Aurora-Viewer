@@ -218,10 +218,16 @@ fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> 
 }
 
 /// What this viewer last saw of the file, on its save thread ([`see`]): the
-/// write it read or made, none, or a file it could not read. Stay and a
-/// level set back by hand remove only that write ([`remove_now`]): another
-/// viewer of the user may have kept its own settings aside since, while the
-/// removal waited on the save queue (Codex on #6669).
+/// write it made or found at start, none, or a file it could not read
+/// then. Stay and a level set back by hand remove only that write
+/// ([`remove_now`]): another viewer of the user may have kept its own
+/// settings aside since, while the removal waited on the save queue (Codex
+/// on #6669). Restore's read never changes it (CodeRabbit on #6669): a
+/// read refused for a moment would lose the write the card is about, and
+/// a read whose Restore is not applied (the settings changed meanwhile,
+/// forced safe graphics overtook it) would point Stay at another viewer's
+/// write; a Restore applied removes the write it read itself
+/// ([`remove_restored`]).
 #[derive(Debug, Clone, PartialEq)]
 enum Seen {
     None,
@@ -717,6 +723,8 @@ fn remove_if_seen(path: &std::path::Path) {
 fn remove_unlocked(path: &std::path::Path) {
     match std::fs::remove_file(path) {
         Ok(()) => {
+            // the log says it only once it is so
+            log::info!("the settings kept aside dropped ({FILE} removed)");
             forget_older(path);
             see(path, Seen::None);
         }
@@ -803,13 +811,11 @@ enum Restored {
 
 /// Restore's read of the file, on its save thread ([`queue_restore`]).
 fn restore_read(path: &std::path::Path) -> Restored {
-    let (seen, restored) = match load_kept(path) {
-        Ok(kept) => (Seen::Write(Box::new(kept.clone())), Restored::Done(Box::new(kept))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Seen::None, Restored::Gone),
-        Err(e) => (Seen::Unread, Restored::Unread(e)),
-    };
-    see(path, seen);
-    restored
+    match load_kept(path) {
+        Ok(kept) => Restored::Done(Box::new(kept)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Restored::Gone,
+        Err(e) => Restored::Unread(e),
+    }
 }
 
 /// Restore's read on the save queue ([`queue_path`]), after the writes and
@@ -1020,7 +1026,7 @@ impl App {
         let path = backup_path();
         let mut kept = path.exists();
         if left_by_hand(kept, Preset::matching(&self.settings)) {
-            log::info!("safe graphics left by hand: the settings kept aside dropped");
+            log::info!("safe graphics left by hand: the settings kept aside to be dropped");
             remove_backup(&queue_path(), path.clone());
             kept = false;
         }
@@ -1140,7 +1146,7 @@ impl App {
             Choice::Stay => {
                 self.safe_graphics = Job::default();
                 remove_backup(&queue, path);
-                log::info!("safe graphics kept; the settings kept aside dropped");
+                log::info!("safe graphics kept; the settings kept aside to be dropped");
                 self.login_form.safe_graphics = None;
             }
         }
@@ -2242,6 +2248,52 @@ mod tests {
         remove_backup(&queue, path.clone());
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(path.exists(), "an unreadable file is kept");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: a Restore read refused for a moment (another
+    /// program held the file) lost the write Stay removes, so Stay then
+    /// kept the same file. Restore's read no longer changes it.
+    #[test]
+    fn a_restore_read_refused_for_a_moment_keeps_what_stay_removes() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        // a read refused for a moment (the file another program's), then
+        // the same file again: Stay removes it
+        let written = std::fs::read(&path).unwrap();
+        std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
+        assert!(matches!(restore_read(&path), Restored::Unread(_)));
+        std::fs::write(&path, &written).unwrap();
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists(), "the same write: removed");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: a Restore read whose Restore is not applied
+    /// pointed Stay at the write it read, another viewer's: Stay still
+    /// takes only the write this viewer saw, which is gone.
+    #[test]
+    fn a_restore_not_applied_never_retargets_stay() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        let mut low = crate::settings::Settings::default();
+        Preset::Low.apply(&mut low);
+        let other = Kept {
+            backup: Backup::read(&low),
+            id: Some(7),
+        };
+        crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+        assert!(matches!(restore_read(&path), Restored::Done(_)));
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(load_kept(&path).ok(), Some(other), "the other viewer's backup stays");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
