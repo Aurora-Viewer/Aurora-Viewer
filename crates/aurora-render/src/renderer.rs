@@ -22155,12 +22155,15 @@ impl Backend {
             encoder.finish()
         });
         // (noted for the line of a device loss, device_lost.rs)
+        let errors = crate::device_lost::gpu_errors();
         let submission = crate::device_lost::submit_tracked(
             &self.lost,
             &self.queue,
             index,
             span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
         );
+        // (a rejected submit ran none of the frame's passes, its copy included)
+        let rejected = crate::device_lost::gpu_errors() != errors;
         self.gpu_frames.submitted(index, submission);
         #[cfg(windows)]
         if !self.external
@@ -22183,7 +22186,16 @@ impl Backend {
             fg.write_dump(&self.device);
         }
         // (a face of a 360° capture is on the GPU, with nothing to read)
-        let captured = capture.and_then(|capture| self.read_capture(capture, f.cutout));
+        // a photo's frame the GPU never drew: a target it cannot go without,
+        // made on first use, was refused as the frame was recorded, or its
+        // submit was rejected (a pipeline the driver refused). What would be
+        // read back is empty, so no picture is sent: the app draws the part
+        // again or says why
+        let photo = self.snapshot_window.is_some();
+        stats.video_memory_full |= photo && self.oom.targets;
+        let captured = capture
+            .filter(|_| !(photo && (self.oom.targets || rejected)))
+            .and_then(|capture| self.read_capture(capture, f.cutout));
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 

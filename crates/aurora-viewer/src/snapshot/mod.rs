@@ -565,6 +565,18 @@ pub fn blank(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
 }
 
+/// Whether a pass is drawn again in smaller parts: it read back black
+/// ([`blank`]), or no frame came back for it. A cut-out photo is black where
+/// nothing is drawn: its black is not checked. A single pass with the
+/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
+/// leave them out.
+pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
+    match frame {
+        Some(rgba) => !cutout && blank(rgba),
+        None => !overlaid,
+    }
+}
+
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job
 /// that keeps the GPU past about two seconds: Windows resets the card
 /// (TDR, 2 s by default), Linux's amdgpu resets the ring (measured on a
