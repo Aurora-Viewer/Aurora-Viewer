@@ -404,12 +404,20 @@ impl Session {
     /// same. It holds no pin: a reset takes pins off, whichever it is. So
     /// it keeps the channels the pins show (`resolved`), which a slider's
     /// edit leaves unsolved, and the pose takes them too: the same on
-    /// screen, and no joint edited.
+    /// screen, and no joint edited. Each pin then holds its joint where
+    /// those channels put it: pins on one arm can stop short of their
+    /// targets, and solving the kept channels for the old targets again
+    /// would move the joints once more.
     pub fn set_starting_point(&mut self, rig: &Rig, model: Mat4) {
         let shown = self.pose.resolved(rig, model);
         let pose = Arc::make_mut(&mut self.pose);
         pose.rotations = shown.rotations;
         pose.positions = shown.positions;
+
+        let joints = rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &pose.scales);
+        for (bone, target) in &mut pose.locks {
+            *target = model * joints[*bone];
+        }
 
         let mut base = pose.clone();
         base.locks.clear();
