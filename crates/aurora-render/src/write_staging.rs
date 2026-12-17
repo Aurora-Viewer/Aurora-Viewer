@@ -993,7 +993,9 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
     for StagedSink<'_, S>
 {
     fn write_buffer(&mut self, buffer: &wgpu::Buffer, offset: u64, data: &[u8]) {
-        let t = crate::renderer::profile().then(std::time::Instant::now);
+        // timed while the viewer records (not only under the
+        // launch-only profile flag), for the resources split
+        let t = crate::renderer::pipeline_batch::collecting().then(std::time::Instant::now);
         let len = data.len() as u64;
         self.buffer_left = self.buffer_left.saturating_sub(len);
         let aligned = len.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT) && offset.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT);
@@ -1028,7 +1030,7 @@ impl<S: WriteSink<wgpu::Buffer, wgpu::Texture, wgpu::CommandEncoder>> WriteSink<
     }
 
     fn write_slot_texture(&mut self, texture: &wgpu::Texture, dst: TexelDst, data: &[u8], slot: u32) {
-        let t = crate::renderer::profile().then(std::time::Instant::now);
+        let t = crate::renderer::pipeline_batch::collecting().then(std::time::Instant::now);
         if !self.on {
             self.inner.write_slot_texture(texture, dst, data, slot);
             if let Some(t) = t {

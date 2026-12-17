@@ -19850,7 +19850,8 @@ name, ring window and frame generation on or off), so a shared trace
 describes its own machine and settings. The header also carries what
 the GPU timers give (`gpu_timestamps`: frame total only, marks
 between passes, or marks inside passes; the `renderer ready` log line
-says the same), the presentation mode and screen rate, and, on macOS
+says the same), the presentation mode and screen rate (each shown as `mixed` when
+it changed during the recording), and, on macOS
 only, the Metal device's recommended and allocated working set in MB.
 A stretch of packets that presented nothing (an occluded window, a
 sleeping display: the frames tick on with no draws) gets a

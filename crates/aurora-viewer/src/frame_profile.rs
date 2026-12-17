@@ -2142,6 +2142,9 @@ impl FrameProfile {
             // must not surface in a later recording
             let _ = aurora_render::drain_pipeline_compiles();
             let _ = aurora_render::drain_ready_packets();
+            // render-thread marks too: one queued before recording
+            // stopped must not be imported by the next capture
+            let _ = aurora_render::drain_render_markers();
             self.frame_extras.clear();
             return false;
         }
@@ -3822,6 +3825,27 @@ mod tests {
         p.dump_trace_on_exit();
         assert!(dir.join("trace.json").exists(), "the exit retry wrote the kept recording");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_joined_failed_writer_keeps_its_recording_for_retry() {
+        // the join path itself (not the queue drain): a writer still
+        // blocked when `join_writer` takes its handle fails after
+        // being released, and its kept recording must be available
+        // as the retry candidate afterwards
+        let mut p = FrameProfile::new(false);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+        }));
+        // released well after the join path has taken the handle
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            drop(release_tx);
+        });
+        assert!(p.join_writer(None), "the writer was joined");
+        assert!(p.trace_snapshot.is_some(), "the failed recording is the retry candidate");
     }
 
     #[test]
