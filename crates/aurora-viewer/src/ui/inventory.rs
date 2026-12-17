@@ -1700,14 +1700,21 @@ impl InventoryUi {
     /// keyboard's place, give up the folder and its reveal, even when they
     /// change nothing (an arrow at the list's end, a fold), as a click on
     /// the row already selected does (`PendingSelect`); when no key is
-    /// taken (letters that find no row) the folder stays selected.
+    /// taken (letters that find no row) the folder stays selected. A folder
+    /// still waiting gives way to a key taken the same way.
     pub(super) fn keys_before_copied(&mut self, keys: impl FnOnce(&mut Self) -> bool) -> bool {
         let Some((id, (selected, selection, keyboard))) = self
             .copied_pin
             .as_ref()
             .and_then(|pin| pin.before.clone().map(|before| (pin.since.id, before)))
         else {
-            return keys(self);
+            // the user's own keys, even when they change nothing (Home on the
+            // first row, a fold): a folder still waiting gives way to them
+            let taken = keys(self);
+            if taken {
+                self.drop_copied();
+            }
+            return taken;
         };
         let folder = (
             std::mem::replace(&mut self.selected, selected),
@@ -5658,7 +5665,7 @@ mod tests {
     #[test]
     fn keys_pressed_as_the_copied_folder_comes_in_act_on_the_selection_drawn() {
         use aurora_net::inventory::{InvFolder, InvItem};
-        for case in ["arrow", "letters", "escape"] {
+        for case in ["arrow", "letters", "escape", "home"] {
             let ctx = egui::Context::default();
             let root = Uuid::from_u128(1);
             let mut inv = Inventory {
@@ -5710,7 +5717,12 @@ mod tests {
             inv.created_folders(vec![InvFolder {
                 id: folder,
                 parent: root,
-                name: if case == "escape" { "ZZ Copied object" } else { "AA Copied object" }.into(),
+                name: if matches!(case, "escape" | "home") {
+                    "ZZ Copied object"
+                } else {
+                    "AA Copied object"
+                }
+                .into(),
                 type_default: -1,
                 ..Default::default()
             }]);
@@ -5774,6 +5786,15 @@ mod tests {
             for _ in 0..3 {
                 frame(&mut inv, &mut st, vec![]);
             }
+            // Home on the first row, which it leaves selected
+            let user = if case == "home" {
+                let first = st.result_tree.order[0];
+                st.selected = Some(first);
+                st.selection = HashSet::from([first]);
+                first
+            } else {
+                user
+            };
             st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
             for _ in 0..3 {
                 frame(&mut inv, &mut st, vec![]);
@@ -5797,6 +5818,19 @@ mod tests {
                 assert!(st.selection.is_empty(), "the folder is never selected");
                 assert_eq!(offset(&st), 0.0);
                 assert!(!st.visible.contains(&folder));
+                continue;
+            }
+            if case == "home" {
+                frame(&mut inv, &mut st, vec![key(egui::Key::Home)]);
+                assert_eq!(st.selection, HashSet::from([user]), "Home leaves the first row selected");
+                assert_eq!(offset(&st), 0.0, "the list stays at its top");
+                assert!(st.pending_select.is_none(), "the key taken cancels the folder");
+                assert_eq!(st.reveal, None);
+                for _ in 0..3 {
+                    frame(&mut inv, &mut st, vec![]);
+                }
+                assert_eq!(st.selection, HashSet::from([user]), "the folder is never selected");
+                assert_eq!(offset(&st), 0.0);
                 continue;
             }
             frame(&mut inv, &mut st, vec![]);
@@ -5872,6 +5906,21 @@ mod tests {
         assert_eq!(st.selected, Some(folder), "no key taken");
         assert_eq!(st.selection, HashSet::from([folder]));
         assert!(st.copied_pin.is_some());
+        // still waiting: a key taken cancels it, one not taken leaves it
+        for taken in [false, true] {
+            let mut st = InventoryUi {
+                selected: Some(row),
+                selection: HashSet::from([row]),
+                ..Default::default()
+            };
+            st.show_copied_folder(&inv, &prefs, folder);
+            assert_eq!(st.keys_before_copied(|_| taken), taken);
+            assert_eq!(st.pending_select.is_none(), taken, "taken {taken}");
+            assert_eq!(st.reveal.is_none(), taken, "taken {taken}");
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(if taken { row } else { folder }), "taken {taken}");
+        }
     }
 
     /// Review of PR #5711: Ctrl+arrows in the explorer move the keyboard's
