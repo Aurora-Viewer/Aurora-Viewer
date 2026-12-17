@@ -664,14 +664,18 @@ pub(super) fn scroll(
     // Back from a search: where the list was; else the place `list` gives it
     // (a revealed row below wins).
     let restore = st.scroll_restore.take();
+    // only the place an update holds, which the copied folder's pin outranks
+    let mut held = st.plain_scroll_restore.is_none() && super::held_place(restore, st.scroll_hold);
     let mut offset = st.plain_scroll_restore.take().or(restore);
     if collapsed {
         offset = Some(top_after_collapse(st));
+        held = false;
     }
     // The root opens the first time it is shown, scrolled to the top.
     if show_root && st.roots_seen.insert(root) {
         st.plain.set_open(root, true);
         offset = Some(0.0);
+        held = false;
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
@@ -702,19 +706,24 @@ pub(super) fn scroll(
     }
     if navigated && let Some(index) = listed(st, st.selected) {
         offset = Some(keyboard::scroll_offset(st, index, height_of_row, pitch, height));
+        held = false;
     }
     let room = super::list_room(st, height);
     let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, room);
     if let Some(index) = listed(st, st.reveal) {
         // Bring it in sight; the row centres itself once drawn.
         offset = Some((index as f32 * pitch - room / 2.0).clamp(0.0, end));
+        held = false;
     }
     // "Copy to inventory"'s folder moved by its items keeps its place on
-    // screen, when nothing above set the offset
+    // screen, when nothing above set the offset but a held place
     let stamp = st.plain.stamp();
     let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), (pitch, height_of_row));
-    if offset.is_none() {
-        offset = pinned.map(|offset| offset.min(end));
+    if (offset.is_none() || held)
+        && let Some(pinned) = pinned
+    {
+        st.scroll_hold = None;
+        offset = Some(pinned.min(end));
     }
     let mut area = list_scroll(ui, height);
     if let Some(offset) = offset {

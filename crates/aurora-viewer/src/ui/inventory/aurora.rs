@@ -2571,6 +2571,42 @@ mod tests {
         }
     }
 
+    /// Review of PR #5711: an update holds the list at a place past its
+    /// end (`hold_list_scroll`) when a batch of the copied items moves the
+    /// folder: the pin wins and the hold ends, or the held place would leave
+    /// the moved folder out of sight for good (the next frame's pin no longer
+    /// sees it move). On All (the plain list) and on Recent Items (the
+    /// result list).
+    #[test]
+    fn a_copied_folder_moved_by_its_items_wins_over_a_held_place() {
+        for tab in [0, super::super::RECENT_TAB] {
+            let mut h = copied_folder_harness(tab, false);
+            let now = view::now();
+            if tab == super::super::RECENT_TAB {
+                // what lists it on Recent Items: older than every other folder
+                copied_batch(&mut h, 0, now - 9_000);
+            }
+            h.frames(20);
+            assert_eq!(h.st.selected, Some(COPIED), "tab {tab}");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}");
+            let shown = h.st.list_shown.expect("the list");
+            assert!(shown.offset >= shown.max - 0.5, "tab {tab}: listed last, revealed at the end");
+            h.st.scroll_hold = Some(super::super::ScrollHold {
+                offset: shown.max + 2_000.0,
+                until: f64::MAX,
+            });
+            let last = copied_row(&h, tab).expect("listed");
+            copied_batch(&mut h, 1, now);
+            h.run(vec![]);
+            let row = copied_row(&h, tab).expect("listed");
+            assert!(last >= row + 40, "tab {tab}: moved up {last} -> {row}");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: in sight at row {row}");
+            assert_eq!(h.st.scroll_hold, None, "tab {tab}: the held place is given up");
+            h.frames(5);
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: still in sight");
+        }
+    }
+
     const COPIED: Uuid = Uuid::from_u128(10_000_000);
 
     /// Aurora's list view on `tab`, sorted by date, with 180 folders of one

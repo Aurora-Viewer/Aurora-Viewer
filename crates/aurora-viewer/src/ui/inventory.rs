@@ -3043,6 +3043,7 @@ fn search_scroll(
     let mut scroll = list_scroll(ui, height);
     let restore = st.scroll_restore.take();
     let restored = restore.is_some();
+    let held = held_place(restore, st.scroll_hold);
     if let Some(offset) = restore {
         scroll = scroll.vertical_scroll_offset(offset);
     }
@@ -3060,7 +3061,8 @@ fn search_scroll(
     if let Some(index) = st.reveal.and_then(|id| st.result_tree.order.iter().position(|row| *row == id)) {
         scroll = scroll.vertical_scroll_offset((index as f32 * pitch - room / 2.0).clamp(0.0, end));
     }
-    // a restored place, the keys and a reveal set the offset first
+    // a restored place, the keys and a reveal set the offset first; a
+    // place only held through an update gives way (`held_place`)
     let stamp = st.result_tree.stamp();
     let pinned = pin_copied_folder(
         st,
@@ -3068,7 +3070,8 @@ fn search_scroll(
         |st, id| st.result_tree.order.iter().position(|row| *row == id),
         (pitch, row_height),
     );
-    if let Some(offset) = pinned.filter(|_| !restored && !navigated) {
+    if let Some(offset) = pinned.filter(|_| (!restored || held) && !navigated) {
+        st.scroll_hold = None;
         scroll = scroll.vertical_scroll_offset(offset.min(end));
     }
     let out = if total == 0 {
@@ -3642,6 +3645,17 @@ struct ListShown {
     offset: f32,
     max: f32,
     rect: egui::Rect,
+}
+
+/// The offset `list` gives this frame (`restore`) is only the place an
+/// inventory update holds (`hold_list_scroll`), not a tab's own place nor
+/// Collapse's top, which end the hold. "Copy to inventory"'s folder moved by
+/// its items outranks it (`pin_copied_folder`): the pin places the list and
+/// the hold ends, or the held place, restored past the end of the list
+/// again, would leave the moved folder out of sight, and the next frame's
+/// pin, seeing it no longer move, would not bring it back.
+fn held_place(restore: Option<f32>, hold: Option<ScrollHold>) -> bool {
+    restore.is_some() && restore == hold.map(|hold| hold.offset)
 }
 
 /// The offset kept through an inventory update, until `until` at most.
