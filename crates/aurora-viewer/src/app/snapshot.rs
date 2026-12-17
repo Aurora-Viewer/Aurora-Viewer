@@ -396,6 +396,16 @@ fn open_dialog(photo: Option<&'static str>, pano: Option<&'static str>, lut: Opt
 /// The message line shows a notice (`Snapshots::notice`), not a result: it
 /// offers no Show in inventory, View or Open of an earlier photo. A result
 /// said since replaces the text, and its action comes back.
+/// The refusal said in the Photo window's message line goes with its
+/// dialog, unless the line says something else since (a result, an error).
+fn clear_refusal(message: &mut Option<(String, bool)>, refusal: Option<String>) {
+    if let Some(refusal) = refusal
+        && message.as_ref().is_some_and(|(text, _)| *text == refusal)
+    {
+        *message = None;
+    }
+}
+
 fn message_is_notice(message: Option<&(String, bool)>, notice: Option<&String>) -> bool {
     message.zip(notice).is_some_and(|((text, _), notice)| text == notice)
 }
@@ -452,6 +462,10 @@ pub(super) struct Snapshots {
     /// A refusal is said in the looks editors (`photo_dialog_refused`): it
     /// goes once the dialog that was open closes, an error said since stays.
     refusal_noted: bool,
+    /// The text of that refusal when it was said in the Photo window's
+    /// message line: it goes with the dialog too, unless a result or an
+    /// error has been said over it since (`clear_refusal`).
+    photo_refusal: Option<String>,
     /// The window that asked for that import: its editor takes the first
     /// table (with its own Replace); the World filters window's goes into
     /// the world's stack. Set only once the import's dialog opens
@@ -876,6 +890,7 @@ impl Default for Snapshots {
             lut_import: None,
             lut_picking: Default::default(),
             refusal_noted: false,
+            photo_refusal: None,
             lut_import_for: Asker::Photo,
             look_focus: None,
             world_ui: Default::default(),
@@ -2059,8 +2074,29 @@ impl App {
         let raised = raise_dialog(title);
         log::info!("photo: a file dialog is already open ({title}), raised: {raised}");
         let text = aurora_i18n::tr!("photo-dialog-already-open", dialog = title).to_owned();
+        self.photo_refuse(asker, text);
+    }
+
+    /// A refusal said in `asker` until the photo window's open dialog
+    /// closes (`photo_refusals_end`).
+    fn photo_refuse(&mut self, asker: Asker, text: String) {
+        // (the viewfinder's line goes on its own after its time)
+        if asker == Asker::Photo && !self.viewfinder_on() {
+            self.snapshots.photo_refusal = Some(text.clone());
+        }
         self.photo_say_to(asker, text, false);
         self.snapshots.refusal_noted = true;
+    }
+
+    /// The dialog the refusals spoke of is closed: they go, in the looks
+    /// editors and in the Photo window's line, where a result or an error
+    /// said since stays.
+    fn photo_refusals_end(&mut self) {
+        self.snapshots.refusal_noted = false;
+        self.director.looks.note = None;
+        self.snapshots.world_ui.looks.note = None;
+        let refusal = self.snapshots.photo_refusal.take();
+        clear_refusal(&mut self.snapshots.message, refusal);
     }
 
     /// `text` in the window `asker`: the Photo window's message line (the
@@ -2758,8 +2794,7 @@ impl App {
                     // the dialog closed, the tables it chose still being
                     // read: one import at a time, and it says so
                     Err(None) => {
-                        self.photo_say_to(asker, aurora_i18n::tr!("photo-lut-importing").to_owned(), false);
-                        self.snapshots.refusal_noted = true;
+                        self.photo_refuse(asker, aurora_i18n::tr!("photo-lut-importing").to_owned());
                         return;
                     }
                 }
@@ -2815,9 +2850,7 @@ impl App {
         // a refusal is said until the dialog that was open closes (and the
         // import it chose is read)
         if self.snapshots.refusal_noted && self.photo_open_dialog().is_none() && self.snapshots.lut_import.is_none() {
-            self.snapshots.refusal_noted = false;
-            self.director.looks.note = None;
-            self.snapshots.world_ui.looks.note = None;
+            self.photo_refusals_end();
         }
         let Some(rx) = &self.snapshots.lut_import else { return };
         let result = match rx.try_recv() {
@@ -2829,15 +2862,13 @@ impl App {
                 log::warn!("photo LUT import: the dialog's thread ended without an answer");
                 self.snapshots.lut_import = None;
                 self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
-                // the refusals said to the other editors while it was open
-                // go with it, as when it closes (above); the error is said
-                // in the window that asked, and kept
-                self.director.looks.note = None;
-                self.snapshots.world_ui.looks.note = None;
+                // the refusals said while it was open go with it, as when it
+                // closes (above); the error is said in the window that
+                // asked, and kept
+                self.photo_refusals_end();
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
                 let asker = self.snapshots.lut_import_for;
                 self.photo_say_to(asker, text.to_owned(), true);
-                self.snapshots.refusal_noted = false;
                 self.photo_vf_error(text);
                 return;
             }
@@ -4533,6 +4564,21 @@ mod tests {
 
     /// A refusal said after an upload offers no Show in inventory of that
     /// upload; a result said since gets its action back.
+    #[test]
+    fn a_refusal_goes_with_its_dialog_but_a_later_line_stays() {
+        let refusal = "A file window is already open".to_owned();
+        let mut message = Some((refusal.clone(), false));
+        clear_refusal(&mut message, Some(refusal.clone()));
+        assert_eq!(message, None);
+        let saved = Some(("Photo saved".to_owned(), false));
+        let mut message = saved.clone();
+        clear_refusal(&mut message, Some(refusal.clone()));
+        assert_eq!(message, saved, "a result said since stays");
+        let mut message = Some((refusal.clone(), false));
+        clear_refusal(&mut message, None);
+        assert!(message.is_some(), "no refusal recorded: the line is left alone");
+    }
+
     #[test]
     fn a_notice_offers_no_earlier_result_action() {
         let refused = ("A file dialog is already open".to_owned(), false);
