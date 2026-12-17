@@ -319,6 +319,15 @@ fn clear_refusal(message: &mut Option<(String, bool)>, refusal: Option<String>) 
     }
 }
 
+/// The refusal said in a looks editor's note goes with its dialog too, but
+/// only while the note still says it: an import's result or error said
+/// there since stays.
+fn clear_note(note: &mut Option<String>, refusal: &str) {
+    if note.as_deref() == Some(refusal) {
+        *note = None;
+    }
+}
+
 fn message_is_notice(message: Option<&(String, bool)>, notice: Option<&String>) -> bool {
     message.zip(notice).is_some_and(|((text, _), notice)| text == notice)
 }
@@ -372,13 +381,13 @@ pub(super) struct Snapshots {
     /// Whether that import's file dialog is still open: once it closes, the
     /// worker may still be reading the chosen files.
     lut_picking: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A refusal is said in the looks editors (`photo_dialog_refused`): it
-    /// goes once the dialog that was open closes, an error said since stays.
-    refusal_noted: bool,
-    /// The text of that refusal when it was said in the Photo window's
-    /// message line: it goes with the dialog too, unless a result or an
-    /// error has been said over it since (`clear_refusal`).
-    photo_refusal: Option<String>,
+    /// The refusals said (`photo_dialog_refused`), each with the window
+    /// it was said in: they go once no photo file dialog is open any more,
+    /// each only where its window still says it (`clear_refusal`,
+    /// `clear_note`), so that a result or an error said since stays. The
+    /// viewfinder's lines are not kept: they go on their own after their
+    /// time.
+    refusals: Vec<(Asker, String)>,
     /// The window that asked for that import: its editor takes the first
     /// table (with its own Replace); the World filters window's goes into
     /// the world's stack. Set only once the import's dialog opens
@@ -783,8 +792,7 @@ impl Default for Snapshots {
             luts: None,
             lut_import: None,
             lut_picking: Default::default(),
-            refusal_noted: false,
-            photo_refusal: None,
+            refusals: Vec::new(),
             lut_import_for: Asker::Photo,
             look_focus: None,
             world_ui: Default::default(),
@@ -1880,22 +1888,25 @@ impl App {
     /// closes (`photo_refusals_end`).
     fn photo_refuse(&mut self, asker: Asker, text: String) {
         // (the viewfinder's line goes on its own after its time)
-        if asker == Asker::Photo && !self.viewfinder_on() {
-            self.snapshots.photo_refusal = Some(text.clone());
+        // (each kept once, however often the click is repeated)
+        let refusal = (asker, text.clone());
+        if (asker != Asker::Photo || !self.viewfinder_on()) && !self.snapshots.refusals.contains(&refusal) {
+            self.snapshots.refusals.push(refusal);
         }
         self.photo_say_to(asker, text, false);
-        self.snapshots.refusal_noted = true;
     }
 
     /// The dialog the refusals spoke of is closed: they go, in the looks
     /// editors and in the Photo window's line, where a result or an error
     /// said since stays.
     fn photo_refusals_end(&mut self) {
-        self.snapshots.refusal_noted = false;
-        self.director.looks.note = None;
-        self.snapshots.world_ui.looks.note = None;
-        let refusal = self.snapshots.photo_refusal.take();
-        clear_refusal(&mut self.snapshots.message, refusal);
+        for (asker, text) in std::mem::take(&mut self.snapshots.refusals) {
+            match asker {
+                Asker::Photo => clear_refusal(&mut self.snapshots.message, Some(text)),
+                Asker::Director => clear_note(&mut self.director.looks.note, &text),
+                Asker::World => clear_note(&mut self.snapshots.world_ui.looks.note, &text),
+            }
+        }
     }
 
     /// `text` in the window `asker`: the Photo window's message line (the
@@ -2651,7 +2662,7 @@ impl App {
         }
         // a refusal is said until the dialog that was open closes (and the
         // import it chose is read)
-        if self.snapshots.refusal_noted && self.photo_open_dialog().is_none() && self.snapshots.lut_import.is_none() {
+        if !self.snapshots.refusals.is_empty() && self.photo_open_dialog().is_none() && self.snapshots.lut_import.is_none() {
             self.photo_refusals_end();
         }
         let Some(rx) = &self.snapshots.lut_import else { return };
@@ -2664,10 +2675,9 @@ impl App {
                 log::warn!("photo LUT import: the dialog's thread ended without an answer");
                 self.snapshots.lut_import = None;
                 self.snapshots.lut_picking.store(false, std::sync::atomic::Ordering::Relaxed);
-                // the refusals said while it was open go with it, as when it
-                // closes (above); the error is said in the window that
-                // asked, and kept
-                self.photo_refusals_end();
+                // the refusals said while it was open go next frame, once no
+                // other photo dialog is open (above); the error is said in
+                // the window that asked, and kept
                 let text = aurora_i18n::tr!("photo-lut-import-stopped");
                 let asker = self.snapshots.lut_import_for;
                 self.photo_say_to(asker, text.to_owned(), true);
@@ -2676,11 +2686,9 @@ impl App {
             }
         };
         self.snapshots.lut_import = None;
-        // the refusals said while its dialog was open end with it now, before
-        // its outcome is said, so that they do not take that outcome along
-        if self.snapshots.refusal_noted {
-            self.photo_refusals_end();
-        }
+        // (the refusals said while its dialog was open go next frame, once
+        // no other photo dialog is open, and leave its outcome where it is
+        // said)
         let asker = self.snapshots.lut_import_for;
         let to_world = asker == Asker::World;
         let Some(results) = result else { return };
@@ -4334,6 +4342,14 @@ mod tests {
         let mut message = Some((refusal.clone(), false));
         clear_refusal(&mut message, None);
         assert!(message.is_some(), "no refusal recorded: the line is left alone");
+        // a looks editor's note: the refusal goes, an import's error stays
+        let mut note = Some(refusal.clone());
+        clear_note(&mut note, &refusal);
+        assert_eq!(note, None);
+        let failed = Some("LUT not imported".to_owned());
+        let mut note = failed.clone();
+        clear_note(&mut note, &refusal);
+        assert_eq!(note, failed, "an import's outcome said since stays");
     }
 
     #[test]
