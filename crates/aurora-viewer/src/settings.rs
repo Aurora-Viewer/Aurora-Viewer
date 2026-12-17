@@ -2579,6 +2579,16 @@ pub(crate) fn snap_planet_radius(km: f32) -> f32 {
     PLANET_RADIUS_SNAPS.into_iter().find(|s| (km / s).ln().abs() < 0.05).unwrap_or(km)
 }
 
+/// `AURORA_THIN_AIR`: 1 / on / true turns planet curvature's thin air on,
+/// 0 / off / false off; anything else leaves the setting.
+fn thin_air_choice(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
 
@@ -4045,6 +4055,17 @@ impl Settings {
             return Some(km * 1000.0);
         }
         self.planet_curvature.then_some(self.planet_radius_km * 1000.0)
+    }
+
+    /// Whether planet curvature's thin air is drawn (FrameParams::thin_air;
+    /// the renderer draws it only with the curvature). `AURORA_THIN_AIR`
+    /// turns it on or off for the launch, without touching the setting
+    /// (never saved).
+    pub(crate) fn thin_air_drawn(&self) -> bool {
+        use std::sync::OnceLock;
+        static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+        let forced = FORCED.get_or_init(|| std::env::var("AURORA_THIN_AIR").ok().and_then(|v| thin_air_choice(&v)));
+        forced.unwrap_or(self.thin_air)
     }
 
     pub(crate) fn sanitized(mut self) -> Settings {
@@ -5956,6 +5977,19 @@ mod tests {
             };
             assert_eq!(s.sanitized().far_terrain_km, kept, "{asked} km");
         }
+    }
+
+    #[test]
+    fn the_thin_air_override_reads_on_and_off_only() {
+        use super::thin_air_choice;
+        for on in ["1", " on ", "TRUE"] {
+            assert_eq!(thin_air_choice(on), Some(true), "{on}");
+        }
+        for off in ["0", "off", "False"] {
+            assert_eq!(thin_air_choice(off), Some(false), "{off}");
+        }
+        assert_eq!(thin_air_choice("thin"), None);
+        assert_eq!(thin_air_choice(""), None);
     }
 
     #[test]
