@@ -4071,6 +4071,11 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                 b_col = apply_fog(b_col, in.world_pos);
                 light = b_col * lit;
                 a8 = u32(lit * 255.0 + 0.5);
+            } else if (((rec.flags.x & FLAG_PBR) != 0u || rec.legacy.w > 0.0 || m.legacy_spec.a > 0.0 || glare) && in.view_depth < 12.0) {
+                let c = shade_material(in, m).color;
+                let lit = clamp(c.a * rez, 0.0, 1.0);
+                light = rain_veiled(c.rgb, in.world_pos) * lit;
+                a8 = u32(lit * 255.0 + 0.5);
             } else {
                 let lit = clamp(m.color.a * rez, 0.0, 1.0);
                 var b_col = m.color.rgb;
