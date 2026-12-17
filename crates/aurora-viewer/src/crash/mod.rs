@@ -1035,8 +1035,9 @@ fn demo_mode() -> Option<&'static str> {
 /// `AURORA_DEMO_CRASH=start-hang`, just before the renderer is made: the
 /// start stops there, its window never shown, the watchdog saves its
 /// stacks after 10 s (`watchdog::START_STACKS_AFTER` for a real start),
-/// then the process is ended from outside, as Task Manager's End task
-/// would (exit code 1).
+/// then the process is ended from outside, as Task Manager's End task would
+/// (exit code 1). Windows and Linux only for the stacks and the Window and
+/// Startup step rows: macOS has no watchdog to write them.
 pub fn demo_start_hang() {
     if demo_mode() == Some("start-hang") {
         std::thread::sleep(std::time::Duration::from_secs(14));

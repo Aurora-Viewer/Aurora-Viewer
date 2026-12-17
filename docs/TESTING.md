@@ -11000,7 +11000,10 @@ failure. Grid validation and any paid upload are performed by the human.
   with exit code 1. The report holds `| Window | never shown |`,
   `| Startup step | before the renderer |` and a `### Stack` section that
   opens with "Where the start stood, the window never shown (Startup step
-  row)." `oom`
+  row)." This holds on Windows and Linux only: the macOS build has no
+  watchdog (`watchdog::start` does nothing there), and the watchdog writes
+  the sign of life these rows and stacks come from, so a macOS report has
+  none of the three. `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
