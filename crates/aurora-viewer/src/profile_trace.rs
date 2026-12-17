@@ -160,6 +160,12 @@ pub struct Recorder {
     /// instead of rewriting the earlier frames' state).
     header_fg: Option<bool>,
     header_fg_mixed: bool,
+    /// Caller marks (teleports, settings changes) as instant events
+    /// on the main lane, oldest first; bounded like the other rings.
+    marks: std::collections::VecDeque<(Instant, String, String)>,
+    /// Extra header fields (key, value) the app seeds while
+    /// recording; the last value per key wins.
+    context: Vec<(String, String)>,
     worker_rx: Option<std::sync::mpsc::Receiver<WorkerReading>>,
     worker_stop: Option<Arc<AtomicBool>>,
     worker_handle: Option<std::thread::JoinHandle<()>>,
@@ -187,6 +193,8 @@ impl Default for Recorder {
             header_gpu: None,
             header_fg: None,
             header_fg_mixed: false,
+            marks: std::collections::VecDeque::new(),
+            context: Vec::new(),
             worker_rx: None,
             worker_stop: None,
             worker_handle: None,
@@ -567,6 +575,25 @@ impl Recorder {
         }
     }
 
+    /// An instant mark on the main lane (a teleport starting, a
+    /// settings change), with a short detail such as the destination.
+    pub fn record_mark(&mut self, name: &str, detail: &str) {
+        if self.marks.len() >= 4096 {
+            self.marks.pop_front();
+        }
+        self.marks.push_back((Instant::now(), name.to_string(), detail.to_string()));
+    }
+
+    /// One extra header field (the region at dump time); a repeated
+    /// key replaces its value.
+    pub fn set_context(&mut self, key: &str, value: &str) {
+        if let Some((_, known)) = self.context.iter_mut().find(|(k, _)| k == key) {
+            *known = value.to_string();
+        } else if self.context.len() < 64 {
+            self.context.push((key.to_string(), value.to_string()));
+        }
+    }
+
     /// Set the ring length in seconds (clamped to 1..=3600).
     pub fn set_window(&mut self, seconds: u64) {
         self.window_us = Some(seconds.clamp(1, 3600) * 1_000_000);
@@ -808,8 +835,13 @@ impl Recorder {
             } else {
                 "false"
             };
+            let context: String = self
+                .context
+                .iter()
+                .map(|(key, value)| format!(",\"{}\":\"{}\"", json_escape(key), json_escape(value)))
+                .collect();
             let args = format!(
-                "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{},\"frames\":{},\"events_estimate\":{},\"gpu_dropped\":{}}}",
+                "{{\"version\":\"{}\",\"gpu\":\"{gpu}\",\"window_seconds\":{},\"frame_generation\":{},\"frames\":{},\"events_estimate\":{},\"gpu_dropped\":{}{context}}}",
                 aurora_version::version(),
                 self.window_us.unwrap_or(WINDOW_US) / 1_000_000,
                 frame_generation,
@@ -818,6 +850,15 @@ impl Recorder {
                 aurora_render::ready_dropped()
             );
             instant(out, &mut first, "trace header", first_frame.start_us, &args);
+            // caller marks (teleports, settings changes) on the main lane
+            for (at, name, detail) in &self.marks {
+                let args = if detail.is_empty() {
+                    "{}".to_string()
+                } else {
+                    format!("{{\"detail\":\"{}\"}}", json_escape(detail))
+                };
+                instant(out, &mut first, &json_escape(name), self.at(*at), &args);
+            }
         }
         // Each track is laid with a cursor that never goes backwards:
         // a frame (or packet) whose measured work overruns the next
@@ -1900,6 +1941,26 @@ mod tests {
         assert!(json.contains("\"gpu\":\"Test GPU\""), "{json}");
         assert!(json.contains("\"frame_generation\":true"), "{json}");
         assert!(json.contains("\"window_seconds\":20"), "{json}");
+    }
+
+    #[test]
+    fn caller_marks_and_context_reach_the_trace() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.set_context("region", "Somewhere (1, 2, 3)");
+        rec.set_context("region", "Elsewhere");
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_mark("teleport", "Elsewhere (128, 128, 32)");
+        rec.record_mark("settings changed", "");
+        let json = rec.to_json();
+        // the last region value wins, in the header
+        assert!(json.contains("\"region\":\"Elsewhere\""), "{json}");
+        assert!(!json.contains("Somewhere"), "{json}");
+        // marks are instants on the main lane, the detail escaped
+        assert!(json.contains("\"name\":\"teleport\""), "{json}");
+        assert!(json.contains("\"detail\":\"Elsewhere (128, 128, 32)\""), "{json}");
+        assert!(json.contains("\"name\":\"settings changed\""), "{json}");
     }
 
     #[test]

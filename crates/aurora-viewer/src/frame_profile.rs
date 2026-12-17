@@ -1375,6 +1375,21 @@ impl FrameProfile {
         }
     }
 
+    /// An instant mark in the trace (a teleport starting, a settings
+    /// change); ignored while not recording.
+    pub fn note_mark(&mut self, name: &str, detail: &str) {
+        if let Some(rec) = &mut self.trace {
+            rec.record_mark(name, detail);
+        }
+    }
+
+    /// One extra trace header field; ignored while not recording.
+    pub fn set_trace_context(&mut self, key: &str, value: &str) {
+        if let Some(rec) = &mut self.trace {
+            rec.set_context(key, value);
+        }
+    }
+
     /// Forget the frame being measured: its start, its lap and cycle
     /// accumulators, the baseline the next lap is timed from, and its
     /// named steps. When the last measuring mode stops, the abandoned

@@ -10445,6 +10445,7 @@ impl App {
             self.on_left_release();
         }
         self.release_object_hold();
+        self.frame_profile.note_mark("teleport", &dest);
         self.tp_dest = Some(dest);
         self.media.on_teleport();
         self.world.begin_teleport(show_progress);
@@ -16081,6 +16082,7 @@ impl App {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
+            self.frame_profile.note_mark("settings changed", "");
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
             // a new language: its Preferences link table built ahead
             crate::ui::options::prepare_setting_links();
@@ -16469,6 +16471,7 @@ impl App {
         // packets being recorded (the last packet's FG time says so)
         self.frame_profile
             .set_trace_header(&gfx.renderer.info.name, self.last_render.gpu_fg.is_some_and(|ms| ms > 0.0));
+        self.frame_profile.set_trace_context("region", &self.world.region_name());
         if self.demo
             && self.frame_count == 1500
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| matches!(v.as_str(), "image-photo" | "image-photo-save"))
