@@ -2827,7 +2827,7 @@ app-graphics-start-failed-advice =
 
     詳細：{ $e }
 app-graphics-start-log = 今回の起動のログ：{ $log }
-app-graphics-start-log-session = Auroraビューアはログを書き込めませんでした。今回の起動の内容は、次に起動するまで残るコピーにあります：{ $log }
+app-graphics-start-log-session = Auroraビューアはログを書き込めませんでした。今回の起動の内容はコピーに残っていますが、このメッセージを閉じると削除されることがあります：{ $log }
 app-graphics-start-no-log = Auroraビューアは今回の起動のログを書き込めませんでした。ログのフォルダが読み取り専用か、ディスクがいっぱいの可能性があります。
 app-graphics-start-lacks =
     Auroraビューアは{ $gpu }を見つけましたが、使用できません：{ $why }

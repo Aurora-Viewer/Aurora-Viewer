@@ -2899,7 +2899,7 @@ app-graphics-start-failed-advice =
 
     Détails : { $e }
 app-graphics-start-log = Le journal de ce démarrage : { $log }
-app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie gardée jusqu'à son prochain démarrage : { $log }
+app-graphics-start-log-session = Aurora Viewer n'a pas pu écrire son journal. Les lignes de ce démarrage sont dans une copie qui peut être supprimée dès la fermeture de ce message : { $log }
 app-graphics-start-no-log = Aurora Viewer n'a pas pu écrire de journal pour ce démarrage : son dossier des journaux est peut-être en lecture seule, ou le disque plein.
 app-graphics-start-lacks =
     Aurora Viewer a trouvé { $gpu }, mais ne peut pas l'utiliser : { $why }

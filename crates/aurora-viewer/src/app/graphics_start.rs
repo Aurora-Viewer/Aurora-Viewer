@@ -44,8 +44,10 @@
 //!
 //! Each box ends with where this start's lines can be read ([`Log`]): the
 //! viewer's log, or, when `logging::init` could not create it (a logs
-//! folder that cannot be written), the crash session's copy, kept until the
-//! next start; with neither, the box says no log could be written rather
+//! folder that cannot be written), the crash session's copy, said to be
+//! one that may go once the box is closed (the Windows crash watcher deletes
+//! a session that ended normally as soon as the viewer exits, Linux at the
+//! next start); with neither, the box says no log could be written rather
 //! than name a file that does not exist (#6694).
 
 use aurora_render::adapter_choice::{Driver, Lack, dozen_card};
@@ -84,7 +86,9 @@ pub(super) enum Log {
     /// The viewer's own log, at `logging::log_path`.
     Own(std::path::PathBuf),
     /// The crash session's copy (`crash::session_log`): the viewer's own
-    /// log could not be created.
+    /// log could not be created. Deleted with the session when it ended
+    /// normally, which a start that fails does: on Windows as soon as the
+    /// viewer exits, so the box says it may go once closed.
     Session(std::path::PathBuf),
     /// Neither file could be written.
     Unwritten,

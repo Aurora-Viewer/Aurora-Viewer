@@ -2893,7 +2893,7 @@ app-graphics-start-failed-advice =
 
     Details: { $e }
 app-graphics-start-log = The log of this start: { $log }
-app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy kept until it starts again: { $log }
+app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
 app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
 app-graphics-start-lacks =
     Aurora Viewer found { $gpu }, but can't use it: { $why }
