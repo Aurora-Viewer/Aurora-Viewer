@@ -9,9 +9,13 @@
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Rye (browser undo, redo and select all) and Zi Ree
+//     (Linux keyboard input of the browser plugin)
 //   llwindow/llkeyboardsdl2.cpp
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Nicky Dasmijn (SDL2 key mapping, most of the file)
+//     and Zi Ree (numpad keys for the browser)
 //   newview/skins/default/xui/en/menu_edit.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

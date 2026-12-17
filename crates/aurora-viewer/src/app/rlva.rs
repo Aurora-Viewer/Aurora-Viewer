@@ -9,6 +9,7 @@
 //   newview/llviewermenu.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, reset view turns the avatar)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.h,
 //   newview/rlvenvironment.cpp, newview/rlvenvironment.h
 //     Copyright (c) 2009-2020, Kitty Barnett

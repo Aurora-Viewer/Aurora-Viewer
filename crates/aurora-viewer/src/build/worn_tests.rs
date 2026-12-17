@@ -6,9 +6,11 @@
 //     newview/llviewerwindow.h, llmath/v3math.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, attachment spinners)
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer

@@ -6,6 +6,8 @@
 //   [Firestorm] newview/llmodelpreview.cpp, newview/llmodelpreview.h
 //     Copyright (C) 2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, physics presets, LOD suffixes,
+//     LOD material subsets)
 //   [Second Life viewer] llprimitive/llmodel.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
