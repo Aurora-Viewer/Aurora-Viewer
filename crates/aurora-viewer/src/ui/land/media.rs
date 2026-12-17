@@ -192,27 +192,9 @@ pub(super) fn show(
         let target = media_target(world);
         let (mut width, mut height) = media_size_start(ui, target, shown);
         let tip = aurora_i18n::tr!("ui-land-media-web-media-size-leave-0-for-the-default");
-        let rw = ui
-            .add_enabled(
-                can && allow_resize,
-                egui::DragValue::new(&mut width)
-                    .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=MEDIA_SIZE_MAX)
-                    // a scripted 2048 stays until it is edited, as the reference
-                    // viewers keep it (#5700): drawing it must not change it
-                    .clamp_existing_to_range(false),
-            )
-            .on_hover_text(tip);
+        let rw = ui.add_enabled(can && allow_resize, media_size_field(&mut width)).on_hover_text(tip);
         let rh = ui
-            .add_enabled(
-                can && allow_resize,
-                egui::DragValue::new(&mut height)
-                    .custom_parser(aurora_i18n::parse_number)
-                    .range(0..=MEDIA_SIZE_MAX)
-                    // a scripted 2048 stays until it is edited, as the reference
-                    // viewers keep it (#5700): drawing it must not change it
-                    .clamp_existing_to_range(false),
-            )
+            .add_enabled(can && allow_resize, media_size_field(&mut height))
             .on_hover_text(tip);
         dim(ui, p, "pixels");
         if let Some((w, h)) = media_size_end(ui, target, &rw, &rh, shown, (width, height)) {
@@ -336,6 +318,20 @@ fn with_held(shown: (i32, i32), held: Option<HeldMediaSize>) -> (i32, i32) {
     }
 }
 
+/// One media size field, the same in both interface styles.
+/// - A scripted 2048 stays until it is edited, as the reference viewers keep
+///   it (#5700): drawing it must not change it.
+/// - A typed value is committed on Enter or when the field loses focus, not
+///   at each keystroke, like Firestorm's spinner (`LLSpinCtrl::onEditorCommit`,
+///   indra/llui/llspinctrl.cpp): typing 600 sends 600, not 6 then 60.
+pub(super) fn media_size_field(value: &mut i32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .custom_parser(aurora_i18n::parse_number)
+        .range(0..=MEDIA_SIZE_MAX)
+        .clamp_existing_to_range(false)
+        .update_while_editing(false)
+}
+
 fn media_size_id(ui: &egui::Ui) -> egui::Id {
     ui.scope_id().with("land-media-size")
 }
@@ -389,6 +385,59 @@ mod tests {
         assert_eq!(held_for(None, here), None);
         // the new parcel's own size shows, untouched
         assert_eq!(with_held((256, 128), Some(HeldMediaSize::Cancelled)), (256, 128));
+    }
+
+    /// Typing a size commits it once, on Enter: one parcel update, not one
+    /// per keystroke.
+    #[test]
+    fn a_typed_size_is_committed_once_on_enter() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let mut frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        let mut value = 2048;
+        let mut commits = vec![];
+        let at = std::cell::Cell::new(egui::Pos2::ZERO);
+        let run = |frames: &mut Frames, value: &mut i32, commits: &mut Vec<i32>, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                let r = ui.add(media_size_field(value));
+                at.set(r.rect.center());
+                if r.changed() {
+                    commits.push(*value);
+                }
+            });
+        };
+        let key = |key: egui::Key, modifiers: egui::Modifiers| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }]
+        };
+        run(&mut frames, &mut value, &mut commits, vec![]);
+        for pressed in [true, false] {
+            let pos = at.get();
+            let events = vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ];
+            run(&mut frames, &mut value, &mut commits, events);
+        }
+        run(&mut frames, &mut value, &mut commits, vec![]);
+        run(&mut frames, &mut value, &mut commits, key(egui::Key::A, egui::Modifiers::COMMAND));
+        for digit in ["6", "0", "0"] {
+            run(&mut frames, &mut value, &mut commits, vec![egui::Event::Text(digit.into())]);
+        }
+        assert_eq!((value, commits.as_slice()), (2048, &[][..]), "nothing is sent while typing");
+        run(&mut frames, &mut value, &mut commits, key(egui::Key::Enter, egui::Modifiers::NONE));
+        run(&mut frames, &mut value, &mut commits, vec![]);
+        assert_eq!((value, commits.as_slice()), (600, &[600][..]), "Enter sends the typed size once");
     }
 
     #[test]

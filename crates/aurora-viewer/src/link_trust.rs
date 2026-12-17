@@ -34,8 +34,11 @@ pub enum BrowserEntryPoint {
     /// (LLWeb::loadURL).
     Link,
     /// A Marketplace page: a link to it, or the Marketplace listings'
-    /// Edit listing and dashboard (LLUrlAction::openURL, which follows the
-    /// browser choice, #5786).
+    /// Edit listing and dashboard, which follow the browser choice (#5786):
+    /// "marketplace_edit_listing" of LLItemBridge::performAction
+    /// (indra/newview/llinventorybridge.cpp) opens the page through
+    /// LLUrlAction::openURL (indra/llui/llurlaction.cpp), which calls
+    /// LLWeb::loadURL.
     MarketplaceLink,
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser in every mode.
