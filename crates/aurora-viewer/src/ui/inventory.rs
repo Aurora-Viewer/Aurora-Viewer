@@ -600,8 +600,9 @@ pub struct InventoryWindow {
 /// Any change since then of the selection (a click, even on the row
 /// already selected, Ctrl+A, the keys) or of the
 /// view (tab, search, "Search in", filters, the explorer's folder filter
-/// or its folder: the sidebar, Back, a breadcrumb going elsewhere) cancels
-/// it, with its reveal.
+/// or its folder: the sidebar, Back, a breadcrumb going elsewhere), or a
+/// command started on the selection (F2, Delete), cancels it, with its
+/// reveal.
 struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
@@ -618,6 +619,10 @@ struct PendingSelect {
     /// "Search in", shared by every inventory window: a change made in
     /// another window changes what this one lists (`sees_search_field`).
     search_field: view::SearchField,
+    /// A command on the selection under way then (`editing`): one started
+    /// since (F2's rename, Delete's confirmation or its move to the Trash,
+    /// another command's dialog) is the user's choice of the selection.
+    editing: bool,
 }
 
 impl PendingSelect {
@@ -632,6 +637,7 @@ impl PendingSelect {
             view_changes: st.view_changes,
             browse: st.browse,
             search_field: st.search_field,
+            editing: editing(st),
         }
     }
 
@@ -646,7 +652,14 @@ impl PendingSelect {
             || self.view_changes != st.view_changes
             || self.browse != st.browse
             || self.search_field != st.search_field
+            || (!self.editing && editing(st))
     }
+}
+
+/// A command on the selection under way: a rename, a dialog, a Delete
+/// waiting for its answer (`PendingSelect::editing`).
+fn editing(st: &InventoryUi) -> bool {
+    st.rename.is_some() || st.dialog.is_some() || st.pending_delete.is_some()
 }
 
 /// "Copy to inventory"'s folder once selected (`take_visible`). Its items
@@ -1627,17 +1640,27 @@ impl InventoryUi {
         })
     }
 
+    /// `take_visible_after` in a frame without input, as the tests draw.
+    #[cfg(test)]
+    fn take_visible(&mut self) {
+        self.take_visible_after(false);
+    }
+
     /// Once a frame, before the rows are drawn again: the rows drawn last
     /// frame are forgotten, after a waiting selection whose row was among
     /// them is made (`show_copied_folder`), and kept in place from then on
-    /// (`CopiedPin`).
-    fn take_visible(&mut self) {
+    /// (`CopiedPin`). Not in a frame whose `input` acts on the selection
+    /// (`selection_input`): that input was given on the selection drawn
+    /// last frame, which a Delete, F2, Ctrl+C, a Ctrl-click or a key must
+    /// still find, so the folder waits for the next frame without it.
+    fn take_visible_after(&mut self, input: bool) {
         let dropped = self.drop_stale_pending();
         // the frame the folder was selected in is over
         if let Some(pin) = &mut self.copied_pin {
             pin.before = None;
         }
         if !dropped
+            && !input
             && let Some(id) = self.pending_select.as_ref().map(|pending| pending.id)
             && self.visible.contains(&id)
         {
@@ -1701,7 +1724,10 @@ impl InventoryUi {
     /// change nothing (an arrow at the list's end, a fold), as a click on
     /// the row already selected does (`PendingSelect`); when no key is
     /// taken (letters that find no row) the folder stays selected. A folder
-    /// still waiting gives way to a key taken the same way.
+    /// still waiting gives way to a key taken the same way. The folder is
+    /// only selected in a frame without input (`take_visible_after`): in
+    /// that frame this mostly serves what comes without it, a Delete's
+    /// next row.
     pub(super) fn keys_before_copied(&mut self, keys: impl FnOnce(&mut Self) -> bool) -> bool {
         let Some((id, (selected, selection, keyboard))) = self
             .copied_pin
@@ -3893,6 +3919,29 @@ fn inventory_contents(
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 
+/// This pass carries input that acts on the selection drawn last frame: a
+/// key pressed or a text typed (Delete, F2, Enter, the arrows, letters), a
+/// clipboard command, or a mouse button pressed, held or released (a click
+/// lands on its release, after its press in an earlier frame). The copied
+/// folder waits for a frame without it (`InventoryUi::take_visible_after`).
+fn selection_input(ctx: &egui::Context) -> bool {
+    ctx.input(|i| {
+        i.pointer.any_down()
+            || i.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Key { pressed: true, .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::Copy
+                        | egui::Event::Cut
+                        | egui::Event::Paste(_)
+                        | egui::Event::PointerButton { .. }
+                )
+            })
+    })
+}
+
 /// Full fetches requested by mutation dialogs must keep running even when
 /// the window showing the whole inventory is closed, independently of
 /// search scopes.
@@ -4222,7 +4271,7 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
-    st.take_visible();
+    st.take_visible_after(selection_input(ctx));
     fetch_whole_inventory(inv, st);
     // Copied folders load their whole tree for the paste; once loaded, they
     // are not walked again every frame until the inventory changes.
@@ -4486,7 +4535,7 @@ pub fn show(
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
         if !w.hosted() {
-            w.state.take_visible();
+            w.state.take_visible_after(selection_input(ctx));
         }
         w.state.clipboard.clone_from(&st.clipboard);
         w.state.cut = st.cut;
@@ -6000,6 +6049,196 @@ mod tests {
             st.visible.push(folder);
             st.take_visible();
             assert_eq!(st.selected, None, "{key:?}");
+        }
+    }
+
+    /// Review of PR #5711: input given on Recent Items as the copied folder
+    /// first shows, unselected, acts on the selection drawn. Delete asks
+    /// about the user's row, F2 renames it, and a Ctrl-click pressed before
+    /// the folder would be selected and released after unselects it: the
+    /// folder is not selected in a frame that carries such input, nor while
+    /// a mouse button is held (`selection_input`).
+    #[test]
+    fn input_as_the_copied_folder_shows_acts_on_the_selection_drawn() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        for case in ["delete", "f2", "ctrl-click"] {
+            let ctx = egui::Context::default();
+            let root = Uuid::from_u128(1);
+            let mut inv = Inventory {
+                root,
+                ..Default::default()
+            };
+            inv.folders.insert(
+                root,
+                crate::world::inventory::Folder {
+                    info: InvFolder {
+                        id: root,
+                        name: "My Inventory".into(),
+                        type_default: 8,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    items: vec![],
+                    state: FetchState::Fetched,
+                    library: false,
+                },
+            );
+            let agent = Uuid::from_u128(2);
+            let now = view::now();
+            let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+            let item = |id: u128, parent: Uuid| InvItem {
+                id: Uuid::from_u128(id),
+                parent,
+                name: format!("Notecard {id}"),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: now,
+                ..Default::default()
+            };
+            inv.created_folders(
+                (0..10)
+                    .map(|n| InvFolder {
+                        id: sample(n),
+                        parent: root,
+                        name: format!("Sample folder {n:03}"),
+                        type_default: -1,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            inv.add_items((0..10).map(|n| item(30_000_000 + n, sample(n))).collect());
+            let folder = Uuid::from_u128(10_000_000);
+            inv.created_folders(vec![InvFolder {
+                id: folder,
+                parent: root,
+                name: "AA Copied object".into(),
+                type_default: -1,
+                ..Default::default()
+            }]);
+            let facts = Facts {
+                agent,
+                ..Default::default()
+            };
+            let mut prefs = InventoryPreferences {
+                show_library: false,
+                ..Default::default()
+            };
+            let mut st = InventoryUi::default();
+            set_tab(&mut st, &prefs, RECENT_TAB);
+            let user = sample(5);
+            st.selected = Some(user);
+            st.selection = HashSet::from([user]);
+            st.anchor = Some(user);
+            let palette = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            let mut time = 0.0;
+            let mut actions = Vec::new();
+            // the window's frame as `show` draws it: last frame's rows taken
+            // with this frame's input, the list, which has the keyboard, then
+            // its shortcuts
+            let mut frame = |inv: &mut Inventory, st: &mut InventoryUi, events: Vec<egui::Event>, modifiers: egui::Modifiers| {
+                time += 1.0 / 60.0;
+                let (search, filters) = (st.search.clone(), st.filters.clone());
+                st.view
+                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                crate::ui::login::test_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                        time: Some(time),
+                        // the modifiers held, before the frame's own events
+                        events: std::iter::once(egui::Event::ModifiersChanged(modifiers)).chain(events).collect(),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        st.take_visible_after(selection_input(ui.ctx()));
+                        ui.memory_mut(|m| m.request_focus(clipboard::focus_id(st)));
+                        list(
+                            ui,
+                            &palette,
+                            &icons,
+                            inv,
+                            st,
+                            &mut prefs,
+                            &facts,
+                            &mut actions,
+                            360.0,
+                            root,
+                            true,
+                            true,
+                        );
+                        clipboard::shortcuts(ui, inv, root, st, &prefs, &facts, &mut actions);
+                    },
+                ));
+            };
+            let none = egui::Modifiers::NONE;
+            let key = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: none,
+            };
+            for _ in 0..3 {
+                frame(&mut inv, &mut st, vec![], none);
+            }
+            st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+            for _ in 0..3 {
+                frame(&mut inv, &mut st, vec![], none);
+            }
+            assert!(!st.visible.contains(&folder), "{case}: an empty folder is not recent");
+            // its item lands: drawn at the top, not selected yet
+            inv.add_items(vec![item(7_000_002, folder)]);
+            inv.generation += 1;
+            frame(&mut inv, &mut st, vec![], none);
+            assert!(st.visible.contains(&folder), "{case}");
+            assert_eq!(st.selection, HashSet::from([user]), "{case}");
+            // where the user's row is drawn now, below the folder
+            let row = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(("inventory_drag_row", st.ui_id, user))))
+                .expect("the user's row");
+            match case {
+                "delete" => {
+                    frame(&mut inv, &mut st, vec![key(egui::Key::Delete)], none);
+                    assert!(
+                        matches!(&st.dialog, Some(EditDialog::Delete { ids, .. }) if *ids == vec![user]),
+                        "Delete asks about the row drawn selected"
+                    );
+                    assert_eq!(st.selection, HashSet::from([user]));
+                }
+                "f2" => {
+                    frame(&mut inv, &mut st, vec![key(egui::Key::F2)], none);
+                    assert_eq!(
+                        st.rename.as_ref().map(|edit| edit.id),
+                        Some(user),
+                        "F2 renames the row drawn selected"
+                    );
+                    assert_eq!(st.selection, HashSet::from([user]));
+                }
+                _ => {
+                    let ctrl = egui::Modifiers::COMMAND;
+                    let button = |pressed| egui::Event::PointerButton {
+                        pos: row.center(),
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: ctrl,
+                    };
+                    frame(&mut inv, &mut st, vec![egui::Event::PointerMoved(row.center()), button(true)], ctrl);
+                    // held: the folder still waits
+                    frame(&mut inv, &mut st, vec![], ctrl);
+                    assert_eq!(st.selection, HashSet::from([user]), "not selected while the button is held");
+                    frame(&mut inv, &mut st, vec![button(false)], ctrl);
+                    assert!(st.selection.is_empty(), "the Ctrl-click unselects the row drawn selected");
+                    assert!(st.pending_select.is_none(), "and cancels the folder");
+                }
+            }
+            for _ in 0..3 {
+                frame(&mut inv, &mut st, vec![], none);
+            }
+            assert!(
+                !st.selection.contains(&folder),
+                "{case}: the folder never takes the selection over the input"
+            );
         }
     }
 
