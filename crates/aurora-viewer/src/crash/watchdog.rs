@@ -862,6 +862,12 @@ mod tests {
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
         assert!(came_out_of_freeze(&dir, 1030, 25, false).1);
         assert!(!dir.join(FREEZE_ANSWERED).exists() && !dir.join("freeze.txt").exists());
+        // stacks of its own that cannot be kept (a folder in the way of the
+        // pending copy) leave none, nor a live freeze
+        std::fs::create_dir(dir.join("freeze-answered.pending")).unwrap();
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\n").unwrap();
+        came_out_of_freeze(&dir, 1060, 9, true);
+        assert!(!dir.join(FREEZE_ANSWERED).exists() && !dir.join("freeze.txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
