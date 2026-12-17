@@ -13947,11 +13947,15 @@ impl Backend {
     fn skip(
         &mut self,
         index: u64,
-        stats: RenderStats,
+        generation: u64,
+        mut stats: RenderStats,
         upload_cmds: Option<wgpu::CommandBuffer>,
         uploads: FrameUploads,
         spent: Spent,
     ) -> FrameResult {
+        // the packet's identity, stamped here so a skipped frame's
+        // result does not publish generation 0
+        stats.generation = generation;
         if upload_cmds.is_some() {
             // (noted for the line of a device loss, device_lost.rs)
             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds);
@@ -15169,7 +15173,7 @@ impl Backend {
                 faces.hand_back();
             }
             let spent = Spent { writes, lists: draw_lists };
-            return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+            return self.skip(index, generation, stats, upload_cmds, frame_uploads, spent);
         };
         if self.oom.targets {
             if let Some(faces) = &rt_faces {
@@ -15228,7 +15232,7 @@ impl Backend {
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
             let spent = Spent { writes, lists: draw_lists };
-            let mut result = self.skip(index, stats, None, frame_uploads, spent);
+            let mut result = self.skip(index, generation, stats, None, frame_uploads, spent);
             result.captured = captured;
             return result;
         }
@@ -22397,7 +22401,7 @@ impl Backend {
             _ => {
                 log::error!("render: a command encoder thread panicked");
                 let spent = Spent { writes, lists: draw_lists };
-                return self.skip(index, stats, upload_cmds, frame_uploads, spent);
+                return self.skip(index, generation, stats, upload_cmds, frame_uploads, spent);
             }
         }
         prof.mark("finish");
@@ -22673,7 +22677,14 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
-        stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        // only a packet whose own FG work was timed records one:
+        // `last_fg` is the last harvested packet's, and copying it
+        // unconditionally would credit frame generation to packets
+        // that ran none, until an untimed readback cleared it
+        stats.gpu_fg = fg_timer_slot
+            .is_some()
+            .then(|| self.timer.as_ref().and_then(|t| t.last_fg))
+            .flatten();
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);

@@ -19791,7 +19791,7 @@ the log lines. Open the file in Perfetto (ui.perfetto.dev,
 objects, visible, synced, jobs in flight, geometry pending, sync
 backlog — then the laps, with their sub-parts nested inside: `s_*`
 streaming and sync, `p_*` frame parameters, `e_*` extras, `l_*` lists,
-`a_*` agent camera, `u_*` interface groups, `r_*` the render handoff
+`a_*` agent camera, `u_*` interface groups, `m_*` the render handoff
 (pre-render work, packet build, the wait for the render thread,
 post-render capture), `v_*` avatar poses and `n_*` network events;
 each event's arguments give the frame number and,

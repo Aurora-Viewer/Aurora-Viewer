@@ -14244,13 +14244,16 @@ impl App {
                 } else {
                     world_clock()
                 };
-                t_part = self.scene.parts.lap(Part::ListsOverlays, t_part);
+                self.scene.parts.lap(Part::ListsOverlays, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
                 self.ik_editor
                     .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
-                // (the build's own stages are parts inside `build_lists`)
+                // (the build's own stages are parts inside `build_lists`;
+                // the timer restarts here so the next part does not
+                // absorb the whole build)
+                t_part = Instant::now();
                 // (the keyboard in any of the viewer's windows: the Create tool is
                 // chosen in the build tools' window, which may be outside)
                 let anchor_armed = self.anchor_armed();
@@ -16359,12 +16362,16 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
-        let t_render = self.scene.parts.lap(Part::RenderPre, t_render);
+        self.scene.parts.lap(Part::RenderPre, t_render);
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.render_world_texture_capture(fp, lists)
         } else {
             gfx.renderer.render(fp, lists, Some(egui_frame))
         };
+        // the post-render part starts here, after the call returns:
+        // the packet build and handoff wait inside it are their own
+        // parts, amended from the statistics at the frame's end
+        let t_render = Instant::now();
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);

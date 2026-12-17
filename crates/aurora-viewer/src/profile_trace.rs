@@ -450,6 +450,9 @@ impl Recorder {
     ) {
         if self.epoch.is_none() {
             self.epoch = Some(began);
+            // compiles that started before the capture began do not
+            // belong to it (they were drained in with this frame)
+            self.compiles.retain(|c| c.0 >= began);
         }
         self.drain_workers();
         let start_us = self.at(began);
@@ -483,9 +486,8 @@ impl Recorder {
     }
 
     /// The packet build and handoff wait measured by the render call
-    /// belong to the frame that built the packet: the statistics it
-    /// returns describe that earlier frame, whose record is amended
-    /// here (in part order) before the current frame is recorded.
+    /// are that call's own (the packet it just submitted): they amend
+    /// the current frame's record, in part order, after it is taken.
     pub fn amend_render_parts(&mut self, packet_ms: f32, wait_ms: f32) {
         let Some(frame) = self.frames.back_mut() else {
             return;
@@ -509,6 +511,12 @@ impl Recorder {
         let (Some(started), index) = (stats.render_started, stats.frame_index) else {
             return;
         };
+        // a packet that started before the capture began does not
+        // belong to it (the queue is also drained unmeasured, so
+        // this only catches packets finished across the boundary)
+        if self.epoch.is_some_and(|epoch| started < epoch) {
+            return;
+        }
         if !self.seen_renders.insert((stats.generation, index)) {
             return;
         }
@@ -701,6 +709,30 @@ impl Recorder {
                 retained -= 8;
             }
         }
+        // the cap binds the scalar and compile records too: once
+        // the history they joined is dropped, they go with it (a
+        // scalar whose packet never arrives is dropped here as soon
+        // as it ages past the retained frames)
+        if let Some(front) = self.frames.front() {
+            let start = front.start_us;
+            self.scalars.retain(|_, &mut (at_us, _)| at_us >= start);
+            let epoch = self.epoch;
+            self.compiles.retain(|c| {
+                epoch
+                    .and_then(|e| c.1.checked_duration_since(e))
+                    .map_or(0, |d| d.as_micros() as u64)
+                    >= start
+            });
+            if let Some(front) = self.renders.front() {
+                let (generation, index) = (front.generation, front.index);
+                self.seen_renders
+                    .retain(|&(g, i)| g > generation || (g == generation && i >= index));
+            }
+            if let Some(front) = self.gpus.front() {
+                let (generation, index) = (front.generation, front.index);
+                self.seen_gpus.retain(|&(g, i)| g > generation || (g == generation && i >= index));
+            }
+        }
     }
 
     /// Per-item marks for the next recorded frame (`AURORA_PROFILE_EXTRA`):
@@ -712,12 +744,12 @@ impl Recorder {
     /// Pipeline compiles drained from the renderer: (when each make
     /// started, when it finished, its label, worker slot).
     pub fn record_compiles(&mut self, compiles: Vec<(Instant, Instant, String, u32)>) {
-        if self.epoch.is_none()
-            && let Some(&(earliest, _, _, _)) = compiles.iter().min_by_key(|c| c.0)
-        {
-            self.epoch = Some(earliest);
-        }
-        self.compiles.extend(compiles);
+        // only compiles that started inside this capture belong to
+        // it: a compile spanning the capture's start (or a previous
+        // recording) is dropped, never back-dated into the trace
+        let epoch = self.epoch;
+        self.compiles
+            .extend(compiles.into_iter().filter(|c| epoch.is_none_or(|e| c.0 >= e)));
         self.compiles.make_contiguous().sort_unstable_by_key(|c| c.1);
     }
 
@@ -1030,12 +1062,16 @@ impl Recorder {
                     }
                     if part.aggregated() {
                         // another thread's elapsed time, reported as a
-                        // duration total inside the lap, not laid in
-                        // the main thread's running order
-                        let pdur = us(pms).min(dur);
+                        // duration total on its own track, never laid
+                        // in the main thread's running order (where it
+                        // would cross the sequential parts)
+                        // unclamped: the total is the worker's own
+                        // elapsed time, independent of the collecting
+                        // lap's length
+                        let pdur = us(pms);
                         if pdur > 0 {
-                            let args = format!("{{\"frame\":{},\"aggregated\":true}}", frame.seq);
-                            event(out, &mut first, part.trace_name(), "main", 1, lap_start, pdur, &args);
+                            let args = format!("{{\"frame\":{},\"aggregated\":true,\"total_ms\":{pms:.3}}}", frame.seq);
+                            event(out, &mut first, part.trace_name(), "aggregated", 1, lap_start, pdur, &args);
                         }
                         continue;
                     }
@@ -1445,6 +1481,8 @@ mod tests {
             "the residual covers the unexplained tail: {json}"
         );
         assert!(json.contains("\"aggregated\":true"), "{json}");
+        // on its own track, so it cannot cross the sequential parts
+        assert!(json.contains("\"name\":\"p_water_bake_worker\",\"cat\":\"aggregated\""), "{json}");
         // the aggregated bake does not consume the lap: the tail part
         // still starts at the lap's start
         assert!(
@@ -1456,9 +1494,9 @@ mod tests {
 
     #[test]
     fn render_parts_amend_the_frame_that_built_the_packet() {
-        // the statistics a render call returns describe the packet
-        // the previous frame built: its build and wait land in that
-        // frame's record, in part order around its own pre/post
+        // the statistics a render call returns are that call's own
+        // (the packet it just submitted): its build and wait amend
+        // the current frame's record, in part order around pre/post
         let t0 = Instant::now();
         let mut rec = Recorder::default();
         let cycles = vec![0; Lap::ALL.len()];
@@ -1469,6 +1507,16 @@ mod tests {
         parts.add(Part::RenderPost, 1.0);
         rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
         rec.amend_render_parts(3.0, 4.0);
+        let json = rec.to_json();
+        // pre 2 ms, then packet 3 ms and wait 4 ms, then post 1 ms:
+        // the post slice starts at 9 ms into the render lap
+        assert!(
+            json.contains("\"name\":\"m_post\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":9000,\"dur\":1000"),
+            "{json}"
+        );
+        assert_eq!(json.matches("\"name\":\"m_packet\"").count(), 1, "{json}");
+        assert_eq!(json.matches("\"name\":\"m_wait\"").count(), 1, "{json}");
+        // a second frame's amend lands on the second frame, not the first
         rec.record_main(
             t0 + Duration::from_millis(20),
             &laps,
@@ -1477,15 +1525,12 @@ mod tests {
             FrameCounts::default(),
             Vec::new(),
         );
+        rec.amend_render_parts(1.0, 0.0);
         let json = rec.to_json();
-        // pre 2 ms, then packet 3 ms and wait 4 ms, then post 1 ms:
-        // the post slice starts at 9 ms into the first render lap
         assert!(
-            json.contains("\"name\":\"r_post\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":9000,\"dur\":1000"),
+            json.contains("\"name\":\"m_packet\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":20000,\"dur\":1000"),
             "{json}"
         );
-        assert_eq!(json.matches("\"name\":\"r_packet\"").count(), 1, "{json}");
-        assert_eq!(json.matches("\"name\":\"r_wait\"").count(), 1, "{json}");
     }
 
     #[test]
@@ -1772,6 +1817,16 @@ mod tests {
                 &Parts::default(),
                 FrameCounts::default(),
                 Vec::new(),
+            );
+            // a scalar record per frame, as a real capture has: the
+            // cap must evict these with the frames they joined
+            rec.record_scalars(
+                &RenderStats {
+                    packet_generation: 1,
+                    packet_index: i + 1,
+                    ..Default::default()
+                },
+                t0 + Duration::from_millis(i),
             );
         }
         assert!(rec.frame_count() < 200, "the cap dropped older frames: {}", rec.frame_count());
