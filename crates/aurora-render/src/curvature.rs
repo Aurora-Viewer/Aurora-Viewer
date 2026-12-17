@@ -120,8 +120,9 @@ pub const GLOBE_RADIUS: f32 = 1024.0 * 256.0 / std::f32::consts::FRAC_PI_2;
 /// nearly black at 4 km, five times as large a deep blue, an Earth only a
 /// little darker. (Scaled as the Earth's air is, the base would leave reach
 /// past ~230 km.)
+/// The radius is clamped as [`Curvature::new`] draws it.
 pub fn thin_air(radius: f32) -> (f32, f32) {
-    let r = radius.clamp(RADIUS_TEST_MIN, RADIUS_MAX) / GLOBE_RADIUS;
+    let r = radius.clamp(radius_floor(), RADIUS_MAX) / GLOBE_RADIUS;
     let base = 3000.0 * r.powf(0.05);
     let scale = 8500.0 * GLOBE_RADIUS / EARTH_RADIUS * r.powf(0.72);
     (base, scale.max(10.0))
@@ -161,8 +162,8 @@ mod tests {
         // on an Earth the sky barely darkens at the build limit
         let (b, s) = thin_air(EARTH_RADIUS);
         assert!(((4096.0 - b) / s) < 0.25, "{b} {s}");
-        // the demo's test planets have the floor's air
-        assert_eq!(thin_air(1.0), thin_air(RADIUS_TEST_MIN));
+        // a radius under the drawn ones takes the floor's air, as it is drawn
+        assert_eq!(thin_air(1.0), thin_air(radius_floor()));
     }
 
     #[test]

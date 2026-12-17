@@ -486,7 +486,14 @@ fn sky_full(dir: vec3<f32>) -> vec3<f32> {
     var foot: SkyFootprint;
     foot.across = u * length(middle.across);
     foot.down = cross(d, u) * length(middle.down);
-    return sky_full_at(dir, foot);
+    // without the thin air's physical sky: its only callers are the water
+    // seen from under it (`water_underside`), never over the air's base, and
+    // it keeps that sky's marches out of `fs_water`, a heavy shader for the
+    // drivers' compilers
+    if (frame.studio_aurora[0].w > 0.0) {
+        return studio_sky_full(d, foot);
+    }
+    return sky_over_haze(sky_haze_at(d), d, foot);
 }
 
 // --------------------------------------------------------- physical sky
@@ -627,20 +634,38 @@ fn ps_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
 fn sky_full_at(dir: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
     let d = normalize(dir);
     if (frame.studio_aurora[0].w > 0.0) {
-        let c = studio_sky_color(d);
-        return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
+        return studio_sky_full(d, foot);
     }
+    var c = sky_haze_at(d);
+    // planet curvature's thin air: over its base the physical sky takes
+    // over (`ps_weight`)
+    let ps_w = ps_weight();
+    if (ps_w > 0.001) {
+        c = ps_linear_to_srgb(mix(srgb_to_linear(c), ps_sky(d), ps_w));
+    }
+    return sky_over_haze(c, d, foot);
+}
+
+// The studio backdrop with its stars (Director, studio_sky_color).
+fn studio_sky_full(d: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
+    let c = studio_sky_color(d);
+    return c + sky_stars(d, c, foot) * smoothstep(0.01, 0.08, d.z);
+}
+
+// The region sky's haze along `d` (skyF.glsl), before the sun, the moon and
+// the clouds, in the space they are blended in.
+fn sky_haze_at(d: vec3<f32>) -> vec3<f32> {
     let a = atmos_eval(d, false);
     // skyF.glsl: added to the haze color before its x 2, under the clouds
     let haze = a.color + sky_rainbow(a.light_dot) + sky_halo(a.light_dot);
     // planet curvature's thin air: the sky light thins with the camera's
     // height (`air_sky_share`; 1 with it off)
-    var c = clamp(haze * 2.0, vec3<f32>(0.0), vec3<f32>(5.0)) * air_sky_share(d);
-    // and over the air's base the physical sky takes over (`ps_weight`)
-    let ps_w = ps_weight();
-    if (ps_w > 0.001) {
-        c = ps_linear_to_srgb(mix(srgb_to_linear(c), ps_sky(d), ps_w));
-    }
+    return clamp(haze * 2.0, vec3<f32>(0.0), vec3<f32>(5.0)) * air_sky_share(d);
+}
+
+// The sun, the moon, the clouds and the stars over the sky's haze `c_in`.
+fn sky_over_haze(c_in: vec3<f32>, d: vec3<f32>, foot: SkyFootprint) -> vec3<f32> {
+    var c = c_in;
     // Sun then moon over the haze, under the clouds, like
     // LLDrawPoolWLSky::renderHeavenlyBodies (lldrawpoolwlsky.cpp): plain alpha
     // blending (BT_ALPHA) of the texel as stored, in the same space as the

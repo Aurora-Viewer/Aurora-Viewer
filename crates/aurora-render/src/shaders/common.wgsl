@@ -555,20 +555,26 @@ fn world_clip(p: vec3<f32>) -> vec4<f32> {
 // curvature off), y the base over the water (m), z the scale height (m).
 fn air_on() -> bool { return frame.air.x > 0.5; }
 fn air_planet_r() -> f32 {
-    if (frame.curvature.z > 0.0) { return 0.5 / frame.curvature.z; }
+    // (the water's reflection pass negates the bend: same planet)
+    let k = abs(frame.curvature.z);
+    if (k > 0.0) { return 0.5 / k; }
     return 6371000.0;
 }
 fn air_base() -> f32 { return frame.air.y; }
 fn air_scale_h() -> f32 { return max(frame.air.z, 10.0); }
 // A region height as a height in the air (0 at the base).
 fn air_height(z: f32) -> f32 { return max(z - frame.params.y - air_base(), 0.0); }
-// Mean density (1 at the base) of the air between two heights in the air.
+// Mean density of the air between two heights over the water (m): 1 in the
+// full air under the base, thinning over it.
 fn air_mean(za: f32, zb: f32) -> f32 {
     let h = air_scale_h();
+    let base = air_base();
     let a = min(za, zb);
     let b = max(za, zb);
-    if (b - a < 1.0) { return exp(-a / h); }
-    return h * (exp(-a / h) - exp(-b / h)) / (b - a);
+    if (b - a < 1.0) { return exp(-max(a - base, 0.0) / h); }
+    let full = max(min(b, base) - a, 0.0);
+    let thin = h * (exp(-(max(a, base) - base) / h) - exp(-(max(b, base) - base) / h));
+    return (full + thin) / (b - a);
 }
 // Air along a ray against a vertical column from the base: the Chapman
 // function, approximated as 1 / (mu + 1 / G) with G its grazing value.
@@ -597,10 +603,12 @@ fn air_sky_share(dir: vec3<f32>) -> f32 {
     let base = 1.0 - exp(-k * air_chapman(air_planet_r(), mu));
     return clamp(here / max(base, 1e-4), 0.0, 1.0);
 }
-// The haze between the camera and a point thins with the air crossed.
+// The haze between the camera and a point thins with the air crossed: the
+// share of the full air's density along the path (`ll_atmos`,
+// `ll_atmos_eye` and `apply_air_fog` scale the distance by it).
 fn air_path_share(world_pos: vec3<f32>) -> f32 {
     if (!air_on()) { return 1.0; }
-    return air_mean(air_height(frame.camera_pos.z), air_height(world_pos.z));
+    return air_mean(frame.camera_pos.z - frame.params.y, world_pos.z - frame.params.y);
 }
 
 struct DrawRecord {
@@ -1867,7 +1875,7 @@ fn apply_air_fog(col:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
     if (frame_sky_ll().x < 0.5) {
         // a sky with a reflection probe ambiance: hazeF.glsl, as its surfaces
         // are lit by softenLightF's non-classic branch (env.rs)
-        return weather_fog(ll_haze(col, ll_atmos((world_pos - frame.camera_pos.xyz) * air_path_share(world_pos))), world_pos);
+        return weather_fog(ll_haze(col, ll_atmos(world_pos - frame.camera_pos.xyz)), world_pos);
     }
     let dist = distance(world_pos, frame.camera_pos.xyz) * air_path_share(world_pos);
     let height_factor = exp(-max(world_pos.z - frame.params.y, 0.0) * 0.004);
@@ -4038,8 +4046,11 @@ struct LLAtmos {
 };
 
 // calcAtmosphericVars: `rel` = point minus camera (world, z up).
+// `rel_in` = point minus camera (world, z up), its length scaled by planet
+// curvature's thin air (`air_path_share`, 1 with it off).
 fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
-    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz);
+    let rel = rel_in * air_path_share(frame.camera_pos.xyz + rel_in);
+    return ll_atmos_core(rel, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz);
 }
 
 // calcAtmosphericVars as hazeF.glsl runs it over a surface: the point in
@@ -4048,8 +4059,10 @@ fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
 // space. The haze glow's first factor thus mixes eye and world axes: its
 // hotspot is not along the sun for rays down to the water, where the
 // world-space ll_atmos put a second sun on the sea (the Legacy Viewer shows
-// none). `rel_world` = point minus camera (world, z up).
-fn ll_atmos_eye(rel_world: vec3<f32>) -> LLAtmos {
+// none). `rel_in` = point minus camera (world, z up), its length scaled by
+// planet curvature's thin air like `ll_atmos`'s.
+fn ll_atmos_eye(rel_in: vec3<f32>) -> LLAtmos {
+    let rel_world = rel_in * air_path_share(frame.camera_pos.xyz + rel_in);
     let forward = normalize((frame.inv_view_proj_rot * vec4<f32>(0.0, 0.0, 0.5, 1.0)).xyz);
     let up = normalize(frame.cam_up.xyz - forward * dot(frame.cam_up.xyz, forward));
     let right = cross(forward, up);
