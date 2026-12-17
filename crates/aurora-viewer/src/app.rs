@@ -20452,13 +20452,15 @@ impl App {
             self.settings.mfa_hash.clear();
             self.settings.save();
         }
-        self.login_form.remember_mfa = self.login_form.mfa_authorization.is_some()
+        // a choice the user made while the store was read stays
+        let remembered = self.login_form.mfa_authorization.is_some()
             || self
                 .login_form
                 .accounts
                 .iter()
                 .find(|account| account.key() == *key)
                 .is_some_and(|account| account.remember_mfa);
+        self.login_form.remembered_mfa_choice(remembered);
         self.login_form.mfa_for = Some(key.clone());
     }
 

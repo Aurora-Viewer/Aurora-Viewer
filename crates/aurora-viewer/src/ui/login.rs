@@ -61,6 +61,9 @@ pub struct LoginForm {
     pub accounts_loaded: bool,
     pub remember_checked: bool,
     pub remember_mfa: bool,
+    /// The user ticked or unticked Remember 2FA for the shown account: the
+    /// store's answer no longer sets it (`remembered_mfa_choice`).
+    pub remember_mfa_touched: bool,
     pub mfa_authorization: Option<crate::credentials::MfaAuthorization>,
     pub mfa_for: Option<(String, String)>,
     pub content_height: f32,
@@ -143,6 +146,10 @@ pub struct LoginForm {
     pub store_dismissed: bool,
     /// "Try again" was pressed under that message.
     pub store_retry: bool,
+    /// The account `--login` selected, while its remembered password and
+    /// authorization are still being read: the login starts once they are
+    /// (`auto_login_step`).
+    pub auto_login: Option<(String, String)>,
     /// The id of that button, as last drawn: while it has the keyboard
     /// focus, Enter presses it and does not log in (`credentials_form`).
     pub store_retry_button: Option<egui::Id>,
@@ -428,6 +435,32 @@ impl LoginForm {
         self.store_read.as_ref().is_some_and(|read| read.password)
     }
 
+    /// Remember 2FA as the store's answer sets it (`default`), unless the
+    /// user changed it for this account while the store was read.
+    pub fn remembered_mfa_choice(&mut self, default: bool) {
+        if !self.remember_mfa_touched {
+            self.remember_mfa = default;
+        }
+    }
+
+    /// What the login `--login` asked for does now, for the shown account
+    /// `key`: nothing while its reads wait (`None`), then the login with
+    /// the password found (`Some(true)`) or, without one, the account left
+    /// waiting for a typed password (`Some(false)`). Another account shown
+    /// meanwhile drops it.
+    pub fn auto_login_step(&mut self, key: &(String, String)) -> Option<bool> {
+        let waiting = self.auto_login.as_ref()?;
+        if waiting != key {
+            self.auto_login = None;
+            return None;
+        }
+        if self.store_read.as_ref().is_some_and(|read| read.key == *key) {
+            return None;
+        }
+        self.auto_login = None;
+        Some(self.stored.is_some())
+    }
+
     /// What the store still has to read for the shown account `key`, as
     /// (password, authorization), or none: its remembered password when
     /// `password` asks for it, its authorization until `mfa_for` names it.
@@ -452,6 +485,7 @@ impl LoginForm {
     /// the mark that it was read (`mfa_for`), so that an account shown again
     /// before the other's answer reads its own anew.
     pub fn account_shown(&mut self, key: &(String, String)) {
+        self.remember_mfa_touched = false;
         if self.mfa_for.as_ref() != Some(key) {
             self.mfa_authorization = None;
             self.mfa_for = None;
@@ -1156,7 +1190,9 @@ pub fn show(
                             &mut form.mfa_token,
                             None,
                         ));
-                        widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa"));
+                        if widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa")).changed() {
+                            form.remember_mfa_touched = true;
+                        }
                     }
 
                     ui.add_space(6.0);
@@ -2210,5 +2246,50 @@ mod tests {
         // a wider read replacing the waiting one keeps the code typed since
         assert!(!form.fresh_mfa_read(&alpha, true));
         assert!(form.fresh_mfa_read(&key("synthetic.beta"), true));
+    }
+
+    #[test]
+    fn a_command_line_login_waits_for_its_accounts_reads() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        assert_eq!(form.auto_login_step(&alpha), None, "none asked");
+        form.auto_login = Some(alpha.clone());
+        requested(&mut form, &alpha, true, 1);
+        assert_eq!(form.auto_login_step(&alpha), None, "the store still reads");
+        assert!(form.auto_login.is_some());
+        // found: the login starts, once
+        let answered = form.take_store_read(1, &alpha);
+        assert!(answered.is_some());
+        form.stored = Some("$1$00000000000000000000000000000000".into());
+        assert_eq!(form.auto_login_step(&alpha), Some(true));
+        assert_eq!(form.auto_login_step(&alpha), None);
+        // not found: the account waits for a typed password
+        form.stored = None;
+        form.auto_login = Some(alpha.clone());
+        assert_eq!(form.auto_login_step(&alpha), Some(false));
+        // another account shown meanwhile: dropped
+        form.auto_login = Some(alpha.clone());
+        assert_eq!(form.auto_login_step(&key("synthetic.beta")), None);
+        assert!(form.auto_login.is_none());
+    }
+
+    #[test]
+    fn remember_2fa_changed_while_the_store_reads_stays_for_its_account() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        form.account_shown(&alpha);
+        form.remembered_mfa_choice(true);
+        assert!(form.remember_mfa);
+        form.remembered_mfa_choice(false);
+        assert!(!form.remember_mfa, "untouched: the store's answer sets it");
+        // ticked during a read: a later answer leaves it
+        form.remember_mfa = true;
+        form.remember_mfa_touched = true;
+        form.remembered_mfa_choice(false);
+        assert!(form.remember_mfa);
+        // another account: its own default again
+        form.account_shown(&key("synthetic.beta"));
+        form.remembered_mfa_choice(false);
+        assert!(!form.remember_mfa);
     }
 }

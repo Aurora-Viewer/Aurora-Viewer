@@ -150,7 +150,9 @@ pub fn content(
                     &mut form.mfa_token,
                     None,
                 );
-                widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa"));
+                if widgets::checkbox(ui, p, &mut form.remember_mfa, aurora_i18n::tr!("login-accounts-remember-mfa")).changed() {
+                    form.remember_mfa_touched = true;
+                }
                 ui.label(RichText::new(aurora_i18n::tr!("login-accounts-mfa-once")).size(11.0).color(p.muted));
                 Some(response)
             } else {
