@@ -78,7 +78,7 @@ impl App {
         }
         self.world.cloud_ground_made = Some(std::time::Instant::now());
         let regions = &self.world.regions;
-        let mut far = self.far_terrain.as_deref_mut();
+        let far = self.far_terrain.as_deref().and_then(|f| f.cloud_cells());
         let made = cloud_ground::build(centre, self.world.cloud_ground_rev + 1, |x, y| {
             if x < 0.0 || y < 0.0 {
                 return Sample::Unknown;
@@ -97,7 +97,7 @@ impl App {
                 };
             }
             let distance = ((x - camera_m[0]).hypot(y - camera_m[1])) as f32;
-            match far.as_mut().map(|f| f.cloud_cell(cell, distance)) {
+            match far.as_ref().map(|f| f.known(cell, distance)) {
                 Some(Known::Sea) => Sample::Sea,
                 Some(Known::Land(h)) => Sample::Ground {
                     height: h.between(lx, ly),

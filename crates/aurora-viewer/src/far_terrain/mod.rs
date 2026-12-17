@@ -204,6 +204,35 @@ enum Objects {
     Model(Cell, Option<FarModel>),
 }
 
+/// Far terrain's map and kept heights, read-only, for the clouds' ground
+/// map (`FarTerrain::cloud_cells`).
+pub struct CloudCells<'a> {
+    reach: f32,
+    cells: &'a HashSet<Cell>,
+    store: &'a heights::Store<RegionHeights>,
+}
+
+impl CloudCells<'_> {
+    /// What is known of the region at `cell`, `distance_m` from the camera:
+    /// open sea where the map shows no region within the reach the patches
+    /// were chosen for, its land where it was seen, unknown otherwise
+    /// (heights being read, never visited, past the reach). It asks for
+    /// nothing: far terrain itself asks for the heights within its reach.
+    pub fn known(&self, cell: Cell, distance_m: f32) -> crate::world::cloud_ground::Known {
+        use crate::world::cloud_ground::Known;
+        if distance_m > self.reach || self.cells.is_empty() {
+            return Known::Unknown;
+        }
+        if !self.cells.contains(&cell) {
+            return Known::Sea;
+        }
+        match self.store.peek(cell) {
+            Some(h) => Known::Land(h),
+            None => Known::Unknown,
+        }
+    }
+}
+
 pub struct FarTerrain {
     store: Store<RegionHeights>,
     /// What was seen of the regions from above, and the rounds made for it.
@@ -817,26 +846,16 @@ impl FarTerrain {
         }
     }
 
-    /// What is known of the region at `cell` for the clouds'
-    /// ground map (world/cloud_ground.rs): open sea where the map shows no
-    /// region within the reach the patches were chosen for, its land where
-    /// it was seen, unknown otherwise (heights being read, never visited,
-    /// past the reach).
-    pub fn cloud_cell(&mut self, cell: Cell, distance_m: f32) -> crate::world::cloud_ground::Known {
-        use crate::world::cloud_ground::Known;
-        let Some(chosen) = self.chosen else {
-            return Known::Unknown;
-        };
-        if distance_m > chosen.reach || self.cells.is_empty() {
-            return Known::Unknown;
-        }
-        if !self.cells.contains(&cell) {
-            return Known::Sea;
-        }
-        match self.store.get(cell) {
-            Some(Some(h)) => Known::Land(h),
-            _ => Known::Unknown,
-        }
+    /// What the clouds' ground map (world/cloud_ground.rs) may read of far
+    /// terrain, from several threads at once; None before any patch is
+    /// chosen.
+    pub fn cloud_cells(&self) -> Option<CloudCells<'_>> {
+        let chosen = self.chosen?;
+        Some(CloudCells {
+            reach: chosen.reach,
+            cells: &self.cells,
+            store: &self.store,
+        })
     }
 
     /// Whether the real terrain is not the one `set_land` was given.
