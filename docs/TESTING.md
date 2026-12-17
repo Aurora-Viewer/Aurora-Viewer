@@ -6266,7 +6266,8 @@ both open states and the selection count. Capture at frame 620.
   toward it) reddens the band and lights a warm glow over the sunset. With
   planet curvature off, or Earth-like and below the build limit, the
   picture is the same as with it off. `AURORA_PROFILE=1`: the physical sky
-  is in the sky pass (`g_sky`), only while the camera is over the base.
+  is in the sky's time (`g_terrain_sky`), only while the camera is over the
+  base (about 0.95 ms at 2560 x 1390 on an RTX 3090).
 - **`AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]`**: far terrain on
   for this launch (in memory) over a made-up coast around the demo region
   (`demo_far_terrain.rs`): some 11,000 regions answer the world map's
