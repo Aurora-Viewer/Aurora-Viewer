@@ -280,6 +280,10 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
         };
         let target = order[to];
         if let Move::Focus(_) = step {
+            // the user's own move, though the selection stays: a copied
+            // folder still waiting is not selected or scrolled to over it
+            // (`PendingSelect`)
+            st.drop_copied();
             st.focus = Some(target);
             continue;
         }

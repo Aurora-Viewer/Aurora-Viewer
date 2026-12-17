@@ -1689,15 +1689,18 @@ impl InventoryUi {
         stale
     }
 
-    /// Runs a list's selection keys (`keys`). In the frame the copied folder
-    /// was selected in (`CopiedPin::before`), they were pressed on the
-    /// selection it replaced, the one drawn last frame: they act on that
-    /// one, as they would have done if they had come before the folder's
-    /// row, so ArrowDown goes to the row after it, not after the folder.
-    /// Keys that change the selection or the keyboard's place give up the
-    /// folder and its reveal; keys that change nothing leave the folder
-    /// selected.
-    pub(super) fn keys_before_copied<R>(&mut self, keys: impl FnOnce(&mut Self) -> R) -> R {
+    /// Runs a list's selection keys (`keys`: true when they took a key that
+    /// moves or chooses, an arrow, Home, the letters of a row found). In the
+    /// frame the copied folder was selected in (`CopiedPin::before`), they
+    /// were pressed on the selection it replaced, the one drawn last frame:
+    /// they act on that one, as they would have done if they had come
+    /// before the folder's row, so ArrowDown goes to the row after it, not
+    /// after the folder. Keys taken, or a change of the selection or of the
+    /// keyboard's place, give up the folder and its reveal, even when they
+    /// change nothing (an arrow at the list's end, a fold), as a click on
+    /// the row already selected does (`PendingSelect`); when no key is
+    /// taken (letters that find no row) the folder stays selected.
+    pub(super) fn keys_before_copied(&mut self, keys: impl FnOnce(&mut Self) -> bool) -> bool {
         let Some((id, (selected, selection, keyboard))) = self
             .copied_pin
             .as_ref()
@@ -1711,8 +1714,9 @@ impl InventoryUi {
             std::mem::replace(&mut self.keyboard_selection, keyboard),
         );
         let (anchor, focus) = (self.anchor, self.focus);
-        let out = keys(self);
-        let untouched = self.selected == selected
+        let taken = keys(self);
+        let untouched = !taken
+            && self.selected == selected
             && self.selection == selection
             && self.keyboard_selection == keyboard
             && self.anchor == anchor
@@ -1728,7 +1732,7 @@ impl InventoryUi {
                 self.reveal_path.clear();
             }
         }
-        out
+        taken
     }
 
     /// The copied folder's waiting selection, its reveal and its pin, ended
@@ -5733,7 +5737,7 @@ mod tests {
                 let (search, filters) = (st.search.clone(), st.filters.clone());
                 st.view
                     .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
-                headless_output(ctx.run_ui(
+                crate::ui::login::test_output(ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
                         time: Some(time),
@@ -5818,46 +5822,99 @@ mod tests {
         }
     }
 
-    /// Ctrl+A in the frame the copied folder is selected in, over a
-    /// selection it leaves as it was (every row already selected): the
-    /// user's choice, so the folder does not come back over it.
+    /// Review of PR #5711: the keys of the frame the copied folder is
+    /// selected in. Ctrl+A over a selection it leaves as it was (every row
+    /// already selected), or a key taken that changes nothing (an arrow at
+    /// the list's end, a fold), is the user's choice: the folder does not
+    /// come back over the selection drawn. Keys that take nothing leave the
+    /// folder selected.
     #[test]
-    fn select_all_as_the_copied_folder_is_selected_keeps_the_selection_drawn() {
+    fn keys_in_the_frame_the_copied_folder_is_selected_in_give_it_up_when_taken() {
         let inv = Inventory {
             root: Uuid::from_u128(1),
             ..Default::default()
         };
         let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
         let prefs = InventoryPreferences::default();
-        let mut st = InventoryUi {
-            selected: Some(row),
-            selection: HashSet::from([row]),
-            keyboard_selection: true,
-            ..Default::default()
+        let selected = |keyboard_selection| {
+            let mut st = InventoryUi {
+                selected: Some(row),
+                selection: HashSet::from([row]),
+                keyboard_selection,
+                ..Default::default()
+            };
+            st.plain.order = vec![row];
+            st.show_copied_folder(&inv, &prefs, folder);
+            st.visible.push(folder);
+            st.take_visible();
+            assert_eq!(st.selected, Some(folder));
+            st
         };
-        st.plain.order = vec![row];
-        st.show_copied_folder(&inv, &prefs, folder);
-        st.visible.push(folder);
-        st.take_visible();
-        assert_eq!(st.selected, Some(folder));
-        st.keys_before_copied(select_keys::select_all);
-        assert_eq!(st.selected, Some(row));
+        let mut st = selected(true);
+        st.keys_before_copied(|st| {
+            select_keys::select_all(st);
+            false
+        });
+        assert_eq!(st.selected, Some(row), "Ctrl+A");
         assert_eq!(st.selection, HashSet::from([row]));
         assert!(st.copied_pin.is_none());
         assert_eq!(st.reveal, None);
-        // keys that change nothing leave the folder selected
+        let mut st = selected(false);
+        assert!(st.keys_before_copied(|_| true));
+        assert_eq!(st.selected, Some(row), "a key taken");
+        assert_eq!(st.selection, HashSet::from([row]));
+        assert!(!st.keyboard_selection);
+        assert!(st.copied_pin.is_none());
+        assert_eq!(st.reveal, None);
+        let mut st = selected(false);
+        assert!(!st.keys_before_copied(|_| false));
+        assert_eq!(st.selected, Some(folder), "no key taken");
+        assert_eq!(st.selection, HashSet::from([folder]));
+        assert!(st.copied_pin.is_some());
+    }
+
+    /// Review of PR #5711: Ctrl+arrows in the explorer move the keyboard's
+    /// place and leave the selection as it is. The user's own move cancels
+    /// the waiting copied folder all the same, before its reveal would
+    /// scroll the list to it.
+    #[test]
+    fn the_keyboard_place_moved_cancels_the_waiting_copied_folder() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row, next) = (Uuid::from_u128(3), Uuid::from_u128(9), Uuid::from_u128(10));
+        let prefs = InventoryPreferences::default();
         let mut st = InventoryUi {
             selected: Some(row),
             selection: HashSet::from([row]),
             ..Default::default()
         };
+        st.plain.order = vec![row, next];
         st.show_copied_folder(&inv, &prefs, folder);
+        assert_eq!(st.reveal, Some(folder));
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            events: vec![egui::Event::Key {
+                key: egui::Key::ArrowDown,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+            select_keys::handle(ui, &inv, &mut st, true);
+        }));
+        assert_eq!(st.focus, Some(next), "the keyboard's place moved");
+        assert_eq!(st.selection, HashSet::from([row]), "the selection stays");
+        assert!(st.pending_select.is_none());
+        assert_eq!(st.reveal, None, "the folder is not scrolled to");
         st.visible.push(folder);
         st.take_visible();
-        st.keys_before_copied(|_| ());
-        assert_eq!(st.selected, Some(folder));
-        assert_eq!(st.selection, HashSet::from([folder]));
-        assert!(st.copied_pin.is_some());
+        assert_eq!(st.selected, Some(row));
+        assert_eq!(st.selection, HashSet::from([row]));
     }
 
     #[test]
