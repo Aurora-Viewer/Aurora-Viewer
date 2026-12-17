@@ -514,14 +514,7 @@ impl WebView {
                     self.loading = false;
                 }
                 MediaEvent::NavigateBegin(uri) => {
-                    if !uri.is_empty() {
-                        // a navigation to another origin: the page that is
-                        // leaving no longer speaks for the browser
-                        if origin(&uri) != self.document {
-                            self.document = None;
-                        }
-                        self.location = uri;
-                    }
+                    begin_document(&mut self.document, &mut self.gesture, &mut self.location, uri);
                     self.loading = true;
                 }
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
@@ -920,7 +913,10 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
 /// A field, a dialog's field or a menu of the interface reads the keyboard:
 /// the keys are not sent to the page that has it (`WebView::forward_key`).
 pub fn keyboard_taken(ctx: &egui::Context) -> bool {
-    ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx)
+    // a modal dialog (a link warning, the question before the system
+    // browser) takes the keyboard even with no field focused: the Escape
+    // that closes it is not the page's, nor a press on it (`forward_key`)
+    ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 const NEW_WINDOWS_OPEN: &str = "web_view_new_windows_open";
@@ -939,15 +935,33 @@ fn new_windows_open(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// A new document starts loading in the page (navigate_begin:
+/// MediaPluginCEF::onLoadStartCallback, which CEF calls once a navigation
+/// has committed, and not for a navigation within the same document: a
+/// hash, `pushState`). It does not inherit the press the last document was
+/// given, even from the same origin: Chromium ends the transient activation
+/// with the document, so the next page's `onload` `window.open` gets nothing
+/// from the click that led there (`take_gesture`). The plugin sends no
+/// address here (Firestorm, indra/media_plugins/cef/media_plugin_cef.cpp);
+/// another plugin's address to another origin also ends the trust of the
+/// page that is leaving.
+fn begin_document(document: &mut Option<String>, gesture: &mut Option<Instant>, location: &mut String, uri: String) {
+    *gesture = None;
+    if !uri.is_empty() {
+        if origin(&uri) != *document {
+            *document = None;
+        }
+        *location = uri;
+    }
+}
+
 /// The page committed `uri` (location_changed, navigate_complete): its origin
 /// is the document that speaks for the browser from now on. A document of
 /// another origin does not inherit the press the last one was given:
 /// Chromium ends the transient activation when the frame commits another
 /// document, so the next page's `onload` `window.open` gets nothing from the
-/// click that led there (`take_gesture`). The CEF plugin's navigate_begin
-/// carries no address (MediaPluginCEF::onLoadStartCallback, Firestorm,
-/// indra/media_plugins/cef/media_plugin_cef.cpp), so this is decided at the
-/// commit.
+/// click that led there (`take_gesture`). A new document of the same origin
+/// ends it too, at its navigate_begin (`begin_document`).
 fn commit_document(document: &mut Option<String>, gesture: &mut Option<Instant>, uri: &str) {
     let committed = origin(uri);
     if committed != *document {
@@ -1165,6 +1179,45 @@ mod tests {
         commit_document(&mut document, &mut gesture, "https://example.com/");
         assert_eq!(gesture, None);
         assert_eq!(document, origin("https://example.com/"));
+        // a new document of the same origin: navigate_begin, which the CEF
+        // plugin sends without an address, ends the press; the document's
+        // trust stays until the commit says otherwise
+        let mut document = origin("https://example.com/a");
+        let (mut gesture, mut location) = (Some(Instant::now()), "https://example.com/a".to_owned());
+        begin_document(&mut document, &mut gesture, &mut location, String::new());
+        assert_eq!(gesture, None);
+        assert_eq!(document, origin("https://example.com/a"));
+        assert_eq!(location, "https://example.com/a");
+        // with an address to another origin, the leaving page is no longer trusted
+        begin_document(&mut document, &mut gesture, &mut location, "https://other.example/".into());
+        assert_eq!(document, None);
+        assert_eq!(location, "https://other.example/");
+    }
+
+    /// Review of PR #5705: a modal dialog takes the keyboard even with no
+    /// field focused, so the Escape that closes the question before the
+    /// system browser is not sent to the page, nor counted as a press on it.
+    #[test]
+    fn a_modal_dialog_takes_the_keyboard_from_the_page() {
+        let ctx = egui::Context::default();
+        let frame = |ctx: &egui::Context, modal: bool| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+                if modal {
+                    egui::Modal::new(egui::Id::new("question")).show(ui.ctx(), |ui| ui.label("Open?"));
+                }
+            }));
+        };
+        frame(&ctx, true);
+        assert!(keyboard_taken(&ctx), "the dialog of the last frame has the keyboard");
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        page.forward_key(keyboard_taken(&ctx), true, false);
+        assert_eq!(page.gesture, None, "Escape on the dialog is not a press on the page");
+        frame(&ctx, false);
+        frame(&ctx, false);
+        assert!(!keyboard_taken(&ctx), "the dialog closed");
     }
 
     #[test]
