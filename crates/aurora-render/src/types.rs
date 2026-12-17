@@ -1806,7 +1806,8 @@ impl DlssReflex {
 }
 
 /// Whether Apple MetalFX can draw (metalfx.rs): what Preferences › Graphics ›
-/// Anti-aliasing shows of it.
+/// Anti-aliasing shows of it. Its frame interpolation answers with the same
+/// (metalfx_fg.rs, macOS 26 and later), for the generated frames.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum MetalFxSupport {
     /// The device has MetalFX's temporal upscaler: the setting applies at once.
@@ -1815,7 +1816,8 @@ pub enum MetalFxSupport {
     NoDevice,
     /// MetalFX would not make a scaler for the window's size, or the video
     /// memory refused its textures: FSR draws, and the log says why. Ready
-    /// again once a scaler is made (a new size, a new quality mode).
+    /// again once a scaler is made (a new size, a new quality mode). The
+    /// frame interpolation: no frame is generated.
     Failed,
     /// Not macOS: MetalFX is Apple's.
     #[default]
@@ -1938,6 +1940,9 @@ pub struct RenderSettings {
     pub dlss_rr_model: DlssRrModel,
     /// Frame generation (frame_gen.rs): with TAA or FSR, on Vulkan.
     pub fsr_fg: bool,
+    /// Frame generation by Apple MetalFX's frame interpolator
+    /// (metalfx_fg.rs): with any anti-aliasing, on macOS 26 and later.
+    pub metalfx_fg: bool,
     pub tonemapper: Tonemapper,
     /// "HDR and Emissive" (RenderDisableVintageMode, which drives
     /// RenderHDREnabled and RenderEnableEmissiveBuffer). Off, the Legacy
@@ -2060,6 +2065,7 @@ impl Default for RenderSettings {
             dlss_model: DlssModel::Default,
             dlss_rr_model: DlssRrModel::Default,
             fsr_fg: false,
+            metalfx_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,

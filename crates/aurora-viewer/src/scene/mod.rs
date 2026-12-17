@@ -32,6 +32,9 @@
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3578,6 +3581,18 @@ impl Scene {
         self.skeletons.get(avatar).map(|s| s.neutral_body_height)
     }
 
+    /// An avatar's pelvis-to-foot after mesh joint overrides, once its
+    /// skeleton is built: the joint measurement
+    /// `LLAvatarAppearance::computeBodySize` keeps for RLVa `@adjustheight`
+    /// (Firestorm, indra/llappearance/llavatarappearance.cpp, getPelvisToFoot),
+    /// leg-joint overrides of worn meshes included.
+    pub fn pelvis_to_foot(&self, avatar: &Uuid) -> Option<f32> {
+        self.skeletons
+            .get(avatar)
+            .map(|s| s.pelvis_to_foot)
+            .filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     /// Where our avatar's object is (render space) while it sits on another:
     /// its seat-relative position through the seat's transform, without the
     /// shape offset of the drawn root (sitting branch of
@@ -3709,10 +3724,10 @@ impl Scene {
         let iso = &world.photo_isolation;
         let types = self.hidden_types;
         // (hidden, unseen); a HUD is no rendering type: it stays
-        let preview = world.ao_preview().is_some();
+        let preview = world.has_preview_copy();
         let left_out = |idx: usize, hud: bool| {
-            // the AO preview's skeleton (world/ao_preview.rs): posed for the
-            // preview's stage, drawn nowhere
+            // the AO and import previews' skeletons (world/ao_preview.rs):
+            // posed for their stages, drawn nowhere
             if (!hud && types.hides_object(world, idx)) || (preview && world.on_ao_preview(idx)) {
                 return (true, false);
             }
@@ -5261,11 +5276,7 @@ impl Scene {
                     .get(&o.key)
                     .and_then(|s| s.iter().rev().find(|(f, _)| *f as usize == fi))
                     .map(|(_, ov)| ov)
-                    .filter(|_| {
-                        o.local_appearance(fi)
-                            .and_then(crate::world::objects::LocalAppearance::surface)
-                            .is_none()
-                    });
+                    .filter(|_| o.takes_simulator_override(fi));
                 // (`rlva_pbr_snapshot`: the shared material, no override)
                 rlva_pbr_covered = ov.is_none() && self.rlva_pbr_covered.contains(&mid);
                 let mut m = meshes::render_material(&self.materials.resolve(&mid), ov);
@@ -5761,7 +5772,7 @@ impl Scene {
                         .get(&o.key)
                         .and_then(|s| s.iter().rev().find(|(face, _)| *face as usize == fi))
                         .map(|(_, ov)| ov)
-                        .filter(|_| appearance.and_then(crate::world::objects::LocalAppearance::surface).is_none());
+                        .filter(|_| o.takes_simulator_override(fi));
                     let status = self
                         .materials
                         .peek(&mid)
@@ -5782,7 +5793,9 @@ impl Scene {
                         mark(bits, id);
                     }
                 };
-                if o.render.local_appearance.is_empty() && te.faces.len() <= u64::BITS as usize {
+                // (a local mesh preview draws its own materials: the slow
+                // path reads what is drawn)
+                if o.render.local_appearance.is_empty() && o.render.local_volume.is_none() && te.faces.len() <= u64::BITS as usize {
                     // The decoded entry usually repeats its default over many slots.
                     let mut previous = Uuid::nil();
                     for face in &te.faces {
@@ -7602,10 +7615,11 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {
-                None
+                world.copy_clock(&owner)
             };
             let pose_now = preview.map_or(now, |(_, _, sample)| sample);
             motions.set_preview_clock(preview.map(|(id, start, _)| (Some(id), start)));
@@ -8232,15 +8246,19 @@ impl Scene {
         // before local mesh joint overrides; it never sees those mesh assets.
         let neutral_body_height = if avatar { shape::body_size(rig, &local_pos, &scale).1 } else { 0.0 };
         overrides.apply(rig, &mut local_pos, &mut scale);
-        let (shape_dz, neutral_root_height) = if avatar {
+        let (shape_dz, neutral_root_height, pelvis_to_foot) = if avatar {
             let (pelvis_to_foot, height) = shape::body_size(rig, &local_pos, &scale);
             let standing = hover + overrides.pelvis_fixup - (0.5 * height - pelvis_to_foot);
             // Neutral geometry and the physical centre share one coordinate
             // frame, including arbitrary mesh pelvis translations. Seating
             // changes only the live rendered root, never this standing model.
-            (if seated { 0.0 } else { standing }, local_pos[rig.pelvis].z - standing)
+            (
+                if seated { 0.0 } else { standing },
+                local_pos[rig.pelvis].z - standing,
+                pelvis_to_foot,
+            )
         } else {
-            (overrides.pelvis_fixup, 0.0)
+            (overrides.pelvis_fixup, 0.0, 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
         self.skeletons.insert(
@@ -8257,6 +8275,7 @@ impl Scene {
                 shape_dz,
                 neutral_root_height,
                 neutral_body_height,
+                pelvis_to_foot,
                 neutral_shape_hover: hover,
                 neutral_joints: std::sync::OnceLock::new(),
                 members,
@@ -8495,6 +8514,9 @@ struct AvatarSkeleton {
     neutral_root_height: f32,
     /// Shape-only body height, before mesh overrides, as used by server baking.
     neutral_body_height: f32,
+    /// Pelvis-to-foot after mesh joint overrides: the joints
+    /// `LLAvatarAppearance::computeBodySize` reads for `@adjustheight`.
+    pelvis_to_foot: f32,
     neutral_shape_hover: f32,
     /// Joint positions of `base` with no animation, filled on first use by
     /// the third-person body-part camera (`Scene::joint_offset`), so it is
@@ -9259,6 +9281,17 @@ mod tests {
         );
         world.objects.get_mut(att).unwrap().render.local_appearance.clear();
         assert_eq!(scene.bom_mask(&world, avatar), expected);
+        // a local mesh preview draws its own material, with no bake maps
+        let local = Uuid::from_u128(1794);
+        scene.materials.insert(local, aurora_assets::PbrMaterial::default());
+        let object = world.objects.get_mut(att).unwrap();
+        object.render.local_volume = Some(Box::new(object.volume));
+        object.render.local_mesh_materials = Some(vec![Some(local); faces].into());
+        assert_eq!(
+            scene.bom_mask(&world, avatar),
+            legacy_mask,
+            "the preview's material, not the simulator's"
+        );
     }
 
     #[test]

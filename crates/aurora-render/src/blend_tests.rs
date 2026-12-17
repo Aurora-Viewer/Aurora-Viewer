@@ -1616,12 +1616,14 @@ fn an_impostor_card_clears_the_motion_behind_it_and_keeps_the_normal_gpu() {
     assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
 }
 
-/// DLSS super resolution and MetalFX take a pixel for drawn by the prepass,
-/// and its stored motion for its own, when its normal is not 0
+/// DLSS super resolution, the MetalFX upscaler and MetalFX's frame
+/// interpolation take a pixel for drawn by the prepass, and its stored
+/// motion for its own, a 0 included, when its normal is not 0
 /// (dlss_motion.wgsl `motion_of`): a card that cleared the motion alone, in
-/// front of a surface, read there as a thing that moves with the camera.
-/// For them the card clears the normal too, and the pixel is moved by the
-/// camera through the card's depth.
+/// front of a surface, read there as a thing that moves with the camera,
+/// and tore in the frames made between two drawn ones. For them the card
+/// clears the normal too, and the pixel is moved by the camera through the
+/// card's depth.
 #[test]
 fn an_impostor_card_leaves_no_drawn_pixel_where_the_normal_tells_one_gpu() {
     let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(true)) else {

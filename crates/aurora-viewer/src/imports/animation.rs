@@ -19,14 +19,29 @@ use std::time::{Duration, Instant};
 /// Editable looping fades in the Legacy animation preview spinners.
 pub(crate) const MAX_LOOP_FADE_INPUT: f32 = 10.0;
 
+/// The stock standing animation, the preview's usual base pose.
+const STAND: Uuid = Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f);
+
+/// [`STAND`], for the own-avatar stage's AO base pose without an AO.
+pub(crate) fn stand() -> Uuid {
+    STAND
+}
+
 pub struct Player {
     pub bound: Option<Arc<BoundAnim>>,
     pub request: Option<Uuid>,
+    /// Where the animation bound again (its timing changed while paused)
+    /// goes on from once it arrives.
+    pub resume_at: Option<f32>,
     pub started: bool,
     pub playing: bool,
     pub position: f32,
     pub speed: f32,
+    /// The base pose: 0 our AO (`ao`), then stand, walk, sit and fly.
     pub base: usize,
+    /// What our AO plays now (the app sets it each frame): the AO base
+    /// pose plays these, or the standing pose when the AO plays nothing.
+    pub ao: Vec<Uuid>,
     pub pose: Option<aurora_render::preview::Pose>,
     epoch: Instant,
     last: Instant,
@@ -38,11 +53,13 @@ impl Default for Player {
         Self {
             bound: None,
             request: None,
+            resume_at: None,
             started: false,
             playing: false,
             position: 0.0,
             speed: 1.0,
             base: 0,
+            ao: Vec::new(),
             pose: None,
             epoch: now,
             last: now,
@@ -59,6 +76,28 @@ impl Player {
         self.controller = Controller::for_control_avatar();
         self.pose = None;
     }
+    /// The stock animation of the base pose played under the preview
+    /// (stand, walk, sit, fly): only the preview plays it, it is not
+    /// uploaded. None for the AO base pose, which plays what our AO plays.
+    pub fn base_motion(&self) -> Option<Uuid> {
+        match self.base {
+            0 => None,
+            2 => Some(Uuid::from_u128(0x6ed24bd8_91aa_4b12_ccc7_c97c857ab4e0)),
+            3 => Some(Uuid::from_u128(0x1a5fe8ac_a804_8a5d_7cbd_56bd83184568)),
+            4 => Some(Uuid::from_u128(0xaec4610c_757f_bc4e_c092_c6e9caf18daf)),
+            _ => Some(STAND),
+        }
+    }
+
+    /// The motions under the preview: the base pose's, or our AO's.
+    pub fn base_motions(&self) -> Vec<Uuid> {
+        match self.base_motion() {
+            Some(motion) => vec![motion],
+            None if self.ao.is_empty() => vec![STAND],
+            None => self.ao.clone(),
+        }
+    }
+
     pub fn clock(&self) -> (Instant, Instant) {
         (self.epoch, self.epoch + Duration::from_secs_f32(self.position.max(0.0)))
     }
@@ -82,17 +121,19 @@ impl Player {
         }
         let sample = self.epoch + Duration::from_secs_f32(self.position.max(0.0));
         self.controller.set_preview_clock(Some((None, self.epoch)));
-        let base = match self.base {
-            1 => Uuid::from_u128(0x6ed24bd8_91aa_4b12_ccc7_c97c857ab4e0),
-            2 => Uuid::from_u128(0x1a5fe8ac_a804_8a5d_7cbd_56bd83184568),
-            3 => Uuid::from_u128(0xaec4610c_757f_bc4e_c092_c6e9caf18daf),
-            _ => Uuid::from_u128(0x2408fe9e_df1d_1d7d_f4ff_1384fa7b350f),
-        };
         // (the expression the header names starts with it, in the controller)
-        let playing = [
-            crate::world::PlayingAnimation::from_signal(base, 0, self.epoch, None),
-            crate::world::PlayingAnimation::from_signal(id, 1, self.epoch, None),
-        ];
+        let mut playing: Vec<_> = self
+            .base_motions()
+            .into_iter()
+            .enumerate()
+            .map(|(seq, motion)| crate::world::PlayingAnimation::from_signal(motion, seq as i32, self.epoch, None))
+            .collect();
+        playing.push(crate::world::PlayingAnimation::from_signal(
+            id,
+            playing.len() as i32,
+            self.epoch,
+            None,
+        ));
         self.controller.sync(&playing, sample, |motion| {
             if *motion == id { Some(bound.clone()) } else { streamer.get(motion) }
         });

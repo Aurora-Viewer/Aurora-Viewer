@@ -76,6 +76,18 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// The folder DLSS takes the user's files from, which Preferences' install
+/// writes: `AURORA_DLSS_DIR`, else [`dlss_default_folder`]. None in a build
+/// without DLSS.
+pub fn dlss_folder() -> Option<std::path::PathBuf> {
+    dlss::folder_named().map(std::path::PathBuf::from)
+}
+/// The folder the viewer creates for the DLSS files when `AURORA_DLSS_DIR`
+/// names none: `aurora-dlss` in the user's local data folder. None in a
+/// build without DLSS, which never creates it.
+pub fn dlss_default_folder() -> Option<std::path::PathBuf> {
+    dlss::default_folder().map(std::path::PathBuf::from)
+}
 /// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
 /// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
 pub fn metalfx_support() -> MetalFxSupport {
@@ -97,6 +109,18 @@ pub fn metalfx_reactive_supported() -> bool {
 /// overrides it for this launch, where the system has it (metalfx.rs).
 pub fn metalfx_reactive_wanted(setting: bool) -> bool {
     metalfx::reactive_wanted(setting)
+}
+/// Whether MetalFX interpolates frames now: Preferences reads it each
+/// frame, since MetalFX can refuse an interpolator after the device opened
+/// (`MetalFxSupport::Failed`).
+pub fn metalfx_fg_support() -> MetalFxSupport {
+    metalfx_fg::support()
+}
+/// MetalFX generates frames: the setting (`RenderSettings::metalfx_fg`),
+/// unless `AURORA_METALFX_FG` overrides it for this launch (metalfx_fg.rs),
+/// and only on macOS.
+pub fn metalfx_fg_wanted(setting: bool) -> bool {
+    metalfx_fg::wanted(setting)
 }
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
@@ -139,6 +163,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
 mod metalfx;
+mod metalfx_fg;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
