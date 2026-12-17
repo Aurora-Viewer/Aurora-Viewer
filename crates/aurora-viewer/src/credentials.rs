@@ -555,8 +555,12 @@ struct Last {
 /// What makes a save come too late (`Journal::newer_than`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Newer {
+    /// A save recorded: the store took it.
     Save,
     Removal,
+    /// A save listed only (`Journal::saving`): the store may hold it or
+    /// not, its viewer may have ended before writing it.
+    Listed,
 }
 
 /// How long the file keeps the record of a save or a removal: a request
@@ -651,7 +655,7 @@ impl Journal {
             .saving
             .iter()
             .filter(|saving| saving.service == service && saving.account == written && saving.at > at)
-            .map(|saving| (saving.at, Newer::Save));
+            .map(|saving| (saving.at, Newer::Listed));
         recorded
             .into_iter()
             .chain(listed)
@@ -1455,14 +1459,20 @@ fn settle_with(backend: &impl Backend, path: &std::path::Path, job: Job, done: &
                 }
             };
             // a newer save or removal was asked meanwhile, by any viewer:
-            // kept, as far as the user is concerned, only after a save (a
-            // 2FA authorization is settled either way: a newer request
-            // replaced it); a file that cannot list the save says nothing,
-            // and nothing is written
+            // kept, as far as the user is concerned, only after a recorded
+            // save (a 2FA authorization is settled by a removal too: the
+            // user forgot it since); a save only listed may not be in the
+            // store, so neither is said to be kept. A file that cannot list
+            // the save says nothing, and nothing is written
             match begin_save(path, &written) {
                 Begun::Listed => {}
                 Begun::Outdated(newer) => {
-                    let _ = done.send(answer(!password || newer == Newer::Save));
+                    let kept = match newer {
+                        Newer::Save => true,
+                        Newer::Removal => !password,
+                        Newer::Listed => false,
+                    };
+                    let _ = done.send(answer(kept));
                     return;
                 }
                 Begun::Unlisted => {
@@ -2353,12 +2363,12 @@ mod tests {
         // does: the store may keep it, its record unwritten
         let mut listed = Journal::default();
         listed.begin_save(SERVICE, &written, 200);
-        assert_eq!(listed.newer_than(SERVICE, &written, 100), Some(Newer::Save));
+        assert_eq!(listed.newer_than(SERVICE, &written, 100), Some(Newer::Listed));
         assert_eq!(listed.newer_than(SERVICE, &written, 200), None, "its own listing");
         listed.removed(&removal(SERVICE, "synthetic.listed-save", 150));
         assert_eq!(
             listed.newer_than(SERVICE, &written, 100),
-            Some(Newer::Save),
+            Some(Newer::Listed),
             "the newest of the two"
         );
         // a removal done after a listed save settles it as well
@@ -2463,6 +2473,34 @@ mod tests {
         settle(&store, &path, store_job(next_id(), older_user, 200), &done);
         assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
         assert!(read_journal(&path).expect("readable").removals.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Another viewer listed a newer save and never recorded it (it ended
+    /// before writing, or its write and its withdrawal failed): an older
+    /// save is not written over it, and is not said to be kept either.
+    #[test]
+    fn an_older_save_after_a_newer_save_only_listed_is_not_written_nor_kept() {
+        let user = "synthetic.listed-elsewhere";
+        let dir = journal_dir("listed-elsewhere");
+        let path = dir.join(REMOVALS_FILE);
+        change_journal(&path, None, |journal| {
+            journal.begin_save(SERVICE, &account("test-grid", user), 300);
+        })
+        .expect("listed by the other viewer");
+        let store = MemoryBackend::default();
+        let (done, answers) = crossbeam_channel::unbounded();
+        settle(&store, &path, store_job(next_id(), user, 200), &done);
+        assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: false, .. })));
+        assert_eq!(login_read_of(&store, user), Some(Read::Missing), "not written");
+        // once that save is recorded, an older one is outdated and kept
+        change_journal(&path, None, |journal| {
+            journal.kept_listed(SERVICE, &account("test-grid", user), 300);
+        })
+        .expect("recorded");
+        settle(&store, &path, store_job(next_id(), user, 250), &done);
+        assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
+        assert_eq!(login_read_of(&store, user), Some(Read::Missing), "still not written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
