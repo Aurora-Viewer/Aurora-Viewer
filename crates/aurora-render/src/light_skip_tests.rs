@@ -32,6 +32,8 @@ var<private> frame: Frame;
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> classic_mode: bool = true;
+const WBOIT_MACOS: bool = false;
+fn in_reflection_pass() -> bool { return false; }
 var<private> in_blend_shade: bool = false;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;

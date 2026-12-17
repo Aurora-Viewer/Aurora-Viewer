@@ -1847,7 +1847,6 @@ const FOG_SHELTERED_SKY: f32 = 0.25;
 fn fog_mode() -> u32 {
     if (!WEATHER_PATH) { return FOG_MODE_OFF; }
     let mode = u32(frame_fog_mode()) & 3u;
-    if (in_blend_shade && mode == FOG_MODE_VOLUME) { return FOG_MODE_HEIGHT; }
     return mode;
 }
 
@@ -3304,7 +3303,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let v_h = hv3(v);
     let nv_h = hf(nv);
     let a_h = hf(a);
-    let fast_matte = a > 0.45 || in_blend_shade;
+    let fast_matte = WBOIT_MACOS && (a > 0.45 || in_blend_shade);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
@@ -3383,7 +3382,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     // the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky as the ambient does
     var env_of_sky = true;
-    if (probes_on() && !in_blend_shade) {
+    if (probes_on() && (!in_blend_shade || in_reflection_pass())) {
         // non classic skies: ambient from the probes' irradiance along the
         // normal, each probe mixed with the sky ambient by its ambiance
         // (sampleProbeAmbient), and pbrIbl radiance from the probes (ambient
@@ -4253,7 +4252,7 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
-    let fast_matte = ra > 0.45 || in_blend_shade;
+    let fast_matte = WBOIT_MACOS && (ra > 0.45 || in_blend_shade);
     let diff_pi = diffuse_color / PI;
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
