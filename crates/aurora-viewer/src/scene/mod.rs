@@ -143,6 +143,7 @@ pub(crate) mod texture_cache;
 pub mod texture_importance;
 mod texture_load;
 mod texture_ui;
+use crate::frame_profile::Part;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
 pub mod water;
@@ -1010,6 +1011,14 @@ pub struct SceneStats {
     pub avatars_within: usize,
     pub avatars_well_within: usize,
     pub avatars_within_radius: f32,
+    /// Candidates visited by the last list build, and draws emitted.
+    pub list_candidates: usize,
+    pub list_draws: usize,
+    /// Network events queued after the last pump, the oldest applied
+    /// age (ms), and the events applied that frame (trace counters).
+    pub net_queue: usize,
+    pub net_oldest_ms: usize,
+    pub net_processed: usize,
 }
 
 /// How the avatars of a frame's lists are drawn (`avatar summary`).
@@ -6454,6 +6463,7 @@ impl Scene {
     /// AURORA_CPU_CULL=1) every object is visited and every list built here.
     pub fn build_lists(&mut self, renderer: &mut Renderer, view: &CullView, shadows: bool) {
         let t0 = Instant::now();
+        let mut t_stage = t0;
         self.lists.clear();
         self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
@@ -6522,6 +6532,7 @@ impl Scene {
                 .water
                 .extend(self.water.draws(view, self.water_effects.geometry, self.planet_radius));
         }
+        t_stage = self.parts.lap(Part::ListsTerrain, t_stage);
 
         // nearest avatars in full (own avatar always), the others as
         // impostors (RenderAvatarMaxNonImpostors)
@@ -6661,6 +6672,7 @@ impl Scene {
                 renderer.cull.objects.set(i, self.gpu[i].cull_object(i, self.anchors.of(i)));
             }
         }
+        t_stage = self.parts.lap(Part::ListsAvatars, t_stage);
         let hidden_loading = if self.hide_loading { Some(&self.loading.indices) } else { None };
         let reflections = self.reflections;
         let refl_dist = dd.min(128.0);
@@ -6879,6 +6891,8 @@ impl Scene {
             visible: 0,
             usage: Vec::new(),
         };
+        self.stats.list_candidates = visit.len();
+        t_stage = self.parts.lap(Part::ListsCandidates, t_stage);
         let parts = frame_par::fold_mut(&visit, LISTS_GRAIN, new_local, |l: &mut Local, &(idx, usage)| {
             let Some(g) = self.gpu.get(idx) else {
                 return;
@@ -7261,6 +7275,7 @@ impl Scene {
                 }
             }
         });
+        t_stage = self.parts.lap(Part::ListsFaces, t_stage);
         let mut parts = parts.into_iter();
         let mut result = parts.next().unwrap_or_else(new_local);
         let rest = parts.as_slice();
@@ -7428,6 +7443,23 @@ impl Scene {
         } else {
             self.stats.visible_objects = result.visible;
         }
+
+        self.parts.lap(Part::ListsMerge, t_stage);
+        self.stats.list_draws = self.lists.opaque.len()
+            + self.lists.opaque_two_sided.len()
+            + self.lists.mask.len()
+            + self.lists.mask_two_sided.len()
+            + self.lists.blend.len()
+            + self.lists.blend_under_water.len()
+            + self.lists.glow.len()
+            + self.lists.glow_alpha.len()
+            + self.lists.shadow_casters.len()
+            + self.lists.shelter_casters.len()
+            + self.lists.reflection.len()
+            + self.lists.terrain.len()
+            + self.lists.terrain_pbr.len()
+            + self.lists.terrain_mask.len()
+            + self.lists.water.len();
 
         // texture usage: a thirtieth of the objects each frame, wants
         // recomputed once all were seen
@@ -7609,6 +7641,7 @@ impl Scene {
     /// (`update_anchors`). Only our avatar reports timed animation stops
     /// to the simulator (LLVOAvatarSelf::requestStopMotion).
     pub fn update_poses(&mut self, world: &mut World, eye: Vec3, now: Instant) -> Vec<Uuid> {
+        let mut t_stage = Instant::now();
         let mut completed = Vec::new();
         // free palettes of owners that disappeared
         if self.last_palette_gc.elapsed().as_secs_f32() > 2.0 {
@@ -7926,6 +7959,7 @@ impl Scene {
             .filter_map(|w| world.objects.index_of_uuid(&w.3))
             .collect();
         self.update_foot_support(world, &grounded, now);
+        t_stage = self.parts.lap(Part::PoseSetup, t_stage);
         // Keep the scene available for read-only support traces on pose workers.
         let mut pal = std::mem::take(&mut self.palettes);
         let mut chunks: Vec<Option<&mut [[[f32; 4]; 4]]>> = pal.chunks_mut(anim::PALETTE_JOINTS).map(Some).collect();
@@ -7968,6 +8002,7 @@ impl Scene {
         let pose_timing = crate::frame_profile::avatars_active();
         let pose_channel = pose_timing.then(std::sync::mpsc::channel::<(Instant, Uuid, f32)>);
         let pose_tx = pose_channel.as_ref().map(|(tx, _)| tx);
+        t_stage = self.parts.lap(Part::PosePrep, t_stage);
         frame_par::for_each_mut(
             &mut jobs,
             POSES_GRAIN,
@@ -8032,6 +8067,7 @@ impl Scene {
             posed.truncate(3);
             self.slow_poses = posed;
         }
+        t_stage = self.parts.lap(Part::PoseEval, t_stage);
         drop(jobs);
         drop(chunks);
         self.palettes = pal;
@@ -8096,6 +8132,7 @@ impl Scene {
             next.truncate(residents);
         }
         self.attachment_poses = next;
+        self.parts.lap(Part::PosePublish, t_stage);
         completed
     }
 }

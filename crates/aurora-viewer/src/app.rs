@@ -8459,7 +8459,15 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-        while let Ok((sent, ev)) = self.net.events.try_recv() {
+        let mut processed = 0usize;
+        let mut oldest_ms = 0usize;
+        loop {
+            let drained = Instant::now();
+            let Ok((sent, ev)) = self.net.events.try_recv() else {
+                break;
+            };
+            self.scene.parts.add(Part::EventsDrain, drained.elapsed().as_secs_f32() * 1000.0);
+            let applied = Instant::now();
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
             // the grid of its folders (`sync_chat_log` gives the same one to
@@ -8479,7 +8487,10 @@ impl App {
             // (`sent`: when the session read the datagram, the time its
             // motion starts from)
             self.receive_event(ev, self.director_render_stamp(sent));
+            self.scene.parts.add(Part::EventsApply, applied.elapsed().as_secs_f32() * 1000.0);
+            let mut followed = None;
             if folder_reply {
+                followed = Some(Instant::now());
                 let items = self.world.inventory.take_accepted_snapshot_items();
                 if !items.is_empty() {
                     self.net.send(NetCommand::InventoryItemsKnown {
@@ -8488,7 +8499,14 @@ impl App {
                     });
                 }
             }
+            if let Some(followed) = followed {
+                self.scene
+                    .parts
+                    .add(Part::EventsInventory, followed.elapsed().as_secs_f32() * 1000.0);
+            }
             let now = Instant::now();
+            processed += 1;
+            oldest_ms = oldest_ms.max(now.saturating_duration_since(sent).as_millis() as usize);
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
@@ -8498,6 +8516,8 @@ impl App {
                 break;
             }
         }
+        self.scene.stats.net_processed = processed;
+        self.scene.stats.net_oldest_ms = oldest_ms;
     }
 
     /// Before a logout: the rights choices still waiting behind a grant in
@@ -12628,6 +12648,8 @@ impl App {
         // ---- network events (time-boxed)
         let t_ev = Instant::now();
         self.world.events_this_frame = 0;
+        self.scene.stats.net_processed = 0;
+        self.scene.stats.net_oldest_ms = 0;
         self.sync_script_debug();
         self.world.received_items.enabled = self.settings.sort_received_items;
         // FSMarkObjects, before the frame's events: the first lines after
@@ -12689,8 +12711,13 @@ impl App {
         if !still {
             self.pump_network_events(t_ev);
         }
+        let inv_started = Instant::now();
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.scene
+            .parts
+            .add(Part::EventsInventory, inv_started.elapsed().as_secs_f32() * 1000.0);
+        self.scene.stats.net_queue = self.net.events.len();
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
@@ -12721,6 +12748,7 @@ impl App {
                 gfx.renderer.shift_world(shift);
             }
         }
+        let inv_started = Instant::now();
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
         let deliveries = self.inventory_ui.update_received(&mut self.world.inventory, receipts);
@@ -12728,6 +12756,9 @@ impl App {
         if !deliveries.is_empty() && self.settings.notify_deliveries && (!self.demo || crate::demo::delivery::mode().is_some()) {
             self.world.notify_deliveries(&deliveries);
         }
+        self.scene
+            .parts
+            .add(Part::EventsInventory, inv_started.elapsed().as_secs_f32() * 1000.0);
         self.world.poll_transcripts();
         self.poll_chat_import();
         self.poll_legacy_lists();
@@ -12821,7 +12852,11 @@ impl App {
                 chat_type: aurora_net::ChatType::Normal,
             });
         }
+        let skeleton_started = Instant::now();
         self.apply_skeleton_resets();
+        self.scene
+            .parts
+            .add(Part::EventsSkeleton, skeleton_started.elapsed().as_secs_f32() * 1000.0);
         self.frame_profile.lap(Lap::Events);
         self.poll_ao();
         self.sync_static_eyes();
@@ -14215,7 +14250,7 @@ impl App {
                 // jelly doll, first person): its part falls back to the bones
                 self.ik_editor
                     .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
-                t_part = self.scene.parts.lap(Part::ListsBuild, t_part);
+                // (the build's own stages are parts inside `build_lists`)
                 // (the keyboard in any of the viewer's windows: the Create tool is
                 // chosen in the build tools' window, which may be outside)
                 let anchor_armed = self.anchor_armed();
@@ -16284,6 +16319,7 @@ impl App {
         // film's is due
         self.director_record_frame(&mut gfx.renderer);
         self.frame_profile.lap(Lap::Actions);
+        let t_render = Instant::now();
         // ---- render: the frame is closed and leaves as a packet for the
         // render thread (aurora-render, main_thread.rs), which draws it
         // while this thread goes on with the next frame. The statistics
@@ -16323,6 +16359,7 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
+        let t_render = self.scene.parts.lap(Part::RenderPre, t_render);
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.render_world_texture_capture(fp, lists)
         } else {
@@ -16385,6 +16422,7 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        self.scene.parts.lap(Part::RenderPost, t_render);
         self.frame_profile.lap(Lap::Render);
         // frame limiter; vsync already paces at the rate of the screen the
         // window is on now (it may have moved, the screen may have changed
@@ -18645,6 +18683,11 @@ impl App {
             flexies: if in_world { st.flexies } else { 0 },
             flexies_held: if in_world { st.flexies_held } else { 0 },
             movers: if in_world { st.movers } else { 0 },
+            list_candidates: st.list_candidates,
+            list_draws: st.list_draws,
+            net_queue: st.net_queue,
+            net_oldest_ms: st.net_oldest_ms,
+            net_processed: st.net_processed,
         };
         let mut parts = std::mem::take(&mut self.scene.parts);
         parts.merge(&std::mem::take(&mut self.ui_parts));
