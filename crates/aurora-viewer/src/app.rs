@@ -18646,9 +18646,10 @@ impl App {
         let mut parts = std::mem::take(&mut self.scene.parts);
         parts.merge(&std::mem::take(&mut self.ui_parts));
         // this frame's per-item marks (`AURORA_PROFILE_EXTRA`)
-        let mut extras = std::mem::take(&mut self.scene.slow_syncs);
-        extras.append(&mut self.scene.slow_poses);
-        self.frame_profile.note_extras(extras);
+        self.frame_profile.note_extras(
+            std::mem::take(&mut self.scene.slow_syncs),
+            std::mem::take(&mut self.scene.slow_poses),
+        );
         let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
         if self.quit_at.is_some() {
             self.frame_profile.dump_trace_on_exit();

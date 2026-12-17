@@ -56,6 +56,25 @@ pub(crate) fn extra() -> Extra {
     *EXTRA.get_or_init(|| parse_extra(std::env::var("AURORA_PROFILE_EXTRA").ok().as_deref()))
 }
 
+/// Whether the timeline is recording right now: per-item timers run
+/// only then (their marks would go nowhere else), so an env-named
+/// target costs nothing while no recording is active.
+static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn set_recording(on: bool) {
+    RECORDING.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether object-sync timing runs (named and recording).
+pub(crate) fn objects_active() -> bool {
+    extra().objects && RECORDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether avatar-pose timing runs (named and recording).
+pub(crate) fn avatars_active() -> bool {
+    extra().avatars && RECORDING.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Note a timed item in a top-3-by-cost list: (when it started, its
 /// name, ms it took). The cheapest kept entry is replaced only by a
 /// costlier one, so the list stays at three however many were timed.
@@ -1304,10 +1323,16 @@ impl FrameProfile {
     }
 
     /// This frame's per-item marks (`AURORA_PROFILE_EXTRA`), timed by
-    /// the scene: (when each started, its name, ms it took). They ride
+    /// the scene and already cut to the costliest few: object syncs by
+    /// their formatted name, avatar poses by owner (named here, for
+    /// the retained entries only, by the first 8 of the id). They ride
     /// the trace as instant markers on the main lane.
-    pub fn note_extras(&mut self, marks: Vec<(Instant, String, f32)>) {
-        self.frame_extras.extend(marks);
+    pub fn note_extras(&mut self, syncs: Vec<(Instant, String, f32)>, poses: Vec<(Instant, uuid::Uuid, f32)>) {
+        self.frame_extras.extend(syncs);
+        self.frame_extras.extend(poses.into_iter().map(|(at, owner, ms)| {
+            let short: String = owner.simple().to_string().chars().take(8).collect();
+            (at, format!("pose {short}"), ms)
+        }));
     }
 
     /// Reports the GPU's name and frame generation for the trace
@@ -1371,6 +1396,7 @@ impl FrameProfile {
             self.enabled || self.live || self.trace.is_some(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        set_recording(self.trace.is_some());
     }
 
     /// Dump off the main thread (the Dev Toolbox toggle and the exit
@@ -1432,6 +1458,7 @@ impl FrameProfile {
             Ok(handle) => handle,
             Err(e) => {
                 self.trace = Some(rec);
+                set_recording(true);
                 return Err(format!("starting profile trace writer: {e}"));
             }
         };
@@ -1440,10 +1467,12 @@ impl FrameProfile {
             // back with the error and is ours again
             let _ = handle.join();
             self.trace = Some(e.0);
+            set_recording(true);
             return Err("profile trace writer stopped before receiving the recording".to_string());
         }
         self.trace_writer = Some(handle);
         self.trace_dumped = true;
+        set_recording(false);
         if !self.measuring() {
             self.abandon_frame();
         }
@@ -1587,6 +1616,7 @@ impl FrameProfile {
             self.enabled || self.live || self.trace.is_some(),
             std::sync::atomic::Ordering::Relaxed,
         );
+        set_recording(self.trace.is_some());
     }
 
     fn measuring(&self) -> bool {
