@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   newview/llimview.cpp, llui/llurlentry.cpp,
@@ -11,7 +11,7 @@
 //     Gavenkrantz (FS:HG, moderator name and text styles), Ansariel Hiller (the
 //     (You) label), Cinder Roxley (FS:CR, Conversations on offline messages;
 //     chat history format options) and Zi Ree (IM tabs grouped by type)
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
