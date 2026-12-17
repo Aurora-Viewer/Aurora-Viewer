@@ -889,18 +889,19 @@ impl OptionsUi {
     /// LLFloaterPreference::onOpen sets its filter and runs
     /// onUpdateFilterTerm (indra/newview/llfloaterpreference.cpp). Nothing
     /// is changed: a search only shows rows. A search hides the rows a
-    /// waiting binding or a calibration is drawn in, and the app keeps both
-    /// going while Game Controls shows its tab: like a setting link (it may
-    /// come from outside the viewer) it never ends them, so it is refused
+    /// waiting key or joystick assignment, a game control binding or a
+    /// calibration is drawn in, which ends an assignment (`cancel_capture`)
+    /// while the app keeps the game control ones going. A link may come
+    /// from outside the viewer and never ends any of them: it is refused
     /// (false) and the resident finishes or cancels them first.
     pub fn open_search(&mut self, query: String) -> bool {
-        if self.game_control_busy() {
+        if self.game_control_busy() || self.capture.is_some() || self.joystick_capture.is_some() {
             return false;
         }
         self.query = query;
-        // what a change typed in the field does (`sidebar`)
+        // what a change typed in the field does (`sidebar`), the assignments
+        // it would cancel there being refused above
         self.modified_view = false;
-        self.cancel_capture();
         // a setting link or a row asked before must not take the search back
         self.drop_link();
         self.reveal = None;

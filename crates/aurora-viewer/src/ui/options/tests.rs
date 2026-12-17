@@ -292,6 +292,22 @@ fn no_search_link_opens_while_game_controls_capture_or_calibrate() {
     }
 }
 
+/// A key binding waiting for its input is ended by a search too: a link is
+/// refused until the resident has given or cancelled it.
+#[test]
+fn no_search_link_opens_while_a_key_binding_waits() {
+    let mut st = OptionsUi {
+        query: "old".into(),
+        capture: Some(Capture::Binding(crate::keybinds::Action::Inventory, 0)),
+        ..Default::default()
+    };
+    assert!(!st.open_search("draw distance".into()));
+    assert_eq!(st.query, "old");
+    assert!(st.capture.is_some());
+    st.cancel_capture();
+    assert!(st.open_search("draw distance".into()));
+}
+
 /// A right click at `at`: pressed, released, then two frames for the menu
 /// (an egui area, drawn from its second frame).
 fn right_click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
