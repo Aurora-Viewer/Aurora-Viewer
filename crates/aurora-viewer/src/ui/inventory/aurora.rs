@@ -2695,17 +2695,35 @@ mod tests {
             let mut h = copied_folder_harness(tab, false);
             let now = view::now();
             if tab == super::super::RECENT_TAB {
-                // what lists it on Recent Items: older than every other folder
-                copied_batch(&mut h, 0, now - 9_000);
+                // what lists it on Recent Items, last: older than every
+                // sample folder (the oldest are three hours old)
+                copied_batch(&mut h, 0, now - 12_000);
             }
             h.frames(20);
             assert_eq!(h.st.selected, Some(COPIED), "tab {tab}");
             assert!(h.st.visible.contains(&COPIED), "tab {tab}");
+            // a place two rows past the end (a list an update shortened for
+            // a moment), which only a list at its end keeps: the folder's
+            // reveal leaves it in sight, a few pixels short of the end, so
+            // one frame with the hold takes the list there
             let shown = h.st.list_shown.expect("the list");
-            h.st.scroll_hold = Some(super::super::ScrollHold {
-                offset: shown.max + 2_000.0,
+            let hold = super::super::ScrollHold {
+                offset: shown.max + 50.0,
                 until: f64::MAX,
+            };
+            h.st.scroll_hold = Some(hold);
+            h.st.list_shown = Some(super::super::ListShown {
+                offset: shown.max,
+                ..shown
             });
+            h.run(vec![]);
+            assert_eq!(h.st.scroll_hold, Some(hold), "tab {tab}: the list keeps its held place");
+            let shown = h.st.list_shown.expect("the list");
+            assert!(shown.offset >= shown.max - 0.5, "tab {tab}: at its end: {shown:?}");
+            h.run(vec![]);
+            assert_eq!(h.st.scroll_hold, Some(hold), "tab {tab}: still held");
+            let shown = h.st.list_shown.expect("the list");
+            assert!(h.st.visible.contains(&COPIED), "tab {tab}: listed last, in sight: {shown:?}");
             let last = copied_row(&h, tab).expect("listed");
             copied_batch(&mut h, 1, now);
             h.run(vec![]);
