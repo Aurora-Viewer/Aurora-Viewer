@@ -136,9 +136,9 @@ pub struct Recorder {
     renders: VecDeque<RenderSample>,
     gpus: VecDeque<GpuSample>,
     workers: VecDeque<WorkerSample>,
-    /// Pipeline compiles (when finished, label, ms, worker slot),
-    /// in finish order.
-    compiles: VecDeque<(Instant, String, f32, u32)>,
+    /// Pipeline compiles (when the make started, when it finished,
+    /// label, worker slot), in finish order.
+    compiles: VecDeque<(Instant, Instant, String, u32)>,
     /// Marks for the next recorded frame, set by `record_extras`.
     next_extras: Vec<(u64, String, f32)>,
     /// Packets already recorded (render and GPU lanes), by
@@ -601,7 +601,7 @@ impl Recorder {
         let epoch = self.epoch;
         self.compiles.retain(|c| {
             epoch
-                .and_then(|e| c.0.checked_duration_since(e))
+                .and_then(|e| c.1.checked_duration_since(e))
                 .map_or(0, |d| d.as_micros() as u64)
                 >= cutoff
         });
@@ -646,16 +646,16 @@ impl Recorder {
         self.next_extras.extend(marks);
     }
 
-    /// Pipeline compiles drained from the renderer's stats: (when each
-    /// finished, its label, ms it took, worker slot).
-    pub fn record_compiles(&mut self, compiles: Vec<(Instant, String, f32, u32)>) {
+    /// Pipeline compiles drained from the renderer: (when each make
+    /// started, when it finished, its label, worker slot).
+    pub fn record_compiles(&mut self, compiles: Vec<(Instant, Instant, String, u32)>) {
         if self.epoch.is_none()
             && let Some(&(earliest, _, _, _)) = compiles.iter().min_by_key(|c| c.0)
         {
             self.epoch = Some(earliest);
         }
         self.compiles.extend(compiles);
-        self.compiles.make_contiguous().sort_unstable_by_key(|c| c.0);
+        self.compiles.make_contiguous().sort_unstable_by_key(|c| c.1);
     }
 
     pub fn frame_count(&self) -> usize {
@@ -975,14 +975,14 @@ impl Recorder {
             }
             steps_end = step_cursor;
         }
-        // pipeline compiles, on their workers' lanes: each ends when
-        // noted and lasted its measured ms (a worker's own compiles
-        // never overlap: it makes them one at a time)
-        for (ended, label, ms, worker) in &self.compiles {
-            let dur = us(*ms);
+        // pipeline compiles, on their workers' lanes at their actual
+        // start and end (a worker makes them one at a time, so its
+        // own slices never overlap)
+        for (started, ended, label, worker) in &self.compiles {
+            let dur = ended.checked_duration_since(*started).map_or(0, |d| d.as_micros() as u64);
             if dur > 0 {
-                let ts = self.at(*ended).saturating_sub(dur);
-                let args = format!("{{\"ms\":{:.3}}}", ms.max(0.0));
+                let ts = self.at(*started);
+                let args = format!("{{\"ms\":{:.3}}}", dur as f32 / 1000.0);
                 event(
                     out,
                     &mut first,
@@ -1353,9 +1353,24 @@ mod tests {
         rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
         // compiles on two workers at once, and one on the making thread
         rec.record_compiles(vec![
-            (t0 + Duration::from_millis(10), "scene_a".to_string(), 8.0, 0),
-            (t0 + Duration::from_millis(10), "scene_b".to_string(), 5.0, 1),
-            (t0 + Duration::from_millis(20), "blend".to_string(), 2.0, u32::MAX),
+            (
+                t0 + Duration::from_millis(2),
+                t0 + Duration::from_millis(10),
+                "scene_a".to_string(),
+                0,
+            ),
+            (
+                t0 + Duration::from_millis(5),
+                t0 + Duration::from_millis(10),
+                "scene_b".to_string(),
+                1,
+            ),
+            (
+                t0 + Duration::from_millis(18),
+                t0 + Duration::from_millis(20),
+                "blend".to_string(),
+                u32::MAX,
+            ),
         ]);
         let json = rec.to_json();
         assert!(json.contains("\"name\":\"compile 0\""), "{json}");
