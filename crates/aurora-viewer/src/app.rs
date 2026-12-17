@@ -4205,6 +4205,17 @@ impl App {
             (Some(h), true) => h.clone(),
             _ => self.login_form.password.clone(),
         };
+        let mfa_hash = self
+            .login_form
+            .mfa_authorization
+            .as_ref()
+            // only this account's (one read for another may still be shown)
+            .filter(|_| {
+                self.login_form.mfa_for.as_ref() == Some(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
+            })
+            .filter(|authorization| self.login_form.remember_mfa && authorization.valid_at(crate::credentials::now()))
+            .map_or_else(String::new, |authorization| authorization.hash.clone());
+        self.login_form.mfa_sent = !mfa_hash.is_empty();
         let req = LoginRequest {
             login_uri: self.settings.login_uri(),
             username: self.settings.username.trim().to_owned(),
@@ -4213,16 +4224,7 @@ impl App {
             agree_to_tos: self.login_form.agree_tos,
             read_critical: self.login_form.read_critical,
             mfa_token: self.login_form.mfa_token.trim().to_owned(),
-            mfa_hash: self
-                .login_form
-                .mfa_authorization
-                .as_ref()
-                // only this account's (one read for another may still be shown)
-                .filter(|_| {
-                    self.login_form.mfa_for.as_ref() == Some(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
-                })
-                .filter(|authorization| self.login_form.remember_mfa && authorization.valid_at(crate::credentials::now()))
-                .map_or_else(String::new, |authorization| authorization.hash.clone()),
+            mfa_hash,
             mac,
             id0,
             last_exec: self.last_exec(),
@@ -5151,8 +5153,14 @@ impl App {
                     // A server challenge invalidates this account's authorization only.
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
                     self.login_form.mfa_forgotten(key);
-                    if !self.demo {
-                        crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
+                    // only the authorization this login sent is stale: one
+                    // the store refused or had not given yet was not sent
+                    if std::mem::take(&mut self.login_form.mfa_sent) {
+                        if !self.demo {
+                            crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
+                        }
+                    } else {
+                        log::info!("credential store: 2FA challenge for a login that sent no remembered authorization, none removed");
                     }
                     self.login_form.show_mfa = true;
                     self.login_form.error = Some(aurora_i18n::tr!("app-enter-the-code-from-your-authenticator-app").into());
@@ -5397,8 +5405,15 @@ impl App {
                         .mfa_authorization
                         .as_ref()
                         .filter(|_| self.login_form.mfa_token.is_empty());
-                    self.login_form.mfa_authorization =
-                        crate::credentials::complete_mfa(&uri, &user, self.login_form.remember_mfa, l.mfa_hash.as_deref(), previous);
+                    let key = (uri.clone(), user.trim().to_lowercase());
+                    self.login_form.mfa_authorization = if self.login_form.remember_mfa || self.login_form.may_forget_mfa(&key) {
+                        crate::credentials::complete_mfa(&uri, &user, self.login_form.remember_mfa, l.mfa_hash.as_deref(), previous)
+                    } else {
+                        log::info!(
+                            "credential store: 2FA authorization not removed: the store did not answer its read and Remember 2FA was left as it was"
+                        );
+                        None
+                    };
                 }
                 // the typed password is not kept in memory
                 self.login_form.password.clear();
@@ -20282,59 +20297,18 @@ impl App {
         if self.external.login_pending() {
             return;
         }
-        let was_checked = self.login_form.remember_checked;
-        let changed = self.login_form.stored_for.as_ref() != Some(&key);
-        let retry = std::mem::take(&mut self.login_form.store_retry);
-        if changed || retry {
-            self.login_form.store_refused = false;
-            self.login_form.store_dismissed = false;
+        let step = self.login_form.store_step(&key, &mut self.settings.remember_password);
+        if step.replaced {
+            self.settings.mfa_hash.clear();
         }
-        if retry {
-            self.login_form.mfa_for = None;
-        }
-        if changed {
-            if self.login_form.stored_for.is_some() {
-                self.login_form.password.clear();
-                self.login_form.mfa_token.clear();
-                self.settings.mfa_hash.clear();
-            }
-            self.login_form.stored = None;
-            self.login_form.account_shown(&key);
-            if !self.login_form.editing
-                && let Some(account) = self.login_form.accounts.iter().find(|a| a.key() == key)
-            {
-                self.settings.remember_password = account.remember_password;
-            }
-            self.login_form.stored_for = Some(key.clone());
-        }
-        self.login_form.remember_checked = self.settings.remember_password;
-        if !self.settings.remember_password {
-            self.login_form.store_refused = false;
-            // switched off: forgotten even while its read still waits
-            if self.login_form.stored.take().is_some() || (was_checked && !changed) {
-                self.login_form.password_forgotten(&key);
-                crate::credentials::forget(&key.0, &key.1);
-                if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
-                    account.remember_password = false;
-                    crate::login_accounts::save(&mut self.login_form.accounts, account);
-                }
+        if step.forget_password {
+            crate::credentials::forget(&key.0, &key.1);
+            if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+                account.remember_password = false;
+                crate::login_accounts::save(&mut self.login_form.accounts, account);
             }
         }
-        let password = ui::login::LoginForm::password_read_wanted(self.settings.remember_password, changed, was_checked, retry);
-        // the code typed for the account read again goes with the request,
-        // not with its answer: a code typed while the store waits stays, and
-        // Try again keeps the one already typed
-        let keep_code = retry && !changed;
-        let why = if retry {
-            "Try again"
-        } else if changed {
-            "account shown"
-        } else if password {
-            "Remember password turned on"
-        } else {
-            "its 2FA authorization not read yet"
-        };
-        self.request_store_read(&key, password, keep_code, why);
+        self.request_store_read(&key, step.password, step.keep_code, step.why);
         if self.login_form.store_read.is_some() {
             // the answer comes from another thread: look again soon
             self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -20347,20 +20321,10 @@ impl App {
     /// this account and covering both is left to finish; otherwise a new one
     /// takes its place, and the old answer is dropped (`apply_store_read`).
     fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool, why: &str) {
-        if let Some((password, mfa)) = self.login_form.store_read_needed(key, password) {
+        self.login_form.ask_store(key, password, keep_code, |password, mfa| {
             log::info!("credential store: read asked for the shown account ({why}; password {password}, 2FA authorization {mfa})");
-            if self.login_form.fresh_mfa_read(key, mfa) && !keep_code {
-                self.login_form.mfa_token.clear();
-            }
-            let id = crate::credentials::request_read(&key.0, &key.1, password, mfa);
-            self.login_form.stored_for = Some(key.clone());
-            self.login_form.store_read = Some(ui::login::StoreRead {
-                id,
-                key: key.clone(),
-                password,
-                mfa,
-            });
-        }
+            crate::credentials::request_read(&key.0, &key.1, password, mfa)
+        });
     }
 
     /// The store did not keep the password typed for the login: Remember
@@ -20427,28 +20391,14 @@ impl App {
 
     fn apply_store_read(&mut self, read: crate::credentials::LoginRead) {
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-        let Some(request) = self.login_form.take_store_read(read.id, &key) else {
-            return;
-        };
-        use crate::credentials::Read;
-        self.login_form.store_dismissed = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
-        if let Some(password) = read.password
-            && self.settings.remember_password
-        {
-            self.login_form.store_refused = password == Read::Refused;
-            self.login_form.stored = match password {
-                Read::Found(hash) => Some(hash),
-                Read::Missing | Read::Refused => None,
-            };
-        }
-        if request.mfa {
-            let (authorization, answered) = match read.mfa {
-                Some(Read::Found(authorization)) => (Some(authorization), true),
-                Some(Read::Missing) => (None, true),
-                // refused, or not asked after a refused password
-                Some(Read::Refused) | None => (None, false),
-            };
-            self.apply_remembered_mfa(&key, authorization, answered);
+        let id = read.id;
+        let waiting = self.login_form.store_read.as_ref().map(|read| read.id);
+        match self.login_form.store_answered(read, &key, self.settings.remember_password) {
+            Some((authorization, answered)) => self.apply_remembered_mfa(&key, authorization, answered),
+            None if waiting != Some(id) => {
+                log::debug!("credential store: answer {id} dropped, a newer read or another account replaced it");
+            }
+            None => {}
         }
     }
 
@@ -20477,15 +20427,7 @@ impl App {
             self.settings.save();
         }
         // a choice the user made while the store was read stays
-        let remembered = self.login_form.mfa_authorization.is_some()
-            || self
-                .login_form
-                .accounts
-                .iter()
-                .find(|account| account.key() == *key)
-                .is_some_and(|account| account.remember_mfa);
-        self.login_form.remembered_mfa_choice(remembered);
-        self.login_form.mfa_for = Some(key.clone());
+        self.login_form.mfa_read(key, answered);
     }
 
     /// Logged in (or about to) on Second Life rather than an OpenSim grid
@@ -28897,13 +28839,16 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
+                // the window's first focus, at its start, is not a return
+                let returned = !self.focused;
                 self.focused = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
                     watch.focused();
                 }
-                if !self.demo
+                if returned
+                    && !self.demo
                     && matches!(self.screen, Screen::Login)
                     && !self.login_form.editing
                     && !self.login_form.busy

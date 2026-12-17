@@ -277,6 +277,26 @@ pub struct LoginRead {
     pub mfa: Option<Read<MfaAuthorization>>,
 }
 
+impl LoginRead {
+    /// The answer for the log: found, missing, refused or not asked, for
+    /// each part; never the value, the account or the grid.
+    pub fn describe(&self) -> String {
+        fn part<T>(read: Option<&Read<T>>) -> &'static str {
+            match read {
+                Some(Read::Found(_)) => "found",
+                Some(Read::Missing) => "none kept",
+                Some(Read::Refused) => "refused",
+                None => "not asked",
+            }
+        }
+        format!(
+            "answered: password {}, 2FA authorization {}",
+            part(self.password.as_ref()),
+            part(self.mfa.as_ref())
+        )
+    }
+}
+
 /// A result of the worker, collected by the app each frame.
 pub enum Done {
     Read(LoginRead),
@@ -1072,6 +1092,23 @@ fn refused(job: Job) -> Option<Done> {
     }
 }
 
+/// The answer of a store that refuses the read `id` of the login screen,
+/// as the worker gives it (`refused`): the authorization is not asked after
+/// a refused password.
+#[cfg(test)]
+pub(crate) fn refused_read(id: u64, password: bool, mfa: bool) -> LoginRead {
+    match refused(Job::Read {
+        id,
+        grid: String::new(),
+        username: String::new(),
+        password,
+        mfa,
+    }) {
+        Some(Done::Read(read)) => read,
+        _ => unreachable!("a read is answered"),
+    }
+}
+
 /// One job on the worker, with the bookkeeping of its removals and saves
 /// in the file at `path`; the app's answers go to `done`.
 fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>) {
@@ -1105,6 +1142,9 @@ fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &cross
         ),
         Job::Read { .. } => {
             if let Some(answer) = run(backend, job, now()) {
+                if let Done::Read(read) = &answer {
+                    log::info!("credential store: request {}: {}", read.id, read.describe());
+                }
                 let _ = done.send(answer);
             }
         }
@@ -1204,6 +1244,7 @@ fn remove(backend: &impl Backend, path: &std::path::Path, id: u64, removal: Remo
     // a later save found: never deleted, even when the file kept its old
     // list (its record of that save still drops the removal at the start)
     if cancelled {
+        log::info!("credential store: request {id}: removal dropped, a later save of the entry kept it");
         forget_pending(id);
         return;
     }
@@ -1212,8 +1253,10 @@ fn remove(backend: &impl Backend, path: &std::path::Path, id: u64, removal: Remo
         mark_saved(&[id]);
     }
     if !backend.delete(&removal.service, &removal.grid, &removal.username) {
+        log::info!("credential store: request {id}: removal refused, kept for the exit and the next start");
         return;
     }
+    log::info!("credential store: request {id}: removal done");
     if let Err(err) = change_journal(path, None, |journal| {
         journal.removed(&removal);
         forget_pending(id);
@@ -1906,6 +1949,25 @@ mod tests {
                 "{line}"
             );
         }
+        // every answer too, a refusal included, and never what was found
+        let answer = |password, mfa| LoginRead { id: 7, password, mfa }.describe();
+        assert_eq!(
+            answer(None, Some(Read::Refused)),
+            "answered: password not asked, 2FA authorization refused"
+        );
+        assert_eq!(
+            answer(Some(Read::Refused), None),
+            "answered: password refused, 2FA authorization not asked"
+        );
+        let found = answer(
+            Some(Read::Found(HASH.to_owned())),
+            Some(Read::Found(MfaAuthorization::renewed("synthetic-mfa-secret".into(), None, 1))),
+        );
+        assert_eq!(found, "answered: password found, 2FA authorization found");
+        assert_eq!(
+            answer(Some(Read::Missing), Some(Read::Missing)),
+            "answered: password none kept, 2FA authorization none kept"
+        );
     }
 
     #[test]
