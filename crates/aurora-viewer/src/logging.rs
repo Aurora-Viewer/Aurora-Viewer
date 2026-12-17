@@ -292,10 +292,11 @@ enum Message {
     Line(String),
     /// Lines dropped while the queue was full, before the next one.
     Dropped(u64),
-    /// The files synced now, before this message counts as written
-    /// ([`sync_files`]): a full disk can take the writes into memory and
-    /// refuse them only at the flush.
-    Sync,
+    /// The files synced now, then the sender told ([`sync_files`]): a
+    /// full disk can take the writes into memory and refuse them only at
+    /// the flush. Its own answer, not the progress count, which another
+    /// thread's line queued just before can make reached early.
+    Sync(SyncSender<()>),
 }
 
 fn dropped_line(count: u64) -> String {
@@ -378,11 +379,15 @@ impl Queue {
     /// What was queued so far written and synced to the disk, `timeout` at
     /// most; false when it was not (the queue full, a stalled disk).
     fn sync(&self, timeout: Duration) -> bool {
-        if self.sender.try_send(Message::Sync).is_err() {
+        if std::thread::current().id() == self.writer {
+            return false;
+        }
+        let (done, synced) = std::sync::mpsc::sync_channel(1);
+        if self.sender.try_send(Message::Sync(done)).is_err() {
             return false;
         }
         self.sent.fetch_add(1, Ordering::Release);
-        self.drain(timeout)
+        synced.recv_timeout(timeout).is_ok()
     }
 
     /// Wait at most `timeout` for what was queued so far to reach the
@@ -433,16 +438,16 @@ fn write_lines(receiver: &Receiver<Message>, mut sinks: Vec<Box<dyn LogSink>>, p
         };
         if let Some(first) = first {
             batch.clear();
-            let mut sync_now = false;
+            let mut sync_now = Vec::new();
             let mut next = Some(first);
             while let Some(message) = next {
                 match message {
                     Message::Line(line) => batch.push_str(&line),
                     Message::Dropped(count) => batch.push_str(&dropped_line(count)),
-                    Message::Sync => sync_now = true,
+                    Message::Sync(done) => sync_now.push(done),
                 }
                 written += 1;
-                next = if batch.len() < BATCH_BYTES && !sync_now {
+                next = if batch.len() < BATCH_BYTES && sync_now.is_empty() {
                     receiver.try_recv().ok()
                 } else {
                     None
@@ -454,8 +459,7 @@ fn write_lines(receiver: &Receiver<Message>, mut sinks: Vec<Box<dyn LogSink>>, p
                 }
                 unsynced = true;
             }
-            // synced before the progress says so: `Queue::sync` waits for it
-            if sync_now {
+            if !sync_now.is_empty() {
                 for sink in &mut sinks {
                     sink.sync();
                 }
@@ -464,6 +468,10 @@ fn write_lines(receiver: &Receiver<Message>, mut sinks: Vec<Box<dyn LogSink>>, p
             }
             *progress.written.lock().unwrap_or_else(PoisonError::into_inner) = written;
             progress.advanced.notify_all();
+            // after every line queued before it and the sync: `Queue::sync`
+            for done in sync_now {
+                let _ = done.try_send(());
+            }
         }
         if unsynced && synced.elapsed() >= FLUSH_PERIOD {
             for sink in &mut sinks {
@@ -838,6 +846,37 @@ mod tests {
         queue.push(line(2));
         assert!(queue.drain(Duration::from_secs(10)));
         assert!(record.lines().iter().any(|l| l == "line 2"));
+    }
+
+    /// A sync asked from another thread while the disk stalls on an
+    /// earlier line waits for that line and its own flush, not for the
+    /// progress count; and gives up at its bound.
+    #[test]
+    fn a_sync_waits_for_its_own_flush_while_the_disk_stalls() {
+        let record = Recorded::default();
+        let (began_tx, began) = channel();
+        let (leave, leave_rx) = channel();
+        let sink = Stalled {
+            record: record.clone(),
+            began: began_tx,
+            leave: Arc::new(Mutex::new(leave_rx)),
+        };
+        let queue = Arc::new(Queue::start(vec![Box::new(sink)], 16).ok().unwrap());
+        queue.push(line(0));
+        began.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(!queue.sync(Duration::from_millis(50)), "not synced while the disk stalls");
+        let (answered_tx, answered) = channel();
+        let asking = queue.clone();
+        let thread = std::thread::spawn(move || {
+            let _ = answered_tx.send(asking.sync(Duration::from_secs(10)));
+        });
+        assert!(answered.recv_timeout(Duration::from_millis(100)).is_err(), "it waits");
+        for _ in 0..4 {
+            let _ = leave.send(());
+        }
+        assert_eq!(answered.recv_timeout(Duration::from_secs(10)), Ok(true));
+        thread.join().unwrap();
+        assert_eq!(record.lines(), ["line 0"]);
     }
 
     #[test]
