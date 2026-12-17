@@ -1072,6 +1072,32 @@ mod tests {
     }
 
     #[test]
+    fn pages_nest_inside_upload() {
+        // pages made on the main thread are inside the uploads' time:
+        // laid inside the upload slice, they neither advance the
+        // cursor nor truncate what follows (maintain)
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        laps[Lap::Stream as usize] = 5.0;
+        let mut parts = Parts::default();
+        parts.add(Part::Upload, 4.0);
+        parts.add(Part::Pages, 2.0);
+        parts.add(Part::Maintain, 1.0);
+        let cycles = vec![0; Lap::ALL.len()];
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"name\":\"s_pages\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":0,\"dur\":2000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"s_maintain\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":4000,\"dur\":1000"),
+            "{json}"
+        );
+    }
+
+    #[test]
     fn render_and_gpu_samples_dedupe_and_align_by_packet() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();

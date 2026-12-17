@@ -703,6 +703,9 @@ impl Part {
         match self {
             // avatar full syncs are part of the full syncs' time
             Part::SyncAvatars => Some(Part::SyncFulls),
+            // pages made on the main thread are part of the uploads'
+            // time (the page worker's share is not measured apart)
+            Part::Pages => Some(Part::Upload),
             _ => None,
         }
     }
@@ -2087,10 +2090,11 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         .map(|(lap, ms)| ("", lap.key(), ms))
         .chain(RENDER_PHASES.iter().zip(p.phases_max).map(|(key, ms)| ("r_", *key, ms)))
         .chain(
+            // (read by part, not zipped: `ALL` is in execution order
+            // for the trace, the arrays by discriminant)
             Part::ALL
                 .iter()
-                .zip(p.parts_max.0)
-                .map(|(part, ms)| (part.prefix(), part.key(), ms)),
+                .map(|part| (part.prefix(), part.key(), p.parts_max.0[*part as usize])),
         )
         .chain(THREAD_KEYS.iter().zip(p.thread_max).map(|(key, ms)| ("", *key, ms)))
         .filter(|(_, _, ms)| *ms >= MAX_SHOWN_MS)
@@ -2133,12 +2137,13 @@ fn summary(p: &Period, elapsed: Duration) -> String {
         let _ = write!(out, " r_{key}={:.2}", avg(ms));
     }
     let mut segment = "";
-    for (part, ms) in Part::ALL.iter().zip(p.parts.0) {
+    // (read by part, not zipped with `ALL`: see above)
+    for part in Part::ALL {
         if part.prefix() != segment {
             segment = part.prefix();
             out.push_str(" |");
         }
-        let _ = write!(out, " {segment}{}={:.2}", part.key(), avg(ms));
+        let _ = write!(out, " {segment}{}={:.2}", part.key(), avg(p.parts.0[part as usize]));
     }
     let _ = write!(
         out,
@@ -2765,6 +2770,10 @@ mod tests {
             parts.add(Part::UiTags, 0.25);
             parts.add(Part::ParamsPartSim, if i == 5 { 1.5 } else { 0.5 });
             parts.add(Part::UiPass, if i == 7 { 5.75 } else { 0.75 });
+            // nonzero on parts the trace lays out of discriminant
+            // order: their summary labels must stay theirs
+            parts.add(Part::ParamsWaterScan, 2.0);
+            parts.add(Part::ListsHuds, 3.0);
             // render thread: one `finish` waited 2.5 ms; the swapchain wait
             // of `acquire` is by design too
             let mut render = RenderStats {
@@ -2784,10 +2793,14 @@ mod tests {
         // the parts of the interface have their own segment, with its counts
         // so have the parts of the frame parameters, before it
         assert!(
-            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=0.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
+            l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=0.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_build=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        // the reordered parts keep their own values (not their
+        // neighbours' in the trace order)
+        assert!(l.contains("p_water_scan=2.00"), "{l}");
+        assert!(l.contains("l_huds=3.00"), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
