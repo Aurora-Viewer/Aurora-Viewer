@@ -18,7 +18,7 @@
 //! "Not responding"; on Linux the main loop not going round for as long),
 //! it saves the stacks of the main and render threads in `freeze.txt`;
 //! if the window answers once more, they move to `freeze-answered.txt`
-//! (`FREEZE_ANSWERED`), and that freeze's length and the time the window
+//! (`FREEZE_ANSWERED`, under the time it answered), and that freeze's length and the time the window
 //! answered again go into `alive.txt`, written at once, so a session ended
 //! seconds later still tells it, with the stacks of what held the window.
 //! Legacy Viewer reference: llwatchdog.cpp (LLWatchdogTimeout), which ends
@@ -518,8 +518,11 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 if let Some(since) = hung_since.take() {
                     captured = None;
                     let after_s = since.elapsed().as_secs() + HUNG_AFTER;
-                    answered = Some(came_out_of_freeze(dir, now, after_s));
-                    written = Some(Instant::now());
+                    let (out, told) = came_out_of_freeze(dir, now, after_s);
+                    answered = Some(out);
+                    // a sign of life that could not be written is tried
+                    // again at once, below
+                    written = told.then(Instant::now);
                     // Only now: the frozen thread may have held the logger.
                     log::warn!("the window did not answer for about {after_s} s, then answered again");
                 }
@@ -535,8 +538,21 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
 /// The stacks of the last freeze the window came out of: no longer a
 /// freeze at the end (`freeze.txt` is that), but what held the window when
 /// Windows ends it seconds after it answered again (0xCFFFFFFF, #5718),
-/// which the report shows then only (`summary.rs`, `LATE_FREEZE`).
+/// which the report shows then only (`summary.rs`, `LATE_FREEZE`). Its
+/// first line ([`ANSWERED_AT`]) names that freeze by the time the window
+/// answered again, the `answered_at` of `alive.txt`.
 pub const FREEZE_ANSWERED: &str = "freeze-answered.txt";
+
+/// The first line of [`FREEZE_ANSWERED`], before the time.
+const ANSWERED_AT: &str = "Answered at: ";
+
+/// The time [`FREEZE_ANSWERED`]'s stacks were taken out of a freeze at:
+/// the report shows them only for the freeze `alive.txt` tells, so a
+/// viewer ended between the two files, or a file that could not be
+/// written, replaced or removed, never gives a freeze another's stacks.
+pub fn answered_at(text: &str) -> Option<u64> {
+    text.lines().next()?.strip_prefix(ANSWERED_AT)?.trim().parse().ok()
+}
 
 /// The window answered again at `now` after `after_s` s: the sign of life
 /// tells it at once, not at its next 5 s note, as Windows may end a window
@@ -544,18 +560,26 @@ pub const FREEZE_ANSWERED: &str = "freeze-answered.txt";
 /// the report would then read "answering until the end". Written before
 /// the freeze's stacks move and before the log line, which can block on a
 /// logger the main thread holds: a viewer ended in between keeps the
-/// freeze told one way or the other. An earlier freeze's stacks go first:
-/// a freeze whose own could not be saved or moved must not show them as
-/// its own.
-fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> Answered {
+/// freeze told one way or the other. The stacks are then kept under that
+/// time ([`answered_at`]). The second value says whether the sign of life
+/// was written.
+fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> (Answered, bool) {
     let answered = Answered { at: now, after_s };
-    write_alive(dir, Some(now), Some(answered));
-    let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
-    if std::fs::rename(dir.join("freeze.txt"), dir.join(FREEZE_ANSWERED)).is_err() {
-        // never a live freeze left behind, whatever stopped the move
-        let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    let told = write_alive(dir, Some(now), Some(answered));
+    let kept = std::fs::read(dir.join("freeze.txt")).is_ok_and(|stacks| {
+        let mut text = format!("{ANSWERED_AT}{now}\n").into_bytes();
+        text.extend_from_slice(&stacks);
+        let pending = dir.join("freeze-answered.pending");
+        std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join(FREEZE_ANSWERED)).is_ok()
+    });
+    if !kept {
+        // an earlier freeze's would not be shown (another time), but has
+        // nothing more to tell
+        let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
     }
-    answered
+    // never a live freeze left behind, whatever stopped the copy
+    let _ = std::fs::remove_file(dir.join("freeze.txt"));
+    (answered, told)
 }
 
 /// The last freeze the window came out of: when it answered again (Unix
@@ -567,8 +591,8 @@ struct Answered {
 }
 
 /// Written apart then renamed: a session stopped midway leaves the last
-/// complete one.
-fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) {
+/// complete one. Returns whether `alive.txt` now holds this one.
+fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) -> bool {
     use std::fmt::Write;
     let mut text = format!("tick={}\n", unix());
     if let Some(at) = responsive {
@@ -594,9 +618,7 @@ fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) 
         state.lines(&mut text);
     }
     let pending = dir.join("alive.pending");
-    if std::fs::write(&pending, text).is_ok() {
-        let _ = std::fs::rename(pending, dir.join("alive.txt"));
-    }
+    std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join("alive.txt")).is_ok()
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -778,32 +800,60 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
         let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        let kept = || std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
         // the 5 s note before the freeze, then the freeze's stacks
         write_alive(&dir, Some(1080), None);
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
-        came_out_of_freeze(&dir, 1092, 12);
+        assert!(came_out_of_freeze(&dir, 1092, 12).1);
         // no 5 s note in between: the viewer may be ended right after
         assert_eq!(value("responsive").as_deref(), Some("1092"));
         assert_eq!(value("answered_at").as_deref(), Some("1092"));
         assert_eq!(value("answered_after_s").as_deref(), Some("12"));
-        // no live freeze, its stacks kept for a window Windows ends next
+        // no live freeze, its stacks kept for a window Windows ends next,
+        // under the time `alive.txt` tells
         assert!(!dir.join("freeze.txt").exists());
-        assert_eq!(
-            std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap(),
-            "Freeze: no answer for 7 s\n"
-        );
+        assert_eq!(kept(), "Answered at: 1092\nFreeze: no answer for 7 s\n");
+        assert_eq!(answered_at(&kept()), Some(1092));
         // a later freeze the window comes out of replaces them
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
         came_out_of_freeze(&dir, 1130, 25);
-        assert_eq!(
-            std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap(),
-            "Freeze: no answer for 20 s\n"
-        );
+        assert_eq!(kept(), "Answered at: 1130\nFreeze: no answer for 20 s\n");
         // answering again with no stacks saved (none could be written)
         // leaves none, not the earlier freeze's
         came_out_of_freeze(&dir, 1140, 6);
         assert!(!dir.join("freeze.txt").exists() && !dir.join(FREEZE_ANSWERED).exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn stacks_kept_while_the_sign_of_life_cannot_be_written_name_their_own_freeze() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        came_out_of_freeze(&dir, 1000, 12);
+        // `alive.txt` can no longer be written (a folder in the way of its
+        // pending copy)
+        std::fs::create_dir(dir.join("alive.pending")).unwrap();
+        assert!(!write_alive(&dir, Some(1010), None));
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
+        assert!(!came_out_of_freeze(&dir, 1030, 25).1);
+        // the sign of life still tells the first freeze, the stacks the
+        // second: the times differ, the report shows none
+        assert_eq!(value("answered_at").as_deref(), Some("1000"));
+        let kept = std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
+        assert_eq!(answered_at(&kept), Some(1030));
+        assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn only_a_well_formed_first_line_names_the_freeze() {
+        assert_eq!(answered_at("Answered at: 1092\nFreeze: no answer for 7 s\n"), Some(1092));
+        // no time, or a damaged one
+        assert_eq!(answered_at("Freeze: no answer for 7 s\n"), None);
+        assert_eq!(answered_at("Answered at: soon\n"), None);
+        assert_eq!(answered_at(""), None);
     }
 
     #[test]
