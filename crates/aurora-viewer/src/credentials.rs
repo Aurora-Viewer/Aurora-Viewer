@@ -1788,9 +1788,10 @@ mod tests {
                 removed: false,
             }],
         };
-        std::fs::write(&path, serde_json::to_vec(&file).expect("json")).expect("write");
+        // the lock files first: the file is written as it stands, unpruned
         drop(store_order(&path));
-        change_journal(&path, None, |_| {}).expect("lock file made");
+        drop(journal_lock(&path, None).expect("lock file made"));
+        std::fs::write(&path, serde_json::to_vec(&file).expect("json")).expect("write");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
         // running as root writes all the same: nothing to check then
         if std::fs::write(dir.join("probe"), b"").is_err() {

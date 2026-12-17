@@ -836,11 +836,12 @@ fn reveal(form: &mut LoginForm, index: usize, per_page: usize) {
 /// The card to select: when the cards first show, the account of the last
 /// login (FSPanelLogin::addUsersToCombo selects UserLoginInfo,
 /// indra/newview/fspanellogin.cpp), in every layout, never the last account
-/// added; then, or when that account is gone, the one the fields name.
+/// added, unless `--login` named one, which waits for the store there;
+/// then, or when that account is gone, the one the fields name.
 fn selection_to_show(settings: &Settings, form: &LoginForm) -> Option<usize> {
     let first = form.selection_shown_for.is_none() && form.pending_connect.is_none();
     first
-        .then_some(settings.last_login.as_ref())
+        .then_some(form.auto_login.as_ref().or(settings.last_login.as_ref()))
         .flatten()
         .and_then(|last| form.accounts.iter().position(|account| account.key() == *last))
         .or_else(|| index_of(settings, form))
@@ -1236,6 +1237,22 @@ mod tests {
             assert_eq!(form.pending_connect, Some(last), "Enter logs in the last login ({count} cards)");
             assert_eq!(settings.username, format!("synthetic-{last}"));
         }
+    }
+
+    #[test]
+    fn the_account_command_line_login_waits_for_is_selected_and_centred() {
+        // the last login elsewhere, and enough cards to browse
+        let ctx = Context::default();
+        let (mut settings, mut form) = fixture(8);
+        settings.username = "synthetic-6".into();
+        settings.last_login = Some(form.accounts[1].key());
+        form.auto_login = Some(form.accounts[6].key());
+        let mut output = draw_fixture(&ctx, &mut settings, &mut form, 0, vec![]);
+        for frame in 1..8 {
+            output = draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+        }
+        assert_eq!(settings.username, "synthetic-6");
+        assert_centred(&output, &form, 6);
     }
 
     #[test]

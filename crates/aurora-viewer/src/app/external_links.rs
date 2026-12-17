@@ -312,9 +312,6 @@ impl App {
         self.login_form.password.clear();
         self.sync_remembered_password();
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-        // the cards' first selection (the last login) does not take its place
-        // while its reads wait
-        self.login_form.selection_shown_for = Some(key.clone());
         self.login_form.auto_login = Some(key.clone());
         match self.login_form.auto_login_step(&key) {
             Some(true) => self.start_command_line_login(),
