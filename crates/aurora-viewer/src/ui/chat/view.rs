@@ -868,7 +868,13 @@ impl View {
         if !ui.is_sizing_pass() {
             self.lift = lift;
         }
-        let grown = height - self.shown_height;
+        // egui skips stick_to_bottom when we supply a scroll delta. During
+        // reflow the viewport can shrink in the same frame that rows grow,
+        // so move by the change in the bottom scroll offset, not just the
+        // change in content height. Keep the first placement as before.
+        let end_shift = self
+            .anchored_top
+            .map_or(height - self.shown_height, |top| height - viewport.height() - top);
         self.shown_height = height;
         // Moving the New marker or measuring an earlier row must not move
         // the menu's target. Keep a surviving visible row at its old screen
@@ -961,12 +967,12 @@ impl View {
         // wheel was clamped to the shrunken content first: rows measured
         // above the end lost their too-tall estimates, 90 points a frame
         // on a slow machine, and a 250-point wheel kept only 5 of them.
-        // (at the end: by what the content gained or lost, not to an
+        // (at the end: by how far the end moved, not to an
         // offset taken from `viewport`, which egui's spring back from
         // past the end may already have moved)
         // (with a row to bring in sight, its scroll is measured from the
         // rows as drawn, the correction included)
-        let to = if anchored { grown } else { correction };
+        let to = if anchored { end_shift } else { correction };
         if to.abs() > 0.001 {
             ui.scroll_with_delta_animation(egui::vec2(0.0, -to), egui::style::ScrollAnimation::none());
         }
@@ -1374,8 +1380,20 @@ mod tests {
         let clock = LineClock::default();
         let mut view = View::default();
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // Shrink the window while earlier rows are still wrapping. The next
+        // frame must keep the end too, after egui applies the scroll delta.
+        measure_rows_per_frame(Some(2));
         let mut bottoms = Vec::new();
-        for width in [400.0, 400.0, 400.0, 300.0, 300.0, 400.0, 300.0, 250.0, 400.0, 400.0] {
+        for (width, height) in std::iter::repeat_n((400.0, 300.0), 24).chain([
+            (300.0, 300.0),
+            (300.0, 180.0),
+            (300.0, 180.0),
+            (400.0, 180.0),
+            (300.0, 300.0),
+            (250.0, 300.0),
+            (400.0, 300.0),
+            (400.0, 300.0),
+        ]) {
             let mut last = None;
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
@@ -1383,8 +1401,8 @@ mod tests {
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
-                    .max_height(300.0)
-                    .min_scrolled_height(300.0)
+                    .max_height(height)
+                    .min_scrolled_height(height)
                     .show_viewport(ui, |ui, viewport| {
                         let source = Source {
                             lines: &lines,
@@ -1397,18 +1415,19 @@ mod tests {
                         };
                         view.sync(&source, width);
                         view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
-                            // a message in sight wraps on two lines when narrow
+                            // both visible and offscreen messages wrap when narrow
                             let narrow = ui.max_rect().width() < 350.0;
-                            let h = if row.line == 37 && narrow { 40.0 } else { 20.0 };
+                            let h = if narrow { 40.0 } else { 20.0 };
                             let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
                             if painted && row.line == 39 {
-                                last = Some(rect.bottom());
+                                last = Some(rect.bottom() - height);
                             }
                         });
                     });
             });
             bottoms.push(last.expect("the last message is drawn"));
         }
+        measure_rows_per_frame(None);
         let first = bottoms[1];
         assert!(bottoms[1..].iter().all(|b| (b - first).abs() < 0.5), "{bottoms:?}");
     }
