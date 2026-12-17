@@ -3685,6 +3685,11 @@ fn a_close_and_an_opening_between_two_frames_save_once() {
     let mut panel = false;
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
     assert!(!watch.closed(&ctx, panel));
+    // another window's toggles are not Preferences' closes
+    let mut other = false;
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    assert!(!watch.closed(&ctx, panel), "another window closed");
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
     assert!(panel, "open again before the frame");
@@ -3700,6 +3705,12 @@ fn a_close_and_an_opening_between_two_frames_save_once() {
     crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
     assert!(!panel);
     assert!(watch.closed(&ctx, panel));
+    assert!(!watch.closed(&ctx, panel));
+    // a close recorded nowhere (RLVa, a logout): found by the state
+    panel = true;
+    assert!(!watch.closed(&ctx, panel));
+    panel = false;
+    assert!(watch.closed(&ctx, panel), "found closed after being open");
     assert!(!watch.closed(&ctx, panel));
 }
 
