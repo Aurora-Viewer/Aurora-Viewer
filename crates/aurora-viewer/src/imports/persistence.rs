@@ -237,28 +237,34 @@ impl Asset {
         if wanted[0] && !self.path.is_file() {
             return Err(aurora_i18n::tr!("import-local-file-missing").into());
         }
-        let mut entry = if self.loose_maps.is_empty() {
-            let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
-            if self.material_index >= loaded.len() {
-                return Err(aurora_i18n::tr!("import-reload-material-count").into());
+        // every file read, the chosen ones applied over the load included,
+        // as it was just before its read
+        let (entry, read) = files::recording(|| -> Result<Entry, String> {
+            let mut entry = if self.loose_maps.is_empty() {
+                let mut loaded = files::load(&self.path, choice, options, 30, &prefs, true).map_err(files::load_error)?;
+                if self.material_index >= loaded.len() {
+                    return Err(aurora_i18n::tr!("import-reload-material-count").into());
+                }
+                loaded.remove(self.material_index)
+            } else {
+                files::loose_material_slots(&self.loose_maps, options, wanted)?
+            };
+            match (&self.parameters, &mut entry.source) {
+                (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
+                    apply_material(parameters, &mut entry)?;
+                }
+                (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
+                    apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
+                }
+                _ => {}
             }
-            loaded.remove(self.material_index)
-        } else {
-            files::loose_material_slots(&self.loose_maps, options, wanted)?
-        };
-        match (&self.parameters, &mut entry.source) {
-            (Some(parameters @ Parameters::Material { .. }), Some(Source::Material { .. })) => {
-                apply_material(parameters, &mut entry)?;
-            }
-            (Some(parameters @ Parameters::Mesh { .. }), Some(Source::Mesh(_))) => {
-                apply_mesh(parameters, &mut entry, self.meters, prefs.mesh_model_limit)?;
-            }
-            _ => {}
-        }
+            Ok(entry)
+        });
+        let mut entry = entry?;
         files::localize(std::slice::from_mut(&mut entry), &prefs);
         self.metadata(&mut entry);
-        // every file it watches, as it is read here on the worker
-        let read = entry.read_stamp.clone();
+        // every file it watches, as it was just before its read here on
+        // the worker; one read elsewhere as `stamp_read` says
         files::stamp_read(&mut entry, &read, started);
         Ok(entry)
     }
@@ -1298,6 +1304,45 @@ mod tests {
         assert_eq!(other.local_appearance_targets.len(), 1);
         assert!(files.0.join("texture-demo.png").is_file());
         assert!(files.0.join("material-demo.gltf").is_file());
+    }
+
+    /// A restore stamps every file it reads just before reading it, the
+    /// map file chosen for a slot and applied over the load included: one
+    /// saved just before the restore is the version read, and its watch
+    /// does not take a later replacement for it.
+    #[test]
+    fn a_restore_stamps_the_chosen_files_it_reads_before_reading_them() {
+        let files = Files::new();
+        let mut entry = files.entry("material-demo.gltf");
+        let custom = files.0.join("custom-roughness.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90; 3]))
+            .save(&custom)
+            .expect("custom map");
+        let Some(Source::Material { value, images }) = &mut entry.source else {
+            panic!("material")
+        };
+        let pixels = import_texture::decode_map(&files::read(&custom).expect("read")).expect("decode");
+        let mut image = files::local_image(pixels, "custom".into());
+        image.path = Some(custom.clone());
+        images[2] = Some(image);
+        maps::set(value, 2, None);
+        // saved just now: a stamp after the read could not stand for it
+        let restored = Asset::capture(&entry).restore(&Preferences::default()).expect("restored");
+        let stamp = restored
+            .read_stamp
+            .iter()
+            .find(|(path, _)| *path == custom)
+            .map(|(_, stamp)| *stamp);
+        let now = local::stamp(std::slice::from_ref(&custom))[0].1;
+        assert!(now.is_some());
+        assert_eq!(stamp, Some(now), "the chosen map's own stamp: {:?}", restored.read_stamp);
+        assert_eq!(
+            restored
+                .watch
+                .as_ref()
+                .map(|watch| watch.stamp.iter().any(|(path, kept)| *path == custom && *kept == now)),
+            Some(true)
+        );
     }
 
     #[test]
