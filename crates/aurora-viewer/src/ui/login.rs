@@ -484,9 +484,6 @@ pub enum AutoLoginStep {
 /// (`LoginForm::store_step`), for the app to carry out.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreStep {
-    /// Another account replaced one already shown: the old global
-    /// second-factor value goes with its code.
-    pub replaced: bool,
     /// Remember password was switched off: the remembered password goes.
     pub forget_password: bool,
     /// Whether the remembered password is read (`password_read_wanted`).
@@ -529,12 +526,10 @@ impl LoginForm {
         if retry {
             self.mfa_for = None;
         }
-        let mut replaced = false;
         if changed {
             if self.stored_for.is_some() {
                 self.password.clear();
                 self.mfa_token.clear();
-                replaced = true;
             }
             self.stored = None;
             self.account_shown(key);
@@ -573,7 +568,6 @@ impl LoginForm {
             "its 2FA authorization not read yet"
         };
         StoreStep {
-            replaced,
             forget_password,
             password,
             // the code typed for the account read again goes with the
@@ -827,16 +821,20 @@ impl LoginForm {
         true
     }
 
-    /// A login of `key` succeeded: true when the old settings value goes
-    /// now, as it always did, unless its write to the store still waits
-    /// and this login keeps the authorization (Remember 2FA): it then goes
-    /// once that write is answered (`legacy_mfa_written`).
+    /// A login of `key`, the old settings value's account, succeeded: true
+    /// when that value goes now, as it always did, unless its write to the
+    /// store still waits (or was refused) and this login keeps the
+    /// authorization (Remember 2FA): it then goes once a write is settled
+    /// (`legacy_mfa_written`). Another account's login leaves it.
     pub fn legacy_mfa_done_at_login(&mut self, key: &(String, String)) -> bool {
-        if self.remember_mfa && self.mfa_migration.as_ref().is_some_and(|(_, account)| account == key) {
-            return false;
+        match &self.mfa_migration {
+            Some((_, account)) if account != key => false,
+            Some(_) if self.remember_mfa => false,
+            _ => {
+                self.mfa_migration = None;
+                true
+            }
         }
-        self.mfa_migration = None;
-        true
     }
 
     /// Remember 2FA as the store's answer sets it (`default`), unless the
@@ -3280,10 +3278,11 @@ mod tests {
         // a login keeping it while the write waits keeps the old value too
         form.remember_mfa = true;
         assert!(!form.legacy_mfa_done_at_login(&alpha));
-        assert!(form.legacy_mfa_done_at_login(&key("synthetic.beta")), "another account's login");
-        assert!(form.mfa_migration.is_none());
-        form.mfa_migration = Some((42, alpha.clone()));
+        // another account's login leaves it, whatever its 2FA choice
+        assert!(!form.legacy_mfa_done_at_login(&key("synthetic.beta")), "another account's login");
         form.remember_mfa = false;
+        assert!(!form.legacy_mfa_done_at_login(&key("synthetic.beta")));
+        assert_eq!(form.mfa_migration, Some((42, alpha.clone())));
         assert!(form.legacy_mfa_done_at_login(&alpha), "a login that forgets 2FA");
         form.mfa_migration = Some((42, alpha.clone()));
         // settled: the old value goes

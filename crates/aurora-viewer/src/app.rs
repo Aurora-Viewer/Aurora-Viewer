@@ -5438,13 +5438,12 @@ impl App {
                 self.login_form.mfa_token.clear();
                 self.login_form.agree_tos = false;
                 self.login_form.read_critical = false;
-                // the old settings' 2FA value, unless the store's write of
-                // it still waits for this account (`legacy_mfa_done_at_login`)
-                if self
-                    .login_form
-                    .legacy_mfa_done_at_login(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
-                {
-                    self.settings.mfa_hash.clear();
+                // the old settings' 2FA value, when it is this account's,
+                // unless the store's write of it still waits and this login
+                // keeps 2FA (`legacy_mfa_done_at_login`)
+                let account = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                if self.settings.legacy_mfa_for(&account) && self.login_form.legacy_mfa_done_at_login(&account) {
+                    self.settings.clear_legacy_mfa();
                 }
                 if let Some(path) = self.name_cache_path() {
                     self.world.social.avatar_names.load(&path);
@@ -20317,9 +20316,6 @@ impl App {
             return;
         }
         let step = self.login_form.store_step(&key, &mut self.settings.remember_password);
-        if step.replaced {
-            self.settings.mfa_hash.clear();
-        }
         if step.forget_password {
             crate::credentials::forget(&key.0, &key.1);
             if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
@@ -20382,7 +20378,7 @@ impl App {
                 // the old settings' 2FA value goes once the store has it
                 crate::credentials::Done::Written { id, settled } => {
                     if self.login_form.legacy_mfa_written(id, settled) {
-                        self.settings.mfa_hash.clear();
+                        self.settings.clear_legacy_mfa();
                         if !self.demo {
                             self.settings.save();
                         }
@@ -20443,9 +20439,10 @@ impl App {
     ) {
         self.login_form.mfa_authorization = authorization;
         // Migrate the old global value only for the user/grid it was saved
-        // with; the settings file keeps it until the store has it
+        // with (`Settings::mfa_hash_for`, kept through account switches);
+        // the settings file keeps it until the store has it
         // (`poll_credentials`): an exit while the store waits loses nothing.
-        if answered && !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
+        if answered && self.settings.legacy_mfa_for(key) && !key.1.is_empty() {
             let legacy = self.settings.mfa_hash.clone();
             if self
                 .login_form
@@ -20453,7 +20450,7 @@ impl App {
                     crate::credentials::store_mfa(&key.0, &key.1, authorization)
                 })
             {
-                self.settings.mfa_hash.clear();
+                self.settings.clear_legacy_mfa();
                 self.settings.save();
             }
         }

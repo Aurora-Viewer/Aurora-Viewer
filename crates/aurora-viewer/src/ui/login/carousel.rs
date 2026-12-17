@@ -32,7 +32,6 @@ pub(super) fn select(settings: &mut Settings, form: &mut LoginForm, index: usize
     account.apply(settings);
     settings.remember_username = true;
     settings.remember_password = account.remember_password;
-    settings.mfa_hash.clear();
     form.password.clear();
     form.mfa_token.clear();
     form.show_mfa = false;
@@ -820,7 +819,6 @@ pub(super) fn begin_adding(settings: &mut Settings, form: &mut LoginForm) {
     settings.username.clear();
     settings.remember_username = true;
     settings.remember_password = false;
-    settings.mfa_hash.clear();
     form.password.clear();
     form.stored = None;
     form.stored_for = None;

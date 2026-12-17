@@ -503,6 +503,13 @@ fn apply(settings: &mut Settings, form: &mut LoginForm, pending: Confirmation, o
             crate::credentials::forget_mfa(&account.uri, &account.username);
         }
     }
+    // the old settings' 2FA value of that account goes with its 2FA
+    if pending.action != Action::Password && settings.legacy_mfa_for(&account.key()) {
+        settings.clear_legacy_mfa();
+        if form.mfa_migration.as_ref().is_some_and(|(_, key)| *key == account.key()) {
+            form.mfa_migration = None;
+        }
+    }
     match pending.action {
         Action::Remove => {
             if offline {

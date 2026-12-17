@@ -327,6 +327,7 @@ impl Settings {
         self.gifs.klipy_key = current.gifs.klipy_key.clone();
         self.gifs.customer_id = current.gifs.customer_id.clone();
         self.mfa_hash = current.mfa_hash.clone();
+        self.mfa_hash_for = current.mfa_hash_for.clone();
         self.debug = current.debug;
         // a newer build's own values are not the backup's to drop
         self.newer_file = current.newer_file.clone();

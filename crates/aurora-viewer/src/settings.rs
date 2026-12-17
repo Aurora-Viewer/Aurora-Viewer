@@ -1221,6 +1221,12 @@ pub struct Settings {
     /// taken it (`file_value`).
     #[serde(skip_serializing)]
     pub mfa_hash: String,
+    /// The account (login URI, user name in lower case) `mfa_hash` belongs
+    /// to: the one the file named when it was read without this field
+    /// (`finished`), kept through account switches so that it goes to that
+    /// account's store entry only (`legacy_mfa_for`).
+    #[serde(default, skip_serializing)]
+    pub mfa_hash_for: Option<(String, String)>,
     pub font: String,
     pub font_scale: f32,
     /// Text size of the conversations, independent of `font_scale`
@@ -3112,6 +3118,7 @@ impl Default for Settings {
             window_display_recovery: true,
             window_fullscreen: false,
             mfa_hash: String::new(),
+            mfa_hash_for: None,
             font: crate::ui::fonts::DEFAULT.into(),
             font_scale: 1.0,
             chat_font_scale: 1.0,
@@ -3822,6 +3829,15 @@ impl Settings {
     /// Migrated and bounded, remembering a newer build's file to save over.
     fn finished(self, newer: Option<(serde_json::Value, Vec<String>)>) -> Settings {
         let mut s = self.sanitized();
+        // the old 2FA value belongs to the account the file names, until a
+        // file written since says which one
+        s.mfa_hash_for = match s.mfa_hash.is_empty() {
+            true => None,
+            false => s
+                .mfa_hash_for
+                .take()
+                .or_else(|| Some((s.login_uri(), s.username.trim().to_lowercase()))),
+        };
         if let Some((theirs, kept)) = newer
             && let Ok(loaded) = serde_json::to_value(&s)
         {
@@ -4742,8 +4758,23 @@ impl Settings {
             && let serde_json::Value::Object(map) = &mut value
         {
             map.insert("mfa_hash".to_owned(), serde_json::Value::String(self.mfa_hash.clone()));
+            if let Some(account) = &self.mfa_hash_for {
+                map.insert("mfa_hash_for".to_owned(), serde_json::to_value(account)?);
+            }
         }
         Ok(value)
+    }
+
+    /// The old 2FA value is `key`'s: only that account's store entry takes
+    /// it, and only that account's login or forgetting drops it.
+    pub fn legacy_mfa_for(&self, key: &(String, String)) -> bool {
+        !self.mfa_hash.is_empty() && self.mfa_hash_for.as_ref() == Some(key)
+    }
+
+    /// The old 2FA value goes: the store has it, or its account forgot it.
+    pub fn clear_legacy_mfa(&mut self) {
+        self.mfa_hash.clear();
+        self.mfa_hash_for = None;
     }
 
     /// Write `self`, a copy from `to_saved`, as the file at `path`.
@@ -6311,8 +6342,20 @@ mod tests {
         assert!(serde_json::to_value(&settings).expect("json").get("mfa_hash").is_none());
         let backup = serde_json::to_string(&backup::Backup::new(&settings, None)).expect("json");
         assert!(!backup.contains("synthetic-legacy-authorization"));
+        // a file of the version before names no account: the one the file
+        // names, which then stays through an account switch
+        let loaded = Settings::load_from(&path);
+        let first = (loaded.login_uri(), loaded.username.trim().to_lowercase());
+        assert!(loaded.legacy_mfa_for(&first));
+        let mut switched = loaded.clone();
+        switched.username = "synthetic.other-account".into();
+        assert!(!switched.legacy_mfa_for(&(switched.login_uri(), "synthetic.other-account".into())));
+        switched.save_to(&path);
+        let reloaded = Settings::load_from(&path);
+        assert_eq!(reloaded.username, "synthetic.other-account");
+        assert!(reloaded.legacy_mfa_for(&first), "still the first account's");
         // the store took it: the file no longer holds it
-        settings.mfa_hash.clear();
+        settings.clear_legacy_mfa();
         settings.save_to(&path);
         assert!(Settings::load_from(&path).mfa_hash.is_empty());
         assert!(!std::fs::read_to_string(&path).expect("saved").contains("mfa_hash"));
