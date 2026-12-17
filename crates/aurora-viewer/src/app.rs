@@ -5156,6 +5156,23 @@ impl App {
                 if mfa_required {
                     // A server challenge invalidates this account's authorization only.
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    // the old settings value, when it was the authorization
+                    // sent: never migrated now (`apply_remembered_mfa`)
+                    let legacy_sent = self.login_form.mfa_sent
+                        && self.settings.legacy_mfa_for(&key)
+                        && self
+                            .login_form
+                            .mfa_authorization
+                            .as_ref()
+                            .is_some_and(|authorization| authorization.hash == self.settings.mfa_hash);
+                    if legacy_sent {
+                        log::info!("credential store: the old settings' 2FA value was refused by the server, dropped");
+                        self.login_form.legacy_mfa_invalidated(&key);
+                        self.settings.clear_legacy_mfa();
+                        if !self.demo {
+                            self.settings.save();
+                        }
+                    }
                     self.login_form.mfa_forgotten(key.clone());
                     // only the authorization this login sent is stale: one
                     // the store refused or had not given yet was not sent;
@@ -5410,6 +5427,11 @@ impl App {
                         crate::login_accounts::Account::from_settings(&self.settings, self.login_form.remember_mfa, Some(l.agent_id)),
                     );
                 }
+                // whether this login removes the remembered 2FA authorization
+                // (its store copy, and the old settings value below), taken
+                // before the read's state is cleared
+                let forgets_mfa =
+                    !self.login_form.remember_mfa && self.login_form.may_forget_mfa(&(uri.clone(), user.trim().to_lowercase()));
                 if !self.demo {
                     // An explicit MFA opt-in is independent of remembering the login name/password.
                     let previous = self
@@ -5417,8 +5439,7 @@ impl App {
                         .mfa_authorization
                         .as_ref()
                         .filter(|_| self.login_form.mfa_token.is_empty());
-                    let key = (uri.clone(), user.trim().to_lowercase());
-                    self.login_form.mfa_authorization = if self.login_form.remember_mfa || self.login_form.may_forget_mfa(&key) {
+                    self.login_form.mfa_authorization = if self.login_form.remember_mfa || forgets_mfa {
                         crate::credentials::complete_mfa(&uri, &user, self.login_form.remember_mfa, l.mfa_hash.as_deref(), previous)
                     } else {
                         log::info!(
@@ -5438,11 +5459,11 @@ impl App {
                 self.login_form.mfa_token.clear();
                 self.login_form.agree_tos = false;
                 self.login_form.read_critical = false;
-                // the old settings' 2FA value, when it is this account's,
-                // unless the store's write of it still waits and this login
-                // keeps 2FA (`legacy_mfa_done_at_login`)
+                // the old settings' 2FA value, when it is this account's and
+                // this login removes the store's copy too
+                // (`legacy_mfa_done_at_login`)
                 let account = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
-                if self.settings.legacy_mfa_for(&account) && self.login_form.legacy_mfa_done_at_login(&account) {
+                if self.settings.legacy_mfa_for(&account) && self.login_form.legacy_mfa_done_at_login(&account, forgets_mfa) {
                     self.settings.clear_legacy_mfa();
                 }
                 if let Some(path) = self.name_cache_path() {

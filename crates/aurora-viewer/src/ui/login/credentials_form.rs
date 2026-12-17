@@ -597,7 +597,7 @@ mod tests {
             !form_frame(&ctx, &mut settings, &mut form, enter_key()).0,
             "Enter on Try again does not log in"
         );
-        assert!(form.store_retry);
+        assert!(form.store_retry_mfa && !form.store_retry, "the 2FA authorization's Try again");
         assert!(!settings.remember_password, "Remember password stays off");
         // nothing is said when Remember 2FA is off: no authorization to send
         let mut off = LoginForm {

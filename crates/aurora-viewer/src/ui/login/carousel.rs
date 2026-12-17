@@ -785,6 +785,17 @@ pub fn show(
                 form.pending_since = Some(now);
             }
         } else {
+            // the account's password or 2FA authorization still being read
+            // (the store may show its unlock dialog): the form opens with
+            // its notice, and the login asked for starts once the read
+            // finds the password (`LoginForm::auto_login_step`), unless a
+            // password is typed meanwhile or another account shown. None
+            // kept, or refused: the form waits for it, as before.
+            let key = (settings.login_uri(), settings.username.trim().to_lowercase());
+            if form.store_read.as_ref().is_some_and(|read| read.key == key) && form.password.is_empty() {
+                form.auto_login = Some(key);
+                form.auto_login_refused = false;
+            }
             form.editing = true;
         }
     }
@@ -1263,6 +1274,45 @@ mod tests {
             draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
             assert_eq!(form.pending_connect, Some(last), "Enter logs in the last login ({count} cards)");
             assert_eq!(settings.username, format!("synthetic-{last}"));
+        }
+    }
+
+    /// A card asked to log in while the store still reads its password:
+    /// the form opens with its notice, and the login stays asked for until
+    /// the read answers; without a read waiting, the form just opens.
+    #[test]
+    fn a_card_whose_read_still_waits_keeps_its_login_asked_for() {
+        for waiting in [true, false] {
+            let ctx = Context::default();
+            let (mut settings, mut form) = fixture(1);
+            settings.last_login = Some(form.accounts[0].key());
+            for frame in 0..8 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            let shown = (settings.login_uri(), settings.username.trim().to_lowercase());
+            form.stored = None;
+            form.store_read = waiting.then(|| super::super::StoreRead {
+                id: 1,
+                key: shown.clone(),
+                password: true,
+                mfa: true,
+            });
+            draw_fixture(&ctx, &mut settings, &mut form, 8, vec![key(egui::Key::Enter)]);
+            assert_eq!(form.pending_connect, Some(0), "Enter asks the login");
+            for frame in 9..30 {
+                draw_fixture(&ctx, &mut settings, &mut form, frame, vec![]);
+            }
+            assert!(form.pending_connect.is_none() && form.transition.is_none());
+            assert!(form.editing, "the form opens");
+            if !waiting {
+                assert!(form.auto_login.is_none(), "nothing to wait for");
+                continue;
+            }
+            assert_eq!(form.auto_login.as_ref(), Some(&shown), "still asked for");
+            // the read answers with the password: the login starts
+            form.store_read = None;
+            form.stored = Some("synthetic-marker".into());
+            assert_eq!(form.auto_login_step(&shown), Some(super::super::AutoLoginStep::Start));
         }
     }
 

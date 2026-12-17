@@ -330,17 +330,18 @@ impl App {
         }
     }
 
-    /// The store answered the `--login` account's reads: the login starts
-    /// with the password found, or the form opens on the account.
+    /// The store answered the reads of the account `--login` or a card
+    /// asked to log in: the login starts with the password found, or the
+    /// form opens on the account.
     fn command_line_login_step(&mut self, step: ui::login::AutoLoginStep) {
         match step {
             ui::login::AutoLoginStep::Start => self.start_command_line_login(),
             ui::login::AutoLoginStep::TypePassword => {
-                log::info!("command line login: no remembered password, waiting for it to be typed");
+                log::info!("login asked for: no remembered password, waiting for it to be typed");
                 self.login_form.editing = true;
             }
             ui::login::AutoLoginStep::Refused => {
-                log::info!("command line login: the credential store refused the password, waiting for Try again or a typed password");
+                log::info!("login asked for: the credential store refused the password, waiting for Try again or a typed password");
                 self.login_form.editing = true;
             }
         }
