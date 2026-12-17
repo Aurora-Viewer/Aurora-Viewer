@@ -3498,3 +3498,21 @@ fn the_chat_page_leads_to_the_conversations_style() {
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
 }
+
+/// #6169: "Raise anyway" before Deluxe (RT)'s first warning answers for the
+/// close risk it was given for; a GPU recovery while Deluxe (RT)'s warning
+/// is open renews the risk, and confirming it asks again.
+#[test]
+fn a_recovery_while_deluxe_waits_asks_before_raising_again() {
+    let t = std::time::Instant::now();
+    let later = t + std::time::Duration::from_secs(240);
+    // no risk: Deluxe applies at once
+    assert!(!resets_ask_before_deluxe(None, None));
+    assert!(!resets_ask_before_deluxe(None, Some(t)));
+    // the second loss came while Deluxe (RT)'s warning was open
+    assert!(resets_ask_before_deluxe(Some(t), None));
+    // answered for that risk: one question only
+    assert!(!resets_ask_before_deluxe(Some(t), Some(t)));
+    // another recovery since the answer: asked again
+    assert!(resets_ask_before_deluxe(Some(later), Some(t)));
+}

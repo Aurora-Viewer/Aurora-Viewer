@@ -1412,7 +1412,10 @@ fn preset_choice(
             level.apply(s);
             true
         }
-        _ => gpu_resets_warning(ui, p, s, resets, warning) | deluxe_rt_warning(ui, p, s, warning, resets, at_risk),
+        _ => {
+            gpu_resets_warning(ui, p, s, resets, warning, close_risk)
+                | deluxe_rt_warning(ui, p, s, warning, resets, at_risk.then_some(close_risk).flatten())
+        }
     }
 }
 
@@ -1423,7 +1426,14 @@ fn preset_choice(
 /// chosen (Deluxe (RT)'s own warning follows the first time, without this
 /// one again); "Keep the safe graphics" leaves it as it was. Aurora's own:
 /// the reference viewers do not recover from a lost device.
-fn gpu_resets_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id, deluxe: egui::Id) -> bool {
+fn gpu_resets_warning(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    id: egui::Id,
+    deluxe: egui::Id,
+    close_risk: Option<std::time::Instant>,
+) -> bool {
     use super::widgets::{ActionKind, action_button};
     use crate::graphics_presets::Preset;
     use aurora_i18n::tr;
@@ -1481,10 +1491,16 @@ fn gpu_resets_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui
         return false;
     }
     if level == Preset::Deluxe && !s.deluxe_rt_warned {
-        // answered: Deluxe (RT)'s warning does not ask this one again
+        // answered for this recovery: Deluxe (RT)'s warning does not ask
+        // this one again, unless another recovery comes meanwhile
         ui.data_mut(|d| {
             d.insert_temp(deluxe, true);
-            d.insert_temp(resets_answered(id), true);
+            match close_risk {
+                Some(until) => {
+                    d.insert_temp(resets_answered(id), until);
+                }
+                None => d.remove::<std::time::Instant>(resets_answered(id)),
+            }
         });
         return false;
     }
@@ -1492,9 +1508,20 @@ fn gpu_resets_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui
     true
 }
 
-/// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`.
+/// Set while Deluxe (RT)'s warning follows an answered `gpu_resets_warning`:
+/// the end of the close risk that answer was given for
+/// (`OptionsUi::gpu_close_risk_until`).
 fn resets_answered(resets: egui::Id) -> egui::Id {
     resets.with("answered")
+}
+
+/// Whether confirming Deluxe (RT)'s warning asks the resets' warning first:
+/// while one more GPU loss closes the viewer (`at_risk`, until that
+/// moment), unless "Raise anyway" answered it for that same risk. A recovery
+/// while Deluxe (RT)'s warning was open sets a later end, which that answer
+/// did not cover.
+fn resets_ask_before_deluxe(at_risk: Option<std::time::Instant>, answered: Option<std::time::Instant>) -> bool {
+    at_risk.is_some_and(|until| answered != Some(until))
 }
 
 /// Why Deluxe (RT) cannot be chosen, if it cannot: the reasons of the Ray
@@ -1513,7 +1540,14 @@ fn deluxe_rt_blocked(rt: aurora_render::RayTracingSupport) -> Option<&'static st
 /// and the warning is not shown again (`Settings::deluxe_rt_warned`);
 /// "Cancel" leaves the level as it was. Aurora's own: the Legacy Viewer has
 /// no traced level.
-fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui::Id, resets: egui::Id, at_risk: bool) -> bool {
+fn deluxe_rt_warning(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut Settings,
+    id: egui::Id,
+    resets: egui::Id,
+    at_risk: Option<std::time::Instant>,
+) -> bool {
     use super::widgets::{ActionKind, action_button, primary_button_sized};
     use aurora_i18n::tr;
     if !ui.data(|d| d.get_temp::<bool>(id).unwrap_or(false)) {
@@ -1545,20 +1579,21 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
             }
         });
     });
-    let answered = ui.data(|d| d.get_temp::<bool>(resets_answered(resets)).unwrap_or(false));
+    let answered = ui.data(|d| d.get_temp::<std::time::Instant>(resets_answered(resets)));
     if chosen || closed || modal.should_close() {
         ui.data_mut(|d| {
             d.remove::<bool>(id);
-            d.remove::<bool>(resets_answered(resets));
+            d.remove::<std::time::Instant>(resets_answered(resets));
         });
     }
     if !chosen {
         return false;
     }
     s.deluxe_rt_warned = true;
-    // the second GPU loss came while this warning was open: the resets'
-    // warning asks before the level goes up (#6169)
-    if at_risk && !answered {
+    // the second GPU loss came while this warning was open, or another
+    // recovery since the resets' warning was answered: it asks before the
+    // level goes up (#6169)
+    if resets_ask_before_deluxe(at_risk, answered) {
         ui.data_mut(|d| d.insert_temp(resets, crate::graphics_presets::Preset::Deluxe));
         return false;
     }
