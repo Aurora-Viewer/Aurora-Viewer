@@ -407,8 +407,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             } else if freeze_text.trim().is_empty()
                 && stall_text.trim().is_empty()
                 && answered_late
-                && number("answered_freeze")
-                    .is_some_and(|id| number("freezes") == Some(id) && super::watchdog::freeze_number(&answered_text) == Some(id))
+                && number("answered_freeze").is_some_and(|id| {
+                    super::watchdog::freezes_begun(dir) == Some(id) && super::watchdog::freeze_number(&answered_text) == Some(id)
+                })
             {
                 from_answered = !answered_freeze.is_empty();
                 answered_freeze
@@ -2623,6 +2624,19 @@ mod tests {
         let body = build_at(&record, &dir, None).body;
         assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
         assert!(!body.contains("### Stack"), "{body}");
+        // `alive.txt` could not be replaced when the later freeze began (a
+        // viewer ended before the rename, or the rename refused), and the
+        // stacks could not be removed: its pending copy tells that freeze
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
+        std::fs::write(dir.join("alive.pending"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // an older pending copy left by an earlier refused rename tells
+        // nothing new: the stacks show
+        std::fs::write(dir.join("alive.pending"), alive(1, 1, 1050)).unwrap();
+        assert!(build_at(&record, &dir, None).body.contains("At the freeze the window came out of"));
+        std::fs::remove_file(dir.join("alive.pending")).unwrap();
         // an older viewer's `alive.txt`, with no numbers: none shown
         std::fs::write(
             dir.join("alive.txt"),

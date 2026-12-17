@@ -574,9 +574,11 @@ pub fn freeze_number(text: &str) -> Option<u64> {
 }
 
 /// Freeze number `begun` began: the last freeze's stacks go, and the sign
-/// of life says at once that a later freeze began (`freezes`), so that the
-/// report leaves them out even when they could not be removed and this
-/// freeze saves none of its own. Returns whether `alive.txt` was written.
+/// of life says at once that a later freeze began (`freezes`, read from
+/// its pending copy too: [`freezes_begun`]), so that the report leaves them
+/// out even when they could not be removed and this freeze saves none of
+/// its own. Only a folder that refuses both the removal and the new copy
+/// keeps them shown. Returns whether `alive.txt` was written.
 fn freeze_began(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option<Answered>) -> bool {
     let _ = std::fs::remove_file(dir.join(FREEZE_ANSWERED));
     write_alive(dir, responsive, begun, answered)
@@ -781,6 +783,20 @@ pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
     read_values(&dir.join("alive.txt"))
 }
 
+/// The number of the last freeze begun (`freezes`) in `alive.txt`, or in
+/// its pending copy when that tells a later one: a viewer ended between the
+/// copy and its rename, or a rename refused, still says that a later freeze
+/// began.
+pub fn freezes_begun(dir: &Path) -> Option<u64> {
+    let begun = |values: Vec<(String, String)>| {
+        values
+            .into_iter()
+            .find(|(k, _)| k == "freezes")
+            .and_then(|(_, v)| v.parse::<u64>().ok())
+    };
+    begun(read_alive(dir)).max(begun(read_values(&dir.join("alive.pending"))))
+}
+
 /// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
 pub fn read_state_at_loss(dir: &Path) -> Vec<(String, String)> {
     read_values(&dir.join(super::STATE_AT_LOSS))
@@ -930,6 +946,25 @@ mod tests {
         let kept = std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
         assert_eq!(freeze_number(&kept), Some(2));
         assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6627: a new freeze whose stacks could not be removed and
+    /// whose sign of life stopped before its rename still tells it began,
+    /// from the pending copy.
+    #[test]
+    fn the_last_freeze_begun_is_read_from_the_pending_copy_too() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(freezes_begun(&dir), None);
+        write_alive(&dir, Some(1000), 1, None);
+        assert_eq!(freezes_begun(&dir), Some(1));
+        // the copy written, its rename never done
+        std::fs::write(dir.join("alive.pending"), "tick=1006\nfreezes=2\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(2));
+        // an older copy left by a refused rename tells nothing new
+        std::fs::write(dir.join("alive.pending"), "tick=990\n").unwrap();
+        assert_eq!(freezes_begun(&dir), Some(1));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
