@@ -312,6 +312,11 @@ impl App {
         self.login_form.password.clear();
         self.sync_remembered_password();
         let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        // an account without a card waits in the form: the cards would
+        // select a saved one in its place
+        if !self.login_form.accounts.iter().any(|account| account.key() == key) {
+            self.login_form.editing = true;
+        }
         self.login_form.auto_login = Some(key.clone());
         match self.login_form.auto_login_step(&key) {
             Some(true) => self.start_command_line_login(),
