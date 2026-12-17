@@ -23,7 +23,7 @@ impl App {
     fn grid_said(&self) -> Option<far_terrain::GridSaid> {
         (!self.demo && self.settings.grid == crate::settings::GridChoice::Custom).then(|| far_terrain::GridSaid {
             features: self.world.main().is_some_and(|r| r.features_known),
-            named: self.world.opensim_extras().is_some_and(|e| !e.grid_url.is_empty()),
+            named: crate::grids::names_grid(self.world.opensim_extras()),
             named_before: self.world.grid_named,
         })
     }

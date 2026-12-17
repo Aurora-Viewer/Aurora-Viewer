@@ -300,6 +300,14 @@ pub fn here(home: Option<&str>, extras: Option<&OpenSimExtras>) -> Option<String
     Some(extras.and_then(|e| authority(&e.grid_url)).unwrap_or_else(|| home.to_owned()))
 }
 
+/// Whether a region names the grid it is on: a GridURL `here` takes, not
+/// merely one that is not empty. What is kept under a grid's name asks this
+/// (`far_terrain::grid_sure`), so that an address `here` cannot read never
+/// passes for a name while the login grid's is used in its place.
+pub fn names_grid(extras: Option<&OpenSimExtras>) -> bool {
+    extras.is_some_and(|e| authority(&e.grid_url).is_some())
+}
+
 /// The grid the agent is on now, as a Hypergrid address (`host[:port]`), on
 /// an OpenSim grid; None on Second Life. After a Hypergrid teleport it is
 /// the visited grid, not the login one. Port of
@@ -734,6 +742,20 @@ mod tests {
             Some("other.example:8002")
         );
         assert_eq!(here(None, Some(&visiting("other.example:8002"))), None);
+        // an address that cannot be read falls back to the login grid, and
+        // is no name: nothing is kept under the login grid's for it
+        for (url, named) in [
+            ("http://other.example:8002/", true),
+            ("", false),
+            ("http://", false),
+            ("ftp://other.example/", false),
+        ] {
+            let extras = visiting(url);
+            assert_eq!(names_grid(Some(&extras)), named, "{url:?}");
+            let grid = here(Some("gate.example:8003"), Some(&extras));
+            assert_eq!(grid.as_deref() != Some("gate.example:8003"), named, "{url:?}");
+        }
+        assert!(!names_grid(None));
         // the login grid by its login, discovery or gatekeeper address
         assert!(same_grid(&settings, "login.example:8002", "gate.example:8003"));
         assert!(same_grid(&settings, "grid.example", "gate.example:8003"));
