@@ -186,7 +186,9 @@ fn water_swash_rise(theta: f32) -> vec2<f32> {
 // the world as the regions change, kilometres away a few degrees of the
 // refracted swell's turn (round a rock, over a shoal) moved them by whole
 // groups within metres, and a storm's swell stood up and folded in jagged
-// sheets there (the human, 2026-12-14 and 16).
+// sheets there (the human, 2026-12-14 and 16). (So they peel along a beach
+// facing the open sea; along one the swell wraps round, a set comes in all
+// along it at once: TASKS.md.)
 fn water_sets(sea: WaterSea, at: WaterSeaAt, p: vec2<f32>, time: f32, shift: f32) -> f32 {
     if(clamp(at.lake,0.0,1.0)>0.5){return 1.0;}
     let theta=at.phase-(sea.foam.w+sea.omega.x*(time-sea.frame.z))+shift;
