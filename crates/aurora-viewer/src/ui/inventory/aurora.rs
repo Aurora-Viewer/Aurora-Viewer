@@ -424,6 +424,7 @@ pub(super) fn contents(
     let base = base(inv, st);
     if st.browse.is_nil() || !inv.folders.contains_key(&st.browse) || (base != inv.root && !rules::under(inv, st.browse, base)) {
         st.browse = base;
+        st.browse_moved_itself();
     }
     if layout != Layout::Compact {
         st.demo_explorer_now(inv);
@@ -750,6 +751,10 @@ fn explorer_list(
             if let Some(folder) = if into { Some(id) } else { rules::parent(inv, id) } {
                 revealed = st.browse != folder;
                 st.browse = folder;
+                // the waiting copied folder's own reveal: not the user's move
+                if st.pending_select.as_ref().is_some_and(|pending| pending.id == id) {
+                    st.browse_moved_itself();
+                }
             }
             st.reveal_path.clear();
             if into {
@@ -2444,6 +2449,67 @@ mod tests {
         assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's parent");
         assert!(h.st.pending_select.is_none());
         assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: Back moves the explorer with nothing selected
+    /// before and after, so nothing but its folder changes. When the copy's
+    /// reply lands in that frame, the waiting folder's reveal does not take
+    /// the explorer back to the folder's parent: the explorer's folder is in
+    /// the snapshot, and only its own moves (the reveal) follow it.
+    #[test]
+    fn back_in_the_frame_a_copy_arrives_is_not_undone() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let mut tops: Vec<Uuid> = h
+            .inv
+            .folders
+            .values()
+            .filter(|f| f.info.parent == root && f.info.type_default < 0)
+            .map(|f| f.info.id)
+            .collect();
+        tops.sort();
+        let (a, b) = (tops[0], tops[1]);
+        h.st.browse = a;
+        h.frames(2);
+        h.st.browse = b;
+        h.frames(2);
+        assert_eq!(h.st.selected, None);
+        let folder = Uuid::from_u128(7_000_001);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        history::go_back(&h.inv, &mut h.st, &h.prefs, 1);
+        assert_eq!(h.st.browse, a, "Back");
+        h.frames(3);
+        assert_eq!(h.st.browse, a, "Back's folder, not the copied folder's parent");
+        assert!(h.st.pending_select.is_none());
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: the keys choose a row in the frame the waiting
+    /// copied folder's reveal would scroll to it: the reveal is dropped
+    /// before it overrides the keys' scroll, so the row the keys chose stays
+    /// in sight.
+    #[test]
+    fn the_keys_in_the_frame_a_copy_arrives_keep_their_row_in_sight() {
+        let mut h = copied_folder_harness(0, false);
+        // not waiting yet: the user picks a row near the top first
+        h.st.drop_copied();
+        h.frames(2);
+        let order = h.st.flat.order.clone();
+        h.click(name_of(h.row(order[1].as_u128())), Default::default());
+        assert_eq!(h.st.selected, Some(order[1]));
+        // the copy's reply and the arrow key in the same frame
+        h.st.show_copied_folder(&h.inv, &h.prefs, COPIED);
+        press(&mut h, egui::Key::ArrowDown);
+        assert_eq!(h.st.selected, Some(order[2]), "the keys' row");
+        assert!(h.st.pending_select.is_none());
+        assert!(h.st.visible.contains(&order[2]), "the keys' row stays in sight");
+        assert!(!h.st.visible.contains(&COPIED), "the list did not scroll to the copied folder");
     }
 
     /// #5646 on All, the explorer in another folder with its folder filter

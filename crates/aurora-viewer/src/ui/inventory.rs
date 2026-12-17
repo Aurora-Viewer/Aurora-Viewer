@@ -594,13 +594,14 @@ pub struct InventoryWindow {
 }
 
 /// A selection waiting for its row to be drawn (`InventoryUi::
-/// show_copied_folder`): LLFolderView::setSelectionByID (Firestorm,
-/// indra/llui/llfolderview.cpp) keeps it (mSelectThisID) until the item
-/// passes the filter, so a hidden row never becomes what Delete acts on.
+/// show_copied_folder`): LLInventoryPanel::setSelectionByID (Firestorm,
+/// indra/newview/llinventorypanel.cpp) keeps it (mSelectThisID) until the
+/// item passes the filter, so a hidden row never becomes what Delete acts on.
 /// Any change since then of the selection (a click, even on the row
 /// already selected, Ctrl+A, the keys) or of the
-/// view (tab, search, "Search in", filters, the explorer's folder filter:
-/// the sidebar going elsewhere) cancels it, with its reveal.
+/// view (tab, search, "Search in", filters, the explorer's folder filter
+/// or its folder: the sidebar, Back, a breadcrumb going elsewhere) cancels
+/// it, with its reveal.
 struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
@@ -611,6 +612,9 @@ struct PendingSelect {
     /// `InventoryUi::view_changes` then: the changes of the view the
     /// snapshot does not see (`view_changed`).
     view_changes: u64,
+    /// The explorer's folder, moved by the user only: the explorer's own
+    /// moves follow it (`browse_moved_itself`).
+    browse: Uuid,
 }
 
 impl PendingSelect {
@@ -623,6 +627,7 @@ impl PendingSelect {
             view: (st.tab, st.search.clone(), st.filters.clone()),
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
             view_changes: st.view_changes,
+            browse: st.browse,
         }
     }
 
@@ -635,6 +640,7 @@ impl PendingSelect {
             || self.view.2 != st.filters
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
             || self.view_changes != st.view_changes
+            || self.browse != st.browse
     }
 }
 
@@ -1696,6 +1702,17 @@ impl InventoryUi {
     /// folder's parent).
     pub(super) fn view_changed(&mut self) {
         self.view_changes = self.view_changes.wrapping_add(1);
+    }
+
+    /// The explorer went to another folder by itself: its reveal going into
+    /// the waiting copied folder's parent, or a window's explorer put back
+    /// under its folder (the first draw of a window opened for the copy).
+    /// Not the user's change of the view: the folder keeps waiting.
+    fn browse_moved_itself(&mut self) {
+        let browse = self.browse;
+        if let Some(pending) = &mut self.pending_select {
+            pending.browse = browse;
+        }
     }
 
     /// The explorer emptied its folder filter itself, on going into the
@@ -3043,6 +3060,11 @@ fn search_scroll(
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
     tree_spacing(ui);
     let navigated = keyboard::navigate(ui, inv, st, true);
+    // the keys chose a row: a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll
+    if navigated {
+        st.drop_stale_pending();
+    }
     let total = st.result_tree.rows.len();
     let mut scroll = list_scroll(ui, height);
     let restore = st.scroll_restore.take();
