@@ -288,6 +288,9 @@ pub(super) enum Action {
     Restore,
 }
 
+/// Two turns apart by less than this are the same (`Session::edited`).
+const SAME_TURN: f32 = 0.9999999;
+
 impl Editor {
     /// Do what the expressions panel asked.
     pub(super) fn expression_action(&mut self, rig: &Rig, action: Action) {
@@ -334,8 +337,11 @@ impl Editor {
     /// captured pose's, where `face_expression` replays it.
     pub(super) fn captured_face(&self, rig: &Rig) -> Option<Vec<Joint>> {
         let session = self.poser.sessions.get(&self.poser.subject).filter(|s| s.enabled)?;
+        // a joint Also .bvh released counts even back at its captured
+        // turn: its origin moved, so the turn on screen is not the base's
+        let released = |b: usize| session.pose.origin[b].dot(session.base.origin[b]).abs() < SAME_TURN;
         let joints = (0..rig.len())
-            .filter(|&b| group(&rig.canonical_names[b]) == FACE_GROUP && session.edited(b))
+            .filter(|&b| group(&rig.canonical_names[b]) == FACE_GROUP && (session.edited(b) || released(b)))
             .map(|bone| {
                 let shown = session.pose.origin[bone].inverse() * session.pose.rotations[bone];
                 let change = (session.base.rotations[bone].inverse() * session.base.origin[bone] * shown).normalize();

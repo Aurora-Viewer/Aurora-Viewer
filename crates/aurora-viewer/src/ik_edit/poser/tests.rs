@@ -4584,29 +4584,33 @@ fn an_expression_replaces_the_last_and_the_wink_follows_the_side() {
 
 #[test]
 fn a_slot_keeps_the_face_shown_once_an_export_released_it() {
-    let (world, mut editor) = fixture();
-    let rig = world.avatar_lib.rig.clone();
-    let jaw = rig.names["mFaceJaw"];
-    let (captured, shown) = (Quat::from_rotation_y(0.2), Quat::from_rotation_y(0.3));
+    // a turn on screen other than the captured one, then the same one: the
+    // joint is then where it was captured, and only its origin tells
+    for angle in [0.3, 0.2] {
+        let (world, mut editor) = fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let jaw = rig.names["mFaceJaw"];
+        let (captured, shown) = (Quat::from_rotation_y(0.2), Quat::from_rotation_y(angle));
 
-    // the jaw captured open, then released by Also .bvh: its turn counts
-    // from the rest, and the window shows it
-    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
-    session.enabled = true;
-    let base = Arc::make_mut(&mut session.base);
-    base.rotations[jaw] = rig.local_rot[jaw] * captured;
-    base.origin[jaw] = base.rotations[jaw];
-    let pose = Arc::make_mut(&mut session.pose);
-    pose.origin[jaw] = rig.local_rot[jaw];
-    pose.rotations[jaw] = rig.local_rot[jaw] * shown;
+        // the jaw captured open, then released by Also .bvh: its turn counts
+        // from the rest, and the window shows it
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        session.enabled = true;
+        let base = Arc::make_mut(&mut session.base);
+        base.rotations[jaw] = rig.local_rot[jaw] * captured;
+        base.origin[jaw] = base.rotations[jaw];
+        let pose = Arc::make_mut(&mut session.pose);
+        pose.origin[jaw] = rig.local_rot[jaw];
+        pose.rotations[jaw] = rig.local_rot[jaw] * shown;
 
-    // the slot puts back the turn that was on screen
-    let builtins = editor.poser.expressions.slots().len();
-    editor.expression_action(&rig, expressions::Action::Add);
-    editor.face_expression(&rig, builtins);
-    let pose = &editor.poser.sessions[&world.agent_id].pose;
-    let turn = (pose.origin[jaw].inverse() * pose.rotations[jaw]).normalize();
-    assert!(turn.angle_between(shown) < 1e-4, "{turn:?}");
+        // the slot puts back the turn that was on screen
+        let builtins = editor.poser.expressions.slots().len();
+        editor.expression_action(&rig, expressions::Action::Add);
+        editor.face_expression(&rig, builtins);
+        let pose = &editor.poser.sessions[&world.agent_id].pose;
+        let turn = (pose.origin[jaw].inverse() * pose.rotations[jaw]).normalize();
+        assert!(turn.angle_between(shown) < 1e-4, "{angle}: {turn:?}");
+    }
 }
 #[test]
 fn reopening_the_poser_keeps_its_expression_slots() {
