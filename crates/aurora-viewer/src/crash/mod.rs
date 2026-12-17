@@ -89,8 +89,11 @@ struct Session {
 
 /// The log has an immutable session-specific path, so a second instance or
 /// an immediate restart cannot rotate it into another crash's report.
-pub fn session_log() -> Option<std::fs::File> {
-    std::fs::File::create(SESSION.get()?.dir.join("session.log")).ok()
+/// With that path, which the start's message box names when the viewer's own
+/// log could not be opened (`app/graphics_start.rs`).
+pub fn session_log() -> Option<(std::fs::File, PathBuf)> {
+    let path = SESSION.get()?.dir.join("session.log");
+    Some((std::fs::File::create(&path).ok()?, path))
 }
 
 fn root() -> PathBuf {

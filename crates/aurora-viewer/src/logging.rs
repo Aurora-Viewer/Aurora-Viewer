@@ -54,6 +54,27 @@ pub fn log_path() -> PathBuf {
     logs_dir().join(format!("{}.log", log_stem()))
 }
 
+/// The files `init` could open for this start's lines: its own log, and the
+/// crash session's copy. Set by `init`: before it, neither is open.
+struct Opened {
+    own: bool,
+    session: Option<PathBuf>,
+}
+
+static OPENED: OnceLock<Opened> = OnceLock::new();
+
+/// Whether `init` opened [`log_path`]: a profile whose logs folder cannot
+/// be written (read-only, a full disk) runs without it.
+pub fn log_file_opened() -> bool {
+    OPENED.get().is_some_and(|opened| opened.own)
+}
+
+/// The crash session's copy of this start's lines (`crash::session_log`),
+/// when `init` could open it.
+pub fn session_copy() -> Option<PathBuf> {
+    OPENED.get()?.session.clone()
+}
+
 /// The offline demo logs apart, so it never rotates a live session's log;
 /// `--title` adds the window name (one log per test window) and
 /// AURORA_LOG_NAME picks any other name.
@@ -558,7 +579,12 @@ pub fn init() {
             let _ = file.try_lock_shared();
         }
     }
-    for file in [own, crate::crash::session_log()].into_iter().flatten() {
+    let session = crate::crash::session_log();
+    let _ = OPENED.set(Opened {
+        own: own.is_some(),
+        session: session.as_ref().map(|(_, path)| path.clone()),
+    });
+    for file in [own, session.map(|(file, _)| file)].into_iter().flatten() {
         sinks.push(Box::new(LogFile(file)));
     }
     let tee = match Queue::start(sinks, QUEUE_LINES) {
