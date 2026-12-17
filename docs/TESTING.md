@@ -16614,6 +16614,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
 | `AURORA_PROFILE_TRACE=<path>\|1` | Profile timeline file for Perfetto (see [Profiling](#profiling)) |
 | `AURORA_PROFILE_TRACE_SECONDS=<n>` | Profile timeline ring length in seconds (default 20; see [Profiling](#profiling)) |
+| `AURORA_PROFILE_TRACE_EVENTS=<n>` | Profile timeline retained-history cap in exported events (default 1,500,000; see [Profiling](#profiling)) |
 | `AURORA_PROFILE_EXTRA=<list>` | Optional per-item trace marks: `objects` (costliest object syncs), `avatars` (costliest avatar poses), `all` (both); see [Profiling](#profiling) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
@@ -20981,7 +20982,17 @@ backlogged packet start when the previous span ends, so no track
 partially overlaps itself (Perfetto would otherwise spill slices to
 an overflow track), and on Apple GPUs the GPU lane is
 timed pass by pass, as the `g_*` times are. A result delivered again
-because no new one came back is recorded once, by packet index.
+because no new one came back is recorded once, by (generation,
+packet index): the renderer stamps the packet its main-side stats
+describe, and finished packets queue for the recorder, so a call
+that returns two results keeps both (a recreated renderer restarts
+its index under a new generation). The ring is also capped at
+`AURORA_PROFILE_TRACE_EVENTS` exported events (default 1,500,000;
+the newest history is kept): an hour at demo density would be
+gigabytes of JSON, and the trace header reports the retained
+`frames` and `events_estimate` plus packets dropped from the
+renderer's ready queue. The JSON streams into the file (or its
+gzip) event by event; it is never held whole in memory.
 Pipelines compiled while recording ride `compile <n>` lanes (one per
 compile worker, `compile main` for the making thread): each slice is
 named by the pipeline's label and lasts the measured make time, so a
