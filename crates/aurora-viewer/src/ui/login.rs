@@ -667,7 +667,10 @@ impl LoginForm {
             }
             return None;
         };
-        self.store_dismissed = refusal;
+        // a password refused and not read since (a 2FA-only Try again, which
+        // lifted the marks to ask the store) keeps the account from being
+        // read again on its own: the focus back included
+        self.store_dismissed = refusal || (read.password.is_none() && self.store_refused);
         self.refused_for = self.store_dismissed.then(|| key.clone());
         if let Some(password) = read.password {
             // recorded even with Remember password switched off while the
@@ -778,7 +781,10 @@ impl LoginForm {
     /// send. Like the password's, it reads the account again only when
     /// pressed, without turning Remember password on.
     pub fn mfa_refused(&self, key: &(String, String), password_notice: bool) -> bool {
-        self.remember_mfa && !password_notice && self.store_dismissed && self.refused_for.as_ref() == Some(key)
+        // not once its read was answered (found or none kept): the account
+        // may stay dismissed for its refused password alone
+        let answered = self.mfa_answered && self.mfa_for.as_ref() == Some(key);
+        self.remember_mfa && !password_notice && !answered && self.store_dismissed && self.refused_for.as_ref() == Some(key)
     }
 
     /// The old single-account 2FA value of the settings (`legacy`), once
@@ -3299,7 +3305,18 @@ mod tests {
         both.store_retry_mfa = true;
         assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), Some((false, true)));
         assert_eq!(both.password, "synthetic-typed");
+        // none kept: the 2FA notice goes, the password's refusal stays, and
+        // nothing reads the account again on its own (the focus back)
+        store.answers = Some(false);
         answer(&mut both, &alpha, remember, &store);
+        assert!(!both.mfa_refused(&alpha, false), "answered");
+        assert!(both.store_dismissed, "still kept from the store");
+        for frame in 0..20 {
+            if frame % 10 == 0 {
+                assert!(!both.focus_returned());
+            }
+            assert_eq!(sync_frame(&mut both, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
         // the password was not read again: erased, its Try again is offered
         both.password.clear();
         assert!(both.store_refused, "the password's refusal stays");
