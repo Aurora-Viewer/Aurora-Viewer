@@ -3,6 +3,7 @@
 
 use super::{Scene, anchors, anim, water_contacts};
 use crate::frame_par::Grain;
+use crate::frame_profile::{Part, Parts};
 use crate::world::World;
 use aurora_render::water_effects::SEA_EXTENT;
 use aurora_render::{WaterEffects, WaterEvent, WaterGround};
@@ -1268,7 +1269,9 @@ impl Scene {
         wind: glam::Vec2,
         tune: aurora_render::water_sea::SeaTune,
         shore_maps: Vec<aurora_render::water_shore::ShoreMap>,
+        parts: &mut Parts,
     ) {
+        let t = Instant::now();
         let mut effects = std::mem::take(&mut self.water_effects);
         // the wind sea as a spectrum (aurora_render::water_fft) while the
         // waves show and the Sea panel draws it so; its FFTs cost nothing
@@ -1281,6 +1284,7 @@ impl Scene {
         // (the lakes' chop only while some water around takes it)
         effects.sea.set_lakes(effects.sea_grid.as_ref().is_some_and(|g| g.lakes));
         effects.follow_region(world, eye.truncate());
+        let t = parts.lap(Part::ParamsWaterFollow, t);
         // (with enhanced water off nothing reads the sea, every reader is
         // behind its switch: it rests, its whitecaps not measured twice a
         // second, and takes the wind as it is when turned on again)
@@ -1293,6 +1297,7 @@ impl Scene {
         self.lists.water_spray = if waves && settings.splashes { tune.spray } else { 0.0 };
         // (the CPU's samplers read the maps of this frame, as the GPU)
         effects.ground.ocean = effects.sea.maps();
+        let t = parts.lap(Part::ParamsWaterAdvance, t);
         // waves crashing on walls and rocks throw up spray (water_crash.rs)
         if waves && settings.splashes {
             let sea = &self.lists.water_sea;
@@ -1326,6 +1331,7 @@ impl Scene {
         } else {
             effects.crashes.clear();
         }
+        let t = parts.lap(Part::ParamsWaterCrash, t);
         // water drips off the wet avatars (avatar_drip.rs)
         if settings.enabled && settings.wet_avatars && settings.wet_drips && settings.splashes {
             let avatars: Vec<uuid::Uuid> = world.objects.avatars().map(|(_, o)| o.full_id).collect();
@@ -1345,6 +1351,7 @@ impl Scene {
         } else {
             effects.drip.clear();
         }
+        parts.lap(Part::ParamsWaterDrip, t);
         // how far the sea grid's crossfade has gone (read alike by the
         // shaders and the CPU's samplers)
         self.lists.water_sea.shore[0] = effects.sea_grid.as_ref().map_or(1.0, |g| g.blend(time));
