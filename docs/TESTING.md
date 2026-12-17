@@ -16537,9 +16537,12 @@ What the inventory must show with these scenarios:
   map is taken as n MB (`aurora-render/src/vram.rs`, `mappable_mb`). A
   discrete GPU with no Resizable BAR gives the CPU a window of about
   256 MB, shared by every program that draws; under 1024 MB the viewer
-  keeps its staging pool to 64 MB (2 × 32 MB instead of 8 × 32 MB; an
-  integrated GPU or a card under 4 GB keeps its 4 × 16 MB). 246 is the figure of an NVIDIA card without Resizable
-  BAR. The log line `staging pool: … MB in … MB chunks (mappable video memory: …)` says
+  keeps its staging pool to 64 MB. The 32 and 28 MB buffers each fit a
+  2048² RGBA mip chain. Two 2 MB buffers can take smaller uploads while
+  both large ones are in flight. Only the largest accepts a single region
+  over 28 MB. An integrated GPU or a card under 4 GB keeps its 4 × 16 MB.
+  246 is the figure of an NVIDIA card without Resizable BAR.
+  The log line `staging pool: … MB, largest chunk … MB (mappable video memory: …)` says
   which pool was made; on Linux with an NVIDIA card,
   `nvidia-smi -q` (`BAR1 Memory Usage`) shows what the viewer takes of
   the window, before and after.

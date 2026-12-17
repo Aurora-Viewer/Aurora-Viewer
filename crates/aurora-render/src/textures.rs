@@ -471,6 +471,56 @@ pub struct MipLevel<'a> {
     pub data: &'a [u8],
 }
 
+/// The streamer can give up its large RGBA levels after a successful
+/// placement. Keep the small ones for UI previews and foliage detection.
+enum RgbaChain<'a> {
+    Borrowed(&'a [MipLevel<'a>]),
+    Streamed(&'a mut [(u32, u32, Vec<u8>)], u32),
+}
+
+impl RgbaChain<'_> {
+    fn key(&self, max_dim: u32) -> Option<PageKey> {
+        match self {
+            Self::Borrowed(mips) => page_key(mips, max_dim),
+            Self::Streamed(mips, _) => chain_key(
+                TexelFormat::Rgba8,
+                mips.iter().map(|(w, h, data)| rgba_level(*w, *h, data)),
+                max_dim,
+            ),
+        }
+    }
+
+    fn record(self, writes: &mut GpuWrites, texture: &wgpu::Texture, slot: u32, layer: u32, count: u32) {
+        let dst = |mip, width, height| TexelDst {
+            mip,
+            x: 0,
+            y: 0,
+            layer,
+            width,
+            height,
+        };
+        match self {
+            Self::Borrowed(levels) => {
+                for (i, m) in levels.iter().take(count as usize).enumerate() {
+                    writes.write_slot_texture(texture, dst(i as u32, m.width, m.height), m.data, slot);
+                }
+            }
+            Self::Streamed(levels, keep_side) => {
+                let last = levels.len().saturating_sub(1);
+                for (i, (w, h, data)) in levels.iter_mut().take(count as usize).enumerate() {
+                    let dst = dst(i as u32, *w, *h);
+                    // A chain without a small level uses its last for foliage.
+                    if (*w).max(*h) > keep_side && i != last {
+                        writes.take_slot_texture(texture, dst, data, slot);
+                    } else {
+                        writes.write_slot_texture(texture, dst, data, slot);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What makes textures share a page: level-0 size, mip count and texel
 /// format (RGBA8, or BC7 for the streamed textures that compress well).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -505,6 +555,10 @@ fn level_dim(size: u32, level: u32) -> u32 {
     size.checked_shr(level).unwrap_or(0).max(1)
 }
 
+fn rgba_level(w: u32, h: u32, data: &[u8]) -> (u32, u32, bool) {
+    (w, h, u64::from(w) * u64::from(h) <= (data.len() / 4) as u64)
+}
+
 /// Page key of a mip chain: level 0 must be valid and fit the device; only
 /// the levels that form a chain from it are kept (each half the previous,
 /// data long enough), as the standalone textures did. A short level 0 is
@@ -512,8 +566,7 @@ fn level_dim(size: u32, level: u32) -> u32 {
 fn page_key(mips: &[MipLevel], max_dim: u32) -> Option<PageKey> {
     chain_key(
         TexelFormat::Rgba8,
-        mips.iter()
-            .map(|m| (m.width, m.height, m.data.len() >= m.width as usize * m.height as usize * 4)),
+        mips.iter().map(|m| rgba_level(m.width, m.height, m.data)),
         max_dim,
     )
 }
@@ -1057,20 +1110,8 @@ impl PageStore {
     }
 
     fn upload(&self, writes: &mut GpuWrites, slot: u32, page: u32, layer: u32, mips: &[MipLevel], count: u32) {
-        let Some(p) = self.page(page) else {
-            return;
-        };
-        // `page_key` checked every level kept: sizes and data lengths
-        for (i, m) in mips.iter().take(count as usize).enumerate() {
-            let dst = TexelDst {
-                mip: i as u32,
-                x: 0,
-                y: 0,
-                layer,
-                width: m.width,
-                height: m.height,
-            };
-            writes.write_slot_texture(&p.texture, dst, m.data, slot);
+        if let Some(p) = self.page(page) {
+            RgbaChain::Borrowed(mips).record(writes, &p.texture, slot, layer, count);
         }
     }
 
@@ -1188,14 +1229,21 @@ impl PageStore {
     }
 
     fn replace(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: &[MipLevel]) -> bool {
+        self.replace_rgba(device, writes, slot, RgbaChain::Borrowed(mips))
+    }
+
+    fn replace_rgba(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: RgbaChain<'_>) -> bool {
         self.refused_for_memory = false;
-        let Some(key) = page_key(mips, self.max_dim) else {
+        let Some(key) = mips.key(self.max_dim) else {
             return false;
         };
         let Some((page, layer, back)) = self.target(device, slot, key) else {
             return false;
         };
-        self.upload(writes, slot, page, layer, mips, key.mips);
+        let Some(p) = self.page(page) else {
+            return false;
+        };
+        mips.record(writes, &p.texture, slot, layer, key.mips);
         self.touch(slot);
         if let Some(back) = back
             && let Some(Some(s)) = self.slots.get(slot as usize)
@@ -1962,6 +2010,17 @@ impl TextureTable {
         self.store.replace(device, writes, slot, mips)
     }
 
+    pub(crate) fn replace_streamed(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        slot: u32,
+        mips: &mut [(u32, u32, Vec<u8>)],
+        keep_side: u32,
+    ) -> bool {
+        self.store.replace_rgba(device, writes, slot, RgbaChain::Streamed(mips, keep_side))
+    }
+
     /// Replace the contents of a slot from a staged mip chain (its region
     /// must be ready); the copies go to the frame's upload encoder.
     pub fn replace_staged(&mut self, device: &wgpu::Device, uploads: &mut UploadQueue, slot: u32, staged: &StagedTexture) -> bool {
@@ -2661,6 +2720,21 @@ mod tests {
                 data: &data[..(width * height * 4) as usize],
             })
             .collect()
+    }
+
+    #[test]
+    fn streamed_rgba_accepts_the_same_levels_as_borrowed_rgba() {
+        let mut levels = build_mips(512, 16, vec![127; 512 * 16 * 4], 16);
+        for at in (0..levels.len()).rev() {
+            let expected = page_key(&mip_levels(&levels), 1024);
+            assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), expected);
+            levels[at].2.pop();
+        }
+        let original = levels.clone();
+        assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), None);
+        assert_eq!(levels, original);
+        let mut bad = vec![(u32::MAX, u32::MAX, Vec::new())];
+        assert_eq!(RgbaChain::Streamed(&mut bad, 256).key(1024), None);
     }
 
     #[test]
@@ -3364,6 +3438,45 @@ mod tests {
             out.push(level);
         }
         out
+    }
+
+    /// The read-back helper has a 256 byte pitch. Use a tall texture so
+    /// that the largest levels can move while every row fits that pitch.
+    #[test]
+    #[ignore]
+    fn streamed_rgba_keeps_preview_levels_and_round_trips_every_alpha() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let mut store = PageStore::new(4096, 64, device.limits().max_texture_array_layers.min(MAX_LAYERS), 4096);
+        let mut writes = GpuWrites::default();
+        let white = [MipLevel {
+            width: 1,
+            height: 1,
+            data: &[255; 4],
+        }];
+        for _ in 0..RESERVED {
+            store.create(&device, &mut writes, &white).expect("reserved slot");
+        }
+        let slot = store.create_placeholder().expect("placeholder");
+        for (index, side) in [256, 1024].into_iter().enumerate() {
+            let mut levels = build_mips(64, 2048, texels(index as u32, 64, 2048, 0), 16);
+            let expected: Vec<_> = levels.iter().map(|(_, _, px)| px.clone()).collect();
+            assert!(store.replace_rgba(&device, &mut writes, slot, RgbaChain::Streamed(&mut levels, side)));
+            for ((w, h, data), original) in levels.iter().zip(&expected) {
+                if (*w).max(*h) > side {
+                    assert!(data.is_empty());
+                } else {
+                    assert_eq!(data, original);
+                }
+            }
+            writes.replay(&mut QueueSink(&queue));
+            assert_eq!(read_back(&device, &queue, &store, slot), expected);
+        }
     }
 
     /// GPU round trip: textures created, upgraded (in place and to another

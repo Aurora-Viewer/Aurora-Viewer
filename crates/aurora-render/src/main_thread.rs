@@ -1000,7 +1000,7 @@ impl Renderer {
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
         let uploads = UploadQueue::sized(&device, pool_size);
         log::info!(
-            "staging pool: {} MB in {} MB chunks (mappable video memory: {})",
+            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
             uploads.pool().max_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
@@ -1773,6 +1773,13 @@ impl Renderer {
 
     pub fn replace_texture(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
+    }
+
+    /// A streamed RGBA chain that could not be staged. On success the
+    /// frame takes the large buffers; levels up to keep_side stay readable.
+    pub fn replace_texture_streamed(&mut self, slot: u32, mips: &mut [(u32, u32, Vec<u8>)], keep_side: u32) -> bool {
+        self.textures
+            .replace_streamed(&self.device, &mut self.writes, slot, mips, keep_side)
     }
 
     /// At the viewer's exit only, before the renderer is dropped (winit's

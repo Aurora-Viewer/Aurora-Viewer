@@ -5017,7 +5017,21 @@ What passes from one thread to the other:
   log of the frame under construction; the render thread replays the log of
   frame N just before encoding frame N. A frame is always drawn with the
   data of a single frame, whole, and the uploads keep their order relative
-  to the draws. The replay copies the bytes of the buffer writes into one
+  to the draws. When a worker cannot stage a streamed RGBA texture,
+  the log takes ownership of its large mip levels after placement. The
+  viewer keeps the smaller levels for previews and foliage detection,
+  including levels up to 1024 pixels for the outfit portrait. Both moved
+  and copied levels count against the same frame budget. When the disk
+  cache has already ruled out BC7, a lone worker tries staging once and
+  hands the RGBA chain to the frame if staging is busy. This keeps other
+  reads and decodes moving. Multiple workers keep the bounded wait to
+  limit the number of full chains awaiting upload. On discrete GPUs with
+  a small mappable window, the 64 MiB staging pool has 32 and 28 MiB
+  buffers for full chains and two 2 MiB buffers for smaller requests.
+  It fills the largest available buffer first and returns remapped
+  buffers in size order. A single region above 28 MiB needs the 32 MiB
+  buffer. Other GPUs keep their uniform buffers. The replay
+  copies the bytes of the buffer writes into one
   staging buffer kept mapped and submits one GPU copy per run of writes
   before the frame (`write_staging.rs`), instead of a `Queue::write_buffer`
   per write, which makes a staging buffer of its own each time. Texture
