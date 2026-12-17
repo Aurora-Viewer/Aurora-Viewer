@@ -87,11 +87,11 @@ pub struct Settings {
     pub moderator_text: FontStyle,
     /// FSChatHistoryShowYou (off).
     pub show_you: bool,
-    /// EmotesUseItalic (Legacy Viewer, indra/newview/fschathistory.cpp,
+    /// EmotesUseItalic (Firestorm, indra/newview/fschathistory.cpp,
     /// lltoastimpanel.cpp, llchatitemscontainerctrl.cpp): a `/me` emote is in
     /// italics, or in the message's normal style. Whispers stay in italics
     /// and shouts in bold either way. On by default (human decision
-    /// 2026-12-17; the Legacy Viewer has it off), so the change alters no
+    /// 2026-12-17; Firestorm has it off), so the change alters no
     /// one's chat unless they turn it off; Firestorm's Hybrid mode turns it
     /// on too (app_settings/settings_hybrid.xml).
     pub emotes_use_italic: bool,

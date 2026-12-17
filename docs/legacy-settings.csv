@@ -352,7 +352,7 @@ EditLinkedParts,Boolean,unreviewed,,field `edit_linked`,Select individual parts 
 EffectScriptChatParticles,Boolean,unreviewed,,,"1 = normal behavior, 0 = disable display of swirling lights when scripts communicate"
 EmbeddedLandmarkCopyToInventory,Boolean,unreviewed,,,Copies an embedded landmark to inventory before previewing it
 EmbeddedTextureStealsFocus,Boolean,unreviewed,,,Embedded texture preview will receive focus when opened
-EmotesUseItalic,Boolean,in-aurora,,field `conversation_options.emotes_use_italic`; on by default (human decision 2026-12-17; the Legacy Viewer has it off),Chat emotes are emphasized by using italic font style.
+EmotesUseItalic,Boolean,in-aurora,,field `conversation_options.emotes_use_italic`; on by default (human decision 2026-12-17; Firestorm has it off),Chat emotes are emphasized by using italic font style.
 EmulateCoreCount,U32,unreviewed,,,"For debugging -- number of cores to restrict the main process to, or 0 for no limit. Requires restart."
 EnableAltZoom,Boolean,unreviewed,,,Use Alt+mouse to look at and zoom in on objects
 EnableAppearance,Boolean,unreviewed,,,Enable opening appearance from web link
