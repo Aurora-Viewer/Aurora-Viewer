@@ -3579,6 +3579,20 @@ pub fn config_dir() -> PathBuf {
     for_mode(default_config_root())
 }
 
+/// settings.json's writes refused, the latest one kept: tried again a
+/// little later, then less and less often, and once more at exit
+/// ([`save_before_exit`]). Nothing reads settings.json back during a
+/// session (it is read at the start only), so what a reader sees is the
+/// file as before; once a write goes through, the file holds it.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-settings-retry", "settings");
+
+/// The viewer closing, after the save threads (`saves::wait`), whose last
+/// save of the settings may have been refused and kept owed: tried once
+/// more.
+pub fn save_before_exit() {
+    OWED.finish();
+}
+
 /// The settings folder before the demo's subfolder.
 pub(crate) fn default_config_root() -> PathBuf {
     directories::ProjectDirs::from("org", "Aurora", "AuroraViewer")
@@ -4684,15 +4698,7 @@ impl Settings {
         self.save_interface_account();
         let copy = self.to_saved();
         let path = Self::path();
-        crate::saves::replace(path.clone(), move || {
-            if let Some(dir) = path.parent()
-                && let Err(e) = std::fs::create_dir_all(dir)
-            {
-                log::warn!("cannot create config dir: {e}");
-                return;
-            }
-            copy.write_saved(&path);
-        });
+        crate::saves::replace(path.clone(), move || copy.write_owed(&OWED, &path));
     }
 
     /// `save`, with the view angle `fov` (radians) written as the user's
@@ -4752,14 +4758,42 @@ impl Settings {
         self.to_saved().write_saved(path);
     }
 
-    /// Write `self`, a copy from `to_saved`, as the file at `path`.
+    /// Write `self`, a copy from `to_saved`, as the file at `path`, once.
     fn write_saved(&self, path: &Path) {
+        if let Some(bytes) = self.saved_bytes()
+            && let Err(e) = crate::atomic_file::write(path, &bytes)
+        {
+            log::warn!("cannot save settings: {e}");
+        }
+    }
+
+    /// Write `self`, a copy from `to_saved`, as the file at `path` (its
+    /// folder made if needed); a write refused (a full disk, a folder that
+    /// refuses writes, a file held by another program) keeps these bytes
+    /// owed in `owed`, tried again later and once more at exit
+    /// (`save_retry::OwedFiles`, [`save_before_exit`]). A newer save that
+    /// goes through drops them, so an older state never lands after it.
+    /// The Second Life viewer logs a settings file it cannot open and keeps
+    /// nothing to write again (LLControlGroup::saveToFile,
+    /// indra/llxml/llcontrol.cpp): Aurora's own, as for the other files of
+    /// `save_retry`.
+    fn write_owed(&self, owed: &'static crate::save_retry::OwedFiles, path: &Path) {
+        if let Some(bytes) = self.saved_bytes()
+            && let Err(e) = owed.write(path, bytes)
+        {
+            log::warn!("cannot save settings ({e}): kept, tried again later");
+        }
+    }
+
+    /// The bytes of the file `self` (a copy from `to_saved`) is written as;
+    /// `None` when nothing is to be written (logged).
+    fn saved_bytes(&self) -> Option<Vec<u8>> {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::warn!("settings not saved: settings.json was unreadable at start");
             }
-            return;
+            return None;
         }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
@@ -4769,14 +4803,7 @@ impl Settings {
                 .and_then(|merged| serde_json::to_vec_pretty(&merged)),
             None => serde_json::to_vec_pretty(self),
         };
-        match bytes {
-            Ok(b) => {
-                if let Err(e) = crate::atomic_file::write(path, &b) {
-                    log::warn!("cannot save settings: {e}");
-                }
-            }
-            Err(e) => log::warn!("cannot serialize settings: {e}"),
-        }
+        bytes.map_err(|e| log::warn!("cannot serialize settings: {e}")).ok()
     }
 
     pub fn login_uri(&self) -> String {
@@ -8012,6 +8039,50 @@ mod tests {
             .join(uuid::Uuid::new_v4().to_string());
         std::fs::create_dir_all(&dir).expect("scratch folder");
         dir.join("settings.json")
+    }
+
+    /// A settings write refused (a file stands where the folder should be)
+    /// keeps the latest state owed, the file left as it was; once the
+    /// folder is free, the retry writes that latest state. A save blocked
+    /// (settings.json unreadable at start) owes nothing.
+    #[test]
+    fn a_refused_settings_write_is_kept_and_written_later() {
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-settings-retry", "settings");
+        let dir = scratch_settings_file().parent().expect("scratch folder").to_owned();
+        let folder = dir.join("profile");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        let path = folder.join("settings.json");
+        let older = Settings {
+            glow: false,
+            ..Settings::default()
+        };
+        let newer = Settings {
+            glow: true,
+            draw_distance: 96.0,
+            ..Settings::default()
+        };
+        older.to_saved().write_owed(&OWED, &path);
+        newer.to_saved().write_owed(&OWED, &path);
+        assert!(!path.exists(), "nothing written while refused");
+        let owed = OWED.owed(&path).expect("kept owed");
+        assert_eq!(Some(owed), newer.to_saved().saved_bytes(), "the latest state only");
+        std::fs::remove_file(&folder).expect("blocker removed");
+        OWED.retry_now();
+        assert_eq!(OWED.owed(&path), None, "nothing owed once written");
+        let read = Settings::load_from(&path);
+        assert!(read.glow);
+        assert_eq!(read.draw_distance, 96.0);
+        // blocked: nothing to write, nothing owed
+        let blocked_path = dir.join("blocked").join("settings.json");
+        Settings {
+            save_blocked: true,
+            ..Settings::default()
+        }
+        .write_owed(&OWED, &blocked_path);
+        assert_eq!(OWED.owed(&blocked_path), None);
+        assert!(!blocked_path.exists());
+        OWED.finish();
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

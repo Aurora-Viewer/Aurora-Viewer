@@ -8492,9 +8492,10 @@ impl App {
         // them; a disk that does not answer keeps the viewer 5 s at most
         // (#3466: a minute in the inventory cache's write)
         crate::saves::wait(Duration::from_secs(5));
-        // an edit of the account list or a dictionary word whose write was
-        // refused, tried once more: after the save threads, whose last
+        // the settings, an edit of the account list or a dictionary word
+        // whose write was refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
+        crate::settings::save_before_exit();
         crate::login_accounts::save_before_exit();
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
