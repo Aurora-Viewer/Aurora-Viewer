@@ -131,14 +131,19 @@ struct WorkerSample {
     at_us: u64,
     /// (group, share of one core %, busiest thread's share %, threads)
     groups: Vec<(String, f64, f64, usize)>,
+    /// The thread snapshot behind `groups` succeeded: only then
+    /// does a missing group mean its threads exited (a failed
+    /// snapshot reads empty with the threads still running).
+    groups_valid: bool,
     /// (working set, private, peak working set) in MB and page faults
     /// per second over the interval, when known.
     memory_mb: Option<(f64, f64, f64, f64)>,
 }
 
 /// What the probe thread sends: when the interval ended, how long it
-/// was, each group's CPU time in it (ms), and the process's memory.
-type WorkerReading = (Instant, Duration, Vec<GroupTime>, Option<ProcessMemory>);
+/// was, each group's CPU time in it (ms) when the thread snapshot
+/// succeeded, and the process's memory.
+type WorkerReading = (Instant, Duration, Option<Vec<GroupTime>>, Option<ProcessMemory>);
 
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
 pub struct Recorder {
@@ -418,6 +423,11 @@ impl Recorder {
             return;
         };
         while let Ok((at, interval, groups, memory)) = rx.try_recv() {
+            // a failed thread snapshot reads as no groups: not an
+            // exit wave, just no group reading this sample (the
+            // memory counters below still ride it)
+            let groups_valid = groups.is_some();
+            let groups = groups.unwrap_or_default();
             let interval_ms = interval.as_secs_f64() * 1000.0;
             // zero groups stay: a Perfetto counter holds its last
             // value, so an idle group must be emitted as 0.0 to fall
@@ -449,7 +459,12 @@ impl Recorder {
             if !groups.is_empty() || memory_mb.is_some() {
                 let at_us = self.at(at);
                 self.event_estimate += 8;
-                self.workers.push_back(WorkerSample { at_us, groups, memory_mb });
+                self.workers.push_back(WorkerSample {
+                    at_us,
+                    groups,
+                    groups_valid,
+                    memory_mb,
+                });
             }
         }
     }
@@ -524,6 +539,11 @@ impl Recorder {
                 .position(|&(known, _)| (known as usize) > (part as usize))
                 .unwrap_or(frame.parts.len());
             frame.parts.insert(at, (part, ms));
+            // the frame now exports one more event than the
+            // estimate counted at `record_main`: keep the running
+            // total honest, or its later eviction subtracts a part
+            // that was never added (and over-admits history)
+            self.event_estimate += 1;
         }
     }
 
@@ -599,9 +619,17 @@ impl Recorder {
         };
         let key = (stats.packet_generation, stats.packet_index);
         let at_us = self.at(at);
-        if self.scalars.insert(key, (at_us, scalars)).is_none() {
-            self.event_estimate += 1;
-            self.scalars_order.push_back((key, at_us));
+        match self.scalars.insert(key, (at_us, scalars)) {
+            None => {
+                self.event_estimate += 1;
+                self.scalars_order.push_back((key, at_us));
+            }
+            // a refreshed record (the same default packet key over
+            // consecutive polls): queue its new time too, or the
+            // stale entry expires it early — or, with the guard in
+            // `expire_scalars`, never expires it at all
+            Some((known, _)) if known != at_us => self.scalars_order.push_back((key, at_us)),
+            Some(_) => {}
         }
     }
 
@@ -757,6 +785,12 @@ impl Recorder {
                 self.workers.pop_front();
                 self.event_estimate -= 8;
             }
+            // the scalars and compiles that aged out with the
+            // dropped frame leave the estimate too, before the cap
+            // is rechecked: they can be what makes it fit, and the
+            // next frame must not be dropped for their sake
+            self.expire_scalars(start);
+            self.expire_compiles(start);
         }
         // the cap binds the scalar and compile records too: once
         // the history they joined is dropped, they go with it (a
@@ -1366,19 +1400,24 @@ impl Recorder {
         // otherwise Perfetto holds its last values to the trace end
         let mut previous_groups: std::collections::HashSet<&str> = Default::default();
         for sample in &self.workers {
-            let now_groups: std::collections::HashSet<&str> = sample
-                .groups
-                .iter()
-                .filter(|(group, _, _, _)| live_groups.contains(group.as_str()))
-                .map(|(group, _, _, _)| group.as_str())
-                .collect();
-            for &group in previous_groups.difference(&now_groups) {
-                let esc = json_escape(group);
-                counter(out, &mut first, &esc, sample.at_us, "0.0");
-                counter(out, &mut first, &format!("{esc} busiest"), sample.at_us, "0.0");
-                counter(out, &mut first, &format!("{esc} threads"), sample.at_us, "0");
+            // only a successful snapshot can report exits: a failed
+            // one reads empty with the threads still running, and
+            // leaves the previous set standing for the next sample
+            if sample.groups_valid {
+                let now_groups: std::collections::HashSet<&str> = sample
+                    .groups
+                    .iter()
+                    .filter(|(group, _, _, _)| live_groups.contains(group.as_str()))
+                    .map(|(group, _, _, _)| group.as_str())
+                    .collect();
+                for &group in previous_groups.difference(&now_groups) {
+                    let esc = json_escape(group);
+                    counter(out, &mut first, &esc, sample.at_us, "0.0");
+                    counter(out, &mut first, &format!("{esc} busiest"), sample.at_us, "0.0");
+                    counter(out, &mut first, &format!("{esc} threads"), sample.at_us, "0");
+                }
+                previous_groups = now_groups;
             }
-            previous_groups = now_groups;
             for (group, pct, busiest, threads) in &sample.groups {
                 if !live_groups.contains(group.as_str()) {
                     continue;
@@ -1649,6 +1688,30 @@ mod tests {
             json.contains("\"name\":\"m_packet\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":20000,\"dur\":1000"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn an_amended_frame_evicts_for_exactly_what_it_cost() {
+        // the estimate is charged for a part amended after
+        // `record_main`, so evicting the frame subtracts the same
+        // count it added: the remaining frame's estimate is its own
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.amend_render_parts(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_secs(21),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        // one nonzero lap and no parts: 16 + 1 events for the
+        // surviving frame (the amended part left with its frame)
+        assert_eq!(rec.retained_events(), 17, "estimate {}", rec.retained_events());
+        assert_eq!(rec.frame_count(), 1);
     }
 
     #[test]
@@ -2073,10 +2136,20 @@ mod tests {
             threads: 2,
             busiest_ms: ms.min(100.0),
         };
-        tx.send((t0 + Duration::from_millis(5), Duration::from_millis(250), vec![group(125.0)], None))
-            .expect("send busy");
-        tx.send((t0 + Duration::from_millis(10), Duration::from_millis(250), vec![group(0.0)], None))
-            .expect("send idle");
+        tx.send((
+            t0 + Duration::from_millis(5),
+            Duration::from_millis(250),
+            Some(vec![group(125.0)]),
+            None,
+        ))
+        .expect("send busy");
+        tx.send((
+            t0 + Duration::from_millis(10),
+            Duration::from_millis(250),
+            Some(vec![group(0.0)]),
+            None,
+        ))
+        .expect("send idle");
         let (laps, cycles) = frame(1.0, 0.0);
         rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
         let json = rec.to_json();
@@ -2093,6 +2166,7 @@ mod tests {
         rec.workers.push_back(WorkerSample {
             at_us: 500,
             groups: vec![("aurora-jobs".to_string(), 42.5, 80.0, 3)],
+            groups_valid: true,
             memory_mb: Some((123.4, 56.7, 200.0, 12.5)),
         });
         let json = rec.to_json();
@@ -2155,13 +2229,23 @@ mod tests {
         rec.workers.push_back(WorkerSample {
             at_us: 500,
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1), ("aurora-jobs".to_string(), 10.0, 5.0, 2)],
+            groups_valid: true,
             memory_mb: None,
         });
-        // the group is gone from the next sample (its threads
+        // a failed thread snapshot in between reads empty: no exit
+        // is reported from it (the threads may still be running)
+        rec.workers.push_back(WorkerSample {
+            at_us: 1000,
+            groups: Vec::new(),
+            groups_valid: false,
+            memory_mb: None,
+        });
+        // the group is gone from the next good sample (its threads
         // exited): its counters fall to zero there, once
         rec.workers.push_back(WorkerSample {
             at_us: 1500,
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1)],
+            groups_valid: true,
             memory_mb: None,
         });
         let json = rec.to_json();
@@ -2188,7 +2272,7 @@ mod tests {
         tx.send((
             t0 + Duration::from_millis(5),
             Duration::from_millis(250),
-            vec![group("aurora-jobs", 125.0), group("main", 250.0)],
+            Some(vec![group("aurora-jobs", 125.0), group("main", 250.0)]),
             None,
         ))
         .expect("send");

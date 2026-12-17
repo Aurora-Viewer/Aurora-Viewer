@@ -520,6 +520,12 @@ pub struct Renderer {
     /// since the last `render` returned.
     last_stats: RenderStats,
     fresh: bool,
+    /// FG durations harvested by the results applied since the
+    /// last returned statistics, summed: a call returning two
+    /// results must not lose the first one's harvest when the
+    /// second overwrote `last_stats` with none (the take in the
+    /// renderer already spent it there, so nothing else carries it).
+    fg_pending: Option<f32>,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
@@ -1221,6 +1227,7 @@ impl Renderer {
             generation: next_generation(),
             last_stats: RenderStats::default(),
             fresh: false,
+            fg_pending: None,
             gpu_frames,
             gpu_waited: Duration::ZERO,
             recent_work: std::collections::VecDeque::with_capacity(4),
@@ -1961,6 +1968,9 @@ impl Renderer {
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         note_ready(r.generation, r.index, r.stats);
+        if let Some(ms) = r.stats.gpu_fg {
+            self.fg_pending = Some(self.fg_pending.unwrap_or(0.0) + ms);
+        }
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2502,6 +2512,11 @@ impl Renderer {
                 ..Default::default()
             };
         }
+        // the harvested FG durations of the results this call
+        // applied, taken once (see `fg_pending`): the copies above
+        // can carry a stale duration or the second result's None
+        // over the first one's harvest
+        stats.gpu_fg = self.fg_pending.take();
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;
