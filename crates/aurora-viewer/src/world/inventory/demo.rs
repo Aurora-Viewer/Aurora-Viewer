@@ -618,6 +618,8 @@ pub fn target(view: &str, inv: &Inventory) -> Option<Uuid> {
         | "rename"
         | "rename-focus"
         | "aurora-rename-focus"
+        | "multi-rename"
+        | "aurora-multi-rename"
         | "rename-window"
         | "aurora-rename-window"
         | "multi-add"

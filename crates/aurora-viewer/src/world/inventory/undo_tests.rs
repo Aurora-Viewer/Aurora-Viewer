@@ -97,6 +97,26 @@ fn a_delete_comes_back_from_the_trash_and_its_lost_folder_falls_back_to_restore(
     assert_eq!(parent(&inv, ids.shirt), Some(inv.root));
 }
 
+/// F2 over several rows sends one change: one step takes every name back,
+/// skipping a name changed since from elsewhere.
+#[test]
+fn a_multi_rename_is_one_step() {
+    let (mut inv, ids) = fixture();
+    let mut history = History::default();
+    let mut change = patch(&inv, ids.shirt, llsd_map! { "name" => "v2 Shirt" }).expect("shirt");
+    let hat = patch(&inv, ids.hat, llsd_map! { "name" => "v2 Hat" }).expect("hat");
+    change.operations.extend(hat.operations);
+    user(&mut history, &mut inv, &ids, change);
+
+    assert!(matches!(history.next_undo(), Some(Step::Renames { names }) if names.len() == 2));
+    assert_eq!(history.next_undo().map(Step::what).as_deref(), Some("rename of 2 items"));
+
+    inv.items.get_mut(&ids.hat).expect("hat").name = "Cap".into();
+    step(&mut history, &mut inv, &ids, true, &none()).expect("undo");
+    assert_eq!(inv.items.get(&ids.shirt).expect("shirt").name, "Shirt");
+    assert_eq!(inv.items.get(&ids.hat).expect("hat").name, "Cap", "renamed since: left");
+}
+
 #[test]
 fn a_rename_is_taken_back_only_while_the_name_is_the_steps() {
     let (mut inv, ids) = fixture();

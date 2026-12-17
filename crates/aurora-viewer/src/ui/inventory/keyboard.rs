@@ -35,7 +35,7 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if ui.input(|i| i.pointer.any_pressed()) {
         st.type_ahead.clear();
     }
-    if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
+    if super::multi_rename::input(ui, inv, st) || !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
     let selected_by_key = select_keys::handle(ui, inv, st, explorer);
