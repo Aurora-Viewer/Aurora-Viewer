@@ -482,6 +482,10 @@ pub struct Entry {
     /// the frame loop starts from, so a save made since is still noticed
     /// and no file is asked about there (`local::Watch::new`).
     pub read_stamp: local::Stamp,
+    /// The load preferences a mesh of the queue was first loaded with
+    /// (level file endings, model limit, weights, Reliable): what Reset
+    /// settings loads it with again, whatever they are now.
+    pub loaded_with: Option<Arc<Preferences>>,
     /// The other files its source reads (a glTF material's maps and
     /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
     pub dependencies: Vec<std::path::PathBuf>,
@@ -634,6 +638,7 @@ impl Entry {
             local_scene_size: None,
             watch: None,
             read_stamp: Vec::new(),
+            loaded_with: None,
             dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
@@ -786,6 +791,10 @@ pub struct Imports {
     rx: Receiver<Worker>,
     /// Numbers the file requests of every draft (`Worker::MeshFile`).
     file_requests: Arc<std::sync::atomic::AtomicU64>,
+    /// For each row being reset (Reset settings), the last file request
+    /// numbered when the reset started: a reply to one of those, still on
+    /// its way, is dropped by the draft the reset installs.
+    reset_cutoffs: HashMap<Uuid, u64>,
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
@@ -886,6 +895,7 @@ impl Default for Imports {
             tx,
             rx,
             file_requests: Default::default(),
+            reset_cutoffs: HashMap::new(),
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
@@ -1690,6 +1700,7 @@ impl Imports {
                     }
                 }
                 Worker::Reloaded(id, result) => {
+                    let cutoff = self.reset_cutoffs.remove(&id);
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
                         entry.reloading = false;
                         // a reload the watch started (not the Reload button)
@@ -1702,9 +1713,28 @@ impl Imports {
                                     entry.material_index
                                 };
                                 let mut updated = loaded.remove(index);
+                                // the file requests the old draft numbered go
+                                // on in the new one: a reply it would have
+                                // dropped stays dropped, and after a reset so
+                                // does every reply asked before it
+                                let mut counters = None;
                                 if let Some(Source::Mesh(draft)) = &mut entry.source {
                                     draft.invalidate_quote();
                                     self.discarded_quotes.append(&mut draft.discarded_quotes);
+                                    counters = Some((draft.file_asked, draft.file_done));
+                                }
+                                if let Some(Source::Mesh(draft)) = &mut updated.source {
+                                    if let Some((asked, done)) = counters {
+                                        for slot in 0..asked.len() {
+                                            draft.file_asked[slot] = draft.file_asked[slot].max(asked[slot]);
+                                            draft.file_done[slot] = draft.file_done[slot].max(done[slot]);
+                                        }
+                                    }
+                                    if let Some(cutoff) = cutoff {
+                                        for done in &mut draft.file_done {
+                                            *done = (*done).max(cutoff);
+                                        }
+                                    }
                                 }
                                 jobs.discard(entry.source.take());
                                 entry.source = updated.source.take();

@@ -17883,6 +17883,7 @@ import-lod-short-sloppy = Approximatif
 import-lod-short-reliable = Fiable
 import-lod-short-above = Au-dessus
 import-lod-same-as = même mesh que { $level }
+import-lod-file-floor = Le fichier { $file } a { $has } triangles, moins que les { $needed } dont { $level } a besoin pour garder chaque matériau. Utilisez le niveau au-dessus pour { $level }, ou chargez un autre fichier pour { $file }.
 import-model-card = Modèle
 import-tile-drag-help = Faites glisser de côté pour changer, double-cliquez pour revenir à la valeur du fichier
 import-tile-textures-on = { $count ->

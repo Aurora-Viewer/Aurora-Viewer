@@ -331,8 +331,13 @@ pub(super) fn load(
 ) -> Result<Vec<Entry>, AssetError> {
     let before = local::stamp(&[path.to_owned()]);
     let mut entries = load_read(path, choice, options, sound_limit, prefs, local)?;
+    let mut first: Option<Arc<Preferences>> = None;
     for entry in &mut entries {
         stamp_read(entry, &before);
+        // what Reset settings loads a mesh of the queue with again
+        if !entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
+            entry.loaded_with = Some(first.get_or_insert_with(|| Arc::new(prefs.clone())).clone());
+        }
     }
     Ok(entries)
 }
@@ -943,8 +948,10 @@ impl Imports {
         self.load_again(id, jobs, ctx, true)
     }
     /// Reset settings: a mesh of the queue loaded again from its file with
-    /// the settings of its first load, its chosen files and edits dropped
-    /// (a local preview keeps what it remembers, as before).
+    /// the settings of its first load (the load preferences it was first
+    /// loaded with, `Entry::loaded_with`), its chosen files and edits
+    /// dropped, and a file asked for before the reset left when it comes
+    /// back (a local preview keeps what it remembers, as before).
     pub fn reset(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
         self.load_again(id, jobs, ctx, false)
     }
@@ -973,7 +980,17 @@ impl Imports {
         let loose_chosen = (keep && !entry.local).then(|| persistence::LooseChoices::capture(entry)).flatten();
         let options = entry.options;
         let sound_limit = self.sound_limit;
-        let prefs = self.load_preferences.clone();
+        // Reset loads a mesh of the queue with the preferences of its first
+        // load, Reload with today's
+        let prefs = match &entry.loaded_with {
+            Some(first) if !keep && !entry.local => (**first).clone(),
+            _ => self.load_preferences.clone(),
+        };
+        if !keep && !entry.local {
+            // the file replies asked so far are for the draft being reset
+            let cutoff = self.file_requests.load(std::sync::atomic::Ordering::Relaxed);
+            self.reset_cutoffs.insert(id, cutoff);
+        }
         let local = entry.local;
         let loose = entry.loose_maps.clone();
         let choice = if entry.local && matches!(entry.source, Some(Source::Mesh(_))) {

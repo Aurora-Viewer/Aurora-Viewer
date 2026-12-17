@@ -734,6 +734,44 @@ fn levels(
             changed = true;
         }
     }
+    // a level file above holds fewer triangles than the levels under it
+    // need to keep every material: say so, and offer the level above
+    if let Some((level, file_level, file)) = draft.file_floor_conflict() {
+        let needed = mesh::minimum_lod_triangles(&draft.scene);
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let (glyph, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+            super::super::studio::paint_icon(ui, "alert-triangle-filled", glyph, p.warn);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(aurora_i18n::tr!(
+                        "import-lod-file-floor",
+                        level = super::super::lod_label(level),
+                        file = super::super::lod_label(file_level),
+                        has = aurora_i18n::number(file as f64, 0),
+                        needed = aurora_i18n::number(needed as f64, 0)
+                    ))
+                    .size(12.0)
+                    .color(p.muted),
+                )
+                .wrap(),
+            );
+        });
+        if widgets::action_button(
+            ui,
+            p,
+            "arrow-up",
+            aurora_i18n::tr!("import-lod-use-above"),
+            widgets::ActionKind::Flat,
+            Vec2::new(0.0, CONTROL),
+        )
+        .clicked()
+        {
+            draft.lods[level].source = mesh::LodSource::Above;
+            draft.preview_lod = level;
+            changed = true;
+        }
+    }
     // a drag that ended without its bar let go here (the window closed
     // mid-drag): the edit is finished now
     if !any_held && draft.lods_moved {

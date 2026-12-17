@@ -17877,6 +17877,7 @@ import-lod-short-sloppy = Sloppy
 import-lod-short-reliable = Reliable
 import-lod-short-above = Above
 import-lod-same-as = same mesh as { $level }
+import-lod-file-floor = The { $file } file has { $has } triangles, fewer than the { $needed } { $level } needs to keep every material. Use the level above for { $level }, or load another file for { $file }.
 import-model-card = Model
 import-tile-drag-help = Drag sideways to change it, double-click to go back to the file's value
 import-tile-textures-on = { $count ->

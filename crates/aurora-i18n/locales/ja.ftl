@@ -17630,6 +17630,7 @@ import-lod-short-sloppy = 簡易
 import-lod-short-reliable = 確実
 import-lod-short-above = 上と同じ
 import-lod-same-as = { $level }と同じメッシュ
+import-lod-file-floor = { $file }のファイルは{ $has }ポリゴンで、{ $level }がすべてのマテリアルを保つのに必要な{ $needed }ポリゴンより少ないです。{ $level }には上のLODを使うか、{ $file }に別のファイルを読み込んでください。
 import-model-card = モデル
 import-tile-drag-help = 横にドラッグして変更、ダブルクリックでファイルの値に戻ります
 import-tile-textures-on = { $count ->
