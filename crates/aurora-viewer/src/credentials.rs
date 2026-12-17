@@ -444,7 +444,7 @@ fn save_unsaved(path: &std::path::Path, end: std::time::Instant) -> std::io::Res
     })?;
     mark_saved(&written);
     if left > 0 {
-        log::warn!("credential removals: {left} not kept for the next start, the file is full");
+        log::warn!("credential removals: {left} not kept for the next start, the file is full or the exit out of time");
     }
     Ok(())
 }
