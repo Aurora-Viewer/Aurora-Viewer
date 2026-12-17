@@ -186,13 +186,12 @@ fn caption_top(rect: egui::Rect, height: f32) -> f32 {
     rect.bottom() - EDGE - STAGE_BAR - if height > 0.0 { height + 8.0 } else { 0.0 }
 }
 
-/// The floors of the models shown lately, each held weakly (its address is
-/// never another model's while it lives): the preview worker measures a
-/// model's floor as it makes it (`lowest`, `remember_floor`), so switching
-/// between rows never scans their vertices on the frame loop.
+/// The floors of the models alive, each held weakly (its address is never
+/// another model's while it lives, and its geometry goes with its last
+/// strong holder): the preview worker measures a model's floor as it makes
+/// it (`lowest`, `remember_floor`), so switching between rows, however
+/// many, never scans their vertices on the frame loop.
 type Floors = Vec<(std::sync::Weak<aurora_render::preview::Model>, f32)>;
-/// How many models' floors are kept.
-const FLOORS_KEPT: usize = 16;
 
 fn floors_key() -> egui::Id {
     egui::Id::unique("import_stage_floors")
@@ -215,16 +214,12 @@ pub(in crate::imports) fn lowest(model: &aurora_render::preview::Model) -> f32 {
     }
 }
 
-/// Keeps `floor` as the floor of `model`, dropping the models freed since
-/// and the oldest past `FLOORS_KEPT`.
+/// Keeps `floor` as the floor of `model`, dropping the models freed since.
 pub(in crate::imports) fn remember_floor(ctx: &egui::Context, model: &Arc<aurora_render::preview::Model>, floor: f32) {
     ctx.data_mut(|data| {
         let floors = data.get_temp_mut_or_default::<Floors>(floors_key());
         floors.retain(|(kept, _)| kept.strong_count() > 0 && !std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model)));
         floors.push((Arc::downgrade(model), floor));
-        if floors.len() > FLOORS_KEPT {
-            floors.remove(0);
-        }
     });
 }
 
@@ -1024,8 +1019,8 @@ mod tests {
         crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| assert_eq!(floor(ui, &next), 8.0)));
     }
 
-    /// The floor the worker measured is the one used, for each of two
-    /// models shown in turn: neither is measured again on the frame loop.
+    /// The floor the worker measured is the one used, for each model shown
+    /// in turn, however many: none is measured again on the frame loop.
     #[test]
     fn floors_measured_by_the_worker_stay_for_each_model_shown() {
         let ctx = egui::Context::default();
@@ -1041,10 +1036,24 @@ mod tests {
         // what the worker measured (here unlike the bounds, so it shows)
         remember_floor(&ctx, &a, -1.0);
         remember_floor(&ctx, &b, -2.0);
+        // however many models are shown after them, the live ones keep
+        // the floors their worker measured
+        let others: Vec<_> = (0..40).map(|i| model(i as f32)).collect();
+        for (i, other) in others.iter().enumerate() {
+            remember_floor(&ctx, other, -10.0 - i as f32);
+        }
+        // a freed model leaves the table
+        let freed = model(1.0);
+        remember_floor(&ctx, &freed, 0.0);
+        drop(freed);
+        remember_floor(&ctx, &others[0], -10.0);
+        let kept = ctx.data(|data| data.get_temp::<Floors>(floors_key()).map_or(0, |floors| floors.len()));
+        assert_eq!(kept, 2 + others.len(), "every live model, the freed one dropped");
         for _ in 0..2 {
             crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
                 assert_eq!(floor(ui, &a), -1.0);
                 assert_eq!(floor(ui, &b), -2.0);
+                assert_eq!(floor(ui, &others[39]), -49.0);
             }));
         }
     }

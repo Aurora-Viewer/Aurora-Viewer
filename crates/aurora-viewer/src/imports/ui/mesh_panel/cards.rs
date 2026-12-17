@@ -195,59 +195,78 @@ pub(in crate::imports::ui) fn show(
     }
 }
 
+/// The last answer to whether the file saved as My preset is there, and
+/// the check under way: one check at a time, so a slow one (a folder on a
+/// network share) is never replaced before it answers.
+#[derive(Clone)]
+struct PresetCheck {
+    path: String,
+    asked: f64,
+    /// Not answered yet, there, not there.
+    answer: Arc<std::sync::atomic::AtomicU8>,
+    pending: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PresetCheck {
+    const MISSING: u8 = 2;
+    /// How long an answer stands before the file is asked about again.
+    const AGAIN: f64 = 5.0;
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            asked: f64::NEG_INFINITY,
+            answer: Arc::default(),
+            pending: Arc::default(),
+        }
+    }
+    /// Whether to ask again at `now`: the last answer is old and no check
+    /// is under way.
+    fn due(&self, now: f64) -> bool {
+        !self.pending.load(std::sync::atomic::Ordering::Relaxed) && now - self.asked > Self::AGAIN
+    }
+    /// Asks on a thread of its own; the last answer stands until it comes.
+    fn start(&mut self, now: f64, wake: Option<egui::Context>) {
+        use std::sync::atomic::Ordering;
+        self.asked = now;
+        self.pending.store(true, Ordering::Relaxed);
+        let (file, answer, pending) = (std::path::PathBuf::from(&self.path), self.answer.clone(), self.pending.clone());
+        let spawned = std::thread::Builder::new().name("import-preset-check".into()).spawn(move || {
+            answer.store(if file.is_file() { 1 } else { Self::MISSING }, Ordering::Relaxed);
+            pending.store(false, Ordering::Relaxed);
+            if let Some(wake) = wake {
+                wake.request_repaint();
+            }
+        });
+        if let Err(error) = spawned {
+            log::warn!("import: could not check the preset file: {error}");
+            self.pending.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Until the first answer it counts as there.
+    fn there(&self) -> bool {
+        self.answer.load(std::sync::atomic::Ordering::Relaxed) != Self::MISSING
+    }
+}
+
 /// Whether the file saved as My preset is there, asked off the frame loop
 /// (a folder on a network share can take seconds to answer) and again every
 /// few seconds. Until the first answer it counts as there: loading it asks
 /// again on its worker, and a file gone loads nothing.
 fn preset_there(ctx: &egui::Context, path: &str) -> bool {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    /// Not answered yet, there, not there.
-    const ASKING: u8 = 0;
-    const MISSING: u8 = 2;
-    #[derive(Clone)]
-    struct Check {
-        path: String,
-        asked: f64,
-        answer: Arc<AtomicU8>,
-    }
     if path.is_empty() {
         return false;
     }
     let key = egui::Id::unique("import_preset_there");
     let now = ctx.input(|input| input.time);
-    let check = ctx.data(|data| data.get_temp::<Check>(key)).filter(|check| check.path == path);
-    let stale = check
-        .as_ref()
-        .is_none_or(|check| now - check.asked > 5.0 && check.answer.load(Ordering::Relaxed) != ASKING);
-    let answer = if stale {
-        let answer = Arc::new(AtomicU8::new(ASKING));
-        // the last answer stands until the new one comes
-        if let Some(previous) = &check {
-            answer.store(previous.answer.load(Ordering::Relaxed), Ordering::Relaxed);
-        }
-        let (file, slot, wake) = (std::path::PathBuf::from(path), answer.clone(), ctx.clone());
-        let spawned = std::thread::Builder::new().name("import-preset-check".into()).spawn(move || {
-            slot.store(if file.is_file() { 1 } else { MISSING }, Ordering::Relaxed);
-            wake.request_repaint();
-        });
-        if let Err(error) = spawned {
-            log::warn!("import: could not check the preset file: {error}");
-        }
-        ctx.data_mut(|data| {
-            data.insert_temp(
-                key,
-                Check {
-                    path: path.to_owned(),
-                    asked: now,
-                    answer: answer.clone(),
-                },
-            )
-        });
-        answer
-    } else {
-        check.map(|check| check.answer).unwrap_or_default()
-    };
-    answer.load(Ordering::Relaxed) != MISSING
+    let mut check = ctx
+        .data(|data| data.get_temp::<PresetCheck>(key))
+        .filter(|check| check.path == path)
+        .unwrap_or_else(|| PresetCheck::new(path));
+    if check.due(now) {
+        check.start(now, Some(ctx.clone()));
+        ctx.data_mut(|data| data.insert_temp(key, check.clone()));
+    }
+    check.there()
 }
 
 /// A level's line in the Levels card, and the height of the controls in it.
@@ -2013,6 +2032,43 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// My preset's file is asked about one check at a time: a check slower
+    /// than the five seconds between checks is waited for, never replaced
+    /// (its answer would be lost and the last one kept for good), and the
+    /// answers follow the file coming and going.
+    #[test]
+    fn a_slow_preset_check_is_waited_for_and_its_answer_kept() {
+        use std::sync::atomic::Ordering;
+        let file = std::env::temp_dir().join(format!("aurora-preset-check-{}.dae", uuid::Uuid::new_v4()));
+        std::fs::write(&file, b"preset").expect("write");
+        let mut check = PresetCheck::new(&file.to_string_lossy());
+        let settle = |check: &PresetCheck| {
+            for _ in 0..500 {
+                if !check.pending.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the check never answered");
+        };
+        assert!(check.due(0.0) && check.there(), "asked at once, there until it answers");
+        check.start(0.0, None);
+        settle(&check);
+        assert!(check.there());
+        std::fs::remove_file(&file).expect("remove");
+        assert!(!check.due(4.0), "an answer stands five seconds");
+        // a check still under way long after: never a second one
+        check.pending.store(true, Ordering::Relaxed);
+        assert!(!check.due(60.0), "a slow check is waited for");
+        check.pending.store(false, Ordering::Relaxed);
+        assert!(check.due(60.0));
+        let answer = check.answer.clone();
+        check.start(60.0, None);
+        settle(&check);
+        assert!(!check.there(), "the file gone");
+        assert!(Arc::ptr_eq(&answer, &check.answer), "one answer, kept across checks");
+    }
 
     /// An error limit reads back as typed: two decimals, more when the
     /// value needs them, so 0.004 % is not shown as 0.00 and committed.

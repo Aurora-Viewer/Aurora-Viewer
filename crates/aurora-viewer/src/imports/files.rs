@@ -2114,53 +2114,96 @@ mod tests {
         assert_eq!(read_stamp, vec![(old, at(1))]);
     }
 
-    /// Files chosen while Reset settings runs come back before it ends and
-    /// apply to the draft it installs; a collision file brings its shape.
+    /// While Reset settings runs, a file asked before it is left, even one
+    /// that comes back before it ends (it would have moved the row to its
+    /// path); the files chosen since apply to the draft it installs, before
+    /// or after it ends, and a collision file brings its shape, its failure
+    /// included. Another shape chosen meanwhile leaves the file behind.
     #[test]
     fn files_chosen_during_a_reset_apply_to_the_draft_it_installs() {
         let ctx = egui::Context::default();
         let (jobs, _results) = crate::scene::jobs::Jobs::new();
         let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let files = Files::new();
-        let entries = files.load("mesh-demo.dae", Choice::Mesh);
-        let id = entries[0].id;
-        let Some(Source::Mesh(draft)) = &entries[0].source else {
-            panic!("mesh")
-        };
-        let scene = draft.scene.clone();
-        let mut imports = Imports {
-            entries,
-            ..Default::default()
-        };
-        let cutoff = imports.file_requests.load(std::sync::atomic::Ordering::Relaxed);
-        imports.reset_cutoffs.insert(id, cutoff);
-        imports.entries[0].resetting = true;
-        imports.entries[0].reloading = true;
         let other = files.0.join("mesh-demo-collision.dae");
-        let reply = |level: usize, request: u64| {
-            Worker::MeshFile(
-                id,
-                level,
-                request,
-                Ok((scene.clone(), Default::default(), other.clone(), Vec::new())),
-            )
-        };
-        imports.tx.send(reply(2, cutoff + 1)).expect("send");
-        imports.tx.send(reply(4, cutoff + 2)).expect("send");
-        imports.poll(&ctx, &jobs, &world, &Default::default());
-        let draft = |imports: &Imports| match &imports.entries[0].source {
-            Some(Source::Mesh(draft)) => (draft.lods[2].path.clone(), draft.physics_path.clone(), draft.options.physics_source),
-            _ => panic!("mesh"),
-        };
-        assert_ne!(draft(&imports).0.as_ref(), Some(&other), "held for the new draft");
-        let reset = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
-        imports.tx.send(Worker::Reloaded(id, Ok(vec![reset]))).expect("send");
-        imports.poll(&ctx, &jobs, &world, &Default::default());
-        imports.poll(&ctx, &jobs, &world, &Default::default());
-        let (medium, collision, shape) = draft(&imports);
-        assert_eq!(medium.as_ref(), Some(&other), "the Medium file chosen meanwhile");
-        assert_eq!((collision.as_ref(), shape), (Some(&other), 5), "the collision file and its shape");
-        assert!(!imports.entries[0].resetting && imports.after_reset.is_empty());
+        // (the collision reply comes after the reset, the shape the old
+        // draft has when it ends) → (the collision path, the shape after)
+        let cases = [
+            ((false, Ok(()), 5), (Some(other.clone()), 5)),
+            ((true, Ok(()), 5), (Some(other.clone()), 5)),
+            ((true, Ok(()), 8), (Some(other.clone()), 8)),
+            ((true, Err("unreadable".to_owned()), 5), (None, 5)),
+            ((true, Ok(()), -1), (None, -1)),
+        ];
+        for ((late, outcome, shape), (collision, shape_after)) in cases {
+            let entries = files.load("mesh-demo.dae", Choice::Mesh);
+            let id = entries[0].id;
+            let Some(Source::Mesh(draft)) = &entries[0].source else {
+                panic!("mesh")
+            };
+            let scene = draft.scene.clone();
+            let mut imports = Imports {
+                entries,
+                ..Default::default()
+            };
+            let before = imports.entries[0].path.clone();
+            // files were asked before the reset: the last one is its cutoff
+            imports.file_requests.store(10, std::sync::atomic::Ordering::Relaxed);
+            let cutoff = imports.file_requests.load(std::sync::atomic::Ordering::Relaxed);
+            imports.reset_cutoffs.insert(id, cutoff);
+            imports.entries[0].resetting = true;
+            imports.entries[0].reloading = true;
+            // what choosing them does on the draft shown during the reset
+            if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+                draft.file_asked[2] = cutoff + 1;
+                draft.file_asked[4] = cutoff + 2;
+                draft.options.physics_source = shape;
+            }
+            let reply = |level: usize, request: u64, outcome: &Result<(), String>| {
+                Worker::MeshFile(
+                    id,
+                    level,
+                    request,
+                    outcome
+                        .clone()
+                        .map(|()| (scene.clone(), Default::default(), other.clone(), Vec::new())),
+                )
+            };
+            let level = if shape == 8 { 8 } else { 4 };
+            // a High file asked before the reset, back while it runs
+            imports.tx.send(reply(3, cutoff, &Ok(()))).expect("send");
+            imports.tx.send(reply(2, cutoff + 1, &Ok(()))).expect("send");
+            if !late {
+                imports.tx.send(reply(level, cutoff + 2, &outcome)).expect("send");
+            }
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            let draft = |imports: &Imports| match &imports.entries[0].source {
+                Some(Source::Mesh(draft)) => (draft.lods[2].path.clone(), draft.physics_path.clone(), draft.options.physics_source),
+                _ => panic!("mesh"),
+            };
+            assert_eq!(imports.entries[0].path, before, "the High file asked before left");
+            assert_ne!(draft(&imports).0.as_ref(), Some(&other), "held for the new draft");
+            let reset = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+            imports.tx.send(Worker::Reloaded(id, Ok(vec![reset]))).expect("send");
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            if late {
+                imports.tx.send(reply(level, cutoff + 2, &outcome)).expect("send");
+            }
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            let (medium, physics, shape_now) = draft(&imports);
+            let case = format!("late {late}, {outcome:?}, shape {shape}");
+            assert_eq!(imports.entries[0].path, before, "{case}: the reset's own file");
+            assert_eq!(medium.as_ref(), Some(&other), "{case}: the Medium file chosen meanwhile");
+            assert_eq!(
+                (physics, shape_now),
+                (collision, shape_after),
+                "{case}: the collision file and its shape"
+            );
+            if outcome.is_err() {
+                assert_eq!(imports.message, "unreadable", "{case}: its failure is reported");
+            }
+            assert!(!imports.entries[0].resetting && imports.after_reset.is_empty(), "{case}");
+        }
     }
 
     /// A loose material of the queue: Refresh watches the files its packed

@@ -1732,10 +1732,22 @@ impl Imports {
                                 // dropped stays dropped, and after a reset so
                                 // does every reply asked before it
                                 let mut counters = None;
+                                let mut shape = None;
                                 if let Some(Source::Mesh(draft)) = &mut entry.source {
                                     draft.invalidate_quote();
                                     self.discarded_quotes.append(&mut draft.discarded_quotes);
                                     counters = Some((draft.file_asked, draft.file_done));
+                                    // a collision file chosen during the reset
+                                    // brings its shape to the new draft (it has
+                                    // the default one), whether its reply came
+                                    // already, comes later or fails; another
+                                    // shape chosen since leaves it behind
+                                    let slot = mesh::Draft::file_slot(4);
+                                    if cutoff.is_some_and(|cutoff| draft.file_asked[slot] > cutoff)
+                                        && matches!(draft.options.physics_source, 5 | 8)
+                                    {
+                                        shape = Some(draft.options.physics_source);
+                                    }
                                 }
                                 if let Some(Source::Mesh(draft)) = &mut updated.source {
                                     if let Some((asked, done)) = counters {
@@ -1748,6 +1760,9 @@ impl Imports {
                                         for done in &mut draft.file_done {
                                             *done = (*done).max(cutoff);
                                         }
+                                    }
+                                    if let Some(shape) = shape {
+                                        draft.options.physics_source = shape;
                                     }
                                 }
                                 jobs.discard(entry.source.take());
@@ -1810,14 +1825,7 @@ impl Imports {
                             Err(error) => entry.status = Status::Error(error),
                         }
                     }
-                    // a collision file chosen during the reset brings its
-                    // shape with it (the reset draft has the default one)
                     for reply in replay {
-                        if let Worker::MeshFile(_, level @ 4.., _, Ok(_)) = &reply
-                            && let Some(Source::Mesh(draft)) = self.entries.iter_mut().find(|e| e.id == id).and_then(|e| e.source.as_mut())
-                        {
-                            draft.options.physics_source = if *level == 8 { 8 } else { 5 };
-                        }
                         let _ = self.tx.send(reply);
                     }
                 }
@@ -2022,9 +2030,16 @@ impl Imports {
                     }
                 }
                 Worker::MeshFile(id, level, request, result) => {
-                    // asked while a reset runs: for the draft it installs
-                    if self.reset_cutoffs.get(&id).is_some_and(|cutoff| request > *cutoff) {
-                        self.after_reset.push(Worker::MeshFile(id, level, request, result));
+                    // while a reset runs, a file asked before it is left (it
+                    // would change the draft about to be replaced, its path
+                    // included) and one asked since waits for the draft it
+                    // installs
+                    if let Some(cutoff) = self.reset_cutoffs.get(&id).copied() {
+                        if request > cutoff {
+                            self.after_reset.push(Worker::MeshFile(id, level, request, result));
+                        } else {
+                            log::info!("import: a file asked before Reset settings dropped");
+                        }
                         continue;
                     }
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
