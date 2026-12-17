@@ -23,7 +23,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
@@ -63,16 +63,24 @@ struct Opened {
 
 static OPENED: OnceLock<Opened> = OnceLock::new();
 
-/// Whether `init` opened [`log_path`]: a profile whose logs folder cannot
-/// be written (read-only, a full disk) runs without it.
-pub fn log_file_opened() -> bool {
-    OPENED.get().is_some_and(|opened| opened.own)
+/// A write or a flush of the log at [`log_path`], and of the crash
+/// session's copy, failed (a full disk lets a file be created, then refuses
+/// what is written to it): the file no longer holds every line.
+static OWN_FAILED: AtomicBool = AtomicBool::new(false);
+static SESSION_FAILED: AtomicBool = AtomicBool::new(false);
+
+/// [`log_path`], when it holds every line put so far: `init` opened it
+/// (a profile whose logs folder cannot be written runs without it) and no
+/// write or flush of it failed.
+pub fn written_log() -> Option<PathBuf> {
+    let opened = OPENED.get()?;
+    (opened.own && !OWN_FAILED.load(Ordering::Relaxed)).then(log_path)
 }
 
 /// The crash session's copy of this start's lines (`crash::session_log`),
-/// when `init` could open it.
+/// under the same rule as [`written_log`].
 pub fn session_copy() -> Option<PathBuf> {
-    OPENED.get()?.session.clone()
+    OPENED.get()?.session.clone().filter(|_| !SESSION_FAILED.load(Ordering::Relaxed))
 }
 
 /// The offline demo logs apart, so it never rotates a live session's log;
@@ -250,16 +258,22 @@ trait LogSink: Send {
     fn sync(&mut self) {}
 }
 
-struct LogFile(std::fs::File);
+/// A log file, and the flag its first failed write or flush sets
+/// ([`written_log`]): the lines go on to the other sinks either way.
+struct LogFile(std::fs::File, &'static AtomicBool);
 
 impl LogSink for LogFile {
     fn put(&mut self, bytes: &[u8]) {
-        let _ = self.0.write_all(bytes);
+        if self.0.write_all(bytes).is_err() {
+            self.1.store(true, Ordering::Relaxed);
+        }
         crate::disk_io::written(crate::disk_io::Origin::Logs, bytes.len());
     }
 
     fn sync(&mut self) {
-        let _ = self.0.sync_data();
+        if self.0.sync_data().is_err() {
+            self.1.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -584,8 +598,11 @@ pub fn init() {
         own: own.is_some(),
         session: session.as_ref().map(|(_, path)| path.clone()),
     });
-    for file in [own, session.map(|(file, _)| file)].into_iter().flatten() {
-        sinks.push(Box::new(LogFile(file)));
+    let files = [(own, &OWN_FAILED), (session.map(|(file, _)| file), &SESSION_FAILED)];
+    for (file, failed) in files {
+        if let Some(file) = file {
+            sinks.push(Box::new(LogFile(file, failed)));
+        }
     }
     let tee = match Queue::start(sinks, QUEUE_LINES) {
         Ok(queue) => Tee::Queued(QUEUE.get_or_init(|| queue)),
@@ -657,6 +674,33 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
+
+    /// A log file that refuses what is written to it (a full disk lets it
+    /// be created first) is marked, so the start's message box names
+    /// another log or none (`app/graphics_start.rs`); one whose writes go
+    /// through is not.
+    #[test]
+    fn a_log_file_whose_writes_fail_is_marked() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static REFUSED: AtomicBool = AtomicBool::new(false);
+        static WRITTEN: AtomicBool = AtomicBool::new(false);
+        let dir = std::env::temp_dir().join(format!("aurora-log-refused-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("refused.log");
+        std::fs::write(&path, b"").unwrap();
+        // opened for reading only: every write fails, as on a full disk
+        let mut refused = super::LogFile(std::fs::File::open(&path).unwrap(), &REFUSED);
+        let mut written = super::LogFile(std::fs::File::create(dir.join("written.log")).unwrap(), &WRITTEN);
+        for sink in [&mut refused as &mut dyn LogSink, &mut written] {
+            sink.put(b"renderer initialisation failed\n");
+            sink.sync();
+        }
+        assert!(REFUSED.load(Ordering::Relaxed), "the refused file is marked");
+        assert!(!WRITTEN.load(Ordering::Relaxed), "the written one is not");
+        assert_eq!(std::fs::read(dir.join("written.log")).unwrap(), b"renderer initialisation failed\n");
+        drop((refused, written));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     /// What the writer put, as text.
     #[derive(Clone, Default)]
@@ -796,7 +840,13 @@ mod tests {
         }
         let direct = start.elapsed();
         let sinks: Vec<Box<dyn LogSink>> = (0..2)
-            .map(|n| Box::new(super::LogFile(std::fs::File::create(dir.join(format!("queued-{n}.log"))).unwrap())) as Box<dyn LogSink>)
+            .map(|n| {
+                static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                Box::new(super::LogFile(
+                    std::fs::File::create(dir.join(format!("queued-{n}.log"))).unwrap(),
+                    &FAILED,
+                )) as Box<dyn LogSink>
+            })
             .collect();
         let queue = Queue::start(sinks, super::QUEUE_LINES).ok().unwrap();
         let start = Instant::now();

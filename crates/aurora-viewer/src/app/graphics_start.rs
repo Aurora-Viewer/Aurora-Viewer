@@ -44,7 +44,9 @@
 //!
 //! Each box ends with where this start's lines can be read ([`Log`]): the
 //! viewer's log, or, when `logging::init` could not create it (a logs
-//! folder that cannot be written), the crash session's copy, said to be
+//! folder that cannot be written) or a write to it failed (a full disk
+//! lets it be created, then refuses what is written), the crash session's
+//! copy under the same rule, said to be
 //! one that may go once the box is closed (the Windows crash watcher deletes
 //! a session that ended normally as soon as the viewer exits, Linux at the
 //! next start); with neither, the box says no log could be written rather
@@ -83,10 +85,11 @@ impl<'a> Failure<'a> {
 /// Where this start's lines can be read, as the box names it.
 #[derive(Debug, PartialEq)]
 pub(super) enum Log {
-    /// The viewer's own log, at `logging::log_path`.
+    /// The viewer's own log, at `logging::log_path`, every write of it gone
+    /// through.
     Own(std::path::PathBuf),
     /// The crash session's copy (`crash::session_log`): the viewer's own
-    /// log could not be created. Deleted with the session when it ended
+    /// log could not be created, or refused a write. Deleted with the session when it ended
     /// normally, which a start that fails does: on Windows as soon as the
     /// viewer exits, so the box says it may go once closed.
     Session(std::path::PathBuf),
@@ -95,21 +98,23 @@ pub(super) enum Log {
 }
 
 impl Log {
-    /// `own_opened`: whether `logging::init` opened `own`; `session`: the
-    /// crash session's copy, when it opened and is still there.
-    fn of(own_opened: bool, own: std::path::PathBuf, session: Option<std::path::PathBuf>) -> Self {
-        match session {
-            _ if own_opened => Log::Own(own),
-            Some(copy) => Log::Session(copy),
-            None => Log::Unwritten,
+    /// `own`: the viewer's log and `session`: the crash session's copy,
+    /// each when it holds this start's lines (`logging::written_log`).
+    fn of(own: Option<std::path::PathBuf>, session: Option<std::path::PathBuf>) -> Self {
+        match (own, session) {
+            (Some(own), _) => Log::Own(own),
+            (None, Some(copy)) => Log::Session(copy),
+            (None, None) => Log::Unwritten,
         }
     }
 
-    /// This start's.
+    /// This start's: the lines logged so far written first (or found
+    /// refused), so a file a full disk created but did not let be written
+    /// is not named.
     fn current() -> Self {
+        crate::logging::drain(crate::logging::DRAIN_WAIT);
         Self::of(
-            crate::logging::log_file_opened(),
-            crate::logging::log_path(),
+            crate::logging::written_log(),
             crate::logging::session_copy().filter(|copy| copy.is_file()),
         )
     }
@@ -225,11 +230,12 @@ mod tests {
     fn the_log_named_is_the_one_opened() {
         let own = || PathBuf::from("C:/logs/aurora.log");
         let copy = || PathBuf::from("C:/logs/crashes/sessions/1/session.log");
-        assert_eq!(Log::of(true, own(), Some(copy())), Log::Own(own()));
-        assert_eq!(Log::of(true, own(), None), Log::Own(own()));
-        // the viewer's log not created: the crash session's copy, else none
-        assert_eq!(Log::of(false, own(), Some(copy())), Log::Session(copy()));
-        assert_eq!(Log::of(false, own(), None), Log::Unwritten);
+        assert_eq!(Log::of(Some(own()), Some(copy())), Log::Own(own()));
+        assert_eq!(Log::of(Some(own()), None), Log::Own(own()));
+        // the viewer's log not created or refusing writes: the crash
+        // session's copy (under the same rule), else none
+        assert_eq!(Log::of(None, Some(copy())), Log::Session(copy()));
+        assert_eq!(Log::of(None, None), Log::Unwritten);
     }
 
     #[test]
