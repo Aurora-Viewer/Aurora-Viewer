@@ -883,7 +883,7 @@ impl OptionsUi {
         self.drop_link();
         self.reveal = None;
         self.go_to = None;
-        self.open_parent = None;
+        self.open_parent.clear();
         self.count_stale = true;
         self.focus_search = true;
         self.select_search = true;
