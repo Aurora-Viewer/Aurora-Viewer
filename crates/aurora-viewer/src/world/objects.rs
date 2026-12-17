@@ -203,9 +203,11 @@ pub struct Object {
     /// not seen it yet (every update re-applies it, as LL does).
     pub sound: aurora_net::objects::AttachedSound,
     pub sound_update: bool,
-    /// When the current sound was first asked for: unchanged while the
-    /// same sound and flags are re-sent, so a deferred restore of a
-    /// one-shot can tell a stale request from a fresh one.
+    /// When the current sound was asked for by its last AttachedSound
+    /// packet: full updates re-sending the snapshot leave it unchanged,
+    /// so a deferred restore of a one-shot can tell a stale request
+    /// from a fresh one, while a repeated packet (a second honk) does
+    /// restamp it.
     pub sound_asked: Option<Instant>,
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).

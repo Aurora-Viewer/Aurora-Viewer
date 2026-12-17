@@ -567,8 +567,46 @@ impl SoundManager {
         self.clips.get(id).is_some_and(|c| c.state == 4 && c.failures > 3)
     }
 
-    /// LLViewerObject::setAttachedSound (object updates and AttachedSound).
+    /// LLViewerObject::setAttachedSound for a new AttachedSound packet:
+    /// a fresh request, asked now, even when it repeats the sound and
+    /// flags already pending (a second horn press is a new request,
+    /// not a re-send of the first). Production packets carry their
+    /// stamp through `set_attached_at`; this is the tests' shorthand.
+    #[cfg(test)]
     pub fn set_attached(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: Uuid, gain: f32, flags: u8) {
+        self.set_attached_at(engine, object, sound, gain, flags, Instant::now(), true);
+    }
+
+    /// LLViewerObject::setAttachedSound with the request time the
+    /// caller carries. `new_request` is a new AttachedSound packet:
+    /// its `asked` becomes the deadline even when the same sound is
+    /// already pending. A stored snapshot re-applied by an object
+    /// update (`new_request` false) keeps its original `asked`, and
+    /// an expired snapshot never revives its sound.
+    pub fn set_attached_at(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: Uuid,
+        gain: f32,
+        flags: u8,
+        asked: Instant,
+        new_request: bool,
+    ) {
+        self.attach_at(engine, object, sound, gain, flags, asked, new_request, Instant::now());
+    }
+
+    fn attach_at(
+        &mut self,
+        engine: Option<&AudioEngine>,
+        object: Uuid,
+        sound: Uuid,
+        gain: f32,
+        flags: u8,
+        asked: Instant,
+        new_request: bool,
+        now: Instant,
+    ) {
         let gain = if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 0.0 };
         if sound.is_nil() {
             let Some(s) = self.sources.get_mut(&object) else {
@@ -598,11 +636,14 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
-        // a pending one-shot re-applied unchanged (every object update
-        // re-applies its sound): only the volume changes, so its
-        // deadline stays the first ask instead of sliding with each
-        // re-send across a string of crossings
-        if flags & FLAG_LOOP == 0
+        // a pending one-shot re-applied unchanged from its stored
+        // snapshot (every object update re-applies its sound): only
+        // the volume changes, so its deadline stays the first ask
+        // instead of sliding with each re-send across a string of
+        // crossings. A new packet for the same sound is a new
+        // request and falls through with its own deadline below.
+        if !new_request
+            && flags & FLAG_LOOP == 0
             && let Some(s) = self.sources.get_mut(&object)
             && s.flags & FLAG_LOOP == 0
             && s.sound == sound
@@ -613,6 +654,13 @@ impl SoundManager {
             s.gain = gain;
             return;
         }
+        // a stored snapshot past its deadline never revives its
+        // one-shot: an unchanged object update arriving after the
+        // sound expired (or was dropped) must not restart it with a
+        // fresh patience. A sound still playing is left alone.
+        if !new_request && flags & FLAG_LOOP == 0 && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+            return;
+        }
         self.want(sound);
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
@@ -620,7 +668,7 @@ impl SoundManager {
             gain,
             flags,
             pending: None,
-            asked: Instant::now(),
+            asked,
             queued: None,
             playing: None,
             missing_since: None,
@@ -648,7 +696,6 @@ impl SoundManager {
         s.sound = sound;
         s.flags = flags;
         s.queued = None;
-        let asked = Instant::now();
         s.pending = Some(asked);
         s.asked = asked;
         // a new request replaces any suspended playback's identity and
@@ -1237,7 +1284,7 @@ impl SoundManager {
         self.audible.clear();
         let glide = self.heard.step(now);
         for (_, kind, key, pos, within_radius, at_listener, velocity) in active {
-            let (sound, gain, looped, playing, emitter, prev_voice) = if kind == 0 {
+            let (sound, gain, looped, playing, emitter, prev_voice, asked) = if kind == 0 {
                 let Some(s) = self.sources.get(&key) else {
                     continue;
                 };
@@ -1248,6 +1295,7 @@ impl SoundManager {
                     s.playing,
                     key,
                     s.stopped_voice.or(s.suspended_voice),
+                    s.asked,
                 )
             } else {
                 let Some(t) = self.triggered.get(key.as_u128() as usize) else {
@@ -1264,6 +1312,7 @@ impl SoundManager {
                         t.source
                     },
                     None,
+                    t.asked,
                 )
             };
             // a restart waits while its own previous voice's stop is
@@ -1338,6 +1387,19 @@ impl SoundManager {
                     }
                 }
                 None if audible => {
+                    // the deadline is enforced at the start itself: a
+                    // one-shot restored or re-applied just before it
+                    // expired does not gain a fresh patience from
+                    // however it became ready (placement, its asset)
+                    if kind == 0 && !looped && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+                        if let Some(s) = self.sources.get_mut(&key) {
+                            s.pending = None;
+                            s.suspended_voice = None;
+                            s.retired_voices.clear();
+                            promote_queued(world, &key, s, now);
+                        }
+                        continue;
+                    }
                     let Some(clip) = self.ready(&sound) else {
                         if self.failed(&sound) {
                             self.set_playing(kind, key, None, false);
@@ -1592,8 +1654,15 @@ impl SoundManager {
 
     /// Object sound changes carried by object updates.
     pub fn apply_object_sound(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound) {
+        self.apply_object_sound_at(engine, object, sound, Instant::now());
+    }
+
+    /// A stored snapshot re-applied with the request time it carries:
+    /// its one-shot keeps the deadline from that first ask, however
+    /// late the re-apply or a deferred restore happens.
+    pub fn apply_object_sound_at(&mut self, engine: Option<&AudioEngine>, object: Uuid, sound: AttachedSound, asked: Instant) {
         self.set_radius(object, sound.radius);
-        self.set_attached(engine, object, sound.id, sound.gain, sound.flags);
+        self.attach_at(engine, object, sound.id, sound.gain, sound.flags, asked, false, Instant::now());
     }
 
     /// The world sounds playing at a place, nearest first, as the last
@@ -2506,8 +2575,10 @@ mod tests {
         let now = Instant::now();
         sounds.update(None, &world, &listener, now);
         assert!(sounds.sources[&child].pending.is_some(), "pending while unplaced");
-        // re-applied unchanged, as the next object updates do
-        sounds.set_attached(None, child, oneshot, 0.6, 0);
+        // re-applied unchanged from the stored snapshot, as the next
+        // object updates do
+        let asked = sounds.sources[&child].asked;
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, asked, false);
         sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE - Duration::from_secs(1));
         assert!(sounds.sources[&child].pending.is_some(), "still pending inside its patience");
         // the parent arrives after the original deadline: no late start,
@@ -2516,6 +2587,98 @@ mod tests {
         sounds.update(None, &world, &listener, now + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(sounds.sources[&child].playing.is_none(), "the stale one-shot does not start");
         assert!(sounds.sources[&child].pending.is_none(), "its patience expired");
+    }
+
+    /// An unchanged object-update snapshot arriving after a one-shot
+    /// expired (here: after it played and ended) does not revive it.
+    #[test]
+    fn an_expired_oneshot_snapshot_does_not_revive_it() {
+        let world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let oneshot = Uuid::from_u128(56);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.set_attached_at(None, child, oneshot, 0.6, 0, now, true);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].playing.is_some(), "the honk plays");
+        // it ends (the clip is a tenth of a second) and its patience
+        // runs out: the source goes dormant
+        let after = now + ONE_SHOT_PATIENCE + Duration::from_secs(1);
+        sounds.update(None, &world, &listener, after);
+        assert!(
+            sounds.sources[&child].playing.is_none() && sounds.sources[&child].pending.is_none(),
+            "ended and expired"
+        );
+        // an unchanged full update re-applies the stored snapshot now
+        sounds.attach_at(None, child, oneshot, 0.6, 0, now, false, after);
+        assert!(sounds.sources[&child].pending.is_none(), "the expired snapshot does not revive it");
+        sounds.update(None, &world, &listener, after);
+        assert_eq!(sounds.voices(), 0, "no late honk");
+    }
+
+    /// Two identical honks while the vehicle is unplaced: the second
+    /// packet is a new request with its own deadline. Placement
+    /// resolves after the first honk's deadline but inside the
+    /// second's, so only the second plays, exactly once.
+    #[test]
+    fn a_second_identical_honk_gets_its_own_deadline() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let idx = world.objects.index_of_uuid(&child).unwrap();
+        let parent_id = world.objects.get(idx).unwrap().parent_id;
+        // the parent has not arrived: the vehicle stays unplaced
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        let oneshot = Uuid::from_u128(57);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(oneshot, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.attach_at(None, child, oneshot, 0.6, 0, now, true, now);
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources[&child].pending.is_some(), "the first honk waits while unplaced");
+        // a second press of the same sound, same flags, 14 seconds on
+        let second = now + Duration::from_secs(14);
+        sounds.attach_at(None, child, oneshot, 0.6, 0, second, true, second);
+        assert_eq!(sounds.sources[&child].asked, second, "the new packet restamps the deadline");
+        sounds.update(None, &world, &listener, second);
+        assert!(sounds.sources[&child].pending.is_some(), "still waiting while unplaced");
+        // placement resolves at 16 seconds: past the first honk's
+        // deadline (15), inside the second's
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        let placed_at = now + Duration::from_secs(16);
+        sounds.update(None, &world, &listener, placed_at);
+        let voice = sounds.sources[&child].playing.expect("only the second honk plays").voice;
+        assert_eq!(sounds.voices(), 1);
+        // it ends and is not replayed, by the first honk or its own snapshot
+        sounds.update(None, &world, &listener, placed_at + Duration::from_secs(1));
+        assert_eq!(sounds.voices(), 0, "the honk ended");
+        sounds.update(None, &world, &listener, placed_at + Duration::from_secs(2));
+        assert_eq!(sounds.voices(), 0, "exactly once");
+        assert_eq!(
+            sounds.history.entries().filter(|e| e.source == child).count(),
+            1,
+            "one start in the explorer history"
+        );
+        assert!(
+            sounds.history.entries().any(|e| e.id == voice),
+            "the one start is the second honk's voice"
+        );
     }
 
     /// A one-shot that already ended while its object was missing is not

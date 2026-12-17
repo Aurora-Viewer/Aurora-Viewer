@@ -2209,8 +2209,9 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
 /// full update pending are left to that flush's own pass.
 /// Whether a stored one-shot snapshot is past its deadline: asked
 /// longer ago than the sound manager's patience, counted from the
-/// first ask (re-sends of the same sound and flags do not restamp
-/// it). Loops never expire this way.
+/// packet that asked for it (full object updates re-sending the
+/// snapshot do not restamp it; each new AttachedSound packet does).
+/// Loops never expire this way.
 fn snapshot_one_shot_expired(o: &crate::world::objects::Object, now: std::time::Instant) -> bool {
     o.sound.flags & 1 == 0
         && o.sound_asked
@@ -2247,7 +2248,7 @@ fn restore_suppressed_sounds(
         // a one-shot suppressed longer ago than its patience is stale:
         // consume the suppression without playing it late
         if !snapshot_one_shot_expired(o, now) {
-            sounds.apply_object_sound(engine, id, o.sound);
+            sounds.apply_object_sound_at(engine, id, o.sound, o.sound_asked.unwrap_or(now));
         }
     }
 }
@@ -5624,12 +5625,14 @@ impl App {
                 // update's -- a stop packet cancels that restore, and a
                 // replacement while blocked is what later restores
                 let mut retained = false;
+                // every packet is its own request: a repeated honk
+                // with the same sound and flags restamps the deadline,
+                // unlike a full object update re-sending the snapshot
+                let packet_asked = std::time::Instant::now();
                 if let Some(idx) = self.world.objects.index_of_uuid(&object)
                     && let Some(o) = self.world.objects.get_mut_untracked(idx)
                 {
-                    if o.sound.id != sound || o.sound.flags != flags {
-                        o.sound_asked = Some(std::time::Instant::now());
-                    }
+                    o.sound_asked = Some(packet_asked);
                     o.sound.id = sound;
                     o.sound.gain = gain;
                     o.sound.flags = flags;
@@ -5649,7 +5652,7 @@ impl App {
                 self.sound_blocks.1.remove(&object);
                 self.scene
                     .sounds
-                    .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
+                    .set_attached_at(self.audio_engine.as_ref(), object, sound, gain, flags, packet_asked, true);
                 self.scene.sounds.set_owner(object, owner);
             }
             NetEvent::AttachedSoundGain { object, gain } => {
@@ -7333,7 +7336,9 @@ impl App {
                         );
                     }
                 } else if self.sound_blocks.1.remove(&o.full_id) && !snapshot_one_shot_expired(o, now) {
-                    self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                    self.scene
+                        .sounds
+                        .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
                 }
             }
         }
@@ -7366,7 +7371,9 @@ impl App {
                 );
             } else {
                 self.sound_blocks.1.remove(&o.full_id);
-                self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                self.scene
+                    .sounds
+                    .apply_object_sound_at(engine, o.full_id, o.sound, o.sound_asked.unwrap_or(now));
             }
         }
         changed.clear();
@@ -29840,6 +29847,32 @@ mod tests {
         assert!(suppressed.is_empty(), "the fresh one-shot is restored");
         sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(20));
         assert_eq!(sounds.voices(), 1, "the fresh one-shot plays");
+        // restored just before its deadline, with its asset still
+        // missing: the deadline counts from the original ask, so when
+        // the asset arrives after it, the one-shot does not play late
+        let late_asset = Uuid::from_u128(81);
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = 999_999;
+        {
+            let o = world.objects.get_mut_untracked(idx).unwrap();
+            o.sound.id = late_asset;
+            o.sound.flags = 0;
+            o.sound_asked = Some(now - crate::scene::sounds::ONE_SHOT_PATIENCE + std::time::Duration::from_secs(1));
+        }
+        suppressed.insert(child);
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.contains(&child), "still suppressed while unresolved");
+        world.objects.get_mut_untracked(idx).unwrap().parent_id = parent_id;
+        restore_suppressed_sounds(&world, &mut suppressed, &mut sounds, None, now);
+        assert!(suppressed.is_empty(), "restored inside its patience, carrying its original ask");
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_millis(10));
+        assert_eq!(sounds.voices(), 0, "its asset has not arrived yet");
+        sounds.insert(late_asset, aurora_audio::SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.update(None, &world, &listener, now + std::time::Duration::from_secs(2));
+        assert_eq!(
+            sounds.voices(),
+            0,
+            "past the original deadline when the asset arrives: no late play"
+        );
     }
 
     #[test]
