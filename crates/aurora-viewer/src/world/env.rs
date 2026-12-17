@@ -200,14 +200,13 @@ pub fn cloud_quality(setting: crate::weather::WeatherQuality) -> crate::weather:
     .unwrap_or(setting)
 }
 
-/// The kinds of cloud a quality leaves out (their GPU cost, on
-/// an RTX 3090 at 2560 x 1390: the low layer about 1 ms, the mid layer and
-/// the cirrus 0.8 ms more, the towers and the fronts 0.7 ms more): Low draws
+/// The kinds of cloud a quality leaves out, by their GPU cost: Low draws
 /// the low layer alone, of one type and not shaped by the land and the sea
-/// (`CloudLayers::trimmed`: 0.2 ms less, the stock clouds' cost being 0.5
-/// ms), Medium the mid layer, the cirrus, the types and the land and sea
-/// too, High everything. The shadows cost next to nothing and stay at every
-/// quality.
+/// (`CloudLayers::trimmed`), Medium the mid layer, the cirrus, the types and
+/// the land and sea too, High the storm towers and the fronts as well. On an
+/// RTX 3090 at 2549 x 1392, a fair sky: Low about 1.5 times the single
+/// layer's cost before the kinds, Medium and High about 2.3 times (more with
+/// towers). The shadows cost next to nothing and stay at every quality.
 pub fn cap_cloud_layers(l: &mut aurora_render::CloudLayers, quality: crate::weather::WeatherQuality) {
     use crate::weather::WeatherQuality;
     if quality != WeatherQuality::High {
@@ -306,19 +305,22 @@ fn region_cloud_layers(
     };
     // the cover of the region's layer (clouds.rs `coverage`)
     let cover = smooth(0.1, 0.66, sky.cloud_shadow);
+    // a sky the region keeps clear stays clear, as its flat layer is: no
+    // mid layer and no cirrus without some cover
+    let some = smooth(0.02, 0.12, sky.cloud_shadow);
     aurora_render::CloudLayers {
         variety: (0.3 + 0.35 * r1 + 0.35 * sky.cloud_variance.clamp(0.0, 1.0)).min(1.0),
         // towers in the thicker skies of heaps only, some regions more
         towers: smooth(0.3, 0.6, cover) * (0.2 + 0.8 * r2),
-        // a mid layer over a quarter of the regions' skies, thicker as the
-        // cover grows
+        // a mid layer in most skies (none where the field is low, a few in
+        // ten), thicker as the cover grows
         mid: if r3 < 0.25 {
             0.0
         } else {
-            ((r3 - 0.25) * 0.8 * (0.5 + cover)).min(1.0)
+            ((r3 - 0.25) * 0.8 * (0.5 + cover)).min(1.0) * some
         },
         // cirrus in most, more with a dense detail layer
-        high: ((0.15 + 0.6 * r4) * (0.7 + 0.3 * sky.cloud_pos_density2.z.clamp(0.0, 1.0))).min(1.0),
+        high: ((0.15 + 0.6 * r4) * (0.7 + 0.3 * sky.cloud_pos_density2.z.clamp(0.0, 1.0))).min(1.0) * some,
         seed_km,
         thickness: 1.0,
         ..Default::default()
@@ -644,6 +646,67 @@ impl Environment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_cloud_quality_leaves_out_its_kinds() {
+        use crate::weather::WeatherQuality;
+        let all = aurora_render::CloudLayers {
+            variety: 0.5,
+            towers: 0.6,
+            mid: 0.4,
+            high: 0.3,
+            fronts: 0.8,
+            front_at: Some(3.0),
+            ..Default::default()
+        };
+        let mut high = all;
+        cap_cloud_layers(&mut high, WeatherQuality::High);
+        assert_eq!(high, all, "High draws everything");
+        let mut medium = all;
+        cap_cloud_layers(&mut medium, WeatherQuality::Medium);
+        assert_eq!((medium.towers, medium.fronts, medium.front_at), (0.0, 0.0, None));
+        assert_eq!((medium.mid, medium.high, medium.trimmed), (0.4, 0.3, false));
+        let mut low = all;
+        cap_cloud_layers(&mut low, WeatherQuality::Low);
+        assert_eq!((low.towers, low.fronts, low.mid, low.high), (0.0, 0.0, 0.0, 0.0));
+        assert!(low.trimmed, "one type, no land and sea");
+        assert_eq!(low.variety, 0.5, "the variety stays for the card; the shader drops it when trimmed");
+    }
+
+    #[test]
+    fn the_cloud_fields_are_smooth_and_in_range() {
+        let mut prev = grid_noise([0.0, 5_000.0], CLOUD_KINDS_M, 7);
+        for i in 1..2_000 {
+            let v = grid_noise([f64::from(i) * 50.0, 5_000.0], CLOUD_KINDS_M, 7);
+            assert!((0.0..=1.0).contains(&v), "{v}");
+            // 50 m steps over 20 km cells: no jump (a region border included)
+            assert!((v - prev).abs() < 0.02, "jump at {} m: {prev} -> {v}", i * 50);
+            prev = v;
+        }
+        // another salt, another field
+        assert_ne!(
+            grid_noise([12_345.0, 678.0], CLOUD_KINDS_M, 1),
+            grid_noise([12_345.0, 678.0], CLOUD_KINDS_M, 2)
+        );
+    }
+
+    #[test]
+    fn a_clear_region_sky_keeps_no_mid_layer_nor_cirrus() {
+        let clear = SkyFrame {
+            cloud_shadow: 0.0,
+            ..SkyFrame::default()
+        };
+        for at in [[0.0, 0.0], [256_000.0, 300_000.0], [1_000_000.0, 50_000.0]] {
+            let l = region_cloud_layers(&clear, Some(at), None);
+            assert_eq!((l.mid, l.high, l.towers), (0.0, 0.0, 0.0), "at {at:?}");
+        }
+        let cloudy = SkyFrame {
+            cloud_shadow: 0.5,
+            ..SkyFrame::default()
+        };
+        let some = (0..20).any(|i| region_cloud_layers(&cloudy, Some([f64::from(i) * 37_000.0, 0.0]), None).high > 0.0);
+        assert!(some, "a cloudy sky has cirrus somewhere");
+    }
 
     #[test]
     fn the_clouds_follow_the_setting_and_the_grid() {

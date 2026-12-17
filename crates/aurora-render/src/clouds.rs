@@ -67,7 +67,7 @@ const PERIOD_KM: f64 = 105.0;
 /// the towers, the reforming, the mid layer's and the cirrus's turned
 /// noises) jumped at each wrap of a single period. f32 still holds half a
 /// metre at 6,720 km.
-const WRAP_KM: f64 = PERIOD_KM * 64.0;
+pub const WRAP_KM: f64 = PERIOD_KM * 64.0;
 /// Texels of the clouds' shadow map a side (clouds.wgsl
 /// `gen_shadow`): 190 m each over its 24 km.
 const SHADOW_PX: u32 = 128;
@@ -108,14 +108,18 @@ const EARTH_KM: f32 = crate::curvature::EARTH_RADIUS / 1000.0;
 /// Seconds of wind per km of height a heap's top leans by.
 const LEAN_S_PER_KM: f32 = 25.0;
 
-/// The low shell's top (km): the towers' (clouds.wgsl
-/// TOWER_TOP) when there are any, else the tallest heap's (twice the
-/// layer's depth, up to HEAP_MAX).
+/// The storm towers' tops and the tallest heap's (km): clouds.wgsl
+/// TOWER_TOP and HEAP_MAX (a test pins them).
+const TOWER_TOP_KM: f32 = 2.9;
+const HEAP_MAX_KM: f32 = 2.15;
+
+/// The low shell's top (km): the towers' when there are any, else the
+/// tallest heap's (twice the layer's depth, up to HEAP_MAX_KM).
 fn low_shell_top((bottom, top): (f32, f32), towers: f32) -> f32 {
     if towers > 0.001 {
-        top.max(2.9)
+        top.max(TOWER_TOP_KM)
     } else {
-        (bottom + (top - bottom) * 2.0).min(2.15).max(top)
+        (bottom + (top - bottom) * 2.0).min(HEAP_MAX_KM).max(top)
     }
 }
 
@@ -246,6 +250,9 @@ pub struct Params {
     pub over_geometry: bool,
     /// The projection's near plane (m), to read the depth as a distance.
     pub near_m: f32,
+    /// The camera's view axis (z-up): the depth is a distance along it,
+    /// also off the picture's centre (a photo's tiles, a VR eye).
+    pub forward: Vec3,
     /// The layers at fixed heights over the sea (the camera at
     /// its own height among them); otherwise over the camera.
     pub pinned: bool,
@@ -316,6 +323,7 @@ impl Params {
             over_geometry: c.pinned && ((cam.z - f.water_height) / 1000.0) > shell.0 * 0.5,
             pinned: c.pinned,
             near_m: f.near,
+            forward: f.view.inverse().transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z),
             wind_km_s: c.wind_m_s.map(|v| v / 1000.0),
             time_s: c.time_s,
             layers: c.layers,
@@ -594,8 +602,10 @@ struct Sized {
     /// The half resolution image, one being written while the other is read.
     history: [wgpu::TextureView; 2],
     /// The image at full resolution, upsampled by depth, when
-    /// the clouds are drawn over the scene (clouds.wgsl `upsample`).
-    full: wgpu::TextureView,
+    /// the clouds are drawn over the scene (clouds.wgsl `upsample`); made
+    /// only while they lie at fixed heights (`Params::pinned`), the only
+    /// way they get there: 66 MB at 4K.
+    full: Option<wgpu::TextureView>,
 }
 
 struct Pipelines {
@@ -817,12 +827,22 @@ impl Clouds {
 
     /// The targets for `size` (a still's, or the live ones) are made
     /// (`ensure_targets` would make nothing).
-    pub fn has_targets(&self, size: (u32, u32), still: bool) -> bool {
+    /// `full`: with the full resolution image of the clouds over the scene
+    /// (`Params::pinned`).
+    pub fn has_targets(&self, size: (u32, u32), still: bool, full: bool) -> bool {
         let size = (size.0.max(2), size.1.max(2));
         if still {
             self.still.as_ref().is_some_and(|(s, _)| *s == size)
         } else {
-            self.sized.as_ref().is_some_and(|s| s.size == size)
+            self.sized.as_ref().is_some_and(|s| s.size == size && (!full || s.full.is_some()))
+        }
+    }
+
+    /// Drops the full resolution image while the clouds cannot be drawn
+    /// over the scene (`full` false: not at fixed heights).
+    pub fn keep_full(&mut self, full: bool) {
+        if !full && let Some(s) = self.sized.as_mut() {
+            s.full = None;
         }
     }
 
@@ -831,9 +851,9 @@ impl Clouds {
     /// its own image: the live history, its size and its camera stay as the
     /// last live frame left them, so that the first live frame after the
     /// photo does not flash.
-    pub fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), still: bool) {
+    pub fn ensure_targets(&mut self, device: &wgpu::Device, size: (u32, u32), still: bool, full: bool) {
         let size = (size.0.max(2), size.1.max(2));
-        if self.has_targets(size, still) {
+        if self.has_targets(size, still, full) {
             return;
         }
         if still {
@@ -850,8 +870,14 @@ impl Clouds {
             .create_view(&Default::default());
             self.still = Some((size, view));
         } else {
-            self.sized = Some(Self::make_sized(device, size));
-            self.latest = None;
+            match self.sized.as_mut().filter(|s| s.size == size) {
+                // (only the full resolution image is missing)
+                Some(s) => s.full = Some(Self::make_full(device, size)),
+                None => {
+                    self.sized = Some(Self::make_sized(device, size, full));
+                    self.latest = None;
+                }
+            }
         }
     }
 
@@ -988,7 +1014,7 @@ impl Clouds {
             sun_col: p.sun_col.extend(0.0).to_array(),
             amb_col: p.amb_col.extend(0.0).to_array(),
             haze: p.haze.extend(p.haze_km).to_array(),
-            cam: [ox, oy, 0.0, 0.0],
+            cam: [ox, oy, p.forward.x, p.forward.y],
             delta: [
                 moved[0],
                 moved[1],
@@ -1012,7 +1038,7 @@ impl Clouds {
                 p.near_m,
                 f32::from(u8::from(p.over_geometry)),
                 if p.pinned { p.sea_below_km } else { 0.0 },
-                0.0,
+                p.forward.z,
             ],
             wind: [p.wind_km_s[0], p.wind_km_s[1], p.time_s, LEAN_S_PER_KM],
             layers: [p.layers.variety, p.layers.towers, p.layers.mid, p.layers.high],
@@ -1121,6 +1147,9 @@ impl Clouds {
         if !shown {
             return;
         }
+        // (a still's own: it is composited after the water as the live view
+        // would be, its trace stopping at the depth)
+        self.drawn_over_geometry = p.over_geometry;
         // The clouds' shadow on the ground, for the scene passes of this
         // frame
         pass(
@@ -1219,7 +1248,8 @@ impl Clouds {
         );
         // Over the scene, upsampled by depth at full resolution
         // (the composite reads it texel by texel, as the half resolution one)
-        if p.over_geometry {
+        let full = sized.full.as_ref().filter(|_| p.over_geometry);
+        if let Some(full) = full {
             pass(
                 "cloud upsampling",
                 &self.pipelines.upsample,
@@ -1230,13 +1260,13 @@ impl Clouds {
                         entry(0, self.uniform.as_entire_binding()),
                         entry(15, tv(&sized.history[write])),
                         entry(19, tv(depth)),
-                        entry(22, tv(&sized.full)),
+                        entry(22, tv(full)),
                     ],
                 ),
                 [size.0.div_ceil(8), size.1.div_ceil(8), 1],
             );
         }
-        let image = if p.over_geometry { &sized.full } else { &sized.history[write] };
+        let image = full.unwrap_or(&sized.history[write]);
         self.composite_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds composite"),
             layout: &self.layout,
@@ -1246,7 +1276,6 @@ impl Clouds {
         self.prev_vp = p.vp;
         self.prev_camera_km = p.camera_km;
         self.prev_height_km = p.sea_below_km;
-        self.drawn_over_geometry = p.over_geometry;
     }
 
     /// Whether this frame's clouds are drawn after the water
@@ -1255,7 +1284,20 @@ impl Clouds {
         self.drawn_over_geometry
     }
 
-    fn make_sized(device: &wgpu::Device, size: (u32, u32)) -> Sized {
+    fn make_full(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureView {
+        let both = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+        texture(
+            device,
+            "cloud full",
+            [size.0, size.1, 1],
+            wgpu::TextureDimension::D2,
+            wgpu::TextureFormat::Rgba16Float,
+            both,
+        )
+        .create_view(&Default::default())
+    }
+
+    fn make_sized(device: &wgpu::Device, size: (u32, u32), full: bool) -> Sized {
         use wgpu::TextureDimension::D2;
         use wgpu::TextureFormat::Rgba16Float;
         let (hw, hh) = (size.0 / 2, size.1 / 2);
@@ -1267,7 +1309,7 @@ impl Clouds {
             trace: view("cloud trace", ts.0, ts.1),
             depth: view("cloud trace depth", ts.0, ts.1),
             history: [view("cloud history 0", hw, hh), view("cloud history 1", hw, hh)],
-            full: view("cloud full", size.0, size.1),
+            full: full.then(|| Self::make_full(device, size)),
         }
     }
 
@@ -1386,6 +1428,60 @@ fn drop_live<T>(still: bool, latest: &mut Option<usize>, kept_still: &mut Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The value of `const <name>: f32 = <value>;` in a shader source.
+    fn wgsl_const(src: &str, name: &str) -> f32 {
+        let head = format!("const {name}: f32 = ");
+        let line = src
+            .lines()
+            .find_map(|l| l.trim().strip_prefix(head.as_str()))
+            .unwrap_or_else(|| panic!("{name} not found"));
+        line.trim_end_matches(';').trim().parse().unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    #[test]
+    fn the_shaders_constants_match_the_cpu_ones() {
+        let clouds = include_str!("shaders/clouds.wgsl");
+        let common = include_str!("shaders/common.wgsl");
+        assert_eq!(wgsl_const(clouds, "TOWER_TOP"), TOWER_TOP_KM);
+        assert_eq!(wgsl_const(clouds, "HEAP_MAX"), HEAP_MAX_KM);
+        // the shadow map is made over as many km as the scene reads it over
+        assert_eq!(wgsl_const(clouds, "CLOUD_SHADOW_KM") * 1000.0, wgsl_const(common, "CLOUD_SHADOW_M"));
+    }
+
+    #[test]
+    fn the_low_shell_reaches_the_towers_or_the_tallest_heaps() {
+        // towers: up to their tops
+        assert_eq!(low_shell_top((1.2, 2.0), 0.5), TOWER_TOP_KM);
+        // heaps: twice the layer's depth, under the heaps' ceiling
+        assert!((low_shell_top((0.4, 0.9), 0.0) - 1.4).abs() < 1e-6);
+        assert_eq!(low_shell_top((1.2, 2.0), 0.0), HEAP_MAX_KM);
+        // never under the layer's own top
+        assert_eq!(low_shell_top((1.2, 2.5), 0.0), 2.5);
+    }
+
+    #[test]
+    fn the_fronts_move_with_the_clock_or_hold_a_demo_place() {
+        let mut l = crate::types::CloudLayers::default();
+        assert_eq!(front_uniform(&l, [3.0, 4.0], 1000.0), [0.0; 4], "off: nothing");
+        l.fronts = 2.0;
+        let u = front_uniform(&l, [3.0, 4.0], 0.0);
+        assert_eq!((u[0], u[1], u[3]), (FRONT_HEADING[0], FRONT_HEADING[1], 1.0), "strength clamped");
+        // the phase runs once a system and wraps at midnight with the clock
+        let half = 86_400.0 / FRONTS_PER_DAY / 2.0;
+        assert!((front_uniform(&l, [0.0; 2], half)[2] - 0.5).abs() < 1e-4);
+        assert!(front_uniform(&l, [0.0; 2], 86_399.9)[2] > 0.99 || front_uniform(&l, [0.0; 2], 86_399.9)[2] < 0.01);
+        // a demo's place: still, the camera that far ahead of a cold front
+        l.front_at = Some(0.0);
+        let u = front_uniform(&l, [3.0, 4.0], 0.0);
+        assert!(u[3] < 0.0, "placed against the camera");
+        let k = FRONT_HEADING[0].hypot(FRONT_HEADING[1]);
+        let s = 3.0 * FRONT_HEADING[0] + 4.0 * FRONT_HEADING[1];
+        assert!(((s / PERIOD_KM as f32).rem_euclid(1.0) - u[2]).abs() < 1e-5);
+        l.front_at = Some(10.0);
+        let v = front_uniform(&l, [3.0, 4.0], 5000.0);
+        assert!((((s - 10.0 * k) / PERIOD_KM as f32).rem_euclid(1.0) - v[2]).abs() < 1e-5);
+    }
 
     #[test]
     fn a_skipped_live_frame_drops_the_history_and_the_still() {
@@ -1704,6 +1800,7 @@ mod tests {
             over_geometry: false,
             pinned: false,
             near_m: 0.1,
+            forward: Vec3::NEG_Y,
             wind_km_s: [0.0; 2],
             time_s: 0.0,
             layers: crate::types::CloudLayers::default(),

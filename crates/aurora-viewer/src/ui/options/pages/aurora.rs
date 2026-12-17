@@ -440,7 +440,10 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 );
                 // the Legacy Viewer's flat layer until tried on modest GPUs;
                 // the two buttons leave it alone
-                let help = warned(tr!("ui-options-aurora-clouds-help"), tr!("ui-options-aurora-clouds-experimental"));
+                let help = warned(
+                    tr!("ui-options-aurora-clouds-volume-help"),
+                    tr!("ui-options-aurora-clouds-experimental"),
+                );
                 cx.wide().experimental().choice(
                     tr!("ui-options-aurora-clouds"),
                     &help,

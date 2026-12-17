@@ -800,19 +800,19 @@ fn deep_snow_row(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     });
 }
 
-/// The "Clouds" card: where the volumetric clouds come from,
-/// the region's sky or my own kinds (`world::env::cloud_layers`, seen by me
-/// only). A choice and not a switch: a switch's "off" read as no clouds,
-/// when it meant the region's. Without the volumetric clouds (Preferences,
-/// which draw them at all) nothing here shows: a note says so, with a
-/// button that turns them on. (The land and the sea shape the clouds
-/// either way.)
 /// A share (0..1, or past 1 for the thickness) as a whole percentage, in the
 /// language's own way (full width in Japanese).
 fn percent(v: f32) -> String {
     aurora_i18n::tr!("ui-weather-clouds-percent", percent = (v * 100.0).round() as i64)
 }
 
+/// The "Clouds" card: where the volumetric clouds come from,
+/// the region's sky or my own kinds (`world::env::cloud_layers`, seen by me
+/// only). A choice and not a switch: a switch's "off" read as no clouds,
+/// when it meant the region's. Without the volumetric clouds (Preferences,
+/// which draw them at all) the rows are greyed: a note says why, with a
+/// button that turns them on. The cloud quality row is Preferences' own
+/// setting, shown here too.
 fn clouds_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, clouds: CloudsShown, actions: &mut WeatherActions) {
     use crate::weather::WeatherQuality;
     let drawn = clouds.drawn;

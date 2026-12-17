@@ -69,7 +69,7 @@ impl App {
     /// the map's regions and the heights kept of those visited.
     pub(super) fn make_cloud_ground(&mut self, camera_m: [f64; 2]) {
         use crate::world::cloud_ground::{self, Known, Sample};
-        let centre = cloud_ground::centre_for(camera_m);
+        let centre = cloud_ground::centre_for(camera_m, self.world.cloud_ground.as_ref().map(|g| g.centre_m));
         let due = self.world.cloud_ground.as_ref().is_none_or(|g| g.centre_m != centre)
             || self
                 .world
@@ -81,7 +81,7 @@ impl App {
         self.world.cloud_ground_made = Some(std::time::Instant::now());
         let regions = &self.world.regions;
         let far = self.far_terrain.as_deref().and_then(|f| f.cloud_cells());
-        let made = cloud_ground::build(centre, self.world.cloud_ground_rev + 1, |x, y| {
+        let mut made = cloud_ground::build(centre, 0, |x, y| {
             if x < 0.0 || y < 0.0 {
                 return Sample::Unknown;
             }
@@ -108,14 +108,16 @@ impl App {
                 Some(Known::Unknown) | None => Sample::Unknown,
             }
         });
-        // (a new revision only when it changed: the texture is written then)
+        // (a new revision only when it changed: the texture is written then;
+        // counted for the whole run, so that a relog's world never repeats
+        // one the renderer has)
         if self
             .world
             .cloud_ground
             .as_ref()
             .is_none_or(|g| g.texels != made.texels || g.centre_m != made.centre_m)
         {
-            self.world.cloud_ground_rev += 1;
+            made.revision = cloud_ground::next_revision();
             self.world.cloud_ground = Some(std::sync::Arc::new(made));
         }
     }

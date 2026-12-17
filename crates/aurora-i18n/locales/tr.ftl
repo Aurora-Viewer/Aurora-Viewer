@@ -10709,7 +10709,6 @@ ui-options-aurora-ground-feet-help = Legacy Viewer'ın standart ayak yerleşimin
 ui-options-aurora-animation-clock = Animasyon zamanlaması
 ui-options-aurora-animation-clock-experimental = Deneysel: senkronize oynatma, avatarlar ve animesh için grid üzerinde hâlâ doğrulanıyor. Varsayılan Legacy olarak kalır.
 ui-options-aurora-clouds = Bulutlar
-ui-options-aurora-clouds-help = Aurora bulutları gerçek bulut yüksekliklerinde bir hacim olarak çizer; gökyüzünün güneşiyle aydınlanır ve bulut ayarlarıyla şekillenir: Legacy Viewer'ın düz katmanı yerine yığınlar, tabakalar ve gölgeli tabanlar. Gökyüzünde kalırlar ve onlara ulaşılamaz. Yeni bir grafik kartı gerektirir.
 ui-options-aurora-clouds-experimental = Deneysel: yeni; daha fazla grafik kartında denenene kadar varsayılan olarak Legacy Viewer'ın düz katmanı kalır.
 ui-options-aurora-clouds-volumetric = Hacimsel
 ui-options-aurora-clouds-flat = Düz katman
