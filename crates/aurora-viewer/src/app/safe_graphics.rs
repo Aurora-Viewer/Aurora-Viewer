@@ -36,7 +36,8 @@ fn backup_path() -> std::path::PathBuf {
 /// What the Potato level replaces: its values, and what `Preset::apply`
 /// changes beside them (the Weather quality, the saved profile selected), so
 /// that Restore puts back all of it. A file written before these two holds
-/// the values alone: they stay as they are then.
+/// the values alone: the Weather quality stays as it is then, and no profile
+/// is selected, as after the Potato level.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Backup {
     #[serde(flatten)]
@@ -64,6 +65,12 @@ impl Backup {
         // a profile deleted since is not selected again
         s.graphics_saved_active = self.saved_profile.filter(|name| s.graphics_saved.contains_key(name));
     }
+}
+
+fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
+    serde_json::to_vec_pretty(backup)
+        .map_err(std::io::Error::other)
+        .and_then(|b| std::fs::write(path, b))
 }
 
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
@@ -109,13 +116,14 @@ fn left_by_hand(kept: bool, level: Option<Preset>) -> bool {
 }
 
 /// Whether the safe graphics forced (after GPU losses, or by `--safe`) keep
-/// the current settings aside: always, unless they are the Potato level
-/// already. Settings kept aside earlier are then replaced, since a level
-/// other than Potato means they were left by hand ([`left_by_hand`]) and
-/// Restore would undo that choice; on Potato they stay (the user's own,
-/// from before the safe graphics).
-fn keeps_aside(level: Option<Preset>) -> bool {
-    level != Some(Preset::Potato)
+/// the current settings aside (`kept`: settings are kept aside already).
+/// With none kept, always: even on the Potato level, the Weather quality and
+/// the saved profile the level changes are the user's. With some kept, only
+/// on a level other than Potato: they were left by hand since
+/// ([`left_by_hand`]), and Restore would undo that choice; on Potato they
+/// stay (the user's own, from before the safe graphics).
+fn keeps_aside(kept: bool, level: Option<Preset>) -> bool {
+    !kept || level != Some(Preset::Potato)
 }
 
 impl App {
@@ -153,32 +161,42 @@ impl App {
         self.safe_graphics_forced("asked on the command line (--safe)");
     }
 
+    /// Unlike the login card's Use, the Potato level applies even when the
+    /// settings could not be kept aside: these graphics are what keeps the
+    /// viewer open (a third GPU loss closes it) or the window drawn (`--safe`
+    /// after graphics that leave it black), and the user has no card to
+    /// decline them.
     fn safe_graphics_forced(&mut self, why: &str) {
-        if !keeps_aside(Preset::matching(&self.settings)) {
-            Preset::Potato.apply(&mut self.settings);
-            self.settings.save();
-            log::info!("safe graphics on {why} (settings kept aside already, or none to keep)");
-            return;
-        }
-        if backup_path().exists() {
-            // the level was set by hand since they were kept aside: they
-            // are stale, the level chosen since is what Restore gives back
-            log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
+        let path = backup_path();
+        let kept = path.exists();
+        if keeps_aside(kept, Preset::matching(&self.settings)) {
+            match write_backup(&path, &Backup::read(&self.settings)) {
+                Ok(()) if kept => {
+                    // the level was set by hand since they were kept aside:
+                    // they are stale, the level chosen since is what Restore
+                    // gives back
+                    log::info!("safe graphics {why}: the settings kept aside replaced by the level set since");
+                    self.login_form.safe_graphics = Some(SafeGraphics::Active);
+                }
+                Ok(()) => {
+                    log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
+                    self.login_form.safe_graphics = Some(SafeGraphics::Active);
+                }
+                Err(e) => log::warn!("safe graphics {why}: {FILE} not written ({e}), the Potato level applied all the same"),
+            }
         } else {
-            log::info!("safe graphics {why}");
+            log::info!("safe graphics on {why} (settings kept aside already)");
         }
-        self.safe_graphics_choice(Choice::Use);
+        Preset::Potato.apply(&mut self.settings);
+        self.settings.save();
+        self.snapshots.settings_changed = true;
     }
 
     pub(super) fn safe_graphics_choice(&mut self, choice: Choice) {
         let path = backup_path();
         match choice {
             Choice::Use => {
-                let before = Backup::read(&self.settings);
-                match serde_json::to_vec_pretty(&before)
-                    .map_err(std::io::Error::other)
-                    .and_then(|b| std::fs::write(&path, b))
-                {
+                match write_backup(&path, &Backup::read(&self.settings)) {
                     Ok(()) => {
                         Preset::Potato.apply(&mut self.settings);
                         log::info!("safe graphics on: Potato level, the settings before kept in {FILE}");
@@ -239,8 +257,8 @@ mod tests {
     fn a_safe_start_says_it_was_asked() {
         assert_eq!(at_start(false, true, true, None), Some(SafeGraphics::Asked));
         assert_eq!(at_start(true, true, true, None), Some(SafeGraphics::Asked));
-        // the settings could not be kept aside: nothing applied, no card
-        // but trouble's offer
+        // the settings could not be kept aside: the Potato level all the
+        // same, but nothing to restore, so no card but trouble's offer
         assert_eq!(at_start(false, false, true, None), None);
         assert_eq!(at_start(true, false, true, None), Some(SafeGraphics::Offer));
         assert_eq!(at_start(false, false, false, Some("asked")), Some(SafeGraphics::Asked));
@@ -322,10 +340,34 @@ mod tests {
     /// back the level chosen since, not the older one.
     #[test]
     fn forced_safe_graphics_keep_a_level_set_by_hand_aside() {
-        assert!(!keeps_aside(Some(Preset::Potato)), "on Potato: what was kept aside stays");
+        assert!(!keeps_aside(true, Some(Preset::Potato)), "on Potato: what was kept aside stays");
         for level in [Preset::Low, Preset::Medium, Preset::High, Preset::Deluxe] {
-            assert!(keeps_aside(Some(level)), "{level:?}");
+            assert!(keeps_aside(true, Some(level)), "{level:?}");
+            assert!(keeps_aside(false, Some(level)), "{level:?}");
         }
-        assert!(keeps_aside(None), "a custom level is the user's own");
+        assert!(keeps_aside(true, None), "a custom level is the user's own");
+        // nothing kept aside: the Weather quality and the saved profile
+        // Potato changes are kept even on that level
+        assert!(keeps_aside(false, Some(Preset::Potato)));
+    }
+
+    /// A backup that cannot be written leaves the older one as it was (the
+    /// caller then applies the forced Potato level all the same).
+    #[test]
+    fn a_backup_not_written_leaves_the_older_one() {
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let mut settings = crate::settings::Settings::default();
+        Preset::Deluxe.apply(&mut settings);
+        let older = Backup::read(&settings);
+        let path = dir.join(FILE);
+        write_backup(&path, &older).expect("written");
+        Preset::High.apply(&mut settings);
+        // a folder in the file's place: the write fails
+        let blocked = dir.join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write_backup(&blocked, &Backup::read(&settings)).is_err());
+        assert_eq!(read_backup(&path), Some(older));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
