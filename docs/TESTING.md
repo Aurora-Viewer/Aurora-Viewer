@@ -11372,7 +11372,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   the saved profile it changes, in `graphics-before-safe.json` of the
   profile folder; "Keep my settings" hides it), unless the Potato level
   would change nothing of the settings: then no offer, but the way back if
-  settings are kept aside, else no card; `active` is what
+  settings are kept aside, else no card (the demo's values show their card
+  whatever the settings; a Use on such settings, here or after the level
+  was set to Potato in Preferences, writes nothing and leaves the way back
+  or no card); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
   "Keep the safe graphics" drops them); `asked` is the same card after a
   start with `--safe` (README, *Command line*), which says so; `older` is

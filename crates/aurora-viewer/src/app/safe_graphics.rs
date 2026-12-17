@@ -545,6 +545,17 @@ fn offered(trouble: bool, on_potato: bool) -> bool {
     trouble && !on_potato
 }
 
+/// The Use choice on settings the Potato level would not change (set in
+/// Preferences while the offer was shown, or an offer forced in demo):
+/// nothing is written, since the backup would hold the Potato level as the
+/// user's settings, over the ones kept before if any, for Restore to give
+/// back. The card it leaves (`Some`): the way back while settings are kept
+/// aside (`kept`), as the start says it (`asked`: `--safe`; `older`), else
+/// none. `None`: the Potato level changes something, and Use goes on.
+fn use_on_potato(settings: &crate::settings::Settings, kept: bool, asked: bool, older: bool) -> Option<Option<SafeGraphics>> {
+    potato_changes_nothing(settings).then(|| at_start(false, kept, asked, kept && older, None))
+}
+
 /// Settings are kept aside, but the level is no longer Potato: the user set
 /// their graphics back by hand in Preferences (#3631). The way back has
 /// nothing left to offer, and would replace what they chose since.
@@ -736,6 +747,14 @@ impl App {
         match choice {
             Choice::Use => {
                 if self.safe_graphics.busy() {
+                    return;
+                }
+                // (the file's removals are all asked with the card hidden,
+                // long before a click: read here, not on the queue)
+                let card = use_on_potato(&self.settings, path.exists(), crate::cli::get().safe, self.safe_graphics.older);
+                if let Some(card) = card {
+                    log::info!("safe graphics not applied: the Potato level would change nothing, the settings kept aside stay");
+                    self.login_form.safe_graphics = card;
                     return;
                 }
                 // the settings as they are at the click, written by a save
@@ -1669,5 +1688,32 @@ mod tests {
         assert_eq!(at_start(offered(true, false), false, false, false, None), Some(SafeGraphics::Offer));
         // no trouble: nothing offered either way
         assert!(!offered(false, false));
+    }
+
+    /// Codex on #6669: an offer still shown once the settings are the
+    /// Potato level (set in Preferences meanwhile, or the demo's offer after
+    /// `--safe`) kept the Potato level aside on Use, over the settings kept
+    /// before, for Restore to give back. Use now writes nothing then, and
+    /// leaves the way back to what is kept, or no card.
+    #[test]
+    fn use_on_the_potato_level_keeps_nothing_aside() {
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        assert_eq!(use_on_potato(&settings, true, false, false), None, "Use goes on");
+        Preset::Low.apply(&mut settings);
+        assert_eq!(use_on_potato(&settings, false, false, false), None, "Use goes on");
+        Preset::Potato.apply(&mut settings);
+        assert_eq!(use_on_potato(&settings, true, false, false), Some(Some(SafeGraphics::Active)));
+        assert_eq!(use_on_potato(&settings, true, false, true), Some(Some(SafeGraphics::Older)));
+        assert_eq!(use_on_potato(&settings, true, true, false), Some(Some(SafeGraphics::Asked)));
+        assert_eq!(use_on_potato(&settings, false, false, false), Some(None), "nothing kept: no card");
+        assert_eq!(
+            use_on_potato(&settings, false, false, true),
+            Some(None),
+            "no older word without a file"
+        );
+        // a Weather quality the level would change: Use goes on
+        settings.weather.quality = crate::weather::WeatherQuality::High;
+        assert_eq!(use_on_potato(&settings, true, false, false), None);
     }
 }
