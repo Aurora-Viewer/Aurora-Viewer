@@ -28797,6 +28797,12 @@ impl ApplicationHandler for App {
                     let pressed = ke.state == ElementState::Pressed;
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
+                    // Like Firestorm's toggle_run, Ctrl+R changes speed without
+                    // interrupting a walk. Do not let a repeating W turn into
+                    // Close Window (or S into Resync) when Ctrl goes down.
+                    if pressed && self.settings.keybinds.direction_repeat(&self.down, code, mods, ke.repeat) {
+                        return;
+                    }
                     // The spinning cat watches for its code (crate::oiia):
                     // the keys go on to do what they do.
                     if pressed && !ke.repeat {

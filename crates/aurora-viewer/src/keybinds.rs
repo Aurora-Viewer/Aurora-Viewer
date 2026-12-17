@@ -1342,6 +1342,20 @@ fn walks(a: Action) -> bool {
     )
 }
 
+// Ctrl arriving during a walk (e.g. Ctrl+R) does not re-press the direction
+// key. Keep jump separate because Ctrl+jump deliberately activates Pass Wall.
+fn keeps_direction(action: Action, b: &Binding, mods: Mods) -> bool {
+    mods.ctrl
+        && !mods.shift
+        && !mods.alt
+        && walks(action)
+        && !matches!(action, Action::Up | Action::Down)
+        && matches!(b.input, Input::Key(_))
+        && !b.ctrl
+        && !b.shift
+        && !b.alt
+}
+
 impl KeyBindings {
     /// The defaults for a keyboard layout. Like Firestorm, a shortcut named
     /// after its letter (M for mouselook, Ctrl+Shift+A for People, Ctrl+`)
@@ -2209,6 +2223,22 @@ impl KeyBindings {
             }
     }
 
+    /// A repeat belongs to the original movement press. A fresh Ctrl+key
+    /// still goes through normal shortcut dispatch, even on the same key.
+    pub fn direction_repeat(&self, down: &HashSet<Input>, code: KeyCode, mods: Mods, repeat: bool) -> bool {
+        if !repeat || !mods.ctrl {
+            return false;
+        }
+        let input = Input::key(code);
+        down.contains(&input)
+            && self.map.iter().any(|(action, slots)| {
+                slots
+                    .iter()
+                    .flatten()
+                    .any(|b| b.input == input && keeps_direction(*action, b, mods))
+            })
+    }
+
     /// Is a held action active? A binding needs its modifiers and accepts
     /// more (Shift makes arrows strafe in SL), but the held binding of the
     /// same key with the most matching modifiers wins (LLViewerInput::scanKey:
@@ -2229,7 +2259,9 @@ impl KeyBindings {
             };
             pressed
                 && fits(b)
-                && self.triggered(&b.input, m).is_none()
+                // Fresh commands are excluded from down by update_held_input.
+                // Re-evaluating Ctrl+S here would pause an existing walk back.
+                && (self.triggered(&b.input, m).is_none() || keeps_direction(a, b, m))
                 // HUD ownership is decided on left press over a visible HUD;
                 // its binding must not suppress movement or camera elsewhere.
                 && (a == Action::HudDrag || !self.map.iter().any(|(x, bs)| {
@@ -3608,6 +3640,38 @@ mod tests {
         let mut pending = true;
         assert!(kb.follow_reported_layout(&change(&us, &fr, true), &mut pending));
         assert_eq!(kb, KeyBindings::for_layout(&fr));
+    }
+
+    #[test]
+    fn ctrl_r_preserves_held_directions_until_release() {
+        use KeyCode::*;
+        let kb = KeyBindings::us_places([KeyW, KeyS, KeyA, KeyD]);
+        let plain = Mods::default();
+        let ctrl = Mods { ctrl: true, ..plain };
+        let run = Input::key(KeyR);
+        for (code, action) in [
+            (KeyW, Action::Forward),
+            (KeyS, Action::Back),
+            (KeyA, Action::Left),
+            (KeyD, Action::Right),
+        ] {
+            let key = Input::key(code);
+            let mut down = HashSet::new();
+            assert_eq!(kb.update_held_input(&mut down, &key, true, plain), None);
+            for _ in 0..2 {
+                assert!(kb.held(action, &down, ctrl));
+                assert!(kb.direction_repeat(&down, code, ctrl, true));
+                assert!(!kb.direction_repeat(&down, code, ctrl, false));
+                assert!(!kb.direction_repeat(&down, KeyR, ctrl, true));
+                assert_eq!(kb.update_held_input(&mut down, &run, true, ctrl), Some(Action::AlwaysRun));
+                assert!(kb.held(action, &down, ctrl));
+                assert_eq!(kb.update_held_input(&mut down, &run, false, ctrl), None);
+                assert!(kb.held(action, &down, plain));
+            }
+            assert_eq!(kb.update_held_input(&mut down, &key, false, ctrl), None);
+            assert!(!kb.direction_repeat(&down, code, ctrl, true));
+            assert!(!kb.held(action, &down, plain));
+        }
     }
 
     #[test]
