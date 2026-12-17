@@ -499,6 +499,9 @@ impl LoginForm {
         }
         self.remember_checked = *remember_password;
         let mut forget_password = false;
+        // switching Remember password off removes the password even after a
+        // refused read: the user asked for it, and a refused removal waits
+        // in the file for the exit and the next start
         if !*remember_password {
             self.store_refused = false;
             // switched off: forgotten even while its read still waits
@@ -545,6 +548,12 @@ impl LoginForm {
         keep_code: bool,
         request: impl FnOnce(bool, bool) -> u64,
     ) -> Option<(bool, bool)> {
+        // the account the store refused is not asked again, whatever asks
+        // (Remember password turned on included), before Try again or
+        // another account clear the mark (`store_step`)
+        if self.store_dismissed {
+            return None;
+        }
         let (password, mfa) = self.store_read_needed(key, password)?;
         if self.fresh_mfa_read(key, mfa) && !keep_code {
             self.mfa_token.clear();
@@ -619,6 +628,15 @@ impl LoginForm {
     /// Stricter than the reference viewers, which read the store at once.
     pub fn may_forget_mfa(&self, key: &(String, String)) -> bool {
         self.remember_mfa_touched || (self.mfa_answered && self.mfa_for.as_ref() == Some(key))
+    }
+
+    /// Whether a login of `key` with Remember password off removes the
+    /// password the store may still keep for it, as the reference viewers
+    /// do. Not when the store refused this account's read in this session:
+    /// the removal would open its unlock dialog again; switching Remember
+    /// password off already removed it, and the next login does it.
+    pub fn may_forget_password(&self, key: &(String, String)) -> bool {
+        !(self.store_dismissed && self.stored_for.as_ref() == Some(key))
     }
 
     /// Whether the shown account's remembered password is read now: with
@@ -2576,6 +2594,23 @@ mod tests {
                 !form.may_forget_mfa(&alpha),
                 "a refused authorization is never removed because of it"
             );
+            assert!(!form.may_forget_password(&alpha), "nor the password by the login that follows");
+            assert!(form.may_forget_password(&key("synthetic.beta")));
+            if !remember {
+                // Remember password turned on after the refusal: still nothing
+                let mut on = true;
+                for frame in 0..20 {
+                    assert_eq!(sync_frame(&mut form, &alpha, &mut on, &mut store), None, "frame {frame}");
+                }
+                assert_eq!(store.asked.len(), 1);
+                // and off again: its explicit removal is the user's, not a read
+                let step = form.store_step(&alpha, &mut remember);
+                assert!(step.forget_password);
+                assert!(
+                    form.ask_store(&alpha, step.password, step.keep_code, |_, _| unreachable!())
+                        .is_none()
+                );
+            }
             // Try again reads once more, and a second refusal stops again
             form.store_retry = true;
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((remember, true)));

@@ -5389,8 +5389,10 @@ impl App {
                         self.login_form.store_saves.retain(|(_, saved)| *saved != key);
                         self.login_form.store_saves.push((id, key));
                     }
-                } else {
+                } else if self.login_form.may_forget_password(&(uri.clone(), user.trim().to_lowercase())) {
                     crate::credentials::forget(&uri, &user);
+                } else {
+                    log::info!("credential store: password removal left for the next login, the store refused this account's read");
                 }
                 if !self.demo && self.settings.remember_username {
                     crate::login_accounts::save(

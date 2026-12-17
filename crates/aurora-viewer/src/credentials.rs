@@ -1044,7 +1044,11 @@ fn queue(job: Job) {
         if matches!(job, Job::Resume) {
             RESUME_OWED.store(true, std::sync::atomic::Ordering::Release);
         }
+        log::warn!("credential store: {}: no thread to run it, answered as refused", job.describe());
         if let Some(done) = refused(job) {
+            if let Done::Read(read) = &done {
+                log::info!("credential store: request {}: {}", read.id, read.describe());
+            }
             let _ = worker.done_tx.send(done);
         }
     }
