@@ -16532,8 +16532,20 @@ impl Backend {
                 cull.extend(l.iter().map(|c| {
                     let [x, y, z, r] = c.bounds;
                     CullDraw {
-                        // (a sphere of no radius is never hidden: hiz_test.wgsl)
-                        sphere: [x, y, z, if r > 0.0 { r + bend.drop_at(glam::Vec2::new(x, y)) } else { r }],
+                        // (grown by the largest drop of a point of it, at its
+                        // far side: (d + r)² / 2R; a sphere of no radius is
+                        // never hidden, hiz_test.wgsl)
+                        sphere: [
+                            x,
+                            y,
+                            z,
+                            if r > 0.0 {
+                                let d = (glam::Vec2::new(x, y) - bend.centre).length() + r;
+                                r + d * d * bend.inv_2r
+                            } else {
+                                r
+                            },
+                        ],
                         kind,
                         _pad: [0; 3],
                     }

@@ -43,7 +43,7 @@ pub fn draw(ctx: &egui::Context, p: &Palette, world: &World, proj: &Projector, b
         }
         let end = start + dir.normalize() * LENGTH;
         let line = |a: Vec3, b: Vec3, width: f32| {
-            if let Some(seg) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+            if let Some(seg) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
                 painter.line_segment(seg, Stroke::new(width + 2.0, p.bar.gamma_multiply(0.5)));
                 painter.line_segment(seg, Stroke::new(width, color));
             }

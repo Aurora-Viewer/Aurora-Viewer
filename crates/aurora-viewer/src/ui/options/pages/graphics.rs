@@ -130,10 +130,11 @@ fn environment(cx: &mut Cx) {
                             .suffix(" km")
                             .trailing_fill(true),
                     );
-                    // dragged near a quick size, it settles on it; a typed
-                    // radius or a step of the arrow keys stays as it is (a
-                    // snapped step would never leave the quick size)
-                    if slider.changed() && slider.dragged() {
+                    // dragged near a quick size, it settles on it (the
+                    // release's frame included: the slider takes the pointer
+                    // then too); a typed radius or a step of the arrow keys
+                    // stays as it is (a snapped step would never leave it)
+                    if slider.changed() && (slider.dragged() || slider.drag_stopped()) {
                         s.planet_radius_km = crate::settings::snap_planet_radius(s.planet_radius_km);
                     }
                     slider.changed()

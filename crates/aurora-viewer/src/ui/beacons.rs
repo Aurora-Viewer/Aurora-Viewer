@@ -133,8 +133,8 @@ pub fn draw(
 /// with scene depth on the GPU.
 fn marker(ctx: &egui::Context, painter: &egui::Painter, proj: &super::hud::Projector, at: glam::Vec3, color: egui::Color32, width: f32) {
     for (axis, half) in [(glam::Vec3::X, 2.0), (glam::Vec3::Y, 2.0), (glam::Vec3::Z, 50.0)] {
-        let a = proj.view_proj * (at - axis * half).extend(1.0);
-        let b = proj.view_proj * (at + axis * half).extend(1.0);
+        let a = proj.clip(at - axis * half);
+        let b = proj.clip(at + axis * half);
         if let Some(segment) = super::minimap::beacon_segment(a, b, proj) {
             painter.line_segment(segment, egui::Stroke::new(width, color.gamma_multiply(0.125)));
         }
@@ -173,7 +173,7 @@ fn depth_line(
     b: glam::Vec3,
     stroke: egui::Stroke,
 ) {
-    if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+    if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
         aurora_render::world_line_at(ctx, a, b);
         painter.line_segment(segment, stroke);
     }
@@ -199,7 +199,7 @@ pub fn draw_guides(
     // the radius in yellow behind the scene
     for l in lights {
         for [a, b] in crate::world::beacons::box_edges(l.center, l.half) {
-            if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+            if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
                 painter.line_segment(segment, egui::Stroke::new(1.0, p.ink));
             }
         }

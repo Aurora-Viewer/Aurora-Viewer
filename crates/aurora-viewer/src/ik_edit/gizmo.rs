@@ -102,7 +102,9 @@ pub(super) fn camera(proj: &Projector) -> Option<Cam> {
 
 impl Geometry {
     pub fn new(proj: &Projector, pivot: Vec3, basis: Quat, tool: Tool) -> Option<Self> {
-        let cam = camera(proj)?;
+        let mut cam = camera(proj)?;
+        // (the mouse rays lifted by the planet's drop at the joint turned)
+        cam.target = pivot;
         if cam.depth(pivot) <= 0.05 {
             return None;
         }
