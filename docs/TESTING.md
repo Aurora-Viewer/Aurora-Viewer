@@ -5974,7 +5974,8 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_CAPTURE_FRAMES=700`.
 - **`AURORA_THIN_AIR=1|0`** (also `on` / `off`): turns Preferences ›
   Graphics › Sky and environment › Planet curvature › Thin air on or off
-  for this launch (in memory); anything else leaves the setting. It shows
+  for this launch without touching the setting (never saved); anything
+  else leaves the setting. It shows
   only with planet curvature on (`AURORA_DEMO_HORIZON`). The air is full up
   to a base over the water and thins above it (aurora-render
   `curvature::thin_air`): on the SL-like planet (167 km) the base is 3 km
