@@ -62,6 +62,64 @@ impl App {
         3.0 * aurora_render::gpu_cull::edge_margin(self.scene.draw_distance)
     }
 
+    /// The ground under the clouds around `camera_m` (metres on
+    /// the grid; world/cloud_ground.rs), made again when the camera moves a
+    /// texel or every few seconds for the heights that come. The regions the
+    /// viewer is connected to give their land; far terrain, while it is on,
+    /// the map's regions and the heights kept of those visited.
+    pub(super) fn make_cloud_ground(&mut self, camera_m: [f64; 2]) {
+        use crate::world::cloud_ground::{self, Known, Sample};
+        let centre = cloud_ground::centre_for(camera_m);
+        let due = self.world.cloud_ground.as_ref().is_none_or(|g| g.centre_m != centre)
+            || self
+                .world
+                .cloud_ground_made
+                .is_none_or(|t| t.elapsed().as_secs_f32() > cloud_ground::EVERY_S);
+        if !due {
+            return;
+        }
+        self.world.cloud_ground_made = Some(std::time::Instant::now());
+        let regions = &self.world.regions;
+        let mut far = self.far_terrain.as_deref_mut();
+        let made = cloud_ground::build(centre, self.world.cloud_ground_rev + 1, |x, y| {
+            if x < 0.0 || y < 0.0 {
+                return Sample::Unknown;
+            }
+            let cell = ((x / 256.0) as u32, (y / 256.0) as u32);
+            let (lx, ly) = ((x - f64::from(cell.0) * 256.0) as f32, (y - f64::from(cell.1) * 256.0) as f32);
+            let handle = ((u64::from(cell.0) * 256) << 32) | (u64::from(cell.1) * 256);
+            if let Some(r) = regions
+                .get(&handle)
+                .filter(|r| r.heightmap.size_x == 256 && r.heightmap.patch_received.iter().all(|p| *p))
+            {
+                let water = r.info.as_ref().map_or(20.0, |i| i.water_height);
+                return Sample::Ground {
+                    height: r.heightmap.sample(lx, ly),
+                    water,
+                };
+            }
+            let distance = ((x - camera_m[0]).hypot(y - camera_m[1])) as f32;
+            match far.as_mut().map(|f| f.cloud_cell(cell, distance)) {
+                Some(Known::Sea) => Sample::Sea,
+                Some(Known::Land(h)) => Sample::Ground {
+                    height: h.between(lx, ly),
+                    water: h.water,
+                },
+                Some(Known::Unknown) | None => Sample::Unknown,
+            }
+        });
+        // (a new revision only when it changed: the texture is written then)
+        if self
+            .world
+            .cloud_ground
+            .as_ref()
+            .is_none_or(|g| g.texels != made.texels || g.centre_m != made.centre_m)
+        {
+            self.world.cloud_ground_rev += 1;
+            self.world.cloud_ground = Some(std::sync::Arc::new(made));
+        }
+    }
+
     /// This frame's far terrain, None while it is off or hidden. `studio`:
     /// the avatar studio's stage, which has no world around.
     pub(super) fn far_terrain_frame(&mut self, renderer: &Renderer, studio: bool) -> Option<aurora_render::far_terrain::FarFrame> {

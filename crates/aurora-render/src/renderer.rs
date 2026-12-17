@@ -7353,6 +7353,8 @@ impl Backend {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
                 count: None,
             },
+            // The clouds' shadow (clouds.rs, common.wgsl `cloud_sun`)
+            float_tex(49),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -7923,6 +7925,7 @@ impl Backend {
             &water_effects,
             &stars,
             &milky_way,
+            None,
             None,
             None,
             None,
@@ -10742,6 +10745,7 @@ impl Backend {
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
         aurora_map: Option<&wgpu::TextureView>,
+        cloud_shadow: Option<&wgpu::TextureView>,
     ) -> FrameGroups {
         let mk = |label: &str,
                   buffer: &wgpu::Buffer,
@@ -10778,6 +10782,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 37,
                         resource: wgpu::BindingResource::TextureView(aurora_map.unwrap_or(&dummies.black)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 49,
+                        resource: wgpu::BindingResource::TextureView(cloud_shadow.unwrap_or(&dummies.white)),
                     },
                     // the soft shadows' mask (main view only; any texture of
                     // the format elsewhere, never read: `Frame.soft.x` is 0)
@@ -11405,6 +11413,7 @@ impl Backend {
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
             self.aurora_map.as_ref().map(|m| &m.view),
+            self.clouds.as_ref().map(|c| c.shadow_view()),
         );
     }
 
@@ -16736,6 +16745,7 @@ impl Backend {
                 let rotation = Mat4::from_mat3(glam::Mat3::from_mat4(f.view));
                 crate::clouds::Params::new(f, c, f.proj * rotation, inv_view_proj_rot(f.proj, f.view))
             });
+        let had_clouds = self.clouds.is_some();
         match (&f.clouds, &mut self.clouds) {
             (None, clouds) => *clouds = None,
             (Some(_), clouds @ None) => {
@@ -16753,6 +16763,10 @@ impl Backend {
                 }
             }
             _ => {}
+        }
+        // (the frame groups bind the clouds' shadow map)
+        if had_clouds != self.clouds.is_some() {
+            self.remake_frame_groups();
         }
         // (the targets are made before the decision: refused, this frame
         // draws the Legacy layer)
@@ -19896,6 +19910,11 @@ impl Backend {
                 still,
             );
             clouds.prepare(&self.device, scene_samples, scene_gbuf, scene_albedo, HDR_FORMAT, DEPTH_FORMAT);
+            // Scene pass B's attachments, for the clouds drawn
+            // after the water (`Clouds::over_geometry`)
+            if clouds.over_geometry() {
+                clouds.prepare(&self.device, scene_samples, None, false, HDR_FORMAT, DEPTH_FORMAT);
+            }
         } else if let Some(clouds) = &mut self.clouds {
             clouds.skipped(still.is_some());
         }
@@ -20227,6 +20246,7 @@ impl Backend {
                 // the clouds over the sky: dst * T + L
                 if self.clouds_now
                     && let Some(clouds) = &self.clouds
+                    && !clouds.over_geometry()
                 {
                     clouds.draw(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     // (the composite has its own group 0)
@@ -20891,6 +20911,7 @@ impl Backend {
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                 self.fog.as_ref().map(|f| f.ground_view()),
                 self.aurora_map.as_ref().map(|m| &m.view),
+                self.clouds.as_ref().map(|c| c.shadow_view()),
             )
         };
         if water_over_wet {
@@ -21058,6 +21079,17 @@ impl Backend {
             draw(&mut pass, water_pipe, rg.water);
             if water_copy.is_some() {
                 // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
+            // The camera in or above the cloud layer: the
+            // clouds, traced up to the depth, over the ground and the sea
+            if self.clouds_now
+                && let Some(clouds) = &self.clouds
+                && clouds.over_geometry()
+                && !f.cutout
+                && !f.hide_sky
+            {
+                clouds.draw(&mut pass, scene_samples, None, false);
                 pass.set_bind_group(0, &self.groups.b, &[]);
             }
             pass_mark(&mut pass, MARK_WATER_END);

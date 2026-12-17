@@ -2828,7 +2828,7 @@ pub struct FrameParams {
 
 /// The volumetric clouds' inputs that are not in the sky: where the camera
 /// is on the grid, which the pattern is anchored to.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct CloudsFrame {
     /// The south-west corner of the region the camera's position is relative
     /// to (metres on the grid): positions stay continuous across regions.
@@ -2839,6 +2839,68 @@ pub struct CloudsFrame {
     /// Revision of the cloud texture's texels (`Textures::revision_of`):
     /// a reload of the same size changes it, and the weather map follows.
     pub texture_revision: u64,
+    /// How far the wind has carried the low clouds (km, z-up
+    /// horizontal, toward), and the wind at them now (m/s).
+    pub wind_km: [f64; 2],
+    pub wind_m_s: [f32; 2],
+    /// The clock the clouds form and dissolve by (s).
+    pub time_s: f32,
+    /// The layers beyond the region's one.
+    pub layers: CloudLayers,
+    /// The layers at fixed heights over the sea; otherwise over
+    /// the camera wherever it is, as the Legacy layer.
+    pub pinned: bool,
+    /// The ground under the clouds around the camera (land or
+    /// sea, how high), None while nothing is known of it.
+    pub ground: Option<std::sync::Arc<CloudGround>>,
+}
+
+/// The ground the clouds form over (clouds.wgsl `ground_at`): a
+/// square of `px` x `px` texels, `km` across, centred on `centre_m` (metres
+/// on the grid). Each texel: R the land's share (0 sea, 1 land), G its
+/// height over the water (0..1 for 0..1,000 m), B the share of it known
+/// (unknown places leave the clouds as they are), A 255.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CloudGround {
+    pub centre_m: [f64; 2],
+    pub px: u32,
+    pub km: f32,
+    /// Raised when the texels change.
+    pub revision: u64,
+    pub texels: Vec<u8>,
+}
+
+/// The cloud kinds a sky holds beyond the region's one layer
+/// (clouds.wgsl "cloud types"), each 0..1: from the region's sky and its
+/// own seed, or the Aurora Weather window's Clouds card.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct CloudLayers {
+    /// How much the low clouds' type varies from place to place.
+    pub variety: f32,
+    /// How many heaps grow into towers with anvils.
+    pub towers: f32,
+    /// Cover of the mid layer (altocumulus to altostratus).
+    pub mid: f32,
+    /// Cover of the cirrus.
+    pub high: f32,
+    /// The place in the cloud fields (km), the same everywhere.
+    pub seed_km: [f32; 2],
+    /// The low clouds' own cover, shape (0 sheets .. 1 heaps) and
+    /// thickness (1: the sky's), in place of the region's sky's when
+    /// `own_low` (the Clouds card).
+    pub own_low: bool,
+    pub cover: f32,
+    pub kind: f32,
+    pub thickness: f32,
+    /// How much weather fronts lay the clouds out (0 off .. 1: the fronts
+    /// alone decide each kind's place, clouds.wgsl `front_at`).
+    pub fronts: f32,
+    /// A demo's place against the fronts: km ahead of a cold front
+    /// (`AURORA_CLOUD_FRONTS`), the fronts then still.
+    pub front_at: Option<f32>,
+    /// The low cloud quality's trims (clouds.wgsl `trimmed`): one type of
+    /// cloud over the whole sky, not shaped or lit by the land and the sea.
+    pub trimmed: bool,
 }
 
 #[derive(Debug, Clone, Copy)]

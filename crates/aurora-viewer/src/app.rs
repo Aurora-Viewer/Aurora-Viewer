@@ -14800,6 +14800,51 @@ impl App {
         // second), held still by the photo's light (pauseCloudScroll)
         if !self.photo_clouds_paused() {
             self.world.cloud_scroll += sky_frame.cloud_scroll_rate * world_dt / 100.0;
+            // The wind carries the clouds too, as it raises the
+            // sea (`sea_wind`'s Auto): Aurora Weather's while it blows, the
+            // region's at the camera otherwise, faster aloft
+            let region = self
+                .world
+                .main()
+                .map_or(glam::Vec3::ZERO, |r| {
+                    r.wind.velocity(self.camera.position, r.heightmap.size_x as f32)
+                })
+                .truncate();
+            let weather = (self.weather_now.wind_range().1 > 0.0).then_some(self.weather_wind.now);
+            // the clouds feel the wind's mean, not its gusts (they swayed
+            // back and forth with each one): smoothed over a minute and a
+            // half, and capped
+            let target =
+                (weather.unwrap_or(region) * crate::world::env::CLOUD_WIND_ALOFT).clamp_length_max(crate::world::env::CLOUD_WIND_MAX);
+            let k = 1.0 - (-world_dt / crate::world::env::CLOUD_WIND_SMOOTH_S).exp();
+            let wind = self.world.cloud_wind_m_s + (target - self.world.cloud_wind_m_s) * k;
+            self.world.cloud_wind_m_s = wind;
+            for i in 0..2 {
+                self.world.cloud_wind_km[i] =
+                    (self.world.cloud_wind_km[i] + f64::from(wind[i] * world_dt) / 1000.0).rem_euclid(105.0 * 64.0);
+            }
+        }
+        // The cloud kinds, the region's or the Clouds card's
+        let own = self.weather_now.enabled && self.weather_now.clouds_own;
+        // (the camera's place on the grid, metres)
+        let camera_m = self.world.main_region.map(|h| {
+            [
+                (h >> 32) as f64 + f64::from(self.camera.position.x),
+                (h & 0xffff_ffff) as f64 + f64::from(self.camera.position.y),
+            ]
+        });
+        self.world.cloud_layers = crate::world::env::cloud_layers(&sky_frame, camera_m, own.then_some(&self.weather_now));
+        // (and as many of them as the cloud quality draws)
+        let cloud_quality = crate::world::env::cloud_quality(self.settings.cloud_quality);
+        crate::world::env::cap_cloud_layers(&mut self.world.cloud_layers, cloud_quality);
+        self.env_ui.clouds_shown.quality = cloud_quality;
+        // (not at the low cloud quality, which leaves the land and the sea
+        // out)
+        if self.settings.volumetric_clouds
+            && cloud_quality != crate::weather::WeatherQuality::Low
+            && let Some(camera_m) = camera_m
+        {
+            self.make_cloud_ground(camera_m);
         }
         self.world.cloud_scroll = glam::Vec2::new(
             self.world.cloud_scroll.x.rem_euclid(1024.0),
@@ -15071,6 +15116,20 @@ impl App {
         let weather_clean = std::mem::take(&mut self.env_ui.weather_clean);
         // and its snow-fill button: the renderer's memory full of snow
         let weather_fill = std::mem::take(&mut self.env_ui.weather_fill);
+        // And its Clouds card's button, which turns the
+        // volumetric clouds on (the card shows their state, next frame)
+        if std::mem::take(&mut self.env_ui.clouds_turn_on) && !self.settings.volumetric_clouds {
+            self.settings.volumetric_clouds = true;
+            self.settings.save();
+        }
+        // (and its cloud quality, Preferences' own)
+        if let Some(q) = self.env_ui.clouds_set_quality.take()
+            && self.settings.cloud_quality != q
+        {
+            self.settings.cloud_quality = q;
+            self.settings.save();
+        }
+        self.env_ui.clouds_shown.drawn = self.settings.volumetric_clouds;
         if weather_clean {
             self.scene.snow_trails.clear();
             self.scene.avatar_snow = Default::default();
@@ -15434,7 +15493,16 @@ impl App {
                 Some(env.sky.cloud_texture)
                     .and_then(|slot| gfx.renderer.textures.revision_of(slot))
                     .unwrap_or(0),
-            ),
+            )
+            .map(|c| aurora_render::CloudsFrame {
+                wind_km: self.world.cloud_wind_km,
+                wind_m_s: self.world.cloud_wind_m_s.to_array(),
+                time_s: crate::weather::fog::utc_clock(),
+                layers: self.world.cloud_layers,
+                pinned: self.settings.clouds_pinned_drawn(),
+                ground: self.world.cloud_ground.clone(),
+                ..c
+            }),
         };
         // the Director's fades and titles, drawn into the picture
         fp.rlva_overlays.extend(self.director_finish_overlays((w, h)));
@@ -27476,6 +27544,8 @@ impl ApplicationHandler for App {
             // AURORA_DEMO_CLOUDS: from behind the avatar, at the horizon
             if let Some(dir) = crate::demo::clouds::view_direction()
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
+                // AURORA_DEMO_HORIZON's height view comes first
+                && crate::demo::horizon::view().is_none()
             {
                 let eye = self.world.agent.position + Vec3::new(-3.0, 0.0, 2.5);
                 self.camera

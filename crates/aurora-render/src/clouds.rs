@@ -62,6 +62,17 @@ pub const NOISE_FRAMES: u32 = BASE_SIZE / SLICE;
 /// weather tiles ([`tile_km`]), so that wrapping the camera's position in it
 /// shows nothing.
 const PERIOD_KM: f64 = 105.0;
+/// The camera's offset in the pattern wraps every 64 periods:
+/// the fields whose scale does not divide [`PERIOD_KM`] (the cloud types,
+/// the towers, the reforming, the mid layer's and the cirrus's turned
+/// noises) jumped at each wrap of a single period. f32 still holds half a
+/// metre at 6,720 km.
+const WRAP_KM: f64 = PERIOD_KM * 64.0;
+/// Texels of the clouds' shadow map a side (clouds.wgsl
+/// `gen_shadow`): 190 m each over its 24 km.
+const SHADOW_PX: u32 = 128;
+/// Texels of the ground map a side (`CloudGround::px`).
+pub const GROUND_PX: u32 = 64;
 /// Steps of the march and taps of the light march (Medium).
 const STEPS: u32 = 64;
 const LIGHT_STEPS: u32 = 5;
@@ -94,6 +105,68 @@ pub fn still_origin(part: [f32; 4], photo: (u32, u32)) -> (u32, u32) {
 /// The Earth's radius (km): the layer's planet when the world is flat.
 const EARTH_KM: f32 = crate::curvature::EARTH_RADIUS / 1000.0;
 
+/// Seconds of wind per km of height a heap's top leans by.
+const LEAN_S_PER_KM: f32 = 25.0;
+
+/// The low shell's top (km): the towers' (clouds.wgsl
+/// TOWER_TOP) when there are any, else the tallest heap's (twice the
+/// layer's depth, up to HEAP_MAX).
+fn low_shell_top((bottom, top): (f32, f32), towers: f32) -> f32 {
+    if towers > 0.001 {
+        top.max(2.9)
+    } else {
+        (bottom + (top - bottom) * 2.0).min(2.15).max(top)
+    }
+}
+
+/// Weather fronts' heading in the pattern (clouds.wgsl
+/// `front_at`): the classic mid-latitude system, its fronts lying south-west
+/// to north-east and moving east-south-east. Whole numbers, so that the
+/// fronts repeat with the pattern (one system per 105 / √5 ≈ 47 km: within
+/// the horizon of a small planet).
+const FRONT_HEADING: [f32; 2] = [2.0, -1.0];
+/// Systems passing a place per UTC day (one every 2 hours,
+/// some 6.5 m/s against the pattern): a whole number, so that the clock's
+/// wrap at midnight does not jump.
+const FRONTS_PER_DAY: f32 = 12.0;
+
+/// The fronts' uniform (clouds.wgsl `u.front`): heading, phase
+/// and strength; 0 when off. With `front_at` (a demo), the phase puts the
+/// camera that many km ahead of a cold front and the strength is negative.
+fn front_uniform(l: &crate::types::CloudLayers, off: [f32; 2], time_s: f32) -> [f32; 4] {
+    let strength = l.fronts.clamp(0.0, 1.0);
+    if strength <= 0.0 {
+        return [0.0; 4];
+    }
+    let [kx, ky] = FRONT_HEADING;
+    match l.front_at {
+        Some(at) => [
+            kx,
+            ky,
+            ((off[0] * kx + off[1] * ky - at * kx.hypot(ky)) / PERIOD_KM as f32).rem_euclid(1.0),
+            -strength,
+        ],
+        None => [kx, ky, (time_s * FRONTS_PER_DAY / 86_400.0).rem_euclid(1.0), strength],
+    }
+}
+
+/// Mean density of the air (1 up to its base) between two
+/// heights over the sea (km), as common.wgsl `air_mean`
+/// ([`crate::curvature::thin_air`]).
+fn air_mean_km(radius: Option<f32>, za: f32, zb: f32) -> f32 {
+    let Some(radius) = radius else {
+        return 1.0;
+    };
+    let (base, scale) = crate::curvature::thin_air(radius);
+    let (base, h) = (base / 1000.0, scale / 1000.0);
+    let a = (za.min(zb) - base).max(0.0);
+    let b = (za.max(zb) - base).max(0.0);
+    if b - a < 1e-3 {
+        return (-a / h).exp();
+    }
+    (h * ((-a / h).exp() - (-b / h).exp()) / (b - a)).max(1e-3)
+}
+
 /// The layer's planet for planet curvature's radius (m): the same planet
 /// as the sea's, within the radii the setting allows.
 fn planet_km(radius: f32) -> f32 {
@@ -121,6 +194,14 @@ struct CloudU {
     misc: [u32; 4],
     gen_z: [u32; 4],
     planet: [f32; 4],
+    scene: [f32; 4],
+    wind: [f32; 4],
+    layers: [f32; 4],
+    seed: [f32; 4],
+    aloft: [f32; 4],
+    low: [f32; 4],
+    front: [f32; 4],
+    ground: [f32; 4],
 }
 
 /// What a frame gives the clouds, worked out from the sky ([`Params::new`]).
@@ -158,6 +239,27 @@ pub struct Params {
     /// shows down to the sea's horizon.
     pub sea_below_km: f32,
     pub curved: bool,
+    /// The layer lies at its heights over the sea, not over the
+    /// camera. From half way up to its base the camera may be in it or
+    /// above it: every pixel is traced, up to what the depth holds, and the
+    /// clouds are drawn after the water, over the ground and the sea.
+    pub over_geometry: bool,
+    /// The projection's near plane (m), to read the depth as a distance.
+    pub near_m: f32,
+    /// The layers at fixed heights over the sea (the camera at
+    /// its own height among them); otherwise over the camera.
+    pub pinned: bool,
+    /// The wind at the low clouds (km/s), the clock (s), the
+    /// layers beyond the region's one, and the drift of the mid layer and
+    /// the cirrus beyond the low clouds' (km, wrapped in PERIOD_KM).
+    pub wind_km_s: [f32; 2],
+    pub time_s: f32,
+    pub layers: crate::types::CloudLayers,
+    pub aloft_km: [f32; 4],
+    /// The Clouds card's own low clouds (clouds.wgsl `u.low`).
+    pub low: [f32; 4],
+    /// The ground under the clouds (`CloudsFrame::ground`).
+    pub ground: Option<std::sync::Arc<crate::types::CloudGround>>,
 }
 
 impl Params {
@@ -172,7 +274,16 @@ impl Params {
         if !layer_drawn(s.cloud_scale, s.cloud_texture, s.cloud_pos_density1.z) {
             return None;
         }
-        let kind = cloud_type(coverage(s.cloud_shadow));
+        // The Clouds card's own shape for the low clouds
+        let own = c.layers.own_low;
+        let kind = if own {
+            c.layers.kind.clamp(0.0, 1.0)
+        } else {
+            cloud_type(coverage(s.cloud_shadow))
+        };
+        // (with weather fronts, the low shell is the one of a mixed sky:
+        // the fronts' clouds go from nimbostratus to heaps within it)
+        let shell = layer_km(kind + (0.7 - kind) * c.layers.fronts.clamp(0.0, 1.0));
         let tile = tile_km(s.cloud_scale);
         let light = Lighting::new(s, f.sky_zenith);
         let cam = f.camera_pos;
@@ -183,23 +294,55 @@ impl Params {
             sun_col: light.sun,
             amb_col: light.ambient,
             haze: f.fog_color,
-            haze_km: HAZE_KM,
+            // Thinner air, less haze (common.wgsl `air_mean`)
+            haze_km: HAZE_KM
+                / air_mean_km(
+                    f.curvature.filter(|_| f.thin_air && c.pinned),
+                    (cam.z - f.water_height) / 1000.0,
+                    shell.0,
+                ),
             camera_km: [(origin_m[0] + cam.x as f64) / 1000.0, (origin_m[1] + cam.y as f64) / 1000.0],
             // The map's y runs north and the density's y runs south, as v
             // does on the flat layer (`fs_cloud_weather`): its scroll
             // moves the clouds north for a positive Y, as in the Second Life
-            // viewer (#6068).
+            // viewer (#6068). The wind's drift moves it too, the other way to the
+            // clouds.
             pattern_km: [
-                s.cloud_pos_density1.x as f64 * tile as f64,
-                -(s.cloud_pos_density1.y as f64) * tile as f64,
+                s.cloud_pos_density1.x as f64 * tile as f64 - c.wind_km[0],
+                -(s.cloud_pos_density1.y as f64) * tile as f64 - c.wind_km[1],
             ],
-            layer: layer_km(kind),
+            layer: shell,
             kind,
+            over_geometry: c.pinned && ((cam.z - f.water_height) / 1000.0) > shell.0 * 0.5,
+            pinned: c.pinned,
+            near_m: f.near,
+            wind_km_s: c.wind_m_s.map(|v| v / 1000.0),
+            time_s: c.time_s,
+            layers: c.layers,
+            aloft_km: {
+                // the wind aloft is faster, but the mid layer and the
+                // cirrus are drawn three to four times lower than they fly
+                // (2.2 and 2.9 km for some 4 and 9 km): their drift across
+                // the sky as it looks from below, the mid layer's as the
+                // low clouds', the cirrus's 0.8 of it (beyond them: the low
+                // drift is in the pattern)
+                let w = |f: f64, i: usize| (-c.wind_km[i] * (f - 1.0)).rem_euclid(WRAP_KM) as f32;
+                [w(1.0, 0), w(1.0, 1), w(0.8, 0), w(0.8, 1)]
+            },
             planet_km: f.curvature.map_or(EARTH_KM, planet_km),
             sea_below_km: ((cam.z - f.water_height) / 1000.0).max(0.0),
             curved: f.curvature.is_some(),
             tile_km: tile,
-            extinction: extinction(s.cloud_pos_density1.z),
+            extinction: extinction(s.cloud_pos_density1.z) * if own { c.layers.thickness.clamp(0.2, 3.0) } else { 1.0 },
+            low: {
+                let trimmed = if c.layers.trimmed { 1.0 } else { 0.0 };
+                if own {
+                    [1.0, c.layers.cover.clamp(0.0, 1.0) - coverage(s.cloud_shadow), 1.0 - kind, trimmed]
+                } else {
+                    [0.0, 0.0, 1.0, trimmed]
+                }
+            },
+            ground: c.ground.clone(),
             weather_key: weather_key(
                 s.cloud_shadow,
                 s.cloud_pos_density1.z,
@@ -214,18 +357,21 @@ impl Params {
     /// The offset of the pattern against the layer (km), wrapped in the
     /// period the noises repeat with ([`PERIOD_KM`]).
     pub fn offset_km(&self) -> [f32; 2] {
-        [0, 1].map(|i| (self.camera_km[i] + self.pattern_km[i]).rem_euclid(PERIOD_KM) as f32)
+        [0, 1].map(|i| (self.camera_km[i] + self.pattern_km[i]).rem_euclid(WRAP_KM) as f32)
     }
 }
 
 /// `AURORA_CLOUDS_DEBUG=weather`: the weather map's coverage instead of the
 /// clouds; `slice`: vertical slices of the density, for measuring the aspect
-/// of the heaps (0: the clouds).
+/// of the heaps; `ground`: the ground map (`CloudGround`) under
+/// the ray's entry into the layer, red the land, blue the sea, green its
+/// height (0: the clouds).
 fn debug_view() -> u32 {
     static VIEW: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *VIEW.get_or_init(|| match std::env::var("AURORA_CLOUDS_DEBUG").as_deref().map(str::trim) {
         Ok("weather") => 1,
         Ok("slice") => 2,
+        Ok("ground") => 3,
         _ => 0,
     })
 }
@@ -447,6 +593,9 @@ struct Sized {
     depth: wgpu::TextureView,
     /// The half resolution image, one being written while the other is read.
     history: [wgpu::TextureView; 2],
+    /// The image at full resolution, upsampled by depth, when
+    /// the clouds are drawn over the scene (clouds.wgsl `upsample`).
+    full: wgpu::TextureView,
 }
 
 struct Pipelines {
@@ -456,6 +605,8 @@ struct Pipelines {
     trace: wgpu::ComputePipeline,
     trace_still: wgpu::ComputePipeline,
     recon: wgpu::ComputePipeline,
+    shadow: wgpu::ComputePipeline,
+    upsample: wgpu::ComputePipeline,
 }
 
 pub(crate) struct Clouds {
@@ -468,6 +619,14 @@ pub(crate) struct Clouds {
     curl: wgpu::TextureView,
     weather: wgpu::TextureView,
     weather_key: Option<u64>,
+    /// The sunlight the clouds leave on the ground around the
+    /// camera (clouds.wgsl `gen_shadow`, common.wgsl `cloud_sun`).
+    shadow: wgpu::TextureView,
+    /// The ground the clouds form over (`CloudGround`), and the
+    /// revision of it last written.
+    ground_tex: wgpu::Texture,
+    ground: wgpu::TextureView,
+    ground_rev: Option<u64>,
     /// Frames of noise generation made; [`NOISE_FRAMES`] when complete.
     noise_frames: u32,
     /// The thread reading the shipped noise file, until it answers.
@@ -480,6 +639,8 @@ pub(crate) struct Clouds {
     latest: Option<usize>,
     prev_vp: Mat4,
     prev_camera_km: [f64; 2],
+    prev_height_km: f32,
+    drawn_over_geometry: bool,
     frame: u32,
     layout: wgpu::BindGroupLayout,
     composite: Vec<((u32, Option<wgpu::TextureFormat>, bool), wgpu::RenderPipeline)>,
@@ -537,6 +698,8 @@ impl Clouds {
             trace: compute("trace"),
             trace_still: compute("trace_still"),
             recon: compute("recon"),
+            shadow: compute("gen_shadow"),
+            upsample: compute("upsample"),
         };
         let noise = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let view = |t: &wgpu::Texture| t.create_view(&Default::default());
@@ -550,6 +713,22 @@ impl Clouds {
             D2,
             Rgba8Unorm,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let shadow_tex = texture(
+            device,
+            "cloud shadow",
+            [SHADOW_PX, SHADOW_PX, 1],
+            D2,
+            Rgba8Unorm,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let ground_tex = texture(
+            device,
+            "cloud ground",
+            [GROUND_PX, GROUND_PX, 1],
+            D2,
+            Rgba8Unorm,
+            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         );
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("clouds"),
@@ -603,6 +782,10 @@ impl Clouds {
             curl: view(&curl),
             weather: view(&weather_tex),
             weather_key: None,
+            shadow: view(&shadow_tex),
+            ground: view(&ground_tex),
+            ground_tex,
+            ground_rev: None,
             noise_frames: 0,
             loading: None,
             sized: None,
@@ -610,11 +793,18 @@ impl Clouds {
             latest: None,
             prev_vp: Mat4::IDENTITY,
             prev_camera_km: [0.0; 2],
+            prev_height_km: 0.0,
+            drawn_over_geometry: false,
             frame: 0,
             layout,
             composite: Vec::new(),
             composite_group: None,
         }
+    }
+
+    /// The clouds' shadow map (common.wgsl `cloud_sun`).
+    pub fn shadow_view(&self) -> &wgpu::TextureView {
+        &self.shadow
     }
 
     /// Starts reading the shipped noise file, once the textures it goes
@@ -799,7 +989,12 @@ impl Clouds {
             amb_col: p.amb_col.extend(0.0).to_array(),
             haze: p.haze.extend(p.haze_km).to_array(),
             cam: [ox, oy, 0.0, 0.0],
-            delta: [moved[0], moved[1], 0.0, 1.0],
+            delta: [
+                moved[0],
+                moved[1],
+                if p.pinned { p.sea_below_km - self.prev_height_km } else { 0.0 },
+                1.0,
+            ],
             drift: [0.0, 0.0, p.tile_km, p.extinction],
             layer: [p.layer.0, p.layer.1, p.kind, debug_view() as f32],
             sizes: [size.0, size.1, hw, hh],
@@ -813,7 +1008,63 @@ impl Clouds {
                 None => [step.base_z.unwrap_or(0), 0, 0, 0],
             },
             planet: [p.planet_km, p.sea_below_km, f32::from(u8::from(p.curved)), 0.0],
+            scene: [
+                p.near_m,
+                f32::from(u8::from(p.over_geometry)),
+                if p.pinned { p.sea_below_km } else { 0.0 },
+                0.0,
+            ],
+            wind: [p.wind_km_s[0], p.wind_km_s[1], p.time_s, LEAN_S_PER_KM],
+            layers: [p.layers.variety, p.layers.towers, p.layers.mid, p.layers.high],
+            // (w: the cirrus streaks' heading, a fixed one: the upper wind is
+            // steady, and turned with the gusts they swung)
+            seed: [
+                p.layers.seed_km[0],
+                p.layers.seed_km[1],
+                low_shell_top(p.layer, p.layers.towers.max(p.layers.fronts)),
+                (p.layers.seed_km[0] * 0.0599).rem_euclid(std::f32::consts::TAU),
+            ],
+            aloft: p.aloft_km,
+            low: p.low,
+            front: front_uniform(&p.layers, [ox, oy], p.time_s),
+            // (its centre against the camera, km, z-up horizontal)
+            ground: match p.ground.as_deref().filter(|g| g.px == GROUND_PX) {
+                Some(g) => [
+                    (g.centre_m[0] / 1000.0 - p.camera_km[0]) as f32,
+                    (g.centre_m[1] / 1000.0 - p.camera_km[1]) as f32,
+                    g.km,
+                    1.0,
+                ],
+                None => [0.0; 4],
+            },
         };
+        if let Some(g) = p
+            .ground
+            .as_deref()
+            .filter(|g| g.px == GROUND_PX && self.ground_rev != Some(g.revision))
+            && g.texels.len() == (GROUND_PX * GROUND_PX * 4) as usize
+        {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.ground_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &g.texels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(GROUND_PX * 4),
+                    rows_per_image: Some(GROUND_PX),
+                },
+                wgpu::Extent3d {
+                    width: GROUND_PX,
+                    height: GROUND_PX,
+                    depth_or_array_layers: 1,
+                },
+            );
+            self.ground_rev = Some(g.revision);
+        }
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let group = |pipeline: &wgpu::ComputePipeline, label: &str, entries: &[wgpu::BindGroupEntry<'_>]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -870,6 +1121,27 @@ impl Clouds {
         if !shown {
             return;
         }
+        // The clouds' shadow on the ground, for the scene passes of this
+        // frame
+        pass(
+            "cloud shadow",
+            &self.pipelines.shadow,
+            group(
+                &self.pipelines.shadow,
+                "cloud shadow",
+                &[
+                    entry(0, self.uniform.as_entire_binding()),
+                    entry(5, tv(&self.base)),
+                    entry(6, tv(&self.detail)),
+                    entry(7, tv(&self.curl)),
+                    entry(8, tv(&self.weather)),
+                    entry(9, wgpu::BindingResource::Sampler(&self.sampler)),
+                    entry(20, tv(&self.shadow)),
+                    entry(21, tv(&self.ground)),
+                ],
+            ),
+            [SHADOW_PX / 8, SHADOW_PX / 8, 1],
+        );
         if still.is_some() {
             let Some((_, target)) = self.still.as_ref().filter(|(s, _)| *s == size) else {
                 return;
@@ -889,6 +1161,7 @@ impl Clouds {
                         entry(9, wgpu::BindingResource::Sampler(&self.sampler)),
                         entry(16, tv(target)),
                         entry(19, tv(depth)),
+                        entry(21, tv(&self.ground)),
                     ],
                 ),
                 [size.0.div_ceil(8), size.1.div_ceil(8), 1],
@@ -922,6 +1195,7 @@ impl Clouds {
                     entry(10, tv(&sized.trace)),
                     entry(11, tv(&sized.depth)),
                     entry(19, tv(depth)),
+                    entry(21, tv(&self.ground)),
                 ],
             ),
             [ts.0.div_ceil(8), ts.1.div_ceil(8), 1],
@@ -943,14 +1217,42 @@ impl Clouds {
             ),
             [hw.div_ceil(8), hh.div_ceil(8), 1],
         );
+        // Over the scene, upsampled by depth at full resolution
+        // (the composite reads it texel by texel, as the half resolution one)
+        if p.over_geometry {
+            pass(
+                "cloud upsampling",
+                &self.pipelines.upsample,
+                group(
+                    &self.pipelines.upsample,
+                    "upsample",
+                    &[
+                        entry(0, self.uniform.as_entire_binding()),
+                        entry(15, tv(&sized.history[write])),
+                        entry(19, tv(depth)),
+                        entry(22, tv(&sized.full)),
+                    ],
+                ),
+                [size.0.div_ceil(8), size.1.div_ceil(8), 1],
+            );
+        }
+        let image = if p.over_geometry { &sized.full } else { &sized.history[write] };
         self.composite_group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("clouds composite"),
             layout: &self.layout,
-            entries: &[entry(0, self.uniform.as_entire_binding()), entry(15, tv(&sized.history[write]))],
+            entries: &[entry(0, self.uniform.as_entire_binding()), entry(15, tv(image))],
         }));
         self.latest = Some(write);
         self.prev_vp = p.vp;
         self.prev_camera_km = p.camera_km;
+        self.prev_height_km = p.sea_below_km;
+        self.drawn_over_geometry = p.over_geometry;
+    }
+
+    /// Whether this frame's clouds are drawn after the water
+    /// (scene pass B) rather than over the sky in scene pass A.
+    pub fn over_geometry(&self) -> bool {
+        self.drawn_over_geometry
     }
 
     fn make_sized(device: &wgpu::Device, size: (u32, u32)) -> Sized {
@@ -965,6 +1267,7 @@ impl Clouds {
             trace: view("cloud trace", ts.0, ts.1),
             depth: view("cloud trace depth", ts.0, ts.1),
             history: [view("cloud history 0", hw, hh), view("cloud history 1", hw, hh)],
+            full: view("cloud full", size.0, size.1),
         }
     }
 
@@ -1139,7 +1442,8 @@ mod tests {
     #[test]
     fn the_uniform_matches_the_shader() {
         // U in shaders/clouds.wgsl: 2 mat4x4 + 8 vec4 + 3 vec4<u32> + 1 vec4
-        assert_eq!(std::mem::size_of::<CloudU>(), 2 * 64 + 8 * 16 + 3 * 16 + 16);
+        // (+ 8 vec4: scene .. ground)
+        assert_eq!(std::mem::size_of::<CloudU>(), 2 * 64 + 8 * 16 + 3 * 16 + 16 + 8 * 16);
         let src = include_str!("shaders/clouds.wgsl");
         assert!(src.contains("sizes: vec4u") && src.contains("gen: vec4u") && src.contains("planet: vec4f"));
     }
@@ -1387,7 +1691,7 @@ mod tests {
             amb_col: Vec3::ONE,
             haze: Vec3::ONE,
             haze_km: 40.0,
-            camera_km: [1000.0 * PERIOD_KM + 3.0, -2.0],
+            camera_km: [1000.0 * WRAP_KM + 3.0, -2.0],
             pattern_km: [0.5, 0.0],
             layer: (1.2, 3.0),
             kind: 1.0,
@@ -1397,10 +1701,19 @@ mod tests {
             planet_km: EARTH_KM,
             sea_below_km: 0.0,
             curved: false,
+            over_geometry: false,
+            pinned: false,
+            near_m: 0.1,
+            wind_km_s: [0.0; 2],
+            time_s: 0.0,
+            layers: crate::types::CloudLayers::default(),
+            aloft_km: [0.0; 4],
+            low: [0.0, 0.0, 1.0, 0.0],
+            ground: None,
         };
         let [x, y] = p.offset_km();
         assert!((x - 3.5).abs() < 1e-3, "{x}");
-        assert!((y - (PERIOD_KM as f32 - 2.0)).abs() < 1e-3, "{y}");
+        assert!((y - (WRAP_KM as f32 - 2.0)).abs() < 1e-3, "{y}");
     }
 
     #[test]
@@ -1434,6 +1747,6 @@ mod tests {
             )
             .unwrap_or_else(|e| panic!("{}: {e:?}", ep.name));
         }
-        assert_eq!(module.entry_points.len(), 9);
+        assert_eq!(module.entry_points.len(), 11);
     }
 }

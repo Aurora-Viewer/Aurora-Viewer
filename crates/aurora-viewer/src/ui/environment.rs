@@ -142,6 +142,14 @@ pub struct EnvironmentUi {
     /// Its snow-fill button was pressed (taken by the app: the snow lies
     /// everywhere as deep as a long snowfall leaves it).
     pub weather_fill: bool,
+    /// Whether the volumetric clouds are on and at which quality
+    /// (set by the app, for the Clouds card), and its button to turn them on
+    /// was pressed (taken by the app).
+    pub clouds_shown: super::weather_window::CloudsShown,
+    pub clouds_turn_on: bool,
+    /// The cloud quality the Clouds card chose (taken by the
+    /// app).
+    pub clouds_set_quality: Option<crate::weather::WeatherQuality>,
     catalog: SettingsCatalog,
     /// Inventory generation, sort and A–Z choice the lists were built
     /// from, and when.
@@ -313,11 +321,15 @@ impl EnvironmentUi {
                 });
                 return None;
             }
-            Some(super::weather_window::body(ui, p, weather))
+            Some(super::weather_window::body(ui, p, weather, self.clouds_shown))
         });
         if let Some(actions) = actions.flatten() {
             self.weather_clean |= actions.clean;
             self.weather_fill |= actions.fill;
+            self.clouds_turn_on |= actions.clouds_on;
+            if actions.cloud_quality.is_some() {
+                self.clouds_set_quality = actions.cloud_quality;
+            }
         }
     }
 
