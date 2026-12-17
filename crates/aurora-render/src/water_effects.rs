@@ -33,7 +33,7 @@ const ALL_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_ff
 const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS == 64 && crate::water_fft::OCEAN_MIPS == 5);
 /// Where the sea grids' ray labels start, under the blurred copies: per
 /// cell the new grid's label offset and the previous grid's, then their
-/// seams (`WaterGround::sea`'s last two; read by `water_fx_sea_cell`).
+/// seams (`WaterGround::sea`'s last two; read by `water_fx_sea_label`).
 const SEA_LABEL_ROW: u32 = OCEAN_MIP_ROW + ALL_MIP_ROWS;
 const _: () = assert!(SEA_LABEL_ROW == 1792);
 pub const SEA_EXTENT: f32 = 512.0;
@@ -439,7 +439,7 @@ pub struct WaterGround {
     /// Empty: open, deep water everywhere.
     pub sea: std::sync::Arc<[[f32; 8]]>,
     /// The grid baked before it, as `sea` (all of it: its depth, its
-    /// shelter, its refraction offset and exposure), faded out over a few
+    /// shelter, its refraction offset, exposure, ray label and seam), faded out over a few
     /// seconds (`Sea::shore[0]`, 0 the old grid, 1 the new) so that a new
     /// grid never snaps the swell nor calms or roughens a patch of sea at
     /// once (a prim entering or leaving the shelter did, a pop). Empty:
@@ -1169,7 +1169,7 @@ impl WaterGpu {
     }
 
     /// `sea_rows`: the bathymetry texture with the sea grids' and the
-    /// spectrum's rows (some 3.3 MB), only while enhanced water is on:
+    /// spectrum's rows (some 3.9 MB), only while enhanced water is on:
     /// nothing writes them otherwise (`prepare`), and the texel or so of the
     /// texture made in their place reads as that never written, zero.
     pub fn new(device: &wgpu::Device, size: u32, sea_rows: bool) -> Self {

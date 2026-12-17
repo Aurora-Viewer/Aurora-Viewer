@@ -389,14 +389,18 @@ pub fn bake_grid(
             // when the grid is baked again for a new direction
             let centre = origin + (Vec2::new((i % SEA_GRID) as f32, (i / SEA_GRID) as f32) + Vec2::splat(0.5)) * cell;
             let offset = travel[inner(i)] - (centre - origin).dot(toward);
-            // and the ray label's, across the open sea's way (the swell's
-            // sets lie along it: water_sets)
-            let across = Vec2::new(-toward.y, toward.x);
-            let label = label[inner(i)] - (centre - origin).dot(across);
             let open = faded(centre - origin, extent) * (1.0 - lakes[inner(i)]);
             let opened = |v: f32| v + (1.0 - v) * open;
             let [r, k] = aurora_render::water_effects::quantize_exposure(opened(reach[inner(i)]), opened(chop[inner(i)]));
-            [depth[inner(i)], c, h, offset, r, k, label, seam[inner(i)] * (1.0 - open)]
+            // and the ray label's, across the open sea's way (the swell's
+            // sets lie along it: water_sets), back to the open sea's by
+            // the grid's edge, as the point read past it takes; its seam
+            // as the bake found it, the label's whole jump (faded with the
+            // label, the seam was gone 200 m behind an island while the
+            // jump was still there, and the sets stepped across it)
+            let across = Vec2::new(-toward.y, toward.x);
+            let label = (label[inner(i)] - (centre - origin).dot(across)) * (1.0 - open);
+            [depth[inner(i)], c, h, offset, r, k, label, seam[inner(i)]]
         })
         .collect()
 }
@@ -525,8 +529,9 @@ fn refract(depth: &[f32], n: usize, cell: f32, from: Vec2, origin: Vec2, swell: 
 /// the seam), from the ray label of an `n`-square grid of `cell` m
 /// (`refract`): there it jumps from one arm's rays to the other's, and a
 /// set laid along it would jump with it. Across the open sea's way the
-/// label grows a metre a metre; it is a seam where it grows more than
-/// twice as fast (rays converging on a headland: a little).
+/// label grows a metre a metre; it is a seam from 1.6 times as fast, whole
+/// from 3 (where rays converge on an island's open side the label stays
+/// under it: the test island's front, not a headland's, measured).
 fn seams(label: &[f32], n: usize, cell: f32) -> Vec<f32> {
     let at = |x: usize, y: usize| label[y.min(n - 1) * n + x.min(n - 1)];
     (0..n * n)
@@ -1096,7 +1101,7 @@ mod tests {
             assert!(up[6].abs() < 1.0 && up[7] < 0.01, "coming in, {side}: {up:?}");
         }
         let far = g[(450 / 4) * SEA_GRID + 50 / 4];
-        assert!(far[6].abs() < 0.5 && far[7] == 0.0, "far out: {far:?}");
+        assert!(far[6].abs() < 0.5 && far[7] < 0.01, "far out: {far:?}");
         for back in [40.0, 80.0] {
             assert!(at(back, -40.0)[6] < -10.0 && at(back, 40.0)[6] > 10.0, "the arms turn in: {back}");
             assert!(at(back, 0.0)[7] > 0.9, "the seam: {back}");
@@ -1106,6 +1111,24 @@ mod tests {
             }
             assert!(at(back, -40.0)[7] < 0.05 && at(back, 40.0)[7] < 0.05, "none on the flanks: {back}");
         }
+        // the seam whole as far as the lee goes, out where the grid fades to
+        // the open sea (the jump goes on there: faded with it, the sets
+        // stepped across it 200 m behind the island), the label back to the
+        // open sea's by the grid's edge
+        for back in [120.0, 160.0, 200.0, 230.0] {
+            assert!(at(back, 0.0)[7] > 0.9, "the seam far behind: {back}");
+        }
+        for side in (-60..=60).step_by(10).map(|s| s as f32) {
+            assert!(at(230.0, side)[6].abs() < 5.0, "by the edge, {side}: {:?}", at(230.0, side));
+        }
+        // and off the seam, never a step in the label from a cell of water
+        // to the next (4 m: a twentieth of a set)
+        let step = (0..SEA_GRID)
+            .flat_map(|y| (1..SEA_GRID).map(move |x| y * SEA_GRID + x))
+            .filter(|&i| g[i][0] > 0.5 && g[i - 1][0] > 0.5)
+            .map(|i| (g[i][6] - g[i - 1][6]).abs() * (1.0 - g[i][7].max(g[i - 1][7])))
+            .fold(0.0, f32::max);
+        assert!(step < 5.0, "{step}");
     }
 
     #[test]

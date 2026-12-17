@@ -4311,8 +4311,9 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
 // its way, m; y: the seam where its two arms cross in an island's lee),
 // both grids' mixed by the fade, bilinear (water_effects.rs SEA_LABEL_ROW:
 // new, previous, new seam, previous seam); past the grid its edge's label
-// going on, as the travel's, and no seam. Read once a point, by
-// water_fx_sea_at, for the swell's sets (water_sets) alone.
+// going on (the bake brings it back to the open sea's there) and its seam
+// fading out. Read once a point, by water_fx_sea_at, for the swell's sets
+// (water_sets) and its sway on the seam (water_sea's `slide`).
 fn water_fx_sea_label(p: vec2<f32>) -> vec2<f32> {
     let lo=water_fx.sea_area.xy;let extent=max(water_fx.sea_area.z,1.0);
     let inside=clamp(p,lo,lo+vec2<f32>(extent));

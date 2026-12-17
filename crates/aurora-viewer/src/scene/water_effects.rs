@@ -95,7 +95,8 @@ struct SeaGrid {
     signature: u64,
     grid: std::sync::Arc<[[f32; 8]]>,
     /// The previous grid (all of its cell: depth, shelter, refraction offset,
-    /// swell reach and chop) on this grid's cells, and when this one was baked.
+    /// swell reach and chop, ray label and seam) on this grid's cells, and
+    /// when this one was baked.
     prev: std::sync::Arc<[[f32; 8]]>,
     baked_at: f32,
     /// Whether it or the previous grid has water that takes the lakes'
