@@ -323,12 +323,18 @@ fn apply_mesh(parameters: &Parameters, entry: &mut Entry, meters: bool, model_li
         };
     }
     if let Some(path) = physics {
-        let (scene, _) = files::read(path)
-            .and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit))
-            .map_err(|error| error.to_string())?;
-        draft.physics_file = Some(Arc::new(scene));
-        draft.physics_path = Some(path.clone());
-        draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
+        match files::read(path).and_then(|bytes| files::mesh_scene(path, &bytes, meters, None, model_limit)) {
+            Ok((scene, _)) => {
+                draft.physics_file = Some(Arc::new(scene));
+                draft.physics_path = Some(path.clone());
+                draft.physics_preset = physics_preset.unwrap_or(options.physics_source == 8);
+            }
+            // the shape is the file (5) or the preset's file (8): it must load
+            Err(error) if matches!(options.physics_source, 5 | 8) => return Err(error.to_string()),
+            // a collision file the chosen shape does not use: unreadable, it
+            // is forgotten; File asks for one again
+            Err(error) => log::info!("import: unused collision file {} not loaded: {error}", path.display()),
+        }
     }
     [
         draft.preview_physics,

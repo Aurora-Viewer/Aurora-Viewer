@@ -666,7 +666,7 @@ impl App {
                     if let Some(entry) = self.imports.entries.iter_mut().find(|e| e.id == id) {
                         entry.view = Default::default();
                     }
-                    self.imports.reload(id, &self.scene.jobs, ctx);
+                    self.imports.reset(id, &self.scene.jobs, ctx);
                 }
                 Action::Quote(id) => self.imports.with_choice(crate::imports::Choice::Mesh, |imports| {
                     imports.quote_mesh(

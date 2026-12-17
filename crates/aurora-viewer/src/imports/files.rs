@@ -883,6 +883,17 @@ impl Imports {
     /// Whether a reload started. Local previews never join an upload, so a
     /// running one does not hold their reload back (see choose_local_files).
     pub fn reload(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
+        self.load_again(id, jobs, ctx, true)
+    }
+    /// Reset settings: a mesh of the queue loaded again from its file with
+    /// the settings of its first load, its chosen files and edits dropped
+    /// (a local preview keeps what it remembers, as before).
+    pub fn reset(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) -> bool {
+        self.load_again(id, jobs, ctx, false)
+    }
+    /// `keep`: a row of the queue keeps its chosen files and settings
+    /// (Reload, Refresh), or not (Reset settings).
+    fn load_again(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, keep: bool) -> bool {
         let busy = self.busy();
         let Some(entry) = self
             .entries
@@ -901,8 +912,8 @@ impl Imports {
         let remembered = entry.local.then(|| persistence::Asset::capture(entry));
         // a mesh of the queue keeps its chosen level and collision files and
         // its settings, as a local preview does (persistence::Asset)
-        let chosen = (!entry.local).then(|| persistence::MeshChoices::capture(entry)).flatten();
-        let loose_chosen = (!entry.local).then(|| persistence::LooseChoices::capture(entry)).flatten();
+        let chosen = (keep && !entry.local).then(|| persistence::MeshChoices::capture(entry)).flatten();
+        let loose_chosen = (keep && !entry.local).then(|| persistence::LooseChoices::capture(entry)).flatten();
         let options = entry.options;
         let sound_limit = self.sound_limit;
         let prefs = self.load_preferences.clone();
@@ -1709,6 +1720,85 @@ mod tests {
                 "a scale within the new limit"
             );
         }
+    }
+
+    /// Reset settings loads a mesh of the queue as its first load did: its
+    /// chosen level file and edits dropped. Reload keeps a collision file
+    /// the chosen shape does not use only if it can be read: gone, the
+    /// reload still succeeds; the file the shape uses must load.
+    #[test]
+    fn reset_drops_a_queued_mesh_s_choices_and_reload_skips_an_unused_collision_file() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let custom = files.0.join("custom-low.dae");
+        std::fs::copy(files.0.join("mesh-demo.dae"), &custom).expect("a level file of any name");
+        let gone = files.0.join("gone-hull.dae");
+        let wait = |imports: &mut Imports| {
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+            for _ in 0..1000 {
+                if !imports.entries[0].reloading {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                imports.poll(&ctx, &jobs, &world, &Default::default());
+            }
+        };
+        for reset in [false, true] {
+            let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+            let id = entries[0].id;
+            let Some(Source::Mesh(draft)) = &mut entries[0].source else {
+                panic!("mesh")
+            };
+            let first = draft.options.clone();
+            draft.lods[1].source = mesh::LodSource::File;
+            draft.lods[1].path = Some(custom.clone());
+            draft.lods[1].file = Some(draft.scene.clone());
+            draft.options.scale = first.scale * 0.5;
+            // a collision file chosen once, the shape since set to a box
+            draft.physics_path = Some(gone.clone());
+            draft.options.physics_source = 4;
+            let mut imports = Imports {
+                entries,
+                ..Default::default()
+            };
+            let started = if reset {
+                imports.reset(id, &jobs, &ctx)
+            } else {
+                imports.reload(id, &jobs, &ctx)
+            };
+            assert!(started, "it starts");
+            wait(&mut imports);
+            assert!(matches!(imports.entries[0].status, Status::Ready), "reloaded");
+            let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+                panic!("mesh")
+            };
+            assert!(draft.physics_file.is_none(), "the unused file not loaded");
+            if reset {
+                assert_ne!(draft.lods[1].source, mesh::LodSource::File, "the chosen file dropped");
+                assert_eq!(draft.options.scale, first.scale, "the first load's settings");
+            } else {
+                assert_eq!(draft.lods[1].source, mesh::LodSource::File, "the chosen file kept");
+                assert_eq!(draft.options.scale, first.scale * 0.5, "the edits kept");
+                assert_eq!(draft.options.physics_source, 4, "the shape kept");
+            }
+        }
+        // the shape is that file: a reload that cannot read it is an error
+        let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &mut entries[0].source else {
+            panic!("mesh")
+        };
+        draft.physics_path = Some(gone.clone());
+        draft.options.physics_source = 5;
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        assert!(imports.reload(id, &jobs, &ctx), "it starts");
+        wait(&mut imports);
+        assert!(matches!(imports.entries[0].status, Status::Error(_)), "the file it uses is missing");
     }
 
     /// A stamp describes a read: a level file chosen keeps the stamp taken
