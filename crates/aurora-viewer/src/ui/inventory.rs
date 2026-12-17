@@ -621,7 +621,9 @@ struct PendingSelect {
     search_field: view::SearchField,
     /// A command on the selection under way then (`editing`): one started
     /// since (F2's rename, Delete's confirmation or its move to the Trash,
-    /// another command's dialog) is the user's choice of the selection.
+    /// another command's dialog, the Aurora style's menu opened by Shift+F10)
+    /// is the user's choice of the selection. Set again to false once that
+    /// command ends (`drop_stale_pending`), so the next one counts too.
     editing: bool,
 }
 
@@ -657,9 +659,9 @@ impl PendingSelect {
 }
 
 /// A command on the selection under way: a rename, a dialog, a Delete
-/// waiting for its answer (`PendingSelect::editing`).
+/// waiting for its answer, a row's menu (`PendingSelect::editing`).
 fn editing(st: &InventoryUi) -> bool {
-    st.rename.is_some() || st.dialog.is_some() || st.pending_delete.is_some()
+    st.rename.is_some() || st.dialog.is_some() || st.pending_delete.is_some() || st.row_menu.is_some()
 }
 
 /// "Copy to inventory"'s folder once selected (`take_visible`). Its items
@@ -1686,6 +1688,16 @@ impl InventoryUi {
     /// the folder was selected in, a change of the view alone gives back the
     /// selection it replaced.
     fn drop_stale_pending(&mut self) -> bool {
+        // a command under way when the folder started waiting has ended:
+        // the next one started is the user's choice again
+        let editing = editing(self);
+        for since in self
+            .pending_select
+            .iter_mut()
+            .chain(self.copied_pin.iter_mut().map(|pin| &mut pin.since))
+        {
+            since.editing &= editing;
+        }
         if let Some(pin) = self.copied_pin.take() {
             if !pin.since.changed(self) {
                 self.copied_pin = Some(pin);
@@ -6049,6 +6061,63 @@ mod tests {
             st.visible.push(folder);
             st.take_visible();
             assert_eq!(st.selected, None, "{key:?}");
+        }
+    }
+
+    /// Review of PR #5711: a command started on the selection while the
+    /// copied folder waits (a rename, a dialog, the menu Shift+F10 opens on
+    /// the selection) cancels it, also when another one was already under
+    /// way as the folder started waiting and has ended since.
+    #[test]
+    fn a_command_started_while_the_copied_folder_waits_cancels_it() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let prefs = InventoryPreferences::default();
+        let rename = || InlineRename {
+            id: row,
+            name: String::new(),
+            focus: true,
+        };
+        for (case, already) in [("rename", false), ("menu", false), ("dialog", false), ("rename", true)] {
+            let mut st = InventoryUi {
+                selected: Some(row),
+                selection: HashSet::from([row]),
+                ..Default::default()
+            };
+            if already {
+                st.rename = Some(rename());
+            }
+            st.show_copied_folder(&inv, &prefs, folder);
+            st.take_visible();
+            assert!(
+                st.pending_select.is_some(),
+                "{case} {already}: a command under way does not cancel it"
+            );
+            if already {
+                // that rename ends, then another starts
+                st.rename = None;
+                st.take_visible();
+                assert!(st.pending_select.is_some(), "{case} {already}: nor its end");
+            }
+            match case {
+                "rename" => st.rename = Some(rename()),
+                "menu" => st.row_menu = Some((row, egui::Pos2::ZERO)),
+                _ => {
+                    st.dialog = Some(EditDialog::Delete {
+                        ids: vec![row],
+                        purge: false,
+                        from_places: false,
+                    })
+                }
+            }
+            st.visible.push(folder);
+            st.take_visible();
+            assert!(st.pending_select.is_none(), "{case} {already}");
+            assert_eq!(st.reveal, None, "{case} {already}");
+            assert_eq!(st.selection, HashSet::from([row]), "{case} {already}");
         }
     }
 
