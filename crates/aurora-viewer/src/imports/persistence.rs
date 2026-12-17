@@ -207,6 +207,7 @@ impl Asset {
         })
     }
     pub fn restore(&self, prefs: &Preferences) -> Result<Entry, String> {
+        let started = std::time::SystemTime::now();
         let maximum = self.image_size_limit().maximum(prefs.limit_texture_size);
         let options = import_texture::Options {
             max_width: maximum,
@@ -258,7 +259,7 @@ impl Asset {
         self.metadata(&mut entry);
         // every file it watches, as it is read here on the worker
         let read = entry.read_stamp.clone();
-        files::stamp_read(&mut entry, &read);
+        files::stamp_read(&mut entry, &read, started);
         Ok(entry)
     }
     fn unavailable(&self, message: String) -> Entry {

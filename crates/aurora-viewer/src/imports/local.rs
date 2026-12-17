@@ -675,6 +675,38 @@ pub fn stamp(paths: &[PathBuf]) -> Stamp {
         })
         .collect()
 }
+/// How long before a read a file must have been saved for its stamp taken
+/// after the read to stand for the version read: file times can be coarse
+/// (two seconds on FAT), and a save can still be landing.
+const SETTLED: Duration = Duration::from_secs(2);
+/// Stamps taken after a read that began at `started`, of files that had no
+/// stamp before it (found while reading: a mesh's textures, a glTF's
+/// buffers, a document's maps). A file last saved well before the read is
+/// the version read; one saved since may have changed during the read, so
+/// it has no stamp and is loaded again at the next check.
+pub fn stamp_since(paths: &[PathBuf], started: SystemTime) -> Stamp {
+    stamp(paths)
+        .into_iter()
+        .map(|(path, value)| {
+            let settled = value.filter(|(modified, _)| modified.checked_add(SETTLED).is_some_and(|settled| settled <= started));
+            (path, settled)
+        })
+        .collect()
+}
+/// The stamps of two sets of reads together: a file both read with
+/// different stamps is held in an older version by one of them, so it has
+/// no stamp and is loaded again at the next check.
+pub fn merge(first: &Stamp, second: &Stamp) -> Stamp {
+    let mut merged = first.clone();
+    for (path, value) in second {
+        match merged.iter_mut().find(|(seen, _)| seen == path) {
+            Some((_, kept)) if kept != value => *kept = None,
+            Some(_) => {}
+            None => merged.push((path.clone(), *value)),
+        }
+    }
+    merged
+}
 /// Reloads of a changed file that may fail in a row before the watch gives
 /// up until the file changes again (LL_LOCAL_UPDATE_RETRIES,
 /// indra/newview/lllocalbitmaps.cpp): painting programs lock or rewrite the
@@ -748,16 +780,16 @@ impl Watch {
     }
     /// A local preview's watch over one more file (a map set from a file),
     /// read with `read` (its stamp from before its read, or the one its
-    /// own row holds): the files watched before keep their stamps, the
-    /// entry's `read_stamp` takes the new one. Nothing is asked of the disk.
+    /// own row holds): a file the watch already has with another stamp is
+    /// held in two versions and is loaded again (`merge`); the entry's
+    /// `read_stamp` takes the new one. Nothing is asked of the disk.
     /// `watch` and `read_stamp` are the entry's.
     pub fn add(watch: &mut Option<Self>, read_stamp: &mut Stamp, path: PathBuf, read: &Stamp) {
-        let (mut paths, mut known) = watch.take().map_or_else(Default::default, |watch| (watch.paths, watch.stamp));
-        known.extend(read.iter().cloned());
+        let (mut paths, known) = watch.take().map_or_else(Default::default, |watch| (watch.paths, watch.stamp));
         paths.push(path);
         read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
         read_stamp.extend(read.iter().cloned());
-        *watch = Some(Self::new(paths, &known));
+        *watch = Some(Self::new(paths, &merge(&known, read)));
     }
     /// After a failed reload: true while the next check should try again.
     /// The last stamp tried is forgotten so that the unchanged file still

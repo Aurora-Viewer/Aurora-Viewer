@@ -486,6 +486,9 @@ pub struct Entry {
     /// (level file endings, model limit, weights, Reliable): what Reset
     /// settings loads it with again, whatever they are now.
     pub loaded_with: Option<Arc<Preferences>>,
+    /// Reset settings is loading this mesh again: its cards wait, since the
+    /// draft they edit is about to be replaced.
+    pub resetting: bool,
     /// The other files its source reads (a glTF material's maps and
     /// buffers): watched with it once a refresh is asked (`files::watch_paths`).
     pub dependencies: Vec<std::path::PathBuf>,
@@ -639,6 +642,7 @@ impl Entry {
             watch: None,
             read_stamp: Vec::new(),
             loaded_with: None,
+            resetting: false,
             dependencies: Vec::new(),
             material_index: 0,
             local_live: true,
@@ -795,6 +799,9 @@ pub struct Imports {
     /// numbered when the reset started: a reply to one of those, still on
     /// its way, is dropped by the draft the reset installs.
     reset_cutoffs: HashMap<Uuid, u64>,
+    /// Level and collision file replies asked after a reset started and
+    /// back before it ended: applied to the draft the reset installs.
+    after_reset: Vec<Worker>,
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
@@ -896,6 +903,7 @@ impl Default for Imports {
             rx,
             file_requests: Default::default(),
             reset_cutoffs: HashMap::new(),
+            after_reset: Vec::new(),
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
@@ -1701,7 +1709,13 @@ impl Imports {
                 }
                 Worker::Reloaded(id, result) => {
                     let cutoff = self.reset_cutoffs.remove(&id);
+                    // the files chosen during the reset, for the new draft
+                    let (replay, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.after_reset)
+                        .into_iter()
+                        .partition(|reply| matches!(reply, Worker::MeshFile(row, ..) if *row == id));
+                    self.after_reset = kept;
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) {
+                        entry.resetting = false;
                         entry.reloading = false;
                         // a reload the watch started (not the Reload button)
                         let auto = entry.watch.as_mut().is_some_and(|watch| std::mem::take(&mut watch.auto));
@@ -1759,9 +1773,11 @@ impl Imports {
                                 // a manual one the stamp taken before its
                                 // files were read: never one taken after,
                                 // which would hide a save made meanwhile. A
-                                // file new to the watch has no stamp of its
-                                // read: the next check loads it again. Nothing
-                                // is asked of the disk here.
+                                // file found while reading has a stamp only
+                                // if saved well before the read
+                                // (`local::stamp_since`), else the next check
+                                // loads it again. Nothing is asked of the disk
+                                // here.
                                 let kept = match &old {
                                     Some(watch) if auto => watch.stamp.clone(),
                                     _ => entry.read_stamp.clone(),
@@ -1793,6 +1809,16 @@ impl Imports {
                             }
                             Err(error) => entry.status = Status::Error(error),
                         }
+                    }
+                    // a collision file chosen during the reset brings its
+                    // shape with it (the reset draft has the default one)
+                    for reply in replay {
+                        if let Worker::MeshFile(_, level @ 4.., _, Ok(_)) = &reply
+                            && let Some(Source::Mesh(draft)) = self.entries.iter_mut().find(|e| e.id == id).and_then(|e| e.source.as_mut())
+                        {
+                            draft.options.physics_source = if *level == 8 { 8 } else { 5 };
+                        }
+                        let _ = self.tx.send(reply);
                     }
                 }
                 Worker::Encoded(request, result) if self.current.as_ref().is_some_and(|(id, _)| *id == request) => {
@@ -1935,10 +1961,14 @@ impl Imports {
                         };
                         match result {
                             Ok(Some(image)) => {
-                                if entry.local
-                                    && let Some(path) = &image.path
-                                {
-                                    local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                                if let Some(path) = &image.path {
+                                    // a row of the queue keeps what it read,
+                                    // for Refresh turned on later
+                                    if entry.local || entry.watch.is_some() {
+                                        local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                                    } else {
+                                        entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                                    }
                                 }
                                 images[slot] = Some(image);
                                 maps::set(value, slot, None);
@@ -1992,6 +2022,11 @@ impl Imports {
                     }
                 }
                 Worker::MeshFile(id, level, request, result) => {
+                    // asked while a reset runs: for the draft it installs
+                    if self.reset_cutoffs.get(&id).is_some_and(|cutoff| request > *cutoff) {
+                        self.after_reset.push(Worker::MeshFile(id, level, request, result));
+                        continue;
+                    }
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
                         && let Some(Source::Mesh(draft)) = &mut entry.source
                     {
@@ -2058,9 +2093,11 @@ impl Imports {
                                 {
                                     self.message.clear();
                                 }
-                                // the new file as it was before its read
-                                entry.read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
-                                entry.read_stamp.extend(read.iter().cloned());
+                                // the new file as it was before its read, and
+                                // the files it reads in turn; one the row also
+                                // read with another stamp is held in two
+                                // versions (`local::merge`)
+                                entry.read_stamp = local::merge(&entry.read_stamp, &read);
                                 if entry.local {
                                     let live = entry.local_live;
                                     let kept = entry.watch.as_ref().map(|watch| watch.stamp.clone());
@@ -2069,9 +2106,8 @@ impl Imports {
                                     // the files watched before keep their
                                     // stamps, the new one the stamp taken
                                     // before its read
-                                    if let (Some(watch), Some(mut kept)) = (&mut entry.watch, kept) {
-                                        kept.extend(read);
-                                        watch.baseline(&kept);
+                                    if let (Some(watch), Some(kept)) = (&mut entry.watch, kept) {
+                                        watch.baseline(&local::merge(&kept, &read));
                                     }
                                 } else {
                                     // a queued row's Refresh watches the new file too

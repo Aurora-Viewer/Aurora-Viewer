@@ -62,6 +62,10 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         });
         draft.progress.store(19, Ordering::Relaxed);
     }
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    mesh.read_stamp = vec![(mesh.path.clone(), Some((read_at, 3)))];
+    let first = Arc::new(Preferences::default());
+    mesh.loaded_with = Some(first.clone());
     let mesh_id = mesh.id;
     let mut unchecked = local(Source::Texture(crate::imports::tests::image(16, 16)));
     unchecked.selected = false;
@@ -99,6 +103,15 @@ fn checked_local_files_become_independent_drafts_without_uploading_or_retiring_t
         assert!(matches!(copy.status, Status::Ready));
     }
     assert_eq!(imports.entries[4].name, "Edited mesh");
+    // Refresh and Reset settings on the row it becomes: what it was read
+    // from, and the preferences of its first load
+    assert_eq!(imports.entries[4].read_stamp, imports.entries[0].read_stamp);
+    assert!(
+        imports.entries[4]
+            .loaded_with
+            .as_ref()
+            .is_some_and(|prefs| Arc::ptr_eq(prefs, &first))
+    );
     assert_eq!(imports.entries[4].description, "Keep this description");
     assert_eq!(imports.entries[5].name, "Edited material");
     assert_eq!(imports.entries[5].material_index, 2);

@@ -329,13 +329,15 @@ pub(super) fn load(
     prefs: &Preferences,
     local: bool,
 ) -> Result<Vec<Entry>, AssetError> {
+    let started = std::time::SystemTime::now();
     let before = local::stamp(&[path.to_owned()]);
     let mut entries = load_read(path, choice, options, sound_limit, prefs, local)?;
     let mut first: Option<Arc<Preferences>> = None;
     for entry in &mut entries {
-        stamp_read(entry, &before);
-        // what Reset settings loads a mesh of the queue with again
-        if !entry.local && matches!(entry.source, Some(Source::Mesh(_))) {
+        stamp_read(entry, &before, started);
+        // what Reset settings loads a mesh with again, a local preview's too:
+        // added to the upload, its copy is reset as the row it becomes
+        if matches!(entry.source, Some(Source::Mesh(_))) {
             entry.loaded_with = Some(first.get_or_insert_with(|| Arc::new(prefs.clone())).clone());
         }
     }
@@ -343,9 +345,10 @@ pub(super) fn load(
 }
 
 /// Sets `entry.read_stamp` over the files it reads now: the ones `before`
-/// has as stamped before their read, the others as they are now (off the
-/// frame loop), and rebuilds its watch, if it has one, from them.
-pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp) {
+/// has as stamped before their read, the others found while reading as
+/// `local::stamp_since` the read `started` (off the frame loop), and
+/// rebuilds its watch, if it has one, from them.
+pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp, started: std::time::SystemTime) {
     let mut paths = watch_paths(entry);
     if let Some(watch) = &entry.watch {
         paths.extend(watch.paths.iter().cloned());
@@ -357,7 +360,7 @@ pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp) {
         .filter(|path| !before.iter().any(|(seen, _)| seen == *path))
         .cloned()
         .collect();
-    entry.read_stamp = before.iter().cloned().chain(local::stamp(&later)).collect();
+    entry.read_stamp = before.iter().cloned().chain(local::stamp_since(&later, started)).collect();
     if let Some(watch) = entry.watch.take() {
         let mut fresh = local::Watch::new(watch.paths, &entry.read_stamp);
         fresh.failures = watch.failures;
@@ -711,12 +714,13 @@ pub(super) fn localize(entries: &mut [Entry], prefs: &Preferences) {
 /// A row whose source changed (a level or collision file replaced, Refresh
 /// turned on again) watches the files it reads now, if it is watched at
 /// all: the files it already watched keep their stamps, so a save made
-/// before is still noticed; a new file takes the stamp in `read`, taken
-/// before its read, or none (`local::Watch::baseline`); a file it no longer
-/// reads is left out.
+/// before is still noticed, and one read again with another stamp has none
+/// (`local::merge`); a new file takes the stamp in `read`, taken before its
+/// read, or none (`local::Watch::baseline`); a file it no longer reads is
+/// left out.
 pub fn rewatch(entry: &mut Entry, read: &local::Stamp) {
     if let Some(old) = entry.watch.take() {
-        let kept: local::Stamp = old.stamp.iter().chain(read).cloned().collect();
+        let kept = local::merge(&old.stamp, read);
         let mut watch = local::Watch::new(watch_paths(entry), &kept);
         watch.failures = old.failures;
         watch.auto = old.auto;
@@ -897,11 +901,21 @@ impl Imports {
                 // numbered once chosen: a picker left open, or closed
                 // without a file, holds back no other request
                 let request = requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-                // the file as it is read: a save during the read is noticed
+                // the file as it is read: a save during the read is noticed;
+                // the files it reads in turn (textures, buffers) as they were
+                // since the read began
+                let started = std::time::SystemTime::now();
                 let seen = local::stamp(std::slice::from_ref(&path));
                 let result = read(&path)
                     .and_then(|data| mesh_scene(&path, &data, meters, None, model_limit))
-                    .map(|(scene, images)| (Arc::new(scene), images, path, seen))
+                    .map(|(scene, images)| {
+                        let found: Vec<PathBuf> = mesh_dependencies(&path, &scene)
+                            .into_iter()
+                            .filter(|found| *found != path)
+                            .collect();
+                        let seen = local::merge(&seen, &local::stamp_since(&found, started));
+                        (Arc::new(scene), images, path, seen)
+                    })
                     .map_err(|e| e.to_string());
                 let _ = tx.send(Worker::MeshFile(id, level, request, result));
                 wake.request_repaint();
@@ -917,9 +931,11 @@ impl Imports {
         if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id)
             && let Some(Source::Mesh(draft)) = &mut entry.source
         {
+            // what is priced changes, the shape shown does not until the
+            // file loads (which prepares it again)
             draft.physics_preset = false;
             draft.file_asked[mesh::Draft::file_slot(8)] = request;
-            draft.invalidate();
+            draft.invalidate_quote();
         }
         let meters = self.load_preferences.local_assume_meters && self.entries.iter().any(|e| e.id == id && e.local);
         let model_limit = self.load_preferences.mesh_model_limit;
@@ -987,9 +1003,11 @@ impl Imports {
             _ => self.load_preferences.clone(),
         };
         if !keep && !entry.local {
-            // the file replies asked so far are for the draft being reset
+            // the file replies asked so far are for the draft being reset;
+            // its cards wait for the reset (an edit would be lost with it)
             let cutoff = self.file_requests.load(std::sync::atomic::Ordering::Relaxed);
             self.reset_cutoffs.insert(id, cutoff);
+            entry.resetting = true;
         }
         let local = entry.local;
         let loose = entry.loose_maps.clone();
@@ -1003,6 +1021,7 @@ impl Imports {
         let tx = self.tx.clone();
         let wake = ctx.clone();
         jobs.execute(move || {
+            let started = std::time::SystemTime::now();
             let mut before = watched;
             if !before.contains(&path) {
                 before.push(path.clone());
@@ -1038,7 +1057,7 @@ impl Imports {
             // what each entry was made from, as it was before this read
             let result = result.map(|mut entries| {
                 for entry in &mut entries {
-                    stamp_read(entry, &before);
+                    stamp_read(entry, &before, started);
                 }
                 if fresh_local {
                     localize(&mut entries, &prefs);
@@ -2039,17 +2058,111 @@ mod tests {
         assert_ne!(read, local::stamp(std::slice::from_ref(&low)), "so the save is noticed");
         assert_eq!(stamp_of(&imports, &high), Some(before), "kept");
         // a reload whose source reads a file for the first time
+        let started = std::time::SystemTime::now();
         let mut reloaded = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
         let map = files.0.join("map.png");
         std::fs::copy(files.0.join("texture-demo.png"), &map).expect("a new map");
         reloaded.dependencies = vec![map.clone()];
-        // what the worker stamped before the read: the files watched then
-        reloaded.read_stamp = local::stamp(std::slice::from_ref(&high));
+        // as the reload's worker stamps it: the files watched then before
+        // the read, the map found while reading after it (saved just now:
+        // perhaps during the read)
+        stamp_read(&mut reloaded, &local::stamp(std::slice::from_ref(&high)), started);
         imports.tx.send(Worker::Reloaded(id, Ok(vec![reloaded]))).expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         assert_eq!(stamp_of(&imports, &map), Some(None), "loaded again at the next check");
         assert_eq!(stamp_of(&imports, &high), Some(before), "kept");
     }
+    /// A file found while reading stands for the version read only if it
+    /// was saved well before the read began; one saved since may have
+    /// changed during the read and has no stamp. Two reads of one file with
+    /// different stamps leave it with none.
+    #[test]
+    fn a_file_found_while_reading_has_a_stamp_only_if_saved_before_the_read() {
+        let files = Files::new();
+        let old = files.0.join("old.png");
+        let fresh = files.0.join("fresh.png");
+        std::fs::copy(files.0.join("texture-demo.png"), &old).expect("old");
+        std::fs::copy(files.0.join("texture-demo.png"), &fresh).expect("fresh");
+        let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .and_then(|file| file.set_modified(hour_ago))
+            .expect("saved an hour ago");
+        let started = std::time::SystemTime::now();
+        let stamps = local::stamp_since(&[old.clone(), fresh.clone()], started);
+        assert!(stamps[0].1.is_some(), "saved before the read: the version read");
+        assert_eq!(stamps[1].1, None, "saved just now: loaded again");
+        let at = |seconds| Some((std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds), 1));
+        let merged = local::merge(
+            &vec![(old.clone(), at(1)), (fresh.clone(), at(2))],
+            &vec![(old.clone(), at(5)), (fresh.clone(), at(2))],
+        );
+        assert_eq!(
+            merged,
+            vec![(old.clone(), None), (fresh.clone(), at(2))],
+            "two versions: none; the same: kept"
+        );
+        let mut watch = Some(local::Watch::new(vec![old.clone()], &vec![(old.clone(), at(9))]));
+        let mut read_stamp = Vec::new();
+        local::Watch::add(&mut watch, &mut read_stamp, old.clone(), &vec![(old.clone(), at(1))]);
+        assert_eq!(
+            watch.expect("watched").stamp,
+            vec![(old.clone(), None)],
+            "a map read in another version than the watch's"
+        );
+        assert_eq!(read_stamp, vec![(old, at(1))]);
+    }
+
+    /// Files chosen while Reset settings runs come back before it ends and
+    /// apply to the draft it installs; a collision file brings its shape.
+    #[test]
+    fn files_chosen_during_a_reset_apply_to_the_draft_it_installs() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let entries = files.load("mesh-demo.dae", Choice::Mesh);
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &entries[0].source else {
+            panic!("mesh")
+        };
+        let scene = draft.scene.clone();
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        let cutoff = imports.file_requests.load(std::sync::atomic::Ordering::Relaxed);
+        imports.reset_cutoffs.insert(id, cutoff);
+        imports.entries[0].resetting = true;
+        imports.entries[0].reloading = true;
+        let other = files.0.join("mesh-demo-collision.dae");
+        let reply = |level: usize, request: u64| {
+            Worker::MeshFile(
+                id,
+                level,
+                request,
+                Ok((scene.clone(), Default::default(), other.clone(), Vec::new())),
+            )
+        };
+        imports.tx.send(reply(2, cutoff + 1)).expect("send");
+        imports.tx.send(reply(4, cutoff + 2)).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let draft = |imports: &Imports| match &imports.entries[0].source {
+            Some(Source::Mesh(draft)) => (draft.lods[2].path.clone(), draft.physics_path.clone(), draft.options.physics_source),
+            _ => panic!("mesh"),
+        };
+        assert_ne!(draft(&imports).0.as_ref(), Some(&other), "held for the new draft");
+        let reset = files.load("mesh-demo.dae", Choice::Mesh).remove(0);
+        imports.tx.send(Worker::Reloaded(id, Ok(vec![reset]))).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let (medium, collision, shape) = draft(&imports);
+        assert_eq!(medium.as_ref(), Some(&other), "the Medium file chosen meanwhile");
+        assert_eq!((collision.as_ref(), shape), (Some(&other), 5), "the collision file and its shape");
+        assert!(!imports.entries[0].resetting && imports.after_reset.is_empty());
+    }
+
     /// A loose material of the queue: Refresh watches the files its packed
     /// maps are made from, and a reload builds again only the slots its
     /// group still fills: a map cleared or set to an asset stays so.

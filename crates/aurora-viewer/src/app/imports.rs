@@ -698,8 +698,9 @@ impl App {
                         self.imports.entries.iter_mut().find(|e| e.id == id).and_then(|e| e.source.as_mut())
                     {
                         // nothing saved: nothing to load, and the file kept
-                        // is not My preset's
+                        // is not My preset's (not priced as it)
                         draft.physics_preset = false;
+                        draft.invalidate_quote();
                     }
                 }
                 Action::Open(id) => self.inventory_ui.show_original(&self.world.inventory, id),

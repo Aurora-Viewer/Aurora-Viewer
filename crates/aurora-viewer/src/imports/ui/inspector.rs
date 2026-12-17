@@ -78,7 +78,10 @@ pub(super) fn details(
                     ui.add_space(6.0);
                 }
                 let preparing = entry.preview_pending || entry.preview_not_before.is_some();
-                mesh_panel::cards(ui, p, entry, prefs, actions, preparing);
+                // Reset settings replaces the draft: an edit or a file
+                // chosen meanwhile would go with it
+                let resetting = entry.resetting;
+                ui.add_enabled_ui(!resetting, |ui| mesh_panel::cards(ui, p, entry, prefs, actions, preparing));
             } else if let Some(source) = &mut entry.source {
                 match source {
                     Source::Sound(sound) => {

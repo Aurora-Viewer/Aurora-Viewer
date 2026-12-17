@@ -158,10 +158,14 @@ impl Imports {
             && let Some(Source::Material { value, images }) = &mut entry.source
         {
             set(value, slot, (local.is_none() && !asset.is_nil()).then_some(asset));
-            if entry.local
-                && let Some(path) = local.as_ref().and_then(|image| image.path.as_ref())
-            {
-                local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+            if let Some(path) = local.as_ref().and_then(|image| image.path.as_ref()) {
+                // a row of the queue keeps what it read, for Refresh turned
+                // on later
+                if entry.local || entry.watch.is_some() {
+                    local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                } else {
+                    entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                }
             }
             images[slot] = local;
             entry.material_map_requests[slot] = None;
