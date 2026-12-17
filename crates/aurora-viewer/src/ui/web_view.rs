@@ -1203,7 +1203,7 @@ mod tests {
         let frame = |ctx: &egui::Context, modal: bool| {
             crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
                 if modal {
-                    egui::Modal::new(egui::Id::new("question")).show(ui.ctx(), |ui| ui.label("Open?"));
+                    egui::Modal::new(egui::Id::unique("question")).show(ui.ctx(), |ui| ui.label("Open?"));
                 }
             }));
         };
