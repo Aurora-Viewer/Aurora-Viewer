@@ -1122,12 +1122,22 @@ import-explode-hulls = 展开凸包
 import-local-free = 免费本地预览
 import-local-images-only = 请选择用于本地预览的纹理或材质。
 import-local-gpu-refused = 显存空间不足，无法加载此纹理，请稍后再试。
+import-base-ao = AO
 import-base-standing = 站立
 import-base-walking = 行走
 import-base-sitting = 坐下
 import-base-flying = 飞行
 import-animation-model = 预览模型
 import-animation-model-default = 标准
+import-animation-model-own = 我的化身
+import-animation-model-own-away = 你的化身尚未进入世界：暂时使用标准模型替代预览。
+import-preview-in-world = 世界内预览
+import-preview-in-world-short = 世界内
+import-preview-in-world-tip = 世界中的化身也会播放此动画，仅在你的查看器中可见
+import-preview-in-world-locked = 预览区隐藏时保持开启：世界中的化身即作为预览。
+import-preview-card = 预览
+import-preview-card-help = 预览区已隐藏
+import-animation-time = { $at } 秒 / { $length } 秒
 import-animation-model-choose = 添加模型…
 import-animation-model-remove = 从列表移除 { $name }
 import-animation-model-kept = 保留上一次的预览。
@@ -1142,6 +1152,7 @@ import-preview-reset-view = 重置视角
 import-preview-sphere = 球体
 import-preview-cube = 立方体
 import-no-map = 无
+import-map-from-inventory = 来自你的库存
 keybinds-import-files = 打开导入窗口
 keybinds-hide-interface = 隐藏/显示界面
 keybinds-ui-feature = 显示 / 隐藏整个界面（渲染特性 › 界面）
@@ -1196,21 +1207,12 @@ import-menu-sounds = 声音
 import-menu-materials = 材质
 import-menu-meshes = 网格模型
 import-menu-options = 导入选项
-import-settings-title = 导入设置
 import-texture = 纹理
 import-sound = 声音
-import-sound-volume = 导入音量
+import-animation-seek = 移动动画播放头
 import-sound-seek = 移动预览播放头
-import-sound-split = 分割为片段
-import-sound-piece-max = 最大
-import-sound-pieces = { $count } 个片段 · { $first } … { $last }
 import-sound-too-long = 上限：每次导入 { $limit } 秒。请裁剪或分割所选内容。
 import-wav-file-size-limit = WAV 文件过大。每个文件最大 { $limit } MiB。
-import-sound-clipping = 橙色峰值超出上限，将被削波。
-import-sound-start = 起始
-import-sound-end = 结束
-import-sound-selection = 所选：{ $duration } 秒
-import-sound-crop-help = 拖动起始与结束标记以裁剪声音。
 import-sound-edit-invalid = 请选择有效且非空的声音区间。
 import-animation-hands = 手部姿势
 import-animation-expression = 表情
@@ -1222,6 +1224,8 @@ import-choose-files = 添加文件…
 import-loading = 正在读取文件…
 import-files = 文件
 import-empty = 选择文件以显示其预览与设置。
+import-empty-title = 还没有可上传的内容
+import-empty-add = 添加文件或文件夹：它们的设置会显示在这里。
 import-ready = 就绪
 import-restore-draft = 继续此草稿
 import-preparing = 正在转换…
@@ -1231,7 +1235,7 @@ import-cancelled = 已取消
 import-permissions = 上传权限
 inventory-default-permissions = 默认权限
 build-default-object-permissions-failed = 保存默认物件权限时出错：{ $reason }。请稍后再设置默认权限。
-inventory-default-permissions-help = 修改、复制与转让权限适用于下一个所有者。这些默认值仅影响新项目，并会自动保存。
+inventory-default-permissions-help = 修改、复制与转让权限适用于下一任所有者。这些默认值仅影响新项目，并会自动保存。
 inventory-default-permissions-creations = 在 Second Life 中创建
 inventory-default-permissions-type = 项目类型
 inventory-default-permissions-settings-help = 环境设置始终允许复制。群组与“所有人”选项固定不变。
@@ -1242,13 +1246,16 @@ import-everyone-copy = 所有人可复制
 import-total = 总费用：{ $cost } L$
 import-upload = 导入
 import-cancel-remaining = 取消剩余
-import-confirm-title = 确认导入
-import-confirm-price = 这些导入将花费 { $cost } L$。
 import-confirm-sound-pieces = { $count ->
     [one] 将上传 1 段音频。
    *[other] 将上传 { $count } 段音频。
 }
 import-confirm-shared-textures = 共享纹理只会被上传一次。
+import-confirm-hidden = { $count ->
+    [one] 被类别筛选隐藏，但也会上传：{ $names }
+   *[other] 被类别筛选隐藏，但也会上传（{ $count } 个）：{ $names }
+}
+import-confirm-hidden-more = 另有 { $count } 个
 import-price-unavailable = 价格不可用；请先登录再上传。
 import-insufficient-balance = 您的余额不足以完成此导入。
 import-upload-payment-title = 上传
@@ -1275,9 +1282,7 @@ import-quick-materials-size = { $count ->
 }
 import-quick-size-choice = { $size } 像素 · { $cost } L$
 import-quick-free-full-size = 免费图像按 2048 × 2048 上传且不再询问
-import-quick-free-full-size-help = “导入纹理”与“导入材质”仅在上传需要 L$ 时才询问选择 1024 或 2048。
 import-quick-preview = “导入纹理”在上传前显示图像预览
-import-quick-preview-help = 每次选择文件后都会打开预览窗口，显示其图像内容、名称、描述和上传尺寸，随后提供“上传”或“取消”按钮，即使免费上传也是如此。关闭：免费图像会立即上传，付费图像则仅询问上传费用。
 import-quick-preview-position = 第 { $index } 张，共 { $count } 张
 import-quick-preview-upload = { $count ->
     [one] 上传 ({ $cost }L$)
@@ -1300,7 +1305,6 @@ import-unverified = 上传已完成，但无法校验该项目。重试前请刷
 import-price-changed = 价格已变更。再次确认前请检查新价格。
 import-new-price = 价格现为 { $cost } L$。请重新加载文件并确认此新价格。
 import-resume = 继续处理剩余文件
-import-paid = 上传费用：{ $cost } L$。
 import-local-live = 自动刷新
 import-preview = 预览
 import-preview-colors = 预览颜色
@@ -1319,7 +1323,7 @@ import-image-size-limit = 最大图像尺寸
 import-image-size-single = 最大图像尺寸
 import-image-size-inherit = 全局设置（{ $size } 像素）
 import-image-size-pixels = { $size } 像素
-import-image-size-inherit-help = 全局设置跟随底部“导入”旁的限值。其当前值显示在括号中。更大的图像会自动缩小到所选限值。
+import-image-size-options-help = “全局设置”跟随导入窗口“选项”中的“最大图像尺寸”。其当前值显示在括号中。较大的图像会自动缩小到所选上限。
 import-image-size-global-help = 导入的最大图像尺寸。单张图像与材质的选择优先。更大的图像会自动缩小。
 import-texture-size = 上传尺寸：{ $width } × { $height } 像素
 import-lossless = 无损压缩
@@ -1422,12 +1426,12 @@ inventory-rights-tip = 显示的权限（复制、修改、转让）
 inventory-rights-menu = 显示的权限
 inventory-rights-hidden = 隐藏
 inventory-rights-mine = 我的权限
-inventory-rights-next = 下一个所有者
+inventory-rights-next = 下一任所有者
 inventory-rights-both = 两者
 inventory-rights-you = 您
 inventory-column-rights = 权限
-inventory-column-next-owner = 下一个所有者
-inventory-column-both-rights = 您 → 下一个所有者
+inventory-column-next-owner = 下一任所有者
+inventory-column-both-rights = 您 → 下一任所有者
 inventory-columns = 列
 inventory-column-permissions = 权限
 inventory-columns-reset = 重置库存布局
@@ -1643,7 +1647,7 @@ inventory-details-creator = 创造者
 inventory-details-owner = 所有者
 inventory-details-acquired = 获取时间
 inventory-details-your-rights = 您的权限
-inventory-details-next-owner = 下一个所有者
+inventory-details-next-owner = 下一任所有者
 inventory-move-folder-count = { $count ->
     [one] { $count } 个可用文件夹
    *[other] { $count } 个可用文件夹
@@ -1835,7 +1839,7 @@ notecard-copy-failed = 复制失败。请重试或重新打开记事卡。
 notecard-copy-unavailable = 此区域不支持复制记事卡项目。
 notecard-attachment-unsaved = 打开或复制此项目前请先保存记事卡。
 notecard-drop-type = 此类型的项目无法嵌入记事卡。
-notecard-drop-permissions = 该项目必须对下一个所有者允许复制、修改和转让。
+notecard-drop-permissions = 该项目必须对下一任所有者允许复制、修改和转让。
 notecard-read-only = 只读
 notecard-saving = 正在保存…
 notecard-save-failed = 保存失败：{ $reason }
@@ -2436,6 +2440,7 @@ ui-options-dlss-rr-unavailable = 此显卡或其驱动不支持 DLSS 光线重�
 ui-options-dlss-rr-refused = 查看器运行期间 NVIDIA 库拒绝了光线重建：DLSS 不带它绘制。
 ui-options-dlss-rr-idle = 当前未绘制：光线重建清理光线追踪的结果，因此需光线追踪与阴影开启才绘制。期间 DLSS 照常绘制。
 ui-options-dlss-rr-snapshot-refused = 照片或影片被拒绝了光线重建：照片与影片使用不带它的 DLSS，直到您再次尝试；实时视角仍保留它。
+ui-options-dlss-rr-snapshot-waits = 无法在拍照或录像时使用光线重建：拍照和录像将暂时使用不含光线重建的 DLSS，直到显存充足时拍摄才会自动重新尝试启用。当前视图仍保留光线重建。
 ui-options-dlss-rr-model = 光线重建模型
 ui-options-dlss-rr-model-help = 光线重建用于降噪与放大的神经网络。自动由 NVIDIA 挑选，驱动更新可能改变。F 为光线重建 2，NVIDIA 当前选择。D 与 E 是最早的 transformer 模型。
 ui-options-dlss-rr-model-d = D（初代 transformer）
@@ -2811,6 +2816,40 @@ app-graphics-start-failed-advice =
 
     详细信息：{ $e }
 app-graphics-start-log = 本次启动的日志：{ $log }
+app-graphics-start-log-session = Aurora 查看器无法写入其日志。本次启动的日志记录保存在以下临时副本中，关闭此消息后该副本可能会被删除：{ $log }
+app-graphics-start-no-log = Aurora Viewer 无法写入本次启动的日志：其日志文件夹可能为只读，或磁盘已满。
+app-graphics-start-lacks =
+    Aurora Viewer 找到了 { $gpu }，但无法使用它：{ $why }
+
+    可以尝试：
+    • 前往显卡制造商官网（intel.com、amd.com 或 nvidia.com）下载安装最新驱动程序：电脑制造商提供的驱动或 Windows 更新推送的驱动可能版本较旧，或缺少 Aurora Viewer 所需的功能；
+    • 重启电脑。
+
+    如果最新驱动程序仍缺少所需功能，则此显卡对 Aurora Viewer 而言过于老旧。
+app-graphics-start-lacks-other =
+    Aurora Viewer 找到了 { $gpu }，但无法使用它：{ $why }
+
+    可以尝试：
+    • 更新显卡驱动程序：在 Linux 上，Intel 和 AMD 显卡请使用较新的 Mesa 驱动，NVIDIA 显卡请使用官方专有驱动；
+    • 重启电脑。
+
+    如果最新驱动程序仍缺少所需功能，则此显卡对 Aurora Viewer 而言过于老旧。
+app-graphics-start-lacks-dozen =
+    Aurora Viewer 无法使用 { $gpu }：{ $why }
+
+    本次启动时，Vulkan 仅通过 Windows 的兼容层（来自微软“OpenCL、OpenGL 和 Vulkan 兼容包”的 Dozen）访问显卡，而非通过显卡制造商的驱动程序，且该兼容层缺少 Aurora Viewer 所需的功能。
+
+    可以尝试：
+    • 前往显卡制造商官网（intel.com、amd.com 或 nvidia.com）安装显卡驱动程序：电脑制造商或 Windows 更新提供的驱动可能未包含 Vulkan 支持；
+    • 重启电脑。
+app-graphics-start-lacks-dozen-beside =
+    Aurora Viewer 无法通过 Windows 的 Vulkan 兼容层（来自微软“OpenCL、OpenGL 和 Vulkan 兼容包”的 Dozen）使用 { $gpu }：{ $why }
+
+    Vulkan 在此电脑上也检测到了另一个显卡驱动程序，但 Aurora Viewer 同样无法通过它启动。
+
+    可以尝试：
+    • 前往显卡制造商官网（intel.com、amd.com 或 nvidia.com）安装此显卡的最新驱动程序；
+    • 重启电脑。
 app-gpu-stall-title = Aurora Viewer：显卡无响应
 app-gpu-stall =
     显卡已持续 { $seconds } 秒未能完成一帧画面。Aurora 仍在工作（世界、声音、聊天照常），但在显卡重新响应前无法绘制任何内容。
@@ -3052,7 +3091,7 @@ ui-options-trusted-sites-built-in = 内置站点
 common-group-notice = 群组通知
 build-ui-tools-edit-axis-at-root = 以根物件为轴编辑
 ui-environment-azimuth = 方位角
-ui-inventory-properties-b-base-o-owner-g-group-e-everyone-n = { "B：基础 · O：所有者 · G：群组 · E：所有人 · N：下一个所有者\u000AV：移动 · M：修改 · C：复制 · T：转让" }
+ui-inventory-properties-b-base-o-owner-g-group-e-everyone-n = { "B：基础 · O：所有者 · G：群组 · E：所有人 · N：下一任所有者\u000AV：移动 · M：修改 · C：复制 · T：转让" }
 world-worldmap-sandbox = 沙盒
 ui-worldmap-friend-altitude-unknown = 高度不可用。未选择 Z 轴高度时，会先抵达，待获知好友位置后再瞬间传送一次以与其会合。
 world-appearance-silver-ring = 银戒指
@@ -3201,6 +3240,8 @@ ui-minimap-camera-up = 相机朝上
 app-chat-commands-camera-restored-to = { "相机已恢复到 " }{ $text }。
 ui-options-camera-unrestricted-camera = 相机无限制
 voice-voice-channel-full = 语音频道已满
+voice-data-channel-closed = 语音数据通道已关闭
+voice-join-failed = 无法加入语音频道
 voice-voice-channel-locked = 语音频道已锁定
 build-ui-features-rubber = 橡胶
 session-object-actions-invalid-inventory-capability = 库存能力无效。
@@ -4005,7 +4046,7 @@ content-perms-gestures = 手势
 content-perms-environment = 环境设置
 content-perms-adjust = 调整内容物权限
 content-perms-anyone = 任何人：
-content-perms-next-owner = 下一个所有者：
+content-perms-next-owner = 下一任所有者：
 content-perms-starting = 正在开始权限更改请求…
 content-perms-reading = 正在读取物件内容物…
 content-perms-finished = 已发送权限更新：{ $count } 个项目。跳过的物件：{ $skipped }。
@@ -5626,8 +5667,8 @@ ui-options-the-first-click-goes-directly-to-the-page-when = 物件允许时，�
 app-inventory-thumbnail-the-clipboard-must-contain-an-image-uuid = 剪贴板必须包含图片 UUID。
 world-inventory-actions-the-clipboard-is-empty-or-the-folder-is-protected = 剪贴板为空或文件夹受保护。
 build-ui-object-the-clipboard-does-not-contain-a-vector-x-y = 剪贴板不包含向量 <x, y, z>。
-build-ui-general-next-owner = 下一个所有者：
-build-ui-floaters-next-owner-can = 下一个所有者可以：
+build-ui-general-next-owner = 下一任所有者：
+build-ui-floaters-next-owner-can = 下一任所有者可以：
 world-mod-could-not-save-the-profile = 无法保存个人档案（{ $reason }）。
 ui-land-general-owner-contributes-when-deeding-land = 转让土地时由所有者贡献
 world-status-auto-reply-rejects-friendship = 您发消息的居民已启用拒绝所有好友请求的模式。他们不希望被好友请求打扰，但您仍可向其发送私聊。
@@ -6590,7 +6631,7 @@ ui-bars-performance-ctrl-shift-1 = 性能（Ctrl+Shift+1）
 ui-options-performance-at-startup = 启动时显示性能
 ui-land-options-let-other-residents-find-this-parcel-in-search-results = 允许其他居民在搜索结果中找到此地块
 ui-land-options-allow-avatars-on-other-parcels-to-see-and-chat = 允许其他地块上的化身看到此处化身并与之聊天，也允许您看到他们并与之聊天。
-ui-appearance-items-next-owner-permissions = 下一个所有者权限：
+ui-appearance-items-next-owner-permissions = 下一任所有者权限：
 ui-inventory-controls-required-permissions = 所需权限
 common-customize = 自定义
 camera-settings-custom = 自定义
@@ -6709,7 +6750,7 @@ build-ui-tools-price-l-for-m2 = { "价格：L$ " }{ $value0 }{ "（" }{ $value1 
 ui-land-access-price-in-l = 价格（L$）：
 ui-perf-cpu = CPU
 build-ui-floaters-next = 下一个：
-ui-inventory-properties-next-owner = 下一个所有者：
+ui-inventory-properties-next-owner = 下一任所有者：
 ui-minimap-near = 近
 common-profile = 个人档案
 ui-context-object-profile = 物件档案
@@ -10796,10 +10837,10 @@ ui-options-pie-menu = 饼状菜单（环形）
 ui-pie-more = 更多
 ui-pie-back = 返回
 inventory-permissions-current-owner = 当前所有者：
-inventory-permissions-next-label = 下一个所有者
-inventory-permissions-show-next = 在您的当前权限之后显示下一个所有者权限。
-inventory-permissions-hide-next = 隐藏下一个所有者权限；您的当前权限仍然可见。
-inventory-permissions-next-owner = 下一个所有者：
+inventory-permissions-next-label = 下一任所有者
+inventory-permissions-show-next = 在您的当前权限之后显示下一任所有者权限。
+inventory-permissions-hide-next = 隐藏下一任所有者权限；您的当前权限仍然可见。
+inventory-permissions-next-owner = 下一任所有者：
 inventory-permissions-copy = C — 复制
 inventory-permissions-modify = M — 修改
 inventory-permissions-transfer = T — 转让
@@ -13660,7 +13701,6 @@ demo-buy-land-land-use-up = 将您的每月土地使用费提高至 US$ 15.00/�
 demo-buy-land-land-use-same = 您的土地使用费不变。
 demo-buy-land-bought = 模拟的土地购买：地块归您所有（演示）。
 import-permissions-sharing = 分享
-import-other-options = 其他选项
 import-preview-enlarge = 放大预览
 import-preview-enlarged = 放大预览 — { $name }
 import-preview-gestures = 拖动：旋转 · Shift + 拖动：平移 · 滚轮：缩放
@@ -16895,7 +16935,6 @@ ui-options-smooth-lod = 平滑细节切换
 ui-options-smooth-lod-hint = 当物件切换细节层次（LOD）时，两个层级会在四分之一秒内过渡融合，而不是瞬间替换；处于切换临界位置的物件也不再会反复来回跳变。
 ui-options-object-fade = 物件淡入淡出
 ui-options-object-fade-help = 进入或离开绘制距离的物件，以及在你面前加载出来的物件，会逐渐显现和消失，而不是突然出现或消失。化身及其穿戴物不受影响。开启 TAA 或 FSR 时过渡更柔和。与 Firestorm 不同
-ui-options-about-build = 使用“创建”工具制作的基本体的初始设置。
 ui-options-build-new-objects = 新物件
 ui-options-build-new-objects-note = 使用“创建”工具制作的基本体生成时会应用这些设置。
 ui-options-build-size-hint = 宽度、深度与高度（单位：米，范围 0.01 至 10）
@@ -16904,7 +16943,31 @@ ui-options-build-flesh = 肉体
 ui-options-build-physical = 物理
 ui-options-build-temporary = 临时
 ui-options-build-new-faces = 新物件的外观
+ui-options-build-uploads = 上传
+ui-options-build-import-bar = 使用浮动导入栏上传
+ui-options-build-import-bar-hint = 导入窗口将不再有“添加文件”和“文件夹”按钮：文件来自浮动导入栏（用其快捷键或工具栏按钮显示），或拖放到窗口上。
 ui-options-build-editing = 编辑
+ui-options-about-build-page = 新建物件的初始属性、建造工具的选择与编辑方式，以及脚本编辑器设置。
+ui-options-build-tab-editing = 选择与编辑
+ui-options-build-create-tool = 创建工具
+ui-options-build-keep-creating-hint = 每次新建对象后，保持选中“创建”工具。
+ui-options-build-create-opens-build-hint = 打开“创建”窗口时同时打开“建造”窗口（Aurora 风格）。
+ui-options-build-create-closes-hint = 关闭“建造”窗口时同时关闭“创建”窗口（Aurora 风格）。
+ui-options-build-selection = 选择
+ui-options-build-limit-select = 限制选择距离
+ui-options-build-limit-select-hint = 无法选择与化身距离超过此值的对象；走远后，已选中的物件也会自动取消选择。
+ui-options-build-limit-drag = 限制拖动距离
+ui-options-build-limit-drag-hint = 使用“编辑”工具单次移动物件时，最多移动至距离起点此距离的位置。
+ui-options-build-max-distance = 最大距离
+ui-options-build-handle-size = 操作柄大小
+ui-options-build-decimal-precision-hint = “物件”标签页中位置、大小和旋转数值的小数位数。
+ui-options-build-ruler-opacity = 不透明度
+ui-options-scripts-editor = 脚本编辑器
+ui-options-scripts-colors-note = 编辑器的配色请在编辑器自身的设置中（预览区旁）调整。
+ui-options-scripts-help-follows = LSL 帮助跟随文本光标
+ui-options-scripts-preprocessor = LSL 预处理器
+ui-options-scripts-external-editor = 外部编辑器
+ui-options-scripts-messages = 脚本消息
 ui-options-build-auto-material-tab = 打开与所选内容相符的材质标签页
 ui-options-build-auto-material-tab-hint = 选中物件时，若其某个面显示 PBR 材质则打开 PBR 标签页，否则打开 Blinn-Phong。关闭后保持上次选择的标签页。
 ui-options-build-show-beams = 显示选择光束
@@ -17501,3 +17564,479 @@ world-ban-wall-banned = 禁止通行
 world-ban-wall-group = 仅限群组成员
 world-ban-wall-list = 仅限允许清单
 world-ban-wall-pass = 可购买通行证
+import-defaults-open = 上传默认值：各类型的下一任所有者权限
+import-defaults-title = 上传默认值
+import-defaults-back = 返回列表
+import-options = 选项
+import-settings-rights-title = 下一任所有者权限
+import-settings-rights-help = 下一任所有者可以对你上传的每种类型做什么。立即保存。
+import-settings-next-owner = 下一任所有者
+import-settings-layout-title = 窗口布局
+import-settings-layout-help = 隐藏预览列以获得更紧凑的窗口
+import-settings-with-preview = 带预览
+import-settings-compact = 紧凑
+import-settings-layout-default = 默认
+import-settings-layout-narrower = 更窄的窗口
+import-settings-layout-queue = 队列
+import-settings-layout-settings = 设置
+import-settings-layout-preview = 预览
+import-settings-images-title = 图像
+import-settings-images-help = 纹理，以及材质和网格模型所用的图像
+import-settings-image-size-help = 更大的图像在上传前会被缩小
+import-settings-free-images-help = 仅在上传需要花费 L$ 时才会询问是否使用 1024 或 2048
+import-settings-quick-preview-help = 在上传前检查每张图片，包括免费上传的图片
+import-settings-payments-title = 付款
+import-settings-payments-help = 上传所需费用
+import-settings-show-payment-help = 每次上传所花 L$ 的通知
+import-group-live = 来自 Blender 的实时数据
+import-group-kit-count = { $count ->
+    [one] 套件 · { $count } 个项目
+   *[other] 套件 · { $count } 个项目
+    }
+import-group-single = 单个文件
+import-add-files = 添加文件
+import-add-folder = 文件夹
+import-add-folder-help = 添加文件夹：其子文件夹会成为库存文件夹
+import-category-all = 全部
+import-row-rigged = 绑骨网格模型
+import-row-static = 静态网格模型
+import-row-mesh = { $kind } · { $triangles } 个三角面
+import-row-texture = { $width } × { $height }
+import-row-texture-resized = { $from_w } × { $from_h } → { $width } × { $height }
+import-row-material = { $count ->
+    [one] 材质 · { $count } 个贴图
+   *[other] 材质 · { $count } 个贴图
+    }
+import-row-sound = 声音 · { $seconds } 秒
+import-row-animation = { $kind } · { $seconds } 秒
+import-free = 免费
+import-include-in-upload = 包含在上传中
+import-group-local = 仅在你的查看器中
+import-local-add-to-upload = 加入上传
+import-try-on = 试穿
+import-try-create-preview = 预览
+import-try-selection = 应用到我的选择
+import-try-remove-preview = 移除预览
+import-try-refresh = 自动刷新：每次保存文件时重新显示
+import-try-look-full = 材质
+import-try-look-full-tip = 文件的完整材质：法线、金属度与粗糙度、自发光。网格模型上传仅保留颜色和纹理：其材质需要单独上传并应用。
+import-try-look-upload = 上传
+import-try-look-upload-tip = 网格上传所保留的内容：各面的颜色，以及（勾选“包含纹理”时）其纹理。
+import-try-placing-short = 在世界中点击以放置
+import-try-live = 创建世界内物件预览
+import-try-shown-count = { $count ->
+    [one] { $count } 个物件
+   *[other] { $count } 个物件
+    }
+import-try-worn-needed = 穿戴一个立方体（或任意基本体）并选中它以进行试穿。
+import-try-object-needed = 放置一个立方体用于展示，或选择一个物件以应用到其上。
+import-pay-unknown = 无法计算费用：某项已勾选的内容尚未准备好上传。
+import-try-anchor-wait = 你创建、复制或放置的物件仍在加载中：请稍后重新放置预览。
+import-try-anchor-preparing = 预览仍在准备中：请稍后再次点击。
+import-try-anchor-overlap = 已放弃世界内预览：在预览立方体加载期间有其他对象被放置。你点击的位置仍可能出现一个普通立方体。请重新放置预览。
+import-try-anchor-unsure = 超过一分钟前创建、复制或放置的物件一直没有出现，但仍可能加载出来。再次点击可强行放置预览。
+import-try-anchor-failed = 无法在此处创建世界内预览：此土地可能不允许建造。
+import-try-faces-needed = 选择一个物件或部分表面以应用到其上。
+import-try-ready = 仅你可见，且不会产生任何费用。
+import-live-add = 添加
+import-live-add-help = 将此物件添加到上传列表。在确认价格之前，它会随 Blender 实时同步。
+import-live-note-live = 实时
+import-live-note-changed = 已更改
+import-live-note-unverified = 未确认
+import-live-note-updating = 正在更新
+import-live-note-snapshot = 快照
+import-live-note-gone = Blender 中已不存在
+import-live-note-paused = 已暂停
+import-live-note-failed = 未更新
+import-live-up-to-date = 与 Blender 保持同步。你在那里的更改会在暂停后显示在这里。
+import-live-waiting = 在 Blender 中已更改：暂停后更新。
+import-live-updating = 正在从 Blender 获取新版本…
+import-live-held = 已为上传拍摄快照：此后在 Blender 中的更改不会包含在内。
+import-live-gone = Blender 不再发送此物件：它将保留上一个版本。
+import-live-unverified = Blender 未说明发送的是物件的哪个版本：可能不是最新版本。物件更改时会自动更新，或点击“重试”。
+import-live-paused = 已关闭来自 Blender 的更新：在其中所做的更改不会包含在本次上传中。
+import-live-failed = Blender 无法准备新版本：{ $error }
+import-live-follow = 获取来自 Blender 的更新
+import-live-follow-help = 从 Blender 获取物件的每个新版本，并保留此处所选的设置。随后将重新计算价格。
+import-live-retry = 重试
+import-live-level = 在 Blender 中准备
+import-confirm-live-snapshot = 已拍摄实时模型快照：此后在 Blender 中的更改不会包含在本次上传中。
+import-pay-question = { $count ->
+    [one] 是否支付 { $cost } L$ 上传 { $count } 项？
+   *[other] 是否支付 { $cost } L$ 上传 { $count } 项？
+    }
+import-pay-and-upload = 支付 { $cost } L$ 并上传
+import-not-now = 暂不
+import-uploading-count = 正在上传 { $done } / { $all }
+import-done-line = 已上传并在库存中确认 · 已支付 { $cost } L$
+import-calculate-price = 计算价格
+import-calculating = 正在计算…
+import-calculate-help = 向服务器查询网格模型的价格。不会支付或上传任何内容。
+import-upload-all = 全部上传
+import-not-calculated = 尚未计算
+import-not-calculated-help = 按“计算”以查看价格
+import-advanced = 高级
+import-lod-card-hint = 拖动滑条，或点击数字直接输入
+import-lod-from-file = 从文件加载
+import-lod-gen-auto = 自动生成
+import-lod-gen-precise = 精确生成
+import-lod-gen-sloppy = 快速生成
+import-lod-gen-reliable = 稳定生成
+import-lod-use-above = 使用上一级 LOD
+import-lod-short-file = 文件
+import-lod-short-auto = 自动
+import-lod-short-precise = 精确
+import-lod-short-sloppy = 快速
+import-lod-short-reliable = 稳定
+import-lod-short-above = 同上级
+import-lod-same-as = 与 { $level } 相同的网格模型
+import-model-card = 模型
+import-tile-drag-help = 左右拖动以修改数值，双击恢复为文件中的值
+import-tile-textures-on = { $count ->
+    [one] 附带 { $count } 张纹理
+   *[other] 附带 { $count } 张纹理
+    }
+import-tile-textures-off = 仅纯色
+import-tile-weights-off = 作为静态网格模型上传
+import-tile-needs-weights = 需要蒙皮权重
+import-tile-needs-joints = 需要关节位置
+import-tile-joints-warning = 部分关节未知或过多
+import-tile-pelvis-file = 与文件一致
+import-tile-pelvis-moved = 抬高或降低身体
+import-figure-fee = 上传费用
+import-figure-triangles = 三角面
+import-figure-uploads-as = 上传为
+import-figure-alpha = Alpha
+import-figure-alpha-none = 无
+import-figure-alpha-opaque = 几乎不透明
+import-figure-alpha-used = 已使用
+import-figure-maps = 贴图
+import-figure-transparency = 透明度
+import-figure-length = 时长
+import-figure-mono = 单声道
+import-figure-priority = 优先级
+import-name-help = 它在你的库存中的名称
+import-description-hint = 描述（可选）
+import-view-shaded = 着色
+import-view-wireframe = 线框
+import-view-physics = 物理
+import-view-weights = 权重
+import-view-as-uploaded = 上传后效果
+import-view-tiled = 平铺
+import-view-alpha = Alpha
+import-view-alpha-none = 此图像没有可显示的透明度
+import-view-shown-on = 单独显示图像，或由预览身体穿戴显示
+import-view-weights-unrigged = 只有带绑骨权重上传的网格模型才有权重可显示
+import-card-size = 尺寸
+import-card-size-note = 文件为 { $width } × { $height }
+import-card-transparency = 透明度
+import-alpha-note-empty = 几乎不透明
+import-alpha-remove = 移除它
+import-alpha-keep = 保留它
+import-card-maps = 贴图
+import-card-maps-note = 选择文件，或从库存把纹理拖到贴图上
+import-card-surface = 表面
+import-card-pieces = 切成片段
+import-pieces-off = 关闭，作为单个声音播放
+import-pieces-on = { $count ->
+    [one] 1 个片段：{ $first }
+   *[other] { $count } 个片段：{ $first } 至 { $last }
+}
+import-pieces-must = 长于 { $limit } 秒，因此会分段上传：Second Life 每个声音最多播放 { $limit } 秒。
+import-pieces-equal = 等长片段
+import-pieces-set-length = 指定长度
+import-pieces-more = 更多
+import-pieces-less = 更少
+import-pieces-count = { $count ->
+    [one] 1 个片段
+   *[other] { $count } 个片段
+}
+import-pieces-type-help = 点击输入片段数，或输入以秒为单位的长度。
+import-pieces-fits = 整个声音可放入一个片段
+import-pieces-each = 每段 { $length }
+import-pieces-each-last = 每段 { $length }，最后一段 { $last }
+import-pieces-footer = { $count ->
+    [one] 1 个声音存入你的库存
+   *[other] { $count } 个声音存入你的库存，每段一个
+}
+import-sound-volume-label = 音量
+import-sound-volume-help = 拖动滑条，或点击数字输入音量百分比。
+import-sound-volume-note = 不会超过原文件音量
+import-piece-row-help = 点击试听此片段
+import-sound-view-wave = 波形
+import-sound-view-spectrum = 频谱
+import-sound-spectrum-high = 16 kHz
+import-sound-spectrum-low = 40 Hz
+import-figure-in-second-life = 在 Second Life 中
+import-sound-whole = 整体
+import-sound-stage-hint = 点击波形以从该处试听
+import-sound-stage-help = 点击以从该处试听。拖动紫色手柄进行裁剪。左右方向键移动播放头。
+import-sound-pause = 暂停
+import-sound-back = 回到开头
+import-sound-loop = 循环播放
+import-sound-handle-help = 拖动以裁剪声音
+import-sound-trim-start = 裁剪开头
+import-sound-trim-end = 裁剪结尾
+import-card-playback = 播放
+import-priority-help = 数值高的优先于数值低的，例如你的 AO
+import-loop-once = 播放一次
+import-animation-info-fps = { $info } · { $rate } fps
+import-loop-repeats = 重复 { $start } 秒至 { $end } 秒，直到停止
+import-priority-value = 优先级 { $value }
+import-loop-point-frame = 第 { $frame } 帧 · { $percent } %
+import-loop-point-percent = { $percent } %
+import-playback-drag-hint = 在预览区播放器上拖动循环范围和渐变，即可直接查看效果。
+import-handle-at = { $name } { $at } 秒
+import-handle-at-frame = { $name } { $at } 秒 · 第 { $frame } 帧
+import-checks = 已为你检查
+import-checks-all-good = 全部正常
+import-checks-open = { $count ->
+    [one] 1 项待查看
+   *[other] { $count } 项待查看
+    }
+import-checks-nothing = 没有需要修复的内容。可以按原样上传。
+import-check-leave = 忽略
+import-check-undo = 撤销
+import-check-left = 已忽略：{ $head }
+import-check-physics = 没有物理形状
+import-check-physics-detail = 此时 Second Life 会围绕整个模型构建一个简单外壳，因此无法进入任何凹处。
+import-check-physics-fix = 使用“最低”级别
+import-check-physics-done = 物理形状为“最低”级别
+import-check-bad-collision = 碰撞形状中存在不良三角面
+import-check-bad-collision-detail = { $count ->
+    [one] { $count } 个三角面对碰撞来说过小、过窄或已塌陷，因此无法计算价格。
+   *[other] { $count } 个三角面对碰撞来说过小、过窄或已塌陷，因此无法计算价格。
+    }
+import-check-bad-collision-fix = 使用“精确适配”
+import-check-bad-collision-done = 碰撞形状使用“精确适配”
+import-check-bad-collision-done-detail = 请查看物理预览，然后按“计算价格”。
+import-checks-checking = 正在检查形状…
+import-check-analyzing = 正在检查碰撞形状
+import-check-analyzing-detail = 完成后即可计算价格。
+import-check-large = 大于 1024 × 1024
+import-check-large-detail = 需要支付更高的费用。设为 1024 可节省 { $saved } L$，且在几米外依然清晰。
+import-check-large-fix = 以 1024 上传
+import-check-large-done = 最多以 1024 上传
+import-check-blend = 有混合但无透明可显示
+import-check-blend-detail = 其中没有任何透明部分。混合仍可能使其与其他透明物件显示顺序错误。
+import-check-blend-fix = 设为不透明
+import-check-blend-done = 不透明，没有透明度
+import-check-silence-start = 开头有静音
+import-check-silence-start-detail = 开头 { $seconds } 秒为静音，因此播放会延迟。
+import-check-silence-end = 结尾有静音
+import-check-silence-end-detail = 在 { $seconds } 秒之后为静音。
+import-check-silence-fix = 裁剪静音
+import-check-silence-done = 静音已裁剪
+import-check-silence-done-detail = 磁盘上的文件不会被更改。
+import-check-too-long = 单个声音过长
+import-check-too-long-detail = Second Life 每个声音最多播放 { $limit } 秒。切成片段后可作为多个声音上传。
+import-check-too-long-fix = 切成片段
+import-check-too-long-done = 已切成片段
+import-check-loop = 这看起来是一个循环
+import-check-loop-detail = 它的最后一个姿势与第一个相同。
+import-check-loop-fix = 设为循环
+import-check-loop-done = 按全长循环
+import-check-loop-done-detail = 起止缓动仍在开头与结尾生效。
+import-set-help = 已为你设置。可在下方卡片中更改。
+import-set-from-blender = 来自 Blender
+import-set-rigged = 开启蒙皮权重，即绑骨
+import-set-level-files = { $count ->
+    [one] 1 个级别来自其文件
+   *[other] { $count } 个级别来自各自的文件
+    }
+import-set-resized = 上传为 { $width } × { $height }
+import-set-alpha-removed = 已移除空的 Alpha 通道
+import-set-lossless = 无损，文件较小
+import-set-textures-first = { $count ->
+    [one] 其纹理先上传
+   *[other] 其 { $count } 张纹理先上传
+    }
+import-set-mono = 已混合为单声道
+import-set-from-bvh = 已从 BVH 转换
+import-set-maps-by-name = 按文件名找到贴图
+import-advanced-note = 法线、级别名称、关节、日志
+import-dest-default = 此类型的默认文件夹
+import-dest-new = { $count ->
+    [one] 标记为“新建”的文件夹会在上传时创建
+   *[other] 标记为“新建”的文件夹会在上传时创建
+    }
+import-dest-new-tag = 新建
+import-description = 描述
+import-next-owner = 下一任所有者可以
+import-transfer-forced = 没有复制权限时，下一任所有者始终可以转让
+import-rights-texture = 用于你上传的每张纹理
+import-rights-sound = 用于你上传的每个声音
+import-rights-animation = 用于你上传的每个动画
+import-rights-mesh = 用于你上传的每个网格模型
+import-rights-material = 用于你上传的每个材质
+import-dest-back-default = 默认文件夹
+import-dest-in = 在 { $folder } 中
+import-dest-inside = 在 { $folder } 内
+import-dest-into = 放入文件夹
+import-dest-new-folder = 新建文件夹
+import-dest-new-folder-here = 在此新建文件夹
+import-dest-new-folder-name = 新建文件夹
+import-dest-new-folder-heading = 上传时创建
+import-dest-new-folder-drop = 不要创建
+import-description-add = 添加描述
+import-right-modify-means = 修改它
+import-right-copy-means = 保留副本
+import-right-transfer-means = 给予或出售它
+import-their-inventory = 在他们的库存中
+import-rights-sentence-all = 他们可以像你一样对它做任何事。
+import-rights-sentence-copy-modify = 他们可以修改它并保留副本，但不能给予或出售。
+import-rights-sentence-copy = 他们可以保留副本，但不能修改、给予或出售。
+import-rights-sentence-copy-transfer = 他们可以保留副本并给予或出售，但不能修改。
+import-rights-sentence-modify-transfer = 他们可以修改并给予或出售，但不能保留副本。
+import-rights-sentence-transfer = 他们可以给予或出售，但不能修改或保留副本。
+import-queue-heading = 队列
+import-add-type = 添加一种类型的文件
+import-queue-clear-ask = 清除全部 { $count } 个？
+import-in-inventory = 在你的库存中
+import-dest-folder = 文件夹
+import-collision = 碰撞
+import-collision-note = 化身和物件如何与其碰撞
+import-shape = 形状
+import-shape-hull = 外壳
+import-shape-tris = { $count } 个三角面
+import-shape-more = 其他
+import-shape-file = 其物理文件
+import-shape-preset = 我的预设
+import-shape-choose = 选择文件
+import-physics-file-needed = 请先选择物理文件，或其他碰撞形状。
+import-preset-none = 尚未保存“我的预设”：请选择物理文件，然后“另存为预设”。
+import-retain-short = 保留的三角面
+import-retain-help = 数值越少占用越低，越多越贴合形状
+import-exact = 精确贴合
+import-exact-help = 将其拆分为凸包，以便化身可以坐在或走进内部
+import-exact-needs-shape = 请先选择级别或形状
+import-quality-fast = 快速
+import-quality-balanced = 均衡
+import-quality-precise = 精确
+import-quality-custom = 自定义
+import-quality-fast-note = 部件更少，速度快，占用更低
+import-quality-balanced-note = 传统查看器的默认设置
+import-quality-precise-note = 部件更多，更贴合形状
+import-quality-custom-note = 全部设置，与传统查看器一致
+import-stat-triangles = 三角面
+import-stat-vertices = 顶点
+import-stat-hulls = 凸包
+import-size-axes = 宽 × 深 × 高（上传尺寸）
+import-adv-shading = 着色
+import-adv-loading = 文件加载时
+import-adv-names = 文件名
+import-adv-not-looked-for = 不查找
+import-adv-no-joints = 此模型不包含化身骨骼关节
+import-reset-settings-help = 将此网格模型的设置恢复为加载时的状态
+import-alpha-says-empty = 其 Alpha 通道几乎完全不透明：未隐藏任何内容。
+import-alpha-remove-detail = 占用更低，不会闪烁
+import-alpha-keep-detail = 与文件一致
+import-lossless-help = 逐像素精确保存，适用于 128 × 128 或更小的纹理
+import-adv-shading-about = 光线如何照在其表面。
+import-adv-normals = 重新平滑其着色
+import-adv-normals-help = 适用于表面看起来有棱角的文件
+import-adv-crease-help = 比此更尖锐的边保持锐利
+import-adv-loading-about = 你下次加载的模型以此开始。
+import-adv-auto-weights = 开启蒙皮权重
+import-adv-auto-weights-help = 用于蒙皮模型，使其随化身弯曲
+import-adv-show-weights = 显示权重
+import-adv-show-weights-help = 按移动它的骨骼为蒙皮模型着色
+import-adv-reliable = 使用“可靠”模式生成级别
+import-adv-reliable-help = 速度较慢，但最能保留原有形状
+import-adv-pieces = 拆分时的额外分段数
+import-adv-pieces-help = 部件过多的模型会被拆分；最多拆分出此数量
+import-adv-timeout = 上传最长等待时间
+import-adv-timeout-help = 上传无响应时中止前的秒数
+import-adv-names-about = 根据文件名末尾的后缀，在模型所在目录查找对应的级别或物理文件。
+import-adv-no-ending = 无后缀
+import-adv-preset-help = “碰撞”中“我的预设”所加载的文件
+import-adv-avatar-about = 此模型驱动的骨骼绑定关节。
+import-adv-log-about = 加载过程中逐步发生的操作记录。
+import-li-card = 土地占用
+import-li-not-yet = 点击“计算价格”：Second Life 会按三种方式计算权重，取最高值作为土地占用量。不会产生任何费用。
+import-li-exactly = 精确值：{ $value }
+import-lod-limit-by = 限制方式
+import-lod-limit-triangles = 三角面数
+import-lod-limit-error = 误差
+import-lod-hot = 占下载权重的 { $percent }%
+import-lod-type-help = 点击输入限制值
+import-shape-hull-line = Second Life 会用单个凸包包裹整个模型：占用很低，但任何物件都无法进入其内部。
+import-shape-bounds-line = 包围整个模型的盒子
+import-shape-cube-line = 按模型尺寸的立方体
+import-shape-hex-line = 按模型尺寸的六棱柱
+import-collision-builtin = 无需计算：由 Second Life 构建。
+import-collision-ready = 就绪
+import-collision-bad = { $count ->
+    [one] { $count } 个不良三角面
+   *[other] { $count } 个不良三角面
+    }
+import-collision-repair = 修复
+import-size-cm = { $x } × { $y } × { $z } 厘米
+import-size-m = { $x } × { $y } × { $z } 米
+import-chip-textures = 纹理
+import-chip-lock = 锁定比例
+import-pelvis-value = { $value } 米
+import-li-stale = 来自你更改之前。请再次按“计算价格”获取新数值。
+import-li-failed = 无法算出新数值：{ $error }
+import-li-failed-fix = 无法算出新数值：{ $error }。请撤销修复，或更改设置。
+import-li-download = 下载
+import-li-download-help = 查看器为显示它而在各距离上传输的数据量
+import-li-physics = 物理
+import-li-physics-help = 其碰撞形状的模拟开销
+import-li-server = 服务器
+import-li-server-help = 物件在服务器端的开销，网格模型至少为 0.5
+import-li-range = { $from }–{ $to } 米
+import-li-range-never = 不可见
+import-li-fix-level = 精简 { $level } 级别
+import-li-fix-level-detail = 仅生成原有四分之一的三角面数：在那个距离上几乎看不出差别。
+import-li-fix-level-action = 使用 25%
+import-li-fix-level-collision = 你的碰撞形状基于 { $level } 级别构建：它也会随之简化。
+import-li-fix-physics = 使用更简单的碰撞形状
+import-li-fix-physics-detail = 对大多数物件而言，使用最低级别（Lowest）即可。
+import-li-fix-physics-action = 使用最低级别
+import-li-fix-done = 完成。请再次点击“计算价格”以查看 Second Life 的数值。
+import-li-about = 约 { $delta }
+import-collision-note-worn = 穿戴的物件不会发生碰撞：仅在放置时生效
+import-li-worn-note = 放置时计算；穿戴时不计入占用
+import-li-figures = 土地占用量取三者中的最高值，并在地块上四舍五入。修复项旁的缩减量为查看器的估算值；点击后会向 Second Life 查询实际数值。
+import-rig-card = 绑骨
+import-rig-card-note = 控制模型如何随化身移动
+import-rig-pill = { $bones ->
+    [one] 1 根骨骼
+   *[other] { $bones } 根骨骼
+}
+import-rig-pill-fitted = { $bones ->
+    [one] 1 根骨骼
+   *[other] { $bones } 根骨骼
+} · { $fitted } 个 Fitted Mesh
+import-rig-weights = 蒙皮权重
+import-rig-weights-on = 必需：模型已绑骨
+import-rig-joints = 关节位置
+import-rig-joints-moved = { $count ->
+    [one] 文件移动了 1 根骨骼
+   *[other] 文件移动了 { $count } 根骨骼
+}
+import-rig-joints-none = 文件不移动任何骨骼
+import-rig-lock-state = 保持关节的比例，与上传时相同
+import-rig-pelvis = 骨盆偏移
+import-rig-pelvis-drag = 横向拖动
+import-check-joints = { $count ->
+    [one] 关节位置会移动 1 根骨骼
+   *[other] 关节位置会移动 { $count } 根骨骼
+}
+import-check-joints-detail = 穿戴者为这些骨骼使用文件里的骨架：头部与肩部可能偏移。
+import-check-joints-fix = 关闭它
+import-check-joints-done = 关节位置已关闭：它跟随每位穿戴者自己的骨架
+import-check-joints-left = 关节位置会移动骨骼
+import-li-asking = 正在向 Second Life 询问新数值…
+import-li-asking-after-shape = 形状就绪后会向 Second Life 询问新数值。
+import-li-fix-less = 比修复前少 { $delta }
+import-li-fix-more = 比修复前多 { $delta }
+import-li-fix-same = 与修复前相同
+import-li-reason-pieces = 由服务器权重决定：{ $count } 个部件，每个计 0.5。在 3D 软件中将其合并为更少的对象，占用会更低。
+import-li-reason-server = 由服务器权重决定：已达到网格模型的最低占用。
+import-li-reason-level = 由下载权重决定：主要来自 { $level } 级别（在 { $from } 至 { $to } 米距离可见）。
+import-li-reason-near = 由下载权重决定：主要来自 { $level } 级别（在 { $to } 米以内可见）。
+import-li-reason-download = 由下载权重决定：即查看器为显示它而流式加载的数据。
+import-li-reason-physics = 由物理权重决定：其碰撞形状的模拟开销较大。
+import-li-levels-head = 下载权重的来源
