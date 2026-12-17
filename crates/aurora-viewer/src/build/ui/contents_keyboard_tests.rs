@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfolderviewitem.cpp, llui/llfolderviewitem.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Real inspector selection, focus routing and task-inventory commands.
 use super::*;
 use aurora_net::{
@@ -511,7 +525,7 @@ fn list_focused(inspector: &Inspector, object: uuid::Uuid) -> bool {
 }
 
 /// Filled while the list has the keyboard, outline once it does not.
-/// `LLFolderViewItem::draw` (indra/llui/llfolderviewitem.cpp).
+/// `LLFolderViewItem::draw` (Firestorm, indra/llui/llfolderviewitem.cpp).
 fn row_highlight(inspector: &Inspector, label: egui::Rect) -> (bool, bool) {
     let violet = crate::theme::Theme::default().palette().violet;
     let mut filled = false;
@@ -585,6 +599,66 @@ fn contents_tool_shortcuts_keep_list_focus_so_delete_removes_the_item() {
         key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
         assert_eq!(removed(&inspector), [ids[0]], "legacy {chord:?}");
         assert_no_object_delete(&inspector);
+    }
+}
+
+/// F2 stays in rename after a tool chord that leaves the Contents list on
+/// screen. `finish_if_hidden_or_blurred` uses the same visibility as the
+/// keyboard, so Focus, Grab, Create and Land do not clear it before the
+/// row is drawn. Firestorm's `LLToolsSelectTool`
+/// (indra/newview/llviewermenu.cpp) only selects the tool.
+#[test]
+fn contents_f2_rename_stays_after_tool_chords_while_the_list_is_shown() {
+    for (chord, tool) in [
+        (egui::Key::Num1, Tool::Focus),
+        (egui::Key::Num2, Tool::Grab),
+        (egui::Key::Num4, Tool::Create),
+        (egui::Key::Num5, Tool::Land),
+    ] {
+        let (mut inspector, _, ids) = fixture();
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        key(&mut inspector, chord, egui::Modifiers::CTRL);
+        assert_eq!(inspector.tool.tool, tool, "{chord:?}");
+        assert!(inspector.tool.open && inspector.tool.main_open, "{chord:?}");
+        key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+        assert_eq!(
+            inspector.tool.ui.rename.as_ref().map(|edit| edit.item),
+            Some(ids[0]),
+            "{chord:?} left the list up, so F2 stays in rename"
+        );
+        inspector.show(vec![egui::Event::Text("Kept".into())]);
+        let edit = inspector
+            .tool
+            .ui
+            .rename
+            .as_ref()
+            .unwrap_or_else(|| panic!("{chord:?} cleared the rename"));
+        assert_eq!(edit.item, ids[0], "{chord:?}");
+        assert_eq!(edit.text, "Kept", "{chord:?}");
+    }
+    for (chord, tool) in [
+        (egui::Key::Num1, Tool::Focus),
+        (egui::Key::Num2, Tool::Grab),
+        (egui::Key::Num4, Tool::Create),
+    ] {
+        let (mut inspector, _, ids) = fixture();
+        inspector.settings.legacy_window = true;
+        resize_inspector(&mut inspector, vec2(400.0, 820.0));
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        key(&mut inspector, chord, egui::Modifiers::CTRL);
+        assert_eq!(inspector.tool.tool, tool, "legacy {chord:?}");
+        key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+        assert_eq!(
+            inspector.tool.ui.rename.as_ref().map(|edit| edit.item),
+            Some(ids[0]),
+            "legacy {chord:?} left the list up, so F2 stays in rename"
+        );
+        inspector.show(vec![]);
+        assert_eq!(
+            inspector.tool.ui.rename.as_ref().map(|edit| edit.item),
+            Some(ids[0]),
+            "legacy {chord:?} keeps the rename on the next frame"
+        );
     }
 }
 

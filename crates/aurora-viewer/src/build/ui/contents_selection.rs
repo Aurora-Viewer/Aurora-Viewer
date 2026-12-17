@@ -1,13 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
-//   llui/llfolderviewitem.h, llwindow/llkeyboardwin32.cpp,
-//   llwindow/llkeyboardwin32.h, newview/llpanelobjectinventory.cpp,
-//   newview/llpanelobjectinventory.h, newview/llviewermenu.cpp,
-//   newview/llviewermenu.h
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfolderview.cpp, llui/llfolderview.h,
+//   llui/llfolderviewitem.cpp, llui/llfolderviewitem.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/menu_viewer.xml
+//   [Firestorm] newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -108,9 +108,11 @@ pub(super) fn finish_if_hidden_or_blurred(ctx: &egui::Context, tool: &mut BuildT
         ctx.memory_mut(|m| m.request_focus(focus_id(object)));
         return;
     }
-    let visible = tool.open
-        && (tool.tool == Tool::Edit || (tool.ui.legacy_window && tool.tool != Tool::Land))
-        && tool.section_visible(4)
+    // Same visibility as the keyboard. Focus, Grab, Create and Land keep
+    // the list on screen in the Aurora style, and the single legacy window
+    // does too except for Land. A rename started there must survive until
+    // the row is drawn.
+    let visible = contents_list_shown(tool)
         && tool
             .contents_target(world)
             .and_then(|idx| world.objects.get(idx))
