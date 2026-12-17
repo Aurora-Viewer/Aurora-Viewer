@@ -494,7 +494,8 @@ fn restore_into(path: &std::path::Path, settings: &mut crate::settings::Settings
     }
 }
 
-/// The card to show at start: an offer after GPU trouble, else the way
+/// The card to show at start: an offer after GPU trouble (`trouble`, as
+/// [`offered`] has it: never when the Potato level would change nothing), else the way
 /// back while settings are kept aside, said as `--safe`'s when it asked
 /// (`asked`), or as older settings when forced safe graphics (`--safe`, GPU
 /// losses, now or in an earlier session) could not keep the current ones
@@ -529,6 +530,19 @@ pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo
     } else {
         None
     }
+}
+
+/// Whether the start offers the safe graphics: after GPU trouble, unless
+/// the Potato level would change nothing of what it replaces (`on_potato`:
+/// [`potato_changes_nothing`]). Its Use would then keep the Potato level
+/// aside as the user's settings, over the ones kept before if any, for
+/// Restore to give back. Without the offer, the start shows the way back
+/// while settings are kept aside, else no card: whether an earlier
+/// session's forced safe graphics could keep nothing (`SafeGraphics::NotKept`)
+/// is not known after a restart, and on that level the user has nothing
+/// to put back either way.
+fn offered(trouble: bool, on_potato: bool) -> bool {
+    trouble && !on_potato
 }
 
 /// Settings are kept aside, but the level is no longer Potato: the user set
@@ -634,7 +648,7 @@ impl App {
     pub(super) fn safe_graphics_at_start(&mut self) {
         let trouble = crate::crash::take_gpu_trouble();
         if trouble {
-            log::warn!("the last session ended with the graphics card in trouble: safe graphics offered");
+            log::warn!("the last session ended with the graphics card in trouble");
         }
         if let Some(forced) = &mut self.safe_graphics.forced {
             // `--safe`'s backup still on the save queue: the card once it
@@ -654,7 +668,15 @@ impl App {
         // older settings kept aside by an earlier session's forced safe
         // graphics
         self.safe_graphics.older = kept && (self.safe_graphics.older || kept_older(&path));
-        self.login_form.safe_graphics = start_card(trouble, kept, self.safe_graphics.older);
+        let offer = offered(trouble, potato_changes_nothing(&self.settings));
+        if trouble {
+            if offer {
+                log::info!("safe graphics offered");
+            } else {
+                log::info!("safe graphics not offered: the Potato level would change nothing");
+            }
+        }
+        self.login_form.safe_graphics = start_card(offer, kept, self.safe_graphics.older);
     }
 
     /// A second GPU loss within a few minutes (gpu_recovery.rs): the Potato
@@ -1611,5 +1633,41 @@ mod tests {
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "the safe graphics stay on");
         assert!(!missing.exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A start after GPU trouble on settings the Potato level would not
+    /// change (an earlier session's forced safe graphics that kept nothing,
+    /// or the user's own Potato level): no offer, whose Use would keep the
+    /// Potato level aside as the user's settings; the way back when
+    /// settings are kept aside, else no card.
+    #[test]
+    fn no_offer_when_the_potato_level_would_change_nothing() {
+        let mut settings = crate::settings::Settings::default();
+        Preset::Potato.apply(&mut settings);
+        let on_potato = potato_changes_nothing(&settings);
+        assert!(on_potato);
+        assert!(!offered(true, on_potato));
+        assert_eq!(at_start(offered(true, on_potato), false, false, false, None), None);
+        // settings kept aside: the way back, never an offer over them
+        assert_eq!(
+            at_start(offered(true, on_potato), true, false, false, None),
+            Some(SafeGraphics::Active)
+        );
+        assert_eq!(
+            at_start(offered(true, on_potato), true, false, true, None),
+            Some(SafeGraphics::Older)
+        );
+        // anything the level would change: offered, as before
+        for change in [Preset::Low, Preset::High] {
+            let mut settings = crate::settings::Settings::default();
+            change.apply(&mut settings);
+            assert!(offered(true, potato_changes_nothing(&settings)), "{change:?}");
+        }
+        let mut weather = settings.clone();
+        weather.weather.quality = crate::weather::WeatherQuality::High;
+        assert!(offered(true, potato_changes_nothing(&weather)), "a Weather quality set by hand");
+        assert_eq!(at_start(offered(true, false), false, false, false, None), Some(SafeGraphics::Offer));
+        // no trouble: nothing offered either way
+        assert!(!offered(false, false));
     }
 }
