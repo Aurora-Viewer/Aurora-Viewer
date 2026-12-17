@@ -33,6 +33,15 @@ fn backup_path() -> std::path::PathBuf {
     crate::settings::config_dir().join(FILE)
 }
 
+/// The save queue (saves.rs) every write, removal and check of the file goes
+/// through: the settings' own, so that they and the file land in the order
+/// asked. The file is written before the Potato level is saved, and removed
+/// only once the settings Restore gave back are saved. The steps are queued
+/// in turn (`saves::in_turn`): a newer save of the settings never drops them.
+fn queue_path() -> std::path::PathBuf {
+    crate::settings::Settings::path()
+}
+
 /// What the Potato level replaces: its values, and what `Preset::apply`
 /// changes beside them (the Weather quality, the saved profile selected), so
 /// that Restore puts back all of it. A file written before these two holds
@@ -73,9 +82,9 @@ impl Backup {
 /// Windows waits up to 2 s for a file another program holds: the login
 /// card's Use writes it on a save thread ([`queue_backup`]); the forced
 /// safe graphics wait for it (`safe_graphics_forced` says why). Every
-/// write and removal of the file goes through its save queue (saves.rs),
-/// so they land in the order they were asked: a Use's write still under
-/// way never brings back a file removed after it.
+/// write and removal of the file goes through the settings' save queue
+/// ([`queue_path`]), so they land in the order they were asked: a Use's
+/// write still under way never brings back a file removed after it.
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
     crate::atomic_file::write(path, &bytes)
@@ -85,16 +94,17 @@ fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> 
 #[derive(Default)]
 pub(super) struct Job(Option<std::sync::mpsc::Receiver<std::io::Result<()>>>);
 
-/// `backup` written to `path` by a save thread (saves.rs), after the saves
-/// of that file asked before; the receiver says how it went, and `done`
+/// `backup` written to `path` by the save thread of `queue` ([`queue_path`]),
+/// after the saves asked before; the receiver says how it went, and `done`
 /// runs once it has (a repaint, so the frame takes the answer).
 fn queue_backup(
+    queue: &std::path::Path,
     path: std::path::PathBuf,
     backup: Backup,
     done: impl FnOnce() + Send + 'static,
 ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
     let (tx, rx) = std::sync::mpsc::channel();
-    crate::saves::replace(path.clone(), move || {
+    crate::saves::in_turn(queue, move || {
         let _ = tx.send(write_backup(&path, &backup));
         done();
     });
@@ -130,23 +140,28 @@ enum Forced {
     Failed { error: std::io::Error, kept: bool },
 }
 
-/// The forced safe graphics' backup, on the file's save queue and waited
-/// for: whether settings are kept aside already is read there too, after
-/// every write or removal of the file asked before (a Use's write, a
+/// The forced safe graphics' backup, on the save queue ([`queue_path`]) and
+/// waited for: whether settings are kept aside already is read there too,
+/// after every write or removal of the file asked before (a Use's write, a
 /// Stay's removal), with no bound but those saves' own (atomic_file.rs).
 /// `level`: the graphics level now.
-fn keep_aside_in_turn(path: &std::path::Path, level: Option<Preset>, backup: Backup) -> Forced {
-    queue_keep_aside(path, level, backup).recv().unwrap_or_else(|_| Forced::Failed {
+fn keep_aside_in_turn(queue: &std::path::Path, path: &std::path::Path, level: Option<Preset>, backup: Backup) -> Forced {
+    queue_keep_aside(queue, path, level, backup).recv().unwrap_or_else(|_| Forced::Failed {
         error: std::io::Error::other("the save was dropped"),
         kept: false,
     })
 }
 
 /// [`keep_aside_in_turn`] without the wait: the receiver answers.
-fn queue_keep_aside(path: &std::path::Path, level: Option<Preset>, backup: Backup) -> std::sync::mpsc::Receiver<Forced> {
+fn queue_keep_aside(
+    queue: &std::path::Path,
+    path: &std::path::Path,
+    level: Option<Preset>,
+    backup: Backup,
+) -> std::sync::mpsc::Receiver<Forced> {
     let (tx, rx) = std::sync::mpsc::channel();
     let job_path = path.to_owned();
-    crate::saves::change(path.to_owned(), move || {
+    crate::saves::in_turn(queue, move || {
         let kept = job_path.exists();
         let forced = if !keeps_aside(kept, level) {
             Forced::KeptAlready
@@ -164,13 +179,19 @@ fn queue_keep_aside(path: &std::path::Path, level: Option<Preset>, backup: Backu
     rx
 }
 
-/// The file removed on its save queue: after a write of it still under way.
-fn remove_backup(path: std::path::PathBuf) {
-    crate::saves::replace(path.clone(), move || match std::fs::remove_file(&path) {
+/// The file removed on the save queue ([`queue_path`]): after a write of it
+/// still under way.
+fn remove_backup(queue: &std::path::Path, path: std::path::PathBuf) {
+    crate::saves::in_turn(queue, move || remove_now(&path));
+}
+
+/// The file removed, from a save thread of [`queue_path`].
+fn remove_now(path: &std::path::Path) {
+    match std::fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!("{FILE} not removed ({e})"),
-    });
+    }
 }
 
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
@@ -253,7 +274,7 @@ impl App {
         let mut kept = path.exists();
         if left_by_hand(kept, Preset::matching(&self.settings)) {
             log::info!("safe graphics left by hand: the settings kept aside dropped");
-            remove_backup(path);
+            remove_backup(&queue_path(), path);
             kept = false;
         }
         let demo = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var("AURORA_DEMO_SAFE_GRAPHICS").ok());
@@ -282,19 +303,24 @@ impl App {
     /// after graphics that leave it black), and the user has no card to
     /// decline them.
     ///
-    /// The backup is waited for here, not answered later like the Use
-    /// choice's: no frame is drawn meanwhile (`--safe` runs before the
-    /// renderer opens; after GPU losses, between the lost renderer and the
-    /// new one, while the old window stays on screen), and it must be on the
-    /// disk before the Potato level is: `settings.json` is written by a save
-    /// thread of its own, which could land first, and a crash between the
-    /// two (this path follows two GPU losses within minutes) would leave the
-    /// Potato level and nothing to restore.
+    /// The backup lands before the Potato level is saved: both go through
+    /// the settings' save queue, in that order ([`queue_path`]), so a crash
+    /// between the two (this path follows two GPU losses within minutes)
+    /// never leaves the Potato level with nothing to restore. Its outcome is
+    /// waited for here, not answered later like the Use choice's, for the
+    /// login card and the log: no frame is drawn meanwhile (`--safe` runs
+    /// before the renderer opens; after GPU losses, between the lost
+    /// renderer and the new one, while the old window stays on screen).
     fn safe_graphics_forced(&mut self, why: &str) {
         // a Use still waiting for its backup is overtaken: its answer would
         // apply the level again and bring its card back after a Restore
         self.safe_graphics.0 = None;
-        let forced = keep_aside_in_turn(&backup_path(), Preset::matching(&self.settings), Backup::read(&self.settings));
+        let forced = keep_aside_in_turn(
+            &queue_path(),
+            &backup_path(),
+            Preset::matching(&self.settings),
+            Backup::read(&self.settings),
+        );
         match &forced {
             // the level was set by hand since they were kept aside: they are
             // stale, the level chosen since is what Restore gives back
@@ -317,7 +343,7 @@ impl App {
     }
 
     pub(super) fn safe_graphics_choice(&mut self, choice: Choice) {
-        let path = backup_path();
+        let (queue, path) = (queue_path(), backup_path());
         match choice {
             Choice::Use => {
                 if self.safe_graphics.0.is_some() {
@@ -327,7 +353,7 @@ impl App {
                 // thread: the card goes until they are on the disk, then
                 // comes back as the way back (`poll_safe_graphics`)
                 let ctx = self.egui_ctx.clone();
-                let rx = queue_backup(path, Backup::read(&self.settings), move || ctx.request_repaint());
+                let rx = queue_backup(&queue, path, Backup::read(&self.settings), move || ctx.request_repaint());
                 self.safe_graphics.0 = Some(rx);
                 self.login_form.safe_graphics = None;
                 return;
@@ -339,24 +365,25 @@ impl App {
             }
             Choice::Restore => {
                 self.safe_graphics.0 = None;
-                crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
+                crate::saves::wait_for(&queue, crate::saves::BEFORE_READ);
                 if let Some(backup) = read_backup(&path) {
                     backup.write(&mut self.settings);
                     log::info!("graphics settings restored from {FILE}");
                 }
-                remove_backup(path);
+                // the file goes once the settings it gave back are on the
+                // disk, in turn after them: if they cannot be saved, it
+                // stays, and the card offers it again at the next start
+                self.settings.save_then(move || remove_now(&path));
+                self.snapshots.settings_changed = true;
                 self.login_form.safe_graphics = None;
             }
             Choice::Stay => {
                 self.safe_graphics.0 = None;
-                remove_backup(path);
+                remove_backup(&queue, path);
                 log::info!("safe graphics kept; the settings kept aside dropped");
                 self.login_form.safe_graphics = None;
-                return;
             }
         }
-        self.settings.save();
-        self.snapshots.settings_changed = true;
     }
 
     /// The Use choice's backup written or refused: the Potato level and the
@@ -504,12 +531,12 @@ mod tests {
     fn use_applies_the_potato_level_once_the_backup_is_written() {
         let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join(FILE);
+        let (queue, path) = (dir.join("settings.json"), dir.join(FILE));
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
         let before = Backup::read(&settings);
         let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let rx = queue_backup(path.clone(), before.clone(), move || {
+        let rx = queue_backup(&queue, path.clone(), before.clone(), move || {
             let _ = done_tx.send(());
         });
         let written = rx
@@ -529,7 +556,7 @@ mod tests {
         assert!(!use_after_backup(&mut settings, Err(std::io::Error::other("refused"))));
         assert_eq!(Backup::read(&settings), before);
         // a folder that cannot hold the file: the save thread says so
-        let rx = queue_backup(dir.join("missing").join(FILE), before, || {});
+        let rx = queue_backup(&queue, dir.join("missing").join(FILE), before, || {});
         let refused = rx
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the save thread answers");
@@ -546,7 +573,7 @@ mod tests {
         use std::time::Duration;
         let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join(FILE);
+        let (queue, path) = (dir.join("settings.json"), dir.join(FILE));
         let mut settings = crate::settings::Settings::default();
         Preset::Deluxe.apply(&mut settings);
         let older = Backup::read(&settings);
@@ -556,7 +583,7 @@ mod tests {
         let held = |path: std::path::PathBuf, backup: Backup| {
             let (started_tx, started_rx) = std::sync::mpsc::channel();
             let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
-            crate::saves::replace(path.clone(), move || {
+            crate::saves::in_turn(&queue, move || {
                 let _ = started_tx.send(());
                 let _ = go_rx.recv_timeout(Duration::from_secs(10));
                 write_backup(&path, &backup).expect("written");
@@ -567,16 +594,16 @@ mod tests {
         let go = held(path.clone(), older.clone());
         // the forced safe graphics' backup, asked meanwhile on a level set
         // by hand: it finds the Use's and replaces it
-        let forced = queue_keep_aside(&path, Some(Preset::High), newer.clone());
+        let forced = queue_keep_aside(&queue, &path, Some(Preset::High), newer.clone());
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: true }), "{forced:?}");
         assert_eq!(read_backup(&path), Some(newer.clone()), "the newer backup lands last");
         // Restore or Stay while a write is under way: the file stays removed
         let go = held(path.clone(), newer.clone());
-        remove_backup(path.clone());
+        remove_backup(&queue, path.clone());
         go.send(()).unwrap();
-        assert!(crate::saves::wait_for(&path, Duration::from_secs(10)));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists(), "a removed backup does not come back");
         // the safe graphics forced on Potato while a Stay's removal waits:
         // the file is found removed, and the settings are kept aside again
@@ -586,16 +613,55 @@ mod tests {
         Preset::Potato.apply(&mut settings);
         let on_potato = Backup::read(&settings);
         let go = held(path.clone(), older.clone());
-        remove_backup(path.clone());
-        let forced = queue_keep_aside(&path, Some(Preset::Potato), on_potato.clone());
+        remove_backup(&queue, path.clone());
+        let forced = queue_keep_aside(&queue, &path, Some(Preset::Potato), on_potato.clone());
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: false }), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato.clone()));
         // nothing ahead, settings kept aside on Potato: they stay
-        let forced = keep_aside_in_turn(&path, Some(Preset::Potato), newer);
+        let forced = keep_aside_in_turn(&queue, &path, Some(Preset::Potato), newer);
         assert!(matches!(forced, Forced::KeptAlready), "{forced:?}");
         assert_eq!(read_backup(&path), Some(on_potato));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Restore lets the settings kept aside go only once the settings they
+    /// gave back are saved, in turn after the saves under way: a save that
+    /// fails keeps them, for the card to offer them again at the next start.
+    #[test]
+    fn restore_removes_the_backup_only_once_the_settings_are_saved() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let (queue, path) = (dir.join("settings.json"), dir.join(FILE));
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        // a save of the settings under way, held until the test lets it go
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        crate::saves::replace(queue.clone(), move || {
+            let _ = started_tx.send(());
+            let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        });
+        started_rx.recv_timeout(Duration::from_secs(10)).expect("under way");
+        let removed = path.clone();
+        settings.clone().write_in_turn(queue.clone(), move || remove_now(&removed));
+        // a newer save of the settings asked meanwhile does not drop it
+        crate::saves::replace(queue.clone(), || {});
+        assert!(path.exists(), "kept while the settings are not saved");
+        go_tx.send(()).unwrap();
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(queue.exists(), "the settings given back are saved");
+        assert!(!path.exists(), "then the file goes");
+        // the settings cannot be saved (their folder is a file): it stays
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        let blocked = path.join("settings.json");
+        let removed = path.clone();
+        settings.write_in_turn(blocked.clone(), move || remove_now(&removed));
+        assert!(crate::saves::wait_for(&blocked, Duration::from_secs(10)));
+        assert!(read_backup(&path).is_some(), "kept for the next start");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

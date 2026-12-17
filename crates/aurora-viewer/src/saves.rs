@@ -23,6 +23,10 @@
 //!   file not started yet, which held an older state of it;
 //! - [`change`]: a save that changes the file from what it holds (read,
 //!   change, write) runs after every save of the file asked before it;
+//! - [`in_turn`]: work tied to the file's saves that a newer save does not
+//!   make useless (a reply to a caller, another file whose steps must follow
+//!   this one's saves) runs after every save of the file asked before it,
+//!   and is never dropped;
 //! - each file with saves waiting has a thread of its own, which ends once
 //!   they are written: a file held for 2 s, or a large cache file, never
 //!   holds the saves of the others back;
@@ -43,6 +47,17 @@ use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// How a save stands against the newer ones of its file.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Writes the whole file: drops the saves not started yet ([`replace`]).
+    Whole,
+    /// Changes the file: dropped by a newer whole-file save ([`change`]).
+    Change,
+    /// Never dropped ([`in_turn`]).
+    InTurn,
+}
+
 /// How long a read of a file waits for the saves of it still under way
 /// ([`wait_for`]): a flush and the 2 s a held file may take on Windows
 /// (atomic_file.rs). Nothing is waited for when the file has none, the
@@ -55,7 +70,7 @@ struct State {
     /// The files with saves left, each the saves not started yet. A file is
     /// listed for as long as its thread runs: until its last save is
     /// written.
-    files: HashMap<PathBuf, VecDeque<Job>>,
+    files: HashMap<PathBuf, VecDeque<(Kind, Job)>>,
 }
 
 #[derive(Default)]
@@ -68,13 +83,20 @@ struct Saves {
 /// Write the whole file at `path` with `job`, after its saves under way;
 /// its saves not started yet are dropped.
 pub fn replace(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
-    queue(saves(), path.into(), true, Box::new(job));
+    queue(saves(), path.into(), Kind::Whole, Box::new(job));
 }
 
 /// Change the file at `path` with `job`, after every save of it asked
 /// before.
 pub fn change(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
-    queue(saves(), path.into(), false, Box::new(job));
+    queue(saves(), path.into(), Kind::Change, Box::new(job));
+}
+
+/// Run `job` on the save thread of `path`, after every save of it asked
+/// before, and never drop it for a newer save: it does more than write a
+/// state of the file that a newer one replaces.
+pub fn in_turn(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
+    queue(saves(), path.into(), Kind::InTurn, Box::new(job));
 }
 
 /// Until every save asked is written, `timeout` at most: before the viewer
@@ -114,17 +136,17 @@ fn saves() -> &'static Arc<Saves> {
     SAVES.get_or_init(Default::default)
 }
 
-fn queue(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job) {
+fn queue(saves: &Arc<Saves>, path: PathBuf, kind: Kind, job: Job) {
     let mut state = saves.lock();
     if let Some(waiting) = state.files.get_mut(&path) {
         // its thread runs and takes it
-        if whole {
-            waiting.clear();
+        if kind == Kind::Whole {
+            waiting.retain(|(kind, _)| *kind == Kind::InTurn);
         }
-        waiting.push_back(job);
+        waiting.push_back((kind, job));
         return;
     }
-    state.files.insert(path.clone(), VecDeque::from([job]));
+    state.files.insert(path.clone(), VecDeque::from([(kind, job)]));
     drop(state);
     let worker = Arc::clone(saves);
     let thread_path = path.clone();
@@ -149,7 +171,7 @@ impl Saves {
             let job = {
                 let mut state = self.lock();
                 match state.files.get_mut(path).and_then(VecDeque::pop_front) {
-                    Some(job) => job,
+                    Some((_, job)) => job,
                     None => {
                         state.files.remove(path);
                         self.done.notify_all();
@@ -187,7 +209,7 @@ impl Saves {
 
 #[cfg(test)]
 mod tests {
-    use super::{Saves, queue};
+    use super::{Kind, Saves, queue};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Barrier, Mutex};
     use std::time::Duration;
@@ -222,10 +244,10 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::new()));
         // the first save holds the thread while three more are asked
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), true, first);
+        queue(&saves, file("a"), Kind::Whole, first);
         started.wait();
         for n in 1..=3 {
-            queue(&saves, file("a"), true, note(&written, n));
+            queue(&saves, file("a"), Kind::Whole, note(&written, n));
         }
         gate.wait();
         assert!(saves.wait(None, LONG).is_empty());
@@ -237,10 +259,10 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
         for n in 1..=3 {
-            queue(&saves, file("a"), false, note(&written, n));
+            queue(&saves, file("a"), Kind::Change, note(&written, n));
         }
         gate.wait();
         assert!(saves.wait(None, LONG).is_empty());
@@ -252,14 +274,32 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
-        queue(&saves, file("a"), false, note(&written, 1));
-        queue(&saves, file("a"), true, note(&written, 2));
-        queue(&saves, file("a"), false, note(&written, 3));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
+        queue(&saves, file("a"), Kind::Whole, note(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note(&written, 3));
         gate.wait();
         assert!(saves.wait(None, LONG).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 2, 3]);
+    }
+
+    /// What `in_turn` asks still runs, in its turn, once a newer whole-file
+    /// save drops the saves not started yet around it.
+    #[test]
+    fn work_in_turn_is_never_dropped_by_a_newer_save() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (first, started, gate) = held(&written, 0);
+        queue(&saves, file("a"), Kind::Whole, first);
+        started.wait();
+        queue(&saves, file("a"), Kind::Whole, note(&written, 1));
+        queue(&saves, file("a"), Kind::InTurn, note(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note(&written, 3));
+        queue(&saves, file("a"), Kind::Whole, note(&written, 4));
+        gate.wait();
+        assert!(saves.wait(None, LONG).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![0, 2, 4]);
     }
 
     #[test]
@@ -267,9 +307,9 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("slow"), true, first);
+        queue(&saves, file("slow"), Kind::Whole, first);
         started.wait();
-        queue(&saves, file("quick"), true, note(&written, 1));
+        queue(&saves, file("quick"), Kind::Whole, note(&written, 1));
         assert!(saves.wait(Some(&file("quick")), LONG).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![1]);
         // the held one is still left, and named
@@ -286,7 +326,7 @@ mod tests {
         assert!(saves.wait(Some(&file("a")), Duration::ZERO).is_empty());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), true, first);
+        queue(&saves, file("a"), Kind::Whole, first);
         started.wait();
         assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(20)), vec![file("a")]);
         assert!(
@@ -303,10 +343,10 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
-        queue(&saves, file("a"), false, Box::new(|| panic!("a save that fails")));
-        queue(&saves, file("a"), false, note(&written, 1));
+        queue(&saves, file("a"), Kind::Change, Box::new(|| panic!("a save that fails")));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
         gate.wait();
         assert!(saves.wait(None, LONG).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 1]);

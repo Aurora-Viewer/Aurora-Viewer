@@ -4671,14 +4671,39 @@ impl Settings {
         let copy = self.to_saved();
         let path = Self::path();
         crate::saves::replace(path.clone(), move || {
-            if let Some(dir) = path.parent()
-                && let Err(e) = std::fs::create_dir_all(dir)
-            {
-                log::warn!("cannot create config dir: {e}");
-                return;
-            }
-            copy.write_saved(&path);
+            copy.write_file(&path);
         });
+    }
+
+    /// [`save`](Self::save), in turn on the file's save queue and never
+    /// dropped by a newer save, then `then` once the settings are on the
+    /// disk; never when they could not be written, so that what `then`
+    /// would let go of stays (safe_graphics.rs: the settings kept aside go
+    /// once the ones they gave back are saved).
+    pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
+        self.save_autoresponse_account();
+        self.save_interface_account();
+        self.to_saved().write_in_turn(Self::path(), then);
+    }
+
+    /// `self`, a copy from `to_saved`, written to `path` by [`save_then`](Self::save_then)'s rule.
+    pub(crate) fn write_in_turn(self, path: PathBuf, then: impl FnOnce() + Send + 'static) {
+        crate::saves::in_turn(path.clone(), move || {
+            if self.write_file(&path) {
+                then();
+            }
+        });
+    }
+
+    /// `write_saved`, its folder made first: whether the file was written.
+    fn write_file(&self, path: &Path) -> bool {
+        if let Some(dir) = path.parent()
+            && let Err(e) = std::fs::create_dir_all(dir)
+        {
+            log::warn!("cannot create config dir: {e}");
+            return false;
+        }
+        self.write_saved(path)
     }
 
     /// `save`, with the view angle `fov` (radians) written as the user's
@@ -4729,14 +4754,15 @@ impl Settings {
         self.to_saved().write_saved(path);
     }
 
-    /// Write `self`, a copy from `to_saved`, as the file at `path`.
-    fn write_saved(&self, path: &Path) {
+    /// Write `self`, a copy from `to_saved`, as the file at `path`: whether
+    /// it was written.
+    fn write_saved(&self, path: &Path) -> bool {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::warn!("settings not saved: settings.json was unreadable at start");
             }
-            return;
+            return false;
         }
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
@@ -4747,12 +4773,17 @@ impl Settings {
             None => serde_json::to_vec_pretty(self),
         };
         match bytes {
-            Ok(b) => {
-                if let Err(e) = crate::atomic_file::write(path, &b) {
+            Ok(b) => match crate::atomic_file::write(path, &b) {
+                Ok(()) => true,
+                Err(e) => {
                     log::warn!("cannot save settings: {e}");
+                    false
                 }
+            },
+            Err(e) => {
+                log::warn!("cannot serialize settings: {e}");
+                false
             }
-            Err(e) => log::warn!("cannot serialize settings: {e}"),
         }
     }
 
