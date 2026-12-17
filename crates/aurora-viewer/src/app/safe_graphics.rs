@@ -46,6 +46,67 @@ fn older_mark(path: &std::path::Path) -> std::path::PathBuf {
     path.with_file_name(OLDER)
 }
 
+/// Beside the file: the lock the viewers of one user take, on a save
+/// thread, around every write and removal of the file and of its mark of
+/// [`OLDER`], and around a check of the file that decides one ([`locked`]).
+/// The save queue orders them within one viewer only; two viewers share the
+/// file, and Restore removed a backup another viewer had kept aside between
+/// its check and the removal (CodeRabbit on #6669). An empty file of the
+/// viewer's own, never removed: one removed while another viewer waits on
+/// it would let a third lock a new one beside it.
+const LOCK: &str = "graphics-before-safe.lock";
+
+/// How long a step waits for another viewer's lock ([`locked`]): a write
+/// holds it for a flush, and up to 2 s on Windows while another program
+/// holds the file (atomic_file.rs).
+const LOCK_WAIT: Duration = Duration::from_secs(3);
+
+/// `step` run under the lock of [`LOCK`] beside the file at `path`, from a
+/// save thread, never the frame: the lock is tried again every few
+/// milliseconds, [`LOCK_WAIT`] at most, so a viewer that holds it longer (or
+/// a folder that refuses the lock file) never stops the save queue; the
+/// step then runs without it, as before the lock, and the log says so.
+fn locked<T>(path: &std::path::Path, step: impl FnOnce() -> T) -> T {
+    let _lock = lock_between_viewers(path, LOCK_WAIT);
+    step()
+}
+
+/// The lock of [`LOCK`] beside `path`, held until the file returned is
+/// dropped; `None` once `wait` has passed, or when it cannot be taken.
+fn lock_between_viewers(path: &std::path::Path, wait: Duration) -> Option<std::fs::File> {
+    let lock_path = path.with_file_name(LOCK);
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(e) => {
+            log::warn!("{LOCK} not opened ({e}): {FILE} changed without it");
+            return None;
+        }
+    };
+    let start = Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) => {}
+            Err(std::fs::TryLockError::Error(e)) => {
+                log::warn!("{LOCK} not locked ({e}): {FILE} changed without it");
+                return None;
+            }
+        }
+        let left = wait.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            log::warn!("{LOCK} held by another viewer for over {wait:?}: {FILE} changed without it");
+            return None;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(20)));
+    }
+}
+
 /// Whether the file at `path` keeps older settings than the ones the
 /// forced safe graphics replaced ([`OLDER`]); read on the save queue, or at
 /// start before anything was queued.
@@ -476,31 +537,37 @@ fn queue_keep_aside(
     let (tx, rx) = std::sync::mpsc::channel();
     let job_path = path.to_owned();
     crate::saves::in_turn(queue, move || {
-        let kept = job_path.exists();
-        // the Potato level changes nothing: what is kept stays (a level,
-        // Weather quality or saved profile chosen by hand since an earlier
-        // safe session makes it change something, and replaces it, so that
-        // Restore gives back what was chosen last)
-        let forced = if on_potato && kept {
-            Forced::KeptAlready {
-                older: kept_older(&job_path),
-            }
-        } else if on_potato {
-            Forced::Unchanged
-        } else {
-            match write_backup(&job_path, &backup) {
-                Ok(()) => Forced::Written { replaced: kept },
-                Err(error) => Forced::Failed {
-                    kept: kept_after_failure(&job_path),
-                    error,
-                },
-            }
-        };
+        let forced = locked(&job_path, || check_and_keep_aside(&job_path, on_potato, &backup));
         log_forced(why, &forced);
         let _ = tx.send(forced);
         done();
     });
     rx
+}
+
+/// [`queue_keep_aside`]'s step, on its save thread, under the lock between
+/// the viewers ([`locked`]): the check of the file and its write or mark.
+fn check_and_keep_aside(job_path: &std::path::Path, on_potato: bool, backup: &Backup) -> Forced {
+    let kept = job_path.exists();
+    // the Potato level changes nothing: what is kept stays (a level,
+    // Weather quality or saved profile chosen by hand since an earlier
+    // safe session makes it change something, and replaces it, so that
+    // Restore gives back what was chosen last)
+    if on_potato && kept {
+        Forced::KeptAlready {
+            older: kept_older(job_path),
+        }
+    } else if on_potato {
+        Forced::Unchanged
+    } else {
+        match write_backup(job_path, backup) {
+            Ok(()) => Forced::Written { replaced: kept },
+            Err(error) => Forced::Failed {
+                kept: kept_after_failure(job_path),
+                error,
+            },
+        }
+    }
 }
 
 /// The forced safe graphics' outcome in the log, from the save thread: there
@@ -546,8 +613,14 @@ fn remove_backup(queue: &std::path::Path, path: std::path::PathBuf) {
 }
 
 /// The file removed, from a save thread of [`queue_path`], and its mark
-/// of [`OLDER`] with it; a file that stays keeps its mark.
+/// of [`OLDER`] with it, under the lock between the viewers ([`locked`]);
+/// a file that stays keeps its mark.
 fn remove_now(path: &std::path::Path) {
+    locked(path, || remove_unlocked(path));
+}
+
+/// [`remove_now`] within a step that holds the lock.
+fn remove_unlocked(path: &std::path::Path) {
     match std::fs::remove_file(path) {
         Ok(()) => forget_older(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => forget_older(path),
@@ -561,13 +634,16 @@ fn remove_now(path: &std::path::Path) {
 /// kept its own settings aside since this one read it (CodeRabbit on
 /// #6669). One that holds other settings, or cannot be read, stays: the
 /// next start offers it back, or lets it go once the level is not Potato
-/// ([`left_by_hand`]). No lock between the viewers, like the other files
-/// of the user's folder (`settings.json` is saved by the last of them,
-/// instances.rs): a backup the other writes between this read and the
-/// removal is lost, a window of one unlink.
+/// ([`left_by_hand`]). The check and the removal hold the lock between the
+/// viewers ([`locked`]): another viewer's write waits for both.
 fn remove_restored(path: &std::path::Path, restored: &Backup) {
+    locked(path, || remove_if_restored(path, restored));
+}
+
+/// [`remove_restored`]'s check and removal, under the lock.
+fn remove_if_restored(path: &std::path::Path, restored: &Backup) {
     match load_backup(path) {
-        Ok(kept) if kept == *restored => remove_now(path),
+        Ok(kept) if kept == *restored => remove_unlocked(path),
         Ok(_) => log::info!("{FILE} kept: written again since Restore read it"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => log::warn!("{FILE} kept: not read again before its removal ({e})"),
@@ -598,7 +674,7 @@ fn queue_backup(
 ) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
     let (tx, rx) = std::sync::mpsc::channel();
     crate::saves::in_turn(queue, move || {
-        let _ = tx.send(write_backup(&path, &backup));
+        let _ = tx.send(locked(&path, || write_backup(&path, &backup)));
         done();
     });
     rx
@@ -786,6 +862,24 @@ fn keep_aside(
     Preset::Potato.apply(settings);
 }
 
+/// `poll` (the answers taken in: whether a step is still unanswered) until
+/// none is, `budget` at most, at exit: the time spent, and whether every
+/// step answered. The save thread answers through channels that only a poll
+/// reads, so it is asked again every few milliseconds.
+fn settle_within(budget: Duration, mut poll: impl FnMut() -> bool) -> (Duration, bool) {
+    let start = Instant::now();
+    loop {
+        if !poll() {
+            return (start.elapsed(), true);
+        }
+        let left = budget.saturating_sub(start.elapsed());
+        if left.is_zero() {
+            return (start.elapsed(), false);
+        }
+        std::thread::sleep(left.min(Duration::from_millis(10)));
+    }
+}
+
 /// `AURORA_DEMO_SAFE_GRAPHICS`, in demo only ([`at_start`]).
 fn demo_card() -> Option<String> {
     std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var("AURORA_DEMO_SAFE_GRAPHICS").ok())
@@ -946,17 +1040,24 @@ impl App {
     /// Restore chosen just before quitting, which the frame has not taken
     /// yet, are taken now, so that the settings saved are the ones they give
     /// (CodeRabbit on #6669: a Restore left the Potato level saved, its file
-    /// for the next start). Waits only while a step is unanswered, for the
-    /// settings' save queue, which the exit waits for next all the same
-    /// (`saves::BEFORE_READ` at most). A queue that does not answer by then
-    /// leaves the settings as they are: the file is removed only once the
-    /// settings it gave back are saved, so the next start offers it again,
-    /// and the exit stays bounded (#3466).
-    pub(super) fn settle_safe_graphics_before_exit(&mut self) {
-        if self.safe_graphics.busy() {
-            crate::saves::wait_for(&queue_path(), crate::saves::BEFORE_READ);
+    /// for the next start). Waits only while a step is unanswered, `budget`
+    /// at most: the exit's own wait for the saves, which takes what this one
+    /// spent (returned), so the exit stays bounded (#3466). An answer that
+    /// does not come by then applies nothing: Potato stays saved, a Use
+    /// never applies without its backup, and the file Restore was reading
+    /// stays (it goes only once the settings it gave back are saved), so the
+    /// next start offers it again.
+    pub(super) fn settle_safe_graphics_before_exit(&mut self, budget: Duration) -> Duration {
+        let (spent, answered) = settle_within(budget, || {
             self.poll_safe_graphics();
+            self.safe_graphics.busy()
+        });
+        if !answered {
+            log::warn!(
+                "safe graphics: no answer from the save queue within {budget:?} at exit; nothing applied, {FILE} kept for the next start"
+            );
         }
+        spent
     }
 
     /// The answers of the save queue taken in ([`Job::settle`]): the login
@@ -1931,6 +2032,98 @@ mod tests {
         assert_eq!(card, None);
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(path.exists(), "not removed: it is not the file read");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: two viewers of one user share the file, and
+    /// Restore's check of it and its removal could fall either side of the
+    /// other viewer's write. Every write and removal takes the lock between
+    /// the viewers: the check waits for the other's write, sees its
+    /// settings, and keeps them; a lock held too long lets the step go on
+    /// without it.
+    #[test]
+    fn restore_never_removes_a_backup_another_viewer_writes() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let high = Backup::read(&settings);
+        write_backup(&path, &high).expect("written");
+        // the other viewer holds the lock: the removal waits for it
+        let other = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
+        let (removed, restored) = (path.clone(), high.clone());
+        crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
+        assert!(!crate::saves::wait_for(&queue, Duration::from_millis(200)), "waits for the lock");
+        assert!(path.exists());
+        // it keeps its own settings aside, then lets the lock go
+        let mut low = crate::settings::Settings::default();
+        Preset::Low.apply(&mut low);
+        write_backup(&path, &Backup::read(&low)).expect("written");
+        drop(other);
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(read_backup(&path), Some(Backup::read(&low)), "the other viewer's backup stays");
+        // the same backup as the one restored goes, under the lock
+        let (removed, restored) = (path.clone(), Backup::read(&low));
+        crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists());
+        // a lock held longer than the wait: given up, so nothing waits on
+        // it for ever
+        let held = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
+        assert!(lock_between_viewers(&path, Duration::from_millis(50)).is_none());
+        drop(held);
+        assert!(lock_between_viewers(&path, Duration::ZERO).is_some(), "free again");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: a Restore chosen just before quitting, whose
+    /// answer the frame had not taken, was dropped at exit, and its answer
+    /// was not taken during the exit's wait for the saves either. The exit
+    /// takes it within that wait; one that does not come in time applies
+    /// nothing and keeps the file.
+    #[test]
+    fn a_restore_answered_during_the_exit_wait_is_taken() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let high = Backup::read(&settings);
+        write_backup(&path, &high).expect("written");
+        Preset::Potato.apply(&mut settings);
+        let potato = Backup::read(&settings);
+        // the queue answers after the exit began waiting
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let go = hold(&queue);
+        restore(&mut job, &settings, &mut card, (&queue, &path), || {});
+        let late = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            go.send(()).unwrap();
+        });
+        let mut save = None;
+        let (_, answered) = settle_within(Duration::from_secs(10), || {
+            let settled = job.settle(&mut settings, &mut card, safe_start);
+            save = save.take().or(settled.save);
+            job.busy()
+        });
+        late.join().unwrap();
+        assert!(answered);
+        assert_eq!(save, Some(Save::ThenRemoveBackup(Box::new(high.clone()))));
+        assert_eq!(Backup::read(&settings), high, "the settings saved at exit are the ones restored");
+        // no answer within the wait: nothing applied, the file stays
+        Preset::Potato.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let go = hold(&queue);
+        restore(&mut job, &settings, &mut card, (&queue, &path), || {});
+        let (spent, answered) = settle_within(Duration::from_millis(50), || {
+            assert_eq!(job.settle(&mut settings, &mut card, safe_start), Settled::default());
+            job.busy()
+        });
+        assert!(!answered);
+        assert!(spent >= Duration::from_millis(50));
+        assert_eq!(Backup::read(&settings), potato, "nothing applied");
+        go.send(()).unwrap();
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(read_backup(&path), Some(high), "kept for the next start");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

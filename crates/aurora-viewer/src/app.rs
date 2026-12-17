@@ -8475,8 +8475,12 @@ impl App {
         if let Some(path) = self.name_cache_path() {
             self.world.social.avatar_names.save(&path);
         }
-        // a safe graphics Use or Restore chosen just before: its settings
-        self.settle_safe_graphics_before_exit();
+        // the saves' wait at exit (below): a disk that does not answer
+        // keeps the viewer 5 s at most (#3466), the answer of a safe
+        // graphics Use or Restore chosen just before included, so that the
+        // settings saved are the ones it gives
+        let saves_wait = Duration::from_secs(5);
+        let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -8493,8 +8497,9 @@ impl App {
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
-        // (#3466: a minute in the inventory cache's write)
-        crate::saves::wait(Duration::from_secs(5));
+        // (#3466: a minute in the inventory cache's write), the safe
+        // graphics' wait above included
+        crate::saves::wait(saves_wait.saturating_sub(spent));
         // an edit of the account list or a dictionary word whose write was
         // refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
