@@ -6328,6 +6328,9 @@ impl App {
     fn toggle_mic(&mut self) {
         if self.speak_denied().is_none() {
             self.mic_on = !self.mic_on;
+            if !self.mic_on {
+                self.mcp_bridge.voice_transmit = false;
+            }
         }
     }
 
@@ -6336,9 +6339,11 @@ impl App {
         if crate::cli::get().headless || self.minimized_mute.active || self.speak_denied().is_some() {
             false
         } else if self.settings.audio.mic_hold {
-            self.mic_button_held || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
+            self.mic_button_held
+                || self.mcp_bridge.voice_transmit
+                || self.settings.keybinds.held(Action::PushToTalk, &self.down, self.mods())
         } else {
-            self.mic_on
+            self.mic_on || self.mcp_bridge.voice_transmit
         }
     }
 
@@ -9359,11 +9364,15 @@ impl App {
             && !self.settings.audio.mic_hold
         {
             self.mic_on = on;
+            if !on {
+                self.mcp_bridge.voice_transmit = false;
+            }
         }
-        // the land forbids voice: the microphone goes off, without the
-        // toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
-        if self.mic_on && self.speak_denied().is_some() {
+        // the land forbids voice (or session ended): the microphone goes off,
+        // without the toggle's sound (LLWebRTCVoiceClient::leaveChannel(true))
+        if (self.mic_on || self.mcp_bridge.voice_transmit) && (!self.in_world() || self.speak_denied().is_some()) {
             self.mic_on = false;
+            self.mcp_bridge.voice_transmit = false;
             self.mic_was = false;
         }
         let world = &self.world;

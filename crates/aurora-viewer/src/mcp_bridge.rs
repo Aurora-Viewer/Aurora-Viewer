@@ -334,6 +334,10 @@ pub struct McpBridge {
     /// The MCP camera holds the free camera (set_free_view): release and the
     /// lease's rollback end it rather than leave the view parked.
     camera_free: bool,
+    /// Persistent MCP microphone transmission intent, kept separate from
+    /// pointer-held `mic_button_held` so Push-to-Talk toolbar refreshes do not
+    /// clobber it.
+    pub(super) voice_transmit: bool,
     rx: Option<mpsc::Receiver<McpRequestEnvelope>>,
     server_handle: Option<McpServerHandle>,
     init_checked: bool,
@@ -5136,6 +5140,7 @@ impl App {
             match action {
                 RollbackAction::RestoreSetting { key, value } => {
                     if crate::settings::registry::set(&mut self.settings, &key, value).is_ok() {
+                        self.folders.settings_changed = true;
                         restored += 1;
                     }
                 }
@@ -8199,13 +8204,13 @@ impl App {
             if let Some(reason) = self.speak_denied() {
                 return Err(McpError::PermissionDenied(format!("Voice transmission is denied: {reason}")));
             }
-            self.mic_on = true;
-            if self.settings.audio.mic_hold {
-                self.mic_button_held = true;
+            self.mcp_bridge.voice_transmit = true;
+            if !self.settings.audio.mic_hold {
+                self.mic_on = true;
             }
         } else {
+            self.mcp_bridge.voice_transmit = false;
             self.mic_on = false;
-            self.mic_button_held = false;
         }
         let active = self.talking();
         self.voice.set_transmit(active);
