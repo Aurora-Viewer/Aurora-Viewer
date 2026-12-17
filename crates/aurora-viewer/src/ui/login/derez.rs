@@ -199,7 +199,7 @@ impl Transition {
 
     /// Emit one connection request while the 0.7-second validation animates.
     /// Keep the account visible with live progress until success or a challenge.
-    pub fn draw(&mut self, ctx: &Context, p: &Palette, progress: Option<(&str, f32)>) -> bool {
+    pub fn draw(&mut self, ctx: &Context, p: &Palette, progress: Option<(&str, f32)>, form: &mut super::LoginForm) -> bool {
         let now = ctx.input(|i| i.time);
         let elapsed = (now - self.started).max(0.0) as f32;
         // Register the animation layer before the status area, so its snapshot
@@ -285,7 +285,7 @@ impl Transition {
                 .fixed_pos(action.min + Vec2::new(6.0, 3.0))
                 .show(ctx, |ui| {
                     ui.set_width(action.width() - 12.0);
-                    super::credentials_form::connection_progress(ui, p, progress);
+                    super::credentials_form::connection_progress(ui, p, progress, form);
                 });
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -369,6 +369,7 @@ mod tests {
         };
         let mut requests = 0;
         let mut output = None;
+        let mut form = super::super::LoginForm::default();
         for time in [0.05, 0.12, 0.3, 0.7, 1.2, 5.0] {
             output = Some(super::super::test_output(ctx.run_ui(
                 egui::RawInput {
@@ -377,7 +378,12 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    if transition.draw(ui.ctx(), &p, Some((aurora_i18n::tr!("session-connecting-to-login-server"), 0.35))) {
+                    if transition.draw(
+                        ui.ctx(),
+                        &p,
+                        Some((aurora_i18n::tr!("session-connecting-to-login-server"), 0.35)),
+                        &mut form,
+                    ) {
                         requests += 1;
                     }
                 },

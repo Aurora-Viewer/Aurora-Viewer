@@ -132,9 +132,14 @@ pub(crate) fn fg_tag(ui: &mut egui::Ui, p: &Palette, size: f32, fill: Color32) -
     let galley = fg_tag_galley(ui, size);
     let (rect, resp) = ui.allocate_exact_size(fg_tag_size(&galley), Sense::hover());
     paint_fg_tag(ui, p, galley, rect, fill);
-    // (FSR's frame generation when it is the one that runs)
+    // (FSR's frame generation when it is the one that runs; on a Mac the
+    // same pacing thread shows MetalFX's frames)
     resp.on_hover_text(if aurora_render::fsr_fg_rates().is_some() {
-        aurora_i18n::tr!("fg-tag-tip-fsr")
+        if cfg!(target_os = "macos") {
+            aurora_i18n::tr!("fg-tag-tip-metalfx")
+        } else {
+            aurora_i18n::tr!("fg-tag-tip-fsr")
+        }
     } else {
         aurora_i18n::tr!("fg-tag-tip")
     })
@@ -972,6 +977,7 @@ mod tests {
             dlss: Default::default(),
             dlss_folder: None,
             metalfx: Default::default(),
+            metalfx_fg: Default::default(),
         };
         let data = PerfData::default();
         for tab in super::super::monitor::Tab::ALL {

@@ -138,6 +138,12 @@ fn lock(shared: &Shared) -> MutexGuard<'_, State> {
     shared.0.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// The folder of the viewers' files, beside the logs. The uninstall window
+/// lists it.
+pub fn folder() -> PathBuf {
+    crate::logging::logs_dir().with_file_name("instances")
+}
+
 /// This viewer's view of the others, refreshed every [`PERIOD`] by a thread
 /// (a folder to create, a file to rewrite and rename, the others' to read:
 /// an antivirus may hold any of them).
@@ -150,7 +156,7 @@ pub struct Instances {
 
 impl Instances {
     pub fn new() -> Self {
-        let dir = crate::logging::logs_dir().with_file_name("instances");
+        let dir = folder();
         let file = dir.join(format!("{}.{EXTENSION}", std::process::id()));
         Instances {
             dir,

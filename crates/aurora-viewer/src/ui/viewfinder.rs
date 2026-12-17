@@ -2136,7 +2136,7 @@ impl Viewfinder {
                     });
                     let mut actions = Vec::new();
                     // above the bottom bar, the shutter and the gallery under it
-                    let room = (screen.height() - 128.0 - 120.0 - 170.0).max(160.0);
+                    let room = (screen.height() - 128.0 - 120.0 - 190.0).max(160.0);
                     panel.drawer(ui, p, s, fov, default_fov, view, room, &mut actions);
                     out.extend(actions.into_iter().map(Out::Panel));
                 });

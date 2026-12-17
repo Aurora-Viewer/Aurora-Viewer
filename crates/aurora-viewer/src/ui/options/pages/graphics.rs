@@ -3,6 +3,12 @@
 //   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Beq Janus (FIRE-16728, focus point follows the pointer
+//     and focus lock; FIRE-32023, focus point shown) and Techwolf Lupindo
+//     (Phoenix, draw distance stepping)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -715,6 +721,10 @@ fn frames_per_second(cx: &mut Cx) {
                 tr!("status-fps"),
             );
         });
+        // only where the system reports a power state: elsewhere the two
+        // switches would do nothing, on their page or found by a search,
+        // but a reset still covers them
+        cx.where_supported(crate::power_state::reported(), power_saving);
         cx.unfolded().toggle(
             tr!("ui-options-pause-when-card-busy"),
             tr!("ui-options-pause-when-card-busy-tip"),
@@ -731,6 +741,50 @@ fn frames_per_second(cx: &mut Cx) {
             &field!(gaming_mode_leave_on_focus),
         );
     });
+}
+
+/// Power saving's limits (power_saving.rs): the frame rate in Low Power
+/// Mode and on a hot computer (experimental), each under its switch like
+/// the limits above, then the rate held now and why.
+fn power_saving(cx: &mut Cx) {
+    use crate::power_saving::{CRITICAL_FPS, LIMIT_MAX, LIMIT_MIN, Reason};
+    use aurora_i18n::tr;
+    cx.unfolded().toggle(
+        tr!("ui-options-low-power-limit"),
+        tr!("ui-options-low-power-limit-tip"),
+        &field!(low_power_fps_cap),
+    );
+    let off = !cx.s.low_power_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-low-power-limit-value"),
+            "",
+            &field!(low_power_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    cx.experimental().unfolded().toggle(
+        tr!("ui-options-heat-limit"),
+        &tr!("ui-options-heat-limit-tip", critical = CRITICAL_FPS),
+        &field!(heat_fps_cap),
+    );
+    let off = !cx.s.heat_fps_cap;
+    cx.subs(off, |cx| {
+        cx.slider(
+            tr!("ui-options-heat-limit-value"),
+            "",
+            &field!(heat_fps_limit),
+            LIMIT_MIN..=LIMIT_MAX,
+            tr!("status-fps"),
+        );
+    });
+    if let Some(held) = cx.st.power_limit {
+        cx.note(&match held.reason {
+            Reason::LowPower => tr!("ui-options-power-saving-low-power", fps = held.fps),
+            Reason::Heat => tr!("ui-options-power-saving-heat", fps = held.fps),
+        });
+    }
 }
 
 fn parcels(cx: &mut Cx) {
@@ -1545,7 +1599,8 @@ fn image(cx: &mut Cx) {
             // memory freed); not when Streamline said it is not available here
             let refused = aurora_render::dlss_rr_refused();
             // refused for a photo or film frame alone: the window keeps
-            // it, the captures draw super resolution until a retry
+            // it, the captures draw super resolution until more video
+            // memory is free, or a retry
             let capture_refused = aurora_render::dlss_rr_snapshot_refused();
             let blocked = (!aurora_render::dlss_rr_ready()).then(|| {
                 if refused {
@@ -1577,7 +1632,11 @@ fn image(cx: &mut Cx) {
                 // it, which it does not then
                 cx.note(tr!("ui-options-dlss-rr-idle"));
             } else if on && capture_refused {
-                cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                if aurora_render::dlss_rr_snapshot_waits() {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-waits"));
+                } else {
+                    cx.note(tr!("ui-options-dlss-rr-snapshot-refused"));
+                }
             }
             // Try again whenever Streamline refused it for the window, chosen or
             // not: off, the switch is greyed until a retry. Refused for the
@@ -1693,7 +1752,10 @@ fn image(cx: &mut Cx) {
         // On (`reflex_pick`)
         cx.conditional(dlss && cfg!(any(target_os = "linux", windows)), |cx| {
             let chosen = aurora_render::dlss_reflex_wanted(aurora_render::DlssReflex::from_index(cx.s.dlss_reflex));
-            let fg = aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready();
+            let fg = fg_with_reflex(
+                aurora_render::dlss_fg_wanted(cx.s.dlss_fg) && aurora_render::dlss_fg_ready(),
+                &aurora_render::dlss_fg_status(),
+            );
             let choices = [
                 (0u8, tr!("ui-options-dlss-reflex-off")),
                 (1, tr!("ui-options-dlss-reflex-on")),
@@ -1791,6 +1853,54 @@ fn image(cx: &mut Cx) {
             }
         });
     });
+    // MetalFX's frame interpolation (aurora_render metalfx_fg.rs), an
+    // Aurora addition, experimental, off by default: on a Mac, with any
+    // anti-aliasing; greyed where MetalFX has none (before macOS 26, or
+    // on a GPU it does not interpolate on)
+    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
+        cx.group(tr!("ui-options-frame-generation"), |cx| {
+            let p = cx.p;
+            // (`AURORA_METALFX_FG` for a test overrides the setting: the
+            // switch and the note follow what runs, as the DLSS row does)
+            let on = aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg);
+            let no_device = cx.st.metalfx_fg == aurora_render::MetalFxSupport::NoDevice;
+            // (it rests while power saving holds the frame rate, app.rs
+            // `frame_generation_allowed`: the switch stays as saved, the
+            // note says why no frame is made)
+            let note = metalfx_fg_note(cx.st.metalfx_fg, on, cx.st.power_limit.is_some()).map(|note| match note {
+                MetalFxFgNote::NoDevice => tr!("ui-options-metalfx-fg-no-device"),
+                MetalFxFgNote::Failed => tr!("ui-options-metalfx-fg-failed"),
+                MetalFxFgNote::PowerSaving => tr!("ui-options-metalfx-fg-power-saving"),
+            });
+            cx.experimental().keywords("MetalFX frame generation").row(
+                tr!("ui-options-metalfx-fg"),
+                tr!("ui-options-metalfx-fg-help"),
+                &field!(metalfx_fg),
+                |ui, s| {
+                    // (a click saves the setting, which the variable still
+                    // overrides)
+                    let mut shown = aurora_render::metalfx_fg_wanted(s.metalfx_fg);
+                    let r = ui.add_enabled_ui(!no_device, |ui| toggle(ui, &p, &mut shown));
+                    // said on the switch too: the notes below are not drawn
+                    // in the rows the search and the Modified list show
+                    if let Some(note) = note {
+                        if no_device {
+                            r.response.on_disabled_hover_text(note);
+                        } else {
+                            r.response.on_hover_text(note);
+                        }
+                    }
+                    if r.inner {
+                        s.metalfx_fg = shown;
+                    }
+                    r.inner
+                },
+            );
+            if let Some(note) = note {
+                cx.note(note);
+            }
+        });
+    }
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone
         // mapping, its mix and the sharpening are greyed, as in
@@ -2195,6 +2305,13 @@ fn fg_runs_reflex(status: &aurora_render::DlssFgStatus, windows: bool) -> bool {
     windows || status.reflex
 }
 
+/// Whether the Reflex list counts frame generation on: its setting on and
+/// able to run (`on`), and not turned off after failures in a row (Linux),
+/// where Reflex runs without it, as with its setting off.
+fn fg_with_reflex(on: bool, status: &aurora_render::DlssFgStatus) -> bool {
+    on && !matches!(status.shown, aurora_render::DlssFgShown::GaveUp { .. })
+}
+
 /// The setting a click in the Reflex list saves: the choice clicked
 /// (`picked`), even the one shown, when it is not the setting `saved`
 /// already. Frame generation shows On for a saved Off: a click on that On
@@ -2277,6 +2394,12 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
+        // (its feature not made for want of video memory)
+        DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
+        // (the viewer turned it off after failures in a row, its
+        // one try again still to come or used)
+        DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
+        DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),
         DlssFgShown::Presenter => tr!("ui-options-dlss-fg-status-presenter").to_owned(),
         DlssFgShown::Streamline(None) => tr!("ui-options-dlss-fg-status-streamline").to_owned(),
         DlssFgShown::Streamline(Some(status)) => {
@@ -2509,6 +2632,43 @@ mod fg_status_tests {
     }
 
     #[test]
+    fn frame_generation_held_for_video_memory_says_it_waits_for_room() {
+        let line = fg_status_line(&DlssFgStatus {
+            shown: DlssFgShown::HeldForMemory,
+            ..DlssFgStatus::default()
+        });
+        // (the held line alone: nothing of Reflex after it)
+        assert_eq!(line, text("ui-options-dlss-fg-status-held-room"));
+        let en = text_in("en", "ui-options-dlss-fg-status-held-room");
+        assert!(
+            en.contains("Not running") && en.contains("video memory") && en.contains("by itself"),
+            "{en}"
+        );
+    }
+
+    #[test]
+    fn frame_generation_turned_off_after_failures_says_how_it_comes_back() {
+        // (the viewer's own try is promised only while it is still to come)
+        for (retries, key) in [
+            (true, "ui-options-dlss-fg-status-gave-up"),
+            (false, "ui-options-dlss-fg-status-gave-up-again"),
+        ] {
+            let line = fg_status_line(&DlssFgStatus {
+                shown: DlssFgShown::GaveUp { retries },
+                ..DlssFgStatus::default()
+            });
+            // (the line alone: nothing of Reflex after it)
+            assert_eq!(line, text(key));
+            let en = text_in("en", key);
+            assert!(
+                en.contains("Not running") && en.contains("in a row") && en.contains("off and on"),
+                "{en}"
+            );
+            assert_eq!(en.contains("by itself"), retries, "{en}");
+        }
+    }
+
+    #[test]
     fn a_forced_present_mode_says_so_not_half_the_refresh_rate() {
         let status = DlssFgStatus {
             shown: DlssFgShown::TwoPresents(Some(DlssFgRefusal::PresentMode)),
@@ -2565,9 +2725,50 @@ mod fg_status_tests {
     }
 }
 
+/// What is said under MetalFX frame interpolation's switch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MetalFxFgNote {
+    /// MetalFX has none on this Mac.
+    NoDevice,
+    /// It could not be made at this window size.
+    Failed,
+    /// It rests while power saving holds the frame rate.
+    PowerSaving,
+}
+
+/// `on`: the switch as it runs; `power_held`: power saving lowers the frame
+/// rate now (`State::power_limit`).
+fn metalfx_fg_note(support: aurora_render::MetalFxSupport, on: bool, power_held: bool) -> Option<MetalFxFgNote> {
+    use aurora_render::MetalFxSupport as S;
+    match support {
+        S::NoDevice => Some(MetalFxFgNote::NoDevice),
+        S::Failed if on => Some(MetalFxFgNote::Failed),
+        _ if on && power_held => Some(MetalFxFgNote::PowerSaving),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod metalfx_fg_note_tests {
+    use super::{MetalFxFgNote as N, metalfx_fg_note};
+    use aurora_render::MetalFxSupport as S;
+
+    #[test]
+    fn frame_interpolation_says_it_rests_only_while_on_and_held() {
+        assert_eq!(metalfx_fg_note(S::Ready, true, true), Some(N::PowerSaving));
+        assert_eq!(metalfx_fg_note(S::Ready, true, false), None, "the hold over: nothing to say");
+        assert_eq!(metalfx_fg_note(S::Ready, false, true), None, "off: nothing rests");
+        // what keeps it from running at all is said first
+        assert_eq!(metalfx_fg_note(S::NoDevice, true, true), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::NoDevice, false, false), Some(N::NoDevice));
+        assert_eq!(metalfx_fg_note(S::Failed, true, true), Some(N::Failed));
+        assert_eq!(metalfx_fg_note(S::Failed, false, true), None);
+    }
+}
+
 #[cfg(test)]
 mod reflex_note_tests {
-    use super::{ReflexNote, fg_runs_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
+    use super::{ReflexNote, fg_runs_reflex, fg_with_reflex, reflex_alone_line, reflex_note, reflex_pick, reflex_shown};
     use aurora_render::{DlssFgRefusal, DlssReflex as R, DlssReflexAlone as A};
 
     #[test]
@@ -2597,6 +2798,28 @@ mod reflex_note_tests {
             // list keeps the choice and the note says Reflex is not here
             assert_eq!(reflex_shown(mode, true, false), (mode, false));
         }
+    }
+
+    /// Turned off after failures in a row, frame generation keeps Reflex on
+    /// no longer: Off can be had again, even with Reflex still running.
+    #[test]
+    fn frame_generation_turned_off_after_failures_leaves_off_free() {
+        use aurora_render::{DlssFgShown, DlssFgStatus};
+        let status = |shown| DlssFgStatus {
+            shown,
+            ..DlssFgStatus::default()
+        };
+        for retries in [true, false] {
+            let gave_up = fg_with_reflex(true, &status(DlssFgShown::GaveUp { retries }));
+            assert_eq!(reflex_shown(R::Off, gave_up, true), (R::Off, false));
+            // Reflex chosen Off and not to be had: no note that it is
+            // missing, as frame generation wants it no longer
+            assert_eq!(reflex_note(R::Off, gave_up, false, false), None);
+        }
+        // on and not running yet, frame generation still wants it
+        let waiting = fg_with_reflex(true, &status(DlssFgShown::Off));
+        assert_eq!(reflex_note(R::Off, waiting, false, false), Some(ReflexNote::Unavailable));
+        assert!(!fg_with_reflex(false, &status(DlssFgShown::Off)));
     }
 
     #[test]

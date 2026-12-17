@@ -2,11 +2,13 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llcommon/lldate.cpp, newview/llfloatersnapshot.cpp,
 //   newview/llfloatersnapshot.h, newview/llsnapshotlivepreview.cpp,
-//   newview/llsnapshotlivepreview.h, newview/llviewercamera.cpp,
-//   newview/llviewercamera.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llsnapshotlivepreview.h, newview/llstartup.cpp,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010-2016, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -563,6 +565,18 @@ pub fn blank(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
 }
 
+/// Whether a pass is drawn again in smaller parts: it read back black
+/// ([`blank`]), or no frame came back for it. A cut-out photo is black where
+/// nothing is drawn: its black is not checked. A single pass with the
+/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
+/// leave them out.
+pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
+    match frame {
+        Some(rgba) => !cutout && blank(rgba),
+        None => !overlaid,
+    }
+}
+
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job
 /// that keeps the GPU past about two seconds: Windows resets the card
 /// (TDR, 2 s by default), Linux's amdgpu resets the ring (measured on a
@@ -929,6 +943,15 @@ impl ContextPass {
             ContextPass::Pending((size.0.div_ceil(CONTEXT_DIVISOR).max(16), size.1.div_ceil(CONTEXT_DIVISOR).max(16)))
         } else {
             ContextPass::None
+        }
+    }
+
+    /// The pixels left to draw for it: more than one tile's in a photo of
+    /// many small ones.
+    pub fn pixels(self) -> u64 {
+        match self {
+            ContextPass::Pending((width, height)) => u64::from(width) * u64::from(height),
+            ContextPass::None | ContextPass::Drawn => 0,
         }
     }
 
