@@ -333,14 +333,21 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
     // indra/newview/llviewerassetupload.cpp): an uploader is used once, so
     // a binary POST that fails or does not end "complete" asks the
     // capability for a new one, a second later. A failed first stage is
-    // final in every round.
+    // final in every round; past the first, its error is not reported as
+    // it is (below).
     let mut sent = None;
     for round in 1..=UPLOAD_ROUNDS {
         if round > 1 {
             tokio::time::sleep(UPLOADER_RETRY_WAIT).await;
         }
 
-        sent = send_once(http, cap, &body, &request).await?;
+        sent = match send_once(http, cap, &body, &request).await {
+            Ok(ack) => ack,
+            // An earlier round's data may have reached the server and been
+            // paid for: never report it as "not uploaded".
+            Err(_) if round > 1 => return Err(Error::Unknown),
+            Err(error) => return Err(error),
+        };
         if sent.is_some() {
             break;
         }
@@ -349,7 +356,7 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
 
     let item_id = ack["new_inventory_item"].as_uuid();
     let asset = ack["new_asset"].as_uuid();
-    if ack["state"].as_str() != "complete" || item_id.is_nil() || asset.is_nil() {
+    if item_id.is_nil() || asset.is_nil() {
         return Err(Error::Unknown);
     }
     // The re-read preserves the permissions actually granted by the server.

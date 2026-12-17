@@ -224,6 +224,32 @@ async fn a_failed_binary_post_asks_a_new_uploader() {
     assert!(requests[3].0.starts_with("POST /second "));
     assert_eq!(requests[3].1, [1, 2, 3, 4]);
 }
+/// A round's data may have reached the server and been paid for. Whatever
+/// a later round's first POST answers (the service down, a refusal, a
+/// changed price), the outcome stays unknown: never "not uploaded".
+#[tokio::test]
+async fn a_later_round_s_first_stage_error_stays_unknown() {
+    let later_rounds = [
+        (503, llsd_map! {"error"=>"private server details"}),
+        (200, llsd_map! {"state"=>"error","message"=>"refused"}),
+        (200, llsd_map! {"state"=>"upload","uploader"=>"/second","upload_price"=>40}),
+    ];
+    for second in later_rounds {
+        let (base, task) = server(|base| {
+            vec![
+                (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/first")}),
+                (500, llsd_map! {"error"=>"private server details"}),
+                second,
+            ]
+        })
+        .await;
+        let error = upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
+            .await
+            .expect_err("unknown");
+        assert_eq!(error, Error::Unknown);
+        assert_eq!(task.await.expect("server").len(), 3);
+    }
+}
 /// LLSnapshotLivePreview::saveTexture: a texture asset of inventory type
 /// "snapshot" in the Photo Album, every right for the next owner, the
 /// group / everyone masks of the uploads.
