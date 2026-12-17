@@ -140,13 +140,12 @@ pub struct NameTag {
     pub id: uuid::Uuid,
     pub rect: egui::Rect,
     /// The plane used by labels.wgsl: constant camera depth across the tag,
-    /// rather than a sphere centred on its avatar's current position (where
-    /// it is drawn: bent with the planet).
+    /// rather than a sphere centred on its avatar's current position. On a
+    /// bent planet it stays on the flat region: the cursor rays are lifted
+    /// back to it (`cursor_ray`), and the click is weighed against the
+    /// scene's depth picks, also given back on the flat region.
     pub at: Vec3,
     pub normal: Vec3,
-    /// The planet's bend, to give a click on the tag back on the flat
-    /// region, as the scene's picks are.
-    pub curvature: Curvature,
     /// Where the resident's contact-set marker lands on the plate.
     pub marker_slot: Option<egui::Rect>,
 }
@@ -156,9 +155,8 @@ impl NameTag {
         Self {
             id,
             rect,
-            at: proj.curvature.bend(at),
+            at,
             normal: proj.view_proj.row(3).truncate().normalize_or_zero(),
-            curvature: proj.curvature,
             marker_slot: None,
         }
     }
@@ -169,7 +167,7 @@ impl NameTag {
             return None;
         }
         let t = self.normal.dot(self.at - origin) / denominator;
-        (t.is_finite() && t >= 0.0).then_some(self.curvature.unbend(origin + direction * t))
+        (t.is_finite() && t >= 0.0).then_some(origin + direction * t)
     }
 }
 

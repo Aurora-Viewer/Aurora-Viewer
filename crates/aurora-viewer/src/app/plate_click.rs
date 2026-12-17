@@ -420,7 +420,6 @@ mod tests {
             rect,
             at: Vec3::X * 10.0,
             normal: Vec3::X,
-            curvature: aurora_render::curvature::Curvature::FLAT,
             marker_slot: None,
         }
     }

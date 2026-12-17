@@ -4030,7 +4030,12 @@ impl Settings {
 
     /// The radius of the planet the world is drawn on (m), None while the
     /// curvature is off (FrameParams::curvature).
+    /// The offline demo's test planet (`AURORA_DEMO_PLANET`) replaces it for
+    /// that launch, without touching the setting (never saved).
     pub(crate) fn planet_radius(&self) -> Option<f32> {
+        if let Some(km) = crate::demo::horizon::test_planet_km() {
+            return Some(km * 1000.0);
+        }
         self.planet_curvature.then_some(self.planet_radius_km * 1000.0)
     }
 

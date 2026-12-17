@@ -2873,9 +2873,19 @@ impl Renderer {
     /// unit direction. On a bent planet (curvature.rs) the ray meets the
     /// world as drawn, lowered by the drop: it is lifted by the drop where
     /// the hover pick last met the scene, so that it meets the flat region's
-    /// objects there, as the depth picks give them back.
+    /// objects there, as the depth picks give them back. The hover's point
+    /// is a few frames old: a far one (the far terrain, the sea kilometres
+    /// out) would lift the ray of a click on something near by metres, so
+    /// the lift goes no higher than the drop at the farthest draw distance.
     pub fn cursor_ray(&self, x: f32, y: f32) -> Option<(Vec3, Vec3)> {
-        let lift = self.hover_latest.map_or(0.0, |p| self.last_curvature.drop_at(p.truncate()));
+        /// The farthest draw distance (m, the viewer's `DRAW_DISTANCE_MAX`):
+        /// nothing farther can be pointed at.
+        const LIFT_REACH: f32 = 1024.0;
+        let lift = self
+            .hover_latest
+            .filter(|p| !self.past_real_terrain(*p))
+            .map_or(0.0, |p| self.last_curvature.drop_at(p.truncate()))
+            .min(LIFT_REACH * LIFT_REACH * self.last_curvature.inv_2r);
         crate::pick::pixel_ray(self.last_inv_vp, self.size, x, y).map(|(o, d)| (o + Vec3::Z * lift, d))
     }
 

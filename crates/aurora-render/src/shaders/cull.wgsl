@@ -315,7 +315,9 @@ fn cs_spheres(@builtin(global_invocation_id) gid: vec3<u32>) {
 // How far below its place an object at `c` is drawn on a bent planet
 // (curvature.rs: d² / 2R from the camera's column): the main view's tests
 // grow the sphere by it, so that one drawn lower than its flat bounds is
-// never left out (shadows and reflections keep the flat region).
+// never left out. The shadow cascades are drawn flat; the reflections'
+// and mirrors' tests are not grown (TASKS.md, planet curvature). Kept in
+// step with gpu_cull.rs `bend_pad`.
 fn bend_pad(c: vec3<f32>) -> f32 {
     let d = c.xy - frame.eye.xy;
     return dot(d, d) * frame.edge.z;
@@ -849,7 +851,10 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     var vis = true;
     if (f.object < frame.sizes.y) {
         var s = spheres[f.object];
-        s.w += bend_pad(s.xyz);
+        // (a sphere of no radius is never hidden: hiz_test.wgsl)
+        if (s.w > 0.0) {
+            s.w += bend_pad(s.xyz);
+        }
         vis = hiz_sphere_visible(hiz, s, occl.view_proj, occl.screen, occl.levels);
     }
     args[a + 1u] = select(0u, 1u, vis);
