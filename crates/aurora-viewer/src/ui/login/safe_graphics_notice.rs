@@ -18,6 +18,9 @@ pub enum SafeGraphics {
     Active,
     /// `Active`, started so by `--safe` (cli.rs), not after GPU trouble.
     Asked,
+    /// `Active`, but the settings the safe graphics replaced could not be
+    /// kept aside: the ones kept before stay, and Restore gives those.
+    Older,
 }
 
 /// What the user chose on the card.
@@ -50,6 +53,10 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                 aurora_i18n::tr!("login-safe-graphics-active-title"),
                 aurora_i18n::tr!("login-safe-graphics-asked"),
             ),
+            SafeGraphics::Older => (
+                aurora_i18n::tr!("login-safe-graphics-active-title"),
+                aurora_i18n::tr!("login-safe-graphics-older"),
+            ),
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
@@ -74,7 +81,7 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                         choice = Some(Choice::Keep);
                     }
                 }
-                SafeGraphics::Active | SafeGraphics::Asked => {
+                SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older => {
                     let restore = aurora_i18n::tr!("login-safe-graphics-restore");
                     if widgets::action_button(ui, p, "arrow-back-up", restore, ActionKind::Caution, size).clicked() {
                         choice = Some(Choice::Restore);

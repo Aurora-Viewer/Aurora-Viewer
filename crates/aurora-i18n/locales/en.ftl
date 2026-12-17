@@ -8347,6 +8347,7 @@ login-safe-graphics-keep = Keep my settings
 login-safe-graphics-active-title = Safe graphics are on
 login-safe-graphics-active = Aurora runs on the Potato level since the graphics card stopped answering. Once the cause is fixed (driver updated, overlays off), put your own settings back.
 login-safe-graphics-asked = Aurora started on the safe graphics (the Potato level), as --safe asked. Your own settings are kept aside: put them back here once the cause is fixed (driver updated, overlays off).
+login-safe-graphics-older = Aurora runs on the safe graphics (the Potato level), but your current settings could not be kept aside. Restore my graphics puts back older settings, kept aside before.
 login-safe-graphics-restore = Restore my graphics
 login-safe-graphics-stay = Keep the safe graphics
 login-photo-quality-off-title = Photo quality is off

@@ -8242,6 +8242,7 @@ login-safe-graphics-keep = 自分の設定を維持
 login-safe-graphics-active-title = 安全なグラフィックがオンです
 login-safe-graphics-active = グラフィックカードが応答しなくなったため、Auroraはポテトレベルで動作しています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、自分の設定に戻してください。
 login-safe-graphics-asked = --safeの指定により、Auroraは安全なグラフィック（ポテトレベル）で起動しました。自分の設定は別に保存されています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、ここで元に戻してください。
+login-safe-graphics-older = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、現在の設定は別に保存できませんでした。「自分のグラフィック設定を復元」では、以前に別に保存された古い設定に戻ります。
 login-safe-graphics-restore = 自分のグラフィック設定を復元
 login-safe-graphics-stay = 安全なグラフィックを維持
 login-photo-quality-off-title = 写真の品質をオフにしました

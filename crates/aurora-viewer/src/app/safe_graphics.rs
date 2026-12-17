@@ -113,6 +113,10 @@ pub(super) struct Job {
     /// The Use choice waiting for its backup (`poll_safe_graphics`), and the
     /// settings it keeps aside, as they were at the click.
     pending: Option<(std::sync::mpsc::Receiver<std::io::Result<()>>, Backup)>,
+    /// The forced safe graphics could not keep the settings aside, and the
+    /// ones kept before stay: Restore gives back those older ones, and the
+    /// card says so (`SafeGraphics::Older`).
+    older: bool,
 }
 
 /// `backup` written to `path` by the save thread of `queue` ([`queue_path`]),
@@ -257,19 +261,21 @@ fn read_backup(path: &std::path::Path) -> Option<Backup> {
 
 /// The card to show at start: an offer after GPU trouble, else the way
 /// back while settings are kept aside, said as `--safe`'s when it asked
-/// (`asked`). `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked` shows each in
-/// demo.
-pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, demo: Option<&str>) -> Option<SafeGraphics> {
+/// (`asked`), or as older settings when `--safe` could not keep the current
+/// ones over them (`older`). `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older`
+/// shows each in demo.
+pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo: Option<&str>) -> Option<SafeGraphics> {
     match demo {
         Some("offer") => return Some(SafeGraphics::Offer),
         Some("active") => return Some(SafeGraphics::Active),
         Some("asked") => return Some(SafeGraphics::Asked),
+        Some("older") => return Some(SafeGraphics::Older),
         _ => {}
     }
     // `--safe` applied them already: an offer's Use would keep the Potato
     // level aside in place of the user's settings
     if asked && kept {
-        Some(SafeGraphics::Asked)
+        Some(if older { SafeGraphics::Older } else { SafeGraphics::Asked })
     } else if trouble {
         Some(SafeGraphics::Offer)
     } else {
@@ -310,16 +316,31 @@ fn keeps_aside(kept: bool, on_potato: bool) -> bool {
 /// settings are kept aside, now or from before, even when the forced write
 /// failed over them (a Use overtaken by the forced ones wrote them, and its
 /// own answer is dropped; an offer's Use would replace them by the Potato
-/// level). `--safe`'s own card stays.
+/// level). `--safe`'s own card stays. `older`: the settings kept aside are
+/// older than the ones the Potato level replaced ([`older_after_forced`]),
+/// which the card says, ahead of the rest.
 /// Nothing kept aside: the card as it was.
-fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced) -> Option<SafeGraphics> {
+fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced, older: bool) -> Option<SafeGraphics> {
     match forced {
+        Forced::Failed { kept: false, .. } => card,
+        _ if older => Some(SafeGraphics::Older),
         Forced::Written { .. } => Some(SafeGraphics::Active),
         Forced::KeptAlready | Forced::Failed { kept: true, .. } => match card {
             Some(SafeGraphics::Asked) => card,
             _ => Some(SafeGraphics::Active),
         },
-        Forced::Failed { kept: false, .. } => card,
+    }
+}
+
+/// Whether the settings kept aside are older than the ones the forced safe
+/// graphics replaced (`older`: they were before): a write that failed over
+/// settings kept before leaves those; one that went through keeps the
+/// current ones; with settings kept already, as they were.
+fn older_after_forced(forced: &Forced, older: bool) -> bool {
+    match forced {
+        Forced::Failed { kept, .. } => *kept,
+        Forced::Written { .. } => false,
+        Forced::KeptAlready => older,
     }
 }
 
@@ -337,7 +358,7 @@ impl App {
             kept = false;
         }
         let demo = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var("AURORA_DEMO_SAFE_GRAPHICS").ok());
-        self.login_form.safe_graphics = at_start(trouble, kept, crate::cli::get().safe, demo.as_deref());
+        self.login_form.safe_graphics = at_start(trouble, kept, crate::cli::get().safe, self.safe_graphics.older, demo.as_deref());
     }
 
     /// A second GPU loss within a few minutes (gpu_recovery.rs): the Potato
@@ -395,7 +416,8 @@ impl App {
             ),
             Forced::KeptAlready => log::info!("safe graphics on {why} (settings kept aside already)"),
         }
-        self.login_form.safe_graphics = card_after_forced(self.login_form.safe_graphics, &forced);
+        self.safe_graphics.older = older_after_forced(&forced, self.safe_graphics.older);
+        self.login_form.safe_graphics = card_after_forced(self.login_form.safe_graphics, &forced, self.safe_graphics.older);
         Preset::Potato.apply(&mut self.settings);
         self.settings.save();
         self.snapshots.settings_changed = true;
@@ -424,7 +446,7 @@ impl App {
                 return;
             }
             Choice::Restore => {
-                self.safe_graphics.pending = None;
+                self.safe_graphics = Job::default();
                 crate::saves::wait_for(&queue, crate::saves::BEFORE_READ);
                 if let Some(backup) = read_backup(&path) {
                     backup.write(&mut self.settings);
@@ -438,7 +460,7 @@ impl App {
                 self.login_form.safe_graphics = None;
             }
             Choice::Stay => {
-                self.safe_graphics.pending = None;
+                self.safe_graphics = Job::default();
                 remove_backup(&queue, path);
                 log::info!("safe graphics kept; the settings kept aside dropped");
                 self.login_form.safe_graphics = None;
@@ -467,6 +489,7 @@ impl App {
         };
         match use_after_backup(&mut self.settings, written, &kept) {
             UseOutcome::Applied => {
+                self.safe_graphics.older = false;
                 self.login_form.safe_graphics = Some(SafeGraphics::Active);
                 self.settings.save();
                 self.snapshots.settings_changed = true;
@@ -483,13 +506,13 @@ mod tests {
 
     #[test]
     fn the_card_offers_after_trouble_then_the_way_back() {
-        assert_eq!(at_start(false, false, false, None), None);
-        assert_eq!(at_start(true, false, false, None), Some(SafeGraphics::Offer));
+        assert_eq!(at_start(false, false, false, false, None), None);
+        assert_eq!(at_start(true, false, false, false, None), Some(SafeGraphics::Offer));
         // new trouble while already on the safe graphics: offered again
-        assert_eq!(at_start(true, true, false, None), Some(SafeGraphics::Offer));
-        assert_eq!(at_start(false, true, false, None), Some(SafeGraphics::Active));
-        assert_eq!(at_start(false, false, false, Some("active")), Some(SafeGraphics::Active));
-        assert_eq!(at_start(false, false, false, Some("other")), None);
+        assert_eq!(at_start(true, true, false, false, None), Some(SafeGraphics::Offer));
+        assert_eq!(at_start(false, true, false, false, None), Some(SafeGraphics::Active));
+        assert_eq!(at_start(false, false, false, false, Some("active")), Some(SafeGraphics::Active));
+        assert_eq!(at_start(false, false, false, false, Some("other")), None);
     }
 
     /// #2637: `--safe` starts on the safe graphics with no click, and the
@@ -497,13 +520,38 @@ mod tests {
     /// already: no offer to take them again).
     #[test]
     fn a_safe_start_says_it_was_asked() {
-        assert_eq!(at_start(false, true, true, None), Some(SafeGraphics::Asked));
-        assert_eq!(at_start(true, true, true, None), Some(SafeGraphics::Asked));
+        assert_eq!(at_start(false, true, true, false, None), Some(SafeGraphics::Asked));
+        assert_eq!(at_start(true, true, true, false, None), Some(SafeGraphics::Asked));
         // the settings could not be kept aside: the Potato level all the
         // same, but nothing to restore, so no card but trouble's offer
-        assert_eq!(at_start(false, false, true, None), None);
-        assert_eq!(at_start(true, false, true, None), Some(SafeGraphics::Offer));
-        assert_eq!(at_start(false, false, false, Some("asked")), Some(SafeGraphics::Asked));
+        assert_eq!(at_start(false, false, true, false, None), None);
+        assert_eq!(at_start(true, false, true, false, None), Some(SafeGraphics::Offer));
+        assert_eq!(at_start(false, false, false, false, Some("asked")), Some(SafeGraphics::Asked));
+    }
+
+    /// CodeRabbit on #6669: `--safe` could not keep the current settings
+    /// aside over older ones, and its card said they were kept, while
+    /// Restore gave back the older ones: the card now says so.
+    #[test]
+    fn a_safe_start_over_older_settings_says_they_are_older() {
+        let failed = |kept| Forced::Failed {
+            error: std::io::Error::other("refused"),
+            kept,
+        };
+        assert!(older_after_forced(&failed(true), false));
+        assert!(!older_after_forced(&failed(false), true), "nothing kept: nothing older");
+        assert!(!older_after_forced(&Forced::Written { replaced: true }, true));
+        assert!(older_after_forced(&Forced::KeptAlready, true), "kept as they were");
+        assert!(!older_after_forced(&Forced::KeptAlready, false));
+        assert_eq!(at_start(false, true, true, true, None), Some(SafeGraphics::Older));
+        assert_eq!(at_start(true, true, true, true, None), Some(SafeGraphics::Older));
+        assert_eq!(at_start(false, true, true, false, None), Some(SafeGraphics::Asked));
+        assert_eq!(at_start(false, false, false, false, Some("older")), Some(SafeGraphics::Older));
+        // after GPU losses too, whatever the card was
+        for card in [None, Some(SafeGraphics::Offer), Some(SafeGraphics::Active), Some(SafeGraphics::Asked)] {
+            assert_eq!(card_after_forced(card, &failed(true), true), Some(SafeGraphics::Older));
+            assert_eq!(card_after_forced(card, &Forced::KeptAlready, true), Some(SafeGraphics::Older));
+        }
     }
 
     /// #3631: the card came back at every start once the graphics were set
@@ -521,7 +569,7 @@ mod tests {
         assert!(left_by_hand(true, None), "a custom level counts as the user's own");
         assert!(!left_by_hand(false, Preset::matching(&settings)), "nothing kept aside");
         // new trouble still offers the safe graphics
-        assert_eq!(at_start(true, false, false, None), Some(SafeGraphics::Offer));
+        assert_eq!(at_start(true, false, false, false, None), Some(SafeGraphics::Offer));
     }
 
     #[test]
@@ -793,31 +841,33 @@ mod tests {
     fn forced_safe_graphics_show_the_way_back_whenever_settings_are_kept() {
         let kept = Forced::KeptAlready;
         // a Use overtaken (card hidden meanwhile), or an offer still shown
-        assert_eq!(card_after_forced(None, &kept), Some(SafeGraphics::Active));
-        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &kept), Some(SafeGraphics::Active));
-        assert_eq!(card_after_forced(Some(SafeGraphics::Active), &kept), Some(SafeGraphics::Active));
+        assert_eq!(card_after_forced(None, &kept, false), Some(SafeGraphics::Active));
+        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &kept, false), Some(SafeGraphics::Active));
+        assert_eq!(card_after_forced(Some(SafeGraphics::Active), &kept, false), Some(SafeGraphics::Active));
         // `--safe`'s card says it was asked
-        assert_eq!(card_after_forced(Some(SafeGraphics::Asked), &kept), Some(SafeGraphics::Asked));
+        assert_eq!(card_after_forced(Some(SafeGraphics::Asked), &kept, false), Some(SafeGraphics::Asked));
         for replaced in [false, true] {
             let written = Forced::Written { replaced };
-            assert_eq!(card_after_forced(None, &written), Some(SafeGraphics::Active));
-            assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &written), Some(SafeGraphics::Active));
+            assert_eq!(card_after_forced(None, &written, false), Some(SafeGraphics::Active));
+            assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &written, false), Some(SafeGraphics::Active));
         }
         // not written over settings kept before (a Use's, overtaken): they
-        // stay, and so does the way back
+        // stay, and so does the way back, said as older settings
         let failed = |kept| Forced::Failed {
             error: std::io::Error::other("refused"),
             kept,
         };
-        assert_eq!(card_after_forced(None, &failed(true)), Some(SafeGraphics::Active));
+        let older = older_after_forced(&failed(true), false);
+        assert_eq!(card_after_forced(None, &failed(true), older), Some(SafeGraphics::Older));
         assert_eq!(
-            card_after_forced(Some(SafeGraphics::Asked), &failed(true)),
-            Some(SafeGraphics::Asked)
+            card_after_forced(Some(SafeGraphics::Asked), &failed(true), older),
+            Some(SafeGraphics::Older)
         );
         // nothing kept aside: nothing to restore, the card as it was
-        assert_eq!(card_after_forced(None, &failed(false)), None);
+        let older = older_after_forced(&failed(false), false);
+        assert_eq!(card_after_forced(None, &failed(false), older), None);
         assert_eq!(
-            card_after_forced(Some(SafeGraphics::Offer), &failed(false)),
+            card_after_forced(Some(SafeGraphics::Offer), &failed(false), older),
             Some(SafeGraphics::Offer)
         );
     }
