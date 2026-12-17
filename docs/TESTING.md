@@ -21002,8 +21002,10 @@ A stretch of packets that presented nothing (an occluded window, a
 sleeping display: the frames tick on with no draws) gets a
 `not presenting` marker at its first packet and one a second while it
 lasts. Teleports (the destination
-in the detail) and settings changes are instant marks on the main
-lane, and the header carries the region at dump time. A failed write
+in the detail), settings changes, a region change (the new region's
+name: the teleport's arrival, or a walk across the boundary) and a
+window resize (its new size, repeated sizes once) are instant marks
+on the main lane, and the header carries the region at dump time. A failed write
 keeps its recording whole, so the next dump retries it instead of
 refusing — but only when no live recording takes precedence: a
 dump of a newer recording that succeeds clears the kept one, so

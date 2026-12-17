@@ -1643,6 +1643,14 @@ impl FrameProfile {
         }
     }
 
+    /// A window resize in the trace (its new size); ignored while
+    /// not recording.
+    pub fn note_resize(&mut self, width: u32, height: u32) {
+        if let Some(rec) = &mut self.trace {
+            rec.record_resize(width, height);
+        }
+    }
+
     /// One extra trace header field; ignored while not recording.
     pub fn set_trace_context(&mut self, key: &str, value: &str) {
         if let Some(rec) = &mut self.trace {
