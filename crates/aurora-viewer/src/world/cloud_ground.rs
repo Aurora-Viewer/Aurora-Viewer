@@ -44,12 +44,14 @@ pub fn centre_for(camera_m: [f64; 2]) -> [f64; 2] {
 }
 
 /// The map around `centre_m`, each texel from 3 x 3 points of `at` (metres
-/// on the grid).
-pub fn build(centre_m: [f64; 2], revision: u64, mut at: impl FnMut(f64, f64) -> Sample) -> aurora_render::CloudGround {
+/// on the grid), its rows made in parallel (some 37,000 points: about 1 ms
+/// on one thread).
+pub fn build(centre_m: [f64; 2], revision: u64, at: impl Fn(f64, f64) -> Sample + Sync) -> aurora_render::CloudGround {
+    use rayon::prelude::*;
     let t = texel_m();
     let half = f64::from(PX) * 0.5;
-    let mut texels = Vec::with_capacity((PX * PX * 4) as usize);
-    for j in 0..PX {
+    let row = |j: u32| {
+        let mut texels = Vec::with_capacity((PX * 4) as usize);
         for i in 0..PX {
             let x0 = centre_m[0] + (f64::from(i) - half) * t;
             let y0 = centre_m[1] + (f64::from(j) - half) * t;
@@ -80,7 +82,9 @@ pub fn build(centre_m: [f64; 2], revision: u64, mut at: impl FnMut(f64, f64) -> 
                 255,
             ]);
         }
-    }
+        texels
+    };
+    let texels = (0..PX).into_par_iter().flat_map_iter(row).collect();
     aurora_render::CloudGround {
         centre_m,
         px: PX,
