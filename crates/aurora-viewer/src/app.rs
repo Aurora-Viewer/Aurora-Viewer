@@ -14653,6 +14653,10 @@ impl App {
                 // up), and the textures' wants go on without them: gaming
                 // mode and the pause behind give their memory back there
                 self.scene.lists.clear();
+                // no lists built this frame: the trace's list
+                // counters read zero, not the last active frame's
+                self.scene.stats.list_candidates = 0;
+                self.scene.stats.list_draws = 0;
                 self.scene.paused_texture_wants();
                 t_part = self.scene.parts.lap(Part::ListsPaused, t_part);
             }
@@ -16693,12 +16697,23 @@ impl App {
             }
         };
         self.scene.parts.lap(Part::RenderPre, t_render);
+        let t_call = Instant::now();
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.capture_world_with_texture_update(fp, lists, &mut reduce_textures)
         } else {
             gfx.renderer
                 .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
+        // with no render thread the call draws inline: what it
+        // spent beyond the packet build and the wait (their own
+        // parts) is the inline draw, which the timer reset below
+        // would otherwise drop from every part
+        if !stats.render_thread {
+            let inline = t_call.elapsed().as_secs_f32() * 1000.0 - stats.packet_ms - stats.wait_render_ms;
+            if inline > 0.0 {
+                self.scene.parts.add(Part::RenderInline, inline);
+            }
+        }
         // the post-render part starts here, after the call returns:
         // the packet build and handoff wait inside it are their own
         // parts, amended from the statistics at the frame's end
@@ -16850,9 +16865,11 @@ impl App {
         self.frame_count += 1;
         self.note_viewer_stats(paced, &gfx.renderer.info);
         // the trace header names the GPU and frame generation of the
-        // packets being recorded (the last packet's FG time says so)
+        // packets being recorded (the last packet's own FG timing
+        // says so; a harvested FG duration alone could be the tail
+        // of a packet that ran before frame generation was turned off)
         self.frame_profile
-            .set_trace_header(&gfx.renderer.info.name, self.last_render.gpu_fg.is_some_and(|ms| ms > 0.0));
+            .set_trace_header(&gfx.renderer.info.name, self.last_render.fg_timed);
         self.frame_profile.set_trace_context("region", &self.world.region_name());
         if self.demo
             && self.frame_count == 1500

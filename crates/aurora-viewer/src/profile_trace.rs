@@ -160,6 +160,14 @@ pub struct Recorder {
     /// Main-side scalars by (generation, index) with their recorded
     /// time (µs, for pruning): joined to the render sample at export.
     scalars: std::collections::HashMap<(u64, u64), (u64, PacketScalars)>,
+    /// Scalar keys in recording order, for ordered expiry: the map
+    /// above cannot be drained from the front by age.
+    scalars_order: std::collections::VecDeque<((u64, u64), u64)>,
+    /// Running count of the events the retained history would
+    /// export, kept as samples enter and leave: recomputing it by
+    /// scanning the ring every recorded frame would put that scan
+    /// on the main thread the trace measures.
+    event_estimate: u64,
     /// Page-fault counter at the previous probe sample (the rate is
     /// the difference over the interval).
     last_page_faults: Option<u32>,
@@ -199,6 +207,8 @@ impl Default for Recorder {
             seen_renders: std::collections::HashSet::new(),
             seen_gpus: std::collections::HashSet::new(),
             scalars: std::collections::HashMap::new(),
+            scalars_order: std::collections::VecDeque::new(),
+            event_estimate: 0,
             last_page_faults: None,
             header_gpu: None,
             header_fg: None,
@@ -219,6 +229,13 @@ impl Drop for Recorder {
         self.stop_workers();
     }
 }
+
+/// Track id of the lane carrying duration totals that are not
+/// chronological slices (a bake worker's elapsed time, the sync
+/// plan loop's interleaved move and full-sync totals): on the main
+/// lane such a total could span past its frame and partially
+/// overlap the next frame's work.
+const AGGREGATED_TID: u32 = 18;
 
 /// Track id of a compile worker's lane (the batch makes pipelines on
 /// at most 12 workers; `u32::MAX` is the making thread's fallback).
@@ -431,6 +448,7 @@ impl Recorder {
             });
             if !groups.is_empty() || memory_mb.is_some() {
                 let at_us = self.at(at);
+                self.event_estimate += 8;
                 self.workers.push_back(WorkerSample { at_us, groups, memory_mb });
             }
         }
@@ -452,7 +470,9 @@ impl Recorder {
             self.epoch = Some(began);
             // compiles that started before the capture began do not
             // belong to it (they were drained in with this frame)
+            let before = self.compiles.len();
             self.compiles.retain(|c| c.0 >= began);
+            self.event_estimate -= (before - self.compiles.len()) as u64;
         }
         self.drain_workers();
         let start_us = self.at(began);
@@ -473,7 +493,7 @@ impl Recorder {
                 (ms > 0.0).then_some((part, ms))
             })
             .collect();
-        self.frames.push_back(MainFrame {
+        let frame = MainFrame {
             seq: self.seq,
             start_us,
             laps,
@@ -481,7 +501,9 @@ impl Recorder {
             counts,
             steps,
             extras: std::mem::take(&mut self.next_extras),
-        });
+        };
+        self.event_estimate += frame_events(&frame);
+        self.frames.push_back(frame);
         self.prune(start_us);
     }
 
@@ -536,7 +558,7 @@ impl Recorder {
         if phases.is_empty() {
             return;
         }
-        self.renders.push_back(RenderSample {
+        let sample = RenderSample {
             generation: stats.generation,
             index,
             start_us: self.at(started),
@@ -551,10 +573,14 @@ impl Recorder {
             // the presented packet's own input delay, not a main-side
             // scalar: the renderer sets it on that packet's stats
             input_ms: stats.input_ms.unwrap_or(0.0),
-            // frame generation did work for this packet (its GPU time
-            // was measured; without timestamps this reads false)
-            fg: stats.gpu_fg.is_some(),
-        });
+            // frame generation did work for this packet (its own FG
+            // slots were timed; the harvested duration in `gpu_fg`
+            // can be a just-finished FG packet's and must not set
+            // this packet's flag)
+            fg: stats.fg_timed,
+        };
+        self.event_estimate += render_events(&sample);
+        self.renders.push_back(sample);
     }
 
     /// The main-side scalars of the packet the merged stats describe
@@ -571,8 +597,12 @@ impl Recorder {
             pages_new_bytes: stats.memory_work.pages_new_bytes,
             pages_freed_bytes: stats.memory_work.pages_freed_bytes,
         };
-        self.scalars
-            .insert((stats.packet_generation, stats.packet_index), (self.at(at), scalars));
+        let key = (stats.packet_generation, stats.packet_index);
+        let at_us = self.at(at);
+        if self.scalars.insert(key, (at_us, scalars)).is_none() {
+            self.event_estimate += 1;
+            self.scalars_order.push_back((key, at_us));
+        }
     }
 
     /// One GPU timestamp readback, by the (generation, index) of the
@@ -593,12 +623,14 @@ impl Recorder {
             .map(|s| (s.element, s.start_ms, s.dur_ms))
             .collect();
         spans.sort_by(|a, b| a.1.total_cmp(&b.1));
-        self.gpus.push_back(GpuSample {
+        let sample = GpuSample {
             generation: stats.generation,
             index,
             at_us: self.at(at),
             spans,
-        });
+        };
+        self.event_estimate += gpu_events(&sample);
+        self.gpus.push_back(sample);
     }
 
     /// Names the GPU and frame generation for the trace header
@@ -646,37 +678,53 @@ impl Recorder {
 
     /// How many events the retained history would export, as counted
     /// from the stored pieces (the header reports it as an estimate).
+    /// Kept as a running total (see `event_estimate`), never rescanned.
     pub fn retained_events(&self) -> u64 {
-        self.frames.iter().map(frame_events).sum::<u64>()
-            + self.renders.iter().map(render_events).sum::<u64>()
-            + self.gpus.iter().map(gpu_events).sum::<u64>()
-            + self.workers.len() as u64 * 8
-            + self.compiles.len() as u64
-            + self.scalars.len() as u64
+        self.event_estimate
+    }
+
+    /// Drop scalar records recorded before `before_us`, oldest
+    /// first (the order queue): a record re-recorded under the same
+    /// key keeps its newer time and survives its stale queue entry.
+    fn expire_scalars(&mut self, before_us: u64) {
+        while self.scalars_order.front().is_some_and(|&(_, at_us)| at_us < before_us) {
+            let (key, at_us) = self.scalars_order.pop_front().expect("checked");
+            if self.scalars.get(&key).is_some_and(|&(at, _)| at == at_us) {
+                self.scalars.remove(&key);
+                self.event_estimate = self.event_estimate.saturating_sub(1);
+            }
+        }
+    }
+
+    /// Drop compile records finished before `before_us`, oldest
+    /// finish first (the deque is sorted by finish on every batch).
+    fn expire_compiles(&mut self, before_us: u64) {
+        while self.compiles.front().is_some_and(|c| self.at(c.1) < before_us) {
+            self.compiles.pop_front();
+            self.event_estimate = self.event_estimate.saturating_sub(1);
+        }
     }
 
     fn prune(&mut self, latest_start_us: u64) {
         let cutoff = latest_start_us.saturating_sub(self.window_us.unwrap_or(WINDOW_US));
         while self.frames.front().is_some_and(|f| f.start_us < cutoff) {
-            self.frames.pop_front();
+            let dropped = self.frames.pop_front().expect("checked");
+            self.event_estimate -= frame_events(&dropped);
         }
         while self.renders.front().is_some_and(|r| r.start_us < cutoff) {
-            self.renders.pop_front();
+            let dropped = self.renders.pop_front().expect("checked");
+            self.event_estimate -= render_events(&dropped);
         }
         while self.gpus.front().is_some_and(|g| g.at_us < cutoff) {
-            self.gpus.pop_front();
+            let dropped = self.gpus.pop_front().expect("checked");
+            self.event_estimate -= gpu_events(&dropped);
         }
         while self.workers.front().is_some_and(|w| w.at_us < cutoff) {
             self.workers.pop_front();
+            self.event_estimate -= 8;
         }
-        let epoch = self.epoch;
-        self.compiles.retain(|c| {
-            epoch
-                .and_then(|e| c.1.checked_duration_since(e))
-                .map_or(0, |d| d.as_micros() as u64)
-                >= cutoff
-        });
-        self.scalars.retain(|_, &mut (at_us, _)| at_us >= cutoff);
+        self.expire_compiles(cutoff);
+        self.expire_scalars(cutoff);
         // dedupe keys older than the retained front of each lane go
         if let Some(front) = self.renders.front() {
             let (generation, index) = (front.generation, front.index);
@@ -690,23 +738,24 @@ impl Recorder {
         // the event cap, beside the time window: drop the oldest
         // frames (and lane samples before them) until the retained
         // history fits, keeping at least the newest frame
-        let mut retained = self.retained_events();
-        while retained > self.event_cap && self.frames.len() > 1 {
+        while self.event_estimate > self.event_cap && self.frames.len() > 1 {
             let dropped_frame = self.frames.pop_front().expect("two frames");
-            retained -= frame_events(&dropped_frame);
+            self.event_estimate -= frame_events(&dropped_frame);
             let Some(front) = self.frames.front() else {
                 break;
             };
             let start = front.start_us;
             while self.renders.front().is_some_and(|r| r.start_us < start) {
-                retained -= render_events(&self.renders.pop_front().expect("checked"));
+                let dropped = self.renders.pop_front().expect("checked");
+                self.event_estimate -= render_events(&dropped);
             }
             while self.gpus.front().is_some_and(|g| g.at_us < start) {
-                retained -= gpu_events(&self.gpus.pop_front().expect("checked"));
+                let dropped = self.gpus.pop_front().expect("checked");
+                self.event_estimate -= gpu_events(&dropped);
             }
             while self.workers.front().is_some_and(|w| w.at_us < start) {
                 self.workers.pop_front();
-                retained -= 8;
+                self.event_estimate -= 8;
             }
         }
         // the cap binds the scalar and compile records too: once
@@ -715,14 +764,14 @@ impl Recorder {
         // as it ages past the retained frames)
         if let Some(front) = self.frames.front() {
             let start = front.start_us;
-            self.scalars.retain(|_, &mut (at_us, _)| at_us >= start);
-            let epoch = self.epoch;
-            self.compiles.retain(|c| {
-                epoch
-                    .and_then(|e| c.1.checked_duration_since(e))
-                    .map_or(0, |d| d.as_micros() as u64)
-                    >= start
-            });
+            self.expire_scalars(start);
+            self.expire_compiles(start);
+            // caller marks older than the retained front go too: a
+            // stale mark would stretch the timeline into an interval
+            // whose frames are no longer kept
+            while self.marks.front().is_some_and(|m| self.at(m.0) < start) {
+                self.marks.pop_front();
+            }
             if let Some(front) = self.renders.front() {
                 let (generation, index) = (front.generation, front.index);
                 self.seen_renders
@@ -748,8 +797,10 @@ impl Recorder {
         // it: a compile spanning the capture's start (or a previous
         // recording) is dropped, never back-dated into the trace
         let epoch = self.epoch;
+        let before = self.compiles.len();
         self.compiles
             .extend(compiles.into_iter().filter(|c| epoch.is_none_or(|e| c.0 >= e)));
+        self.event_estimate += (self.compiles.len() - before) as u64;
         self.compiles.make_contiguous().sort_unstable_by_key(|c| c.1);
     }
 
@@ -836,6 +887,14 @@ impl Recorder {
         for tid in compile_lanes {
             meta(out, &mut first, &compile_lane_name(tid), tid);
         }
+        // the aggregated lane, only when a total rides it
+        if self.frames.iter().any(|f| {
+            f.parts
+                .iter()
+                .any(|&(part, ms)| ms > 0.0 && (part.aggregated() || part.interleaved()))
+        }) {
+            meta(out, &mut first, "aggregated totals", AGGREGATED_TID);
+        }
         // one counter sample: `name` is the counter (already escaped
         // when dynamic), `value` its JSON number
         let counter = |out: &mut dyn OutSink, first: &mut bool, name: &str, ts: u64, value: &str| {
@@ -913,14 +972,21 @@ impl Recorder {
                 aurora_render::ready_dropped()
             );
             instant(out, &mut first, "trace header", first_frame.start_us, &args);
-            // caller marks (teleports, settings changes) on the main lane
+            // caller marks (teleports, settings changes) on the main
+            // lane, inside the retained window only (pruning drops
+            // the older ones; this keeps any that arrived after the
+            // last prune from stretching the timeline)
             for (at, name, detail) in &self.marks {
+                let at_us = self.at(*at);
+                if at_us < first_frame.start_us {
+                    continue;
+                }
                 let args = if detail.is_empty() {
                     "{}".to_string()
                 } else {
                     format!("{{\"detail\":\"{}\"}}", json_escape(detail))
                 };
-                instant(out, &mut first, &json_escape(name), self.at(*at), &args);
+                instant(out, &mut first, &json_escape(name), at_us, &args);
             }
         }
         // Each track is laid with a cursor that never goes backwards:
@@ -931,6 +997,7 @@ impl Recorder {
         // (slice_spill_overlapping_complete_event).
         let mut main_end = 0u64;
         let mut steps_end = 0u64;
+        let mut agg_end = 0u64;
         for frame in &self.frames {
             let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
             let frame_start = frame.start_us.max(main_end);
@@ -1042,36 +1109,51 @@ impl Recorder {
                 // and rounded apart): clamp to the lap so they nest
                 let lap_end = lap_start + dur;
                 let mut part_cursor = lap_start;
-                // slices laid in this lap, for the parts nested in one
-                let mut laid: Vec<(Part, u64, u64)> = Vec::new();
+                // slices laid in this lap, for the parts nested in one:
+                // (part, start, duration, track)
+                let mut laid: Vec<(Part, u64, u64, u32)> = Vec::new();
                 for &(part, pms) in &frame.parts {
                     if part.parent_lap() != lap {
                         continue;
                     }
                     if let Some(parent) = part.nested_in() {
                         // its time is already its parent's: laid inside
-                        // the parent's slice, the cursor does not move
-                        if let Some(&(_, start, pdur)) = laid.iter().find(|&&(p, _, _)| p == parent) {
+                        // the parent's slice (on the parent's track),
+                        // the cursor does not move
+                        if let Some(&(_, start, pdur, tid)) = laid.iter().find(|&&(p, _, _, _)| p == parent) {
                             let ndur = us(pms).min(pdur);
                             if ndur > 0 {
                                 let args = format!("{{\"frame\":{}}}", frame.seq);
-                                event(out, &mut first, part.trace_name(), "main", 1, start, ndur, &args);
+                                let cat = if tid == AGGREGATED_TID { "aggregated" } else { "main" };
+                                event(out, &mut first, part.trace_name(), cat, tid, start, ndur, &args);
                             }
                         }
                         continue;
                     }
-                    if part.aggregated() {
-                        // another thread's elapsed time, reported as a
-                        // duration total on its own track, never laid
-                        // in the main thread's running order (where it
-                        // would cross the sequential parts)
-                        // unclamped: the total is the worker's own
-                        // elapsed time, independent of the collecting
-                        // lap's length
-                        let pdur = us(pms);
+                    if part.aggregated() || part.interleaved() {
+                        // a duration total, not a chronological slice:
+                        // laid queued on the aggregated lane, never in
+                        // the main thread's running order. An
+                        // interleaved total is main-thread lap time
+                        // (clamped to the lap and consuming it, so the
+                        // parts after the loop and the residual stay
+                        // honest); an aggregated total is another
+                        // thread's elapsed time, unclamped and
+                        // consuming nothing of the collecting lap.
+                        let pdur = if part.interleaved() {
+                            us(pms).min(lap_end.saturating_sub(part_cursor))
+                        } else {
+                            us(pms)
+                        };
                         if pdur > 0 {
+                            let start = lap_start.max(agg_end);
                             let args = format!("{{\"frame\":{},\"aggregated\":true,\"total_ms\":{pms:.3}}}", frame.seq);
-                            event(out, &mut first, part.trace_name(), "aggregated", 1, lap_start, pdur, &args);
+                            event(out, &mut first, part.trace_name(), "aggregated", AGGREGATED_TID, start, pdur, &args);
+                            agg_end = start + pdur;
+                            laid.push((part, start, pdur, AGGREGATED_TID));
+                        }
+                        if part.interleaved() {
+                            part_cursor += pdur;
                         }
                         continue;
                     }
@@ -1080,7 +1162,7 @@ impl Recorder {
                         let args = format!("{{\"frame\":{}}}", frame.seq);
                         event(out, &mut first, part.trace_name(), "main", 1, part_cursor, pdur, &args);
                     }
-                    laid.push((part, part_cursor, pdur));
+                    laid.push((part, part_cursor, pdur, 1));
                     part_cursor += pdur;
                 }
                 // the sync lap's unattributed remainder, aggregated:
@@ -1278,7 +1360,25 @@ impl Recorder {
             .filter(|(_, pct, busiest, _)| *pct > 0.0 || *busiest > 0.0)
             .map(|(group, _, _, _)| group.as_str())
             .collect();
+        // a group that was sampled and then is gone (its last
+        // thread exited: the probe reports only groups that still
+        // have threads) falls to zero once, like an idle group:
+        // otherwise Perfetto holds its last values to the trace end
+        let mut previous_groups: std::collections::HashSet<&str> = Default::default();
         for sample in &self.workers {
+            let now_groups: std::collections::HashSet<&str> = sample
+                .groups
+                .iter()
+                .filter(|(group, _, _, _)| live_groups.contains(group.as_str()))
+                .map(|(group, _, _, _)| group.as_str())
+                .collect();
+            for &group in previous_groups.difference(&now_groups) {
+                let esc = json_escape(group);
+                counter(out, &mut first, &esc, sample.at_us, "0.0");
+                counter(out, &mut first, &format!("{esc} busiest"), sample.at_us, "0.0");
+                counter(out, &mut first, &format!("{esc} threads"), sample.at_us, "0");
+            }
+            previous_groups = now_groups;
             for (group, pct, busiest, threads) in &sample.groups {
                 if !live_groups.contains(group.as_str()) {
                     continue;
@@ -1446,11 +1546,21 @@ mod tests {
         assert!((0.99..=1.0).contains(&sync_cov), "sync coverage {sync_cov}");
         let tex_cov = coverage("stream", "s_tex_");
         assert!((0.99..=1.0).contains(&tex_cov), "stream coverage {tex_cov}");
-        // the avatars nest inside the full syncs' slice (6 ms in,
-        // 1.5 ms long; the avatars' 0.5 ms at its start), so later
+        // the moves and full syncs are interleaved totals on the
+        // aggregated lane (queued: moves 0-1 ms, fulls 1-2.5 ms),
+        // and the avatars nest inside the full syncs' total there;
+        // the totals still consume the lap, so later sequential
         // parts are neither shifted nor truncated by them
         assert!(
-            json.contains("\"name\":\"s_sync_avatars\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":6000,\"dur\":500"),
+            json.contains("\"name\":\"s_sync_moves\",\"cat\":\"aggregated\",\"ph\":\"X\",\"ts\":0,\"dur\":1000,\"pid\":1,\"tid\":18"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"s_sync_fulls\",\"cat\":\"aggregated\",\"ph\":\"X\",\"ts\":1000,\"dur\":1500,\"pid\":1,\"tid\":18"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"s_sync_avatars\",\"cat\":\"aggregated\",\"ph\":\"X\",\"ts\":1000,\"dur\":500"),
             "{json}"
         );
         assert!(
@@ -1481,8 +1591,16 @@ mod tests {
             "the residual covers the unexplained tail: {json}"
         );
         assert!(json.contains("\"aggregated\":true"), "{json}");
-        // on its own track, so it cannot cross the sequential parts
-        assert!(json.contains("\"name\":\"p_water_bake_worker\",\"cat\":\"aggregated\""), "{json}");
+        // on its own track (tid 18), so a bake longer than the frame
+        // that collected it cannot partially overlap the next frame
+        // on the main lane
+        assert!(
+            json.contains(
+                "\"name\":\"p_water_bake_worker\",\"cat\":\"aggregated\",\"ph\":\"X\",\"ts\":10000,\"dur\":4000,\"pid\":1,\"tid\":18"
+            ),
+            "{json}"
+        );
+        assert!(json.contains("\"name\":\"aggregated totals\""), "{json}");
         // the aggregated bake does not consume the lap: the tail part
         // still starts at the lap's start
         assert!(
@@ -1681,13 +1799,21 @@ mod tests {
         let (laps, cycles) = frame(2.0, 5.0);
         let mut parts = Parts::default();
         parts.add(Part::UiInventory, 8.0);
+        // a worker bake whose own time (20 ms) outlasts the frame
+        // that collected it (2 ms of laps): on the main lane it
+        // would partially overlap frame 2, so it rides the
+        // aggregated lane queued behind nothing, and frame 2's
+        // bake queues behind it there
+        parts.add(Part::ParamsWaterBakeWorker, 20.0);
         rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), vec![("step_a", 6.0)]);
         let (laps2, _) = frame(1.0, 1.0);
+        let mut parts2 = Parts::default();
+        parts2.add(Part::ParamsWaterBakeWorker, 3.0);
         rec.record_main(
             t0 + Duration::from_millis(5),
             &laps2,
             &cycles,
-            &Parts::default(),
+            &parts2,
             FrameCounts::default(),
             vec![("step_b", 6.0)],
         );
@@ -1760,6 +1886,14 @@ mod tests {
             }
         }
         assert!(partial.is_empty(), "{partial:?}\n{json}");
+        // both bakes ride the aggregated lane (tid 18), queued, so
+        // the 20 ms bake cannot partially overlap frame 2 anywhere
+        assert_eq!(
+            json.matches("\"name\":\"p_water_bake_worker\",\"cat\":\"aggregated\"").count(),
+            2,
+            "{json}"
+        );
+        assert!(json.contains("\"dur\":20000,\"pid\":1,\"tid\":18"), "{json}");
     }
 
     #[test]
@@ -1847,14 +1981,18 @@ mod tests {
             generation: 1,
             render_started: Some(t0),
             cpu_phases: phases,
-            gpu_fg: Some(2.0),
+            fg_timed: true,
             ..Default::default()
         });
+        // a harvested FG duration on a packet that timed no FG of
+        // its own (frame generation just switched off) does not set
+        // the packet's flag
         rec.record_render(&RenderStats {
             frame_index: 2,
             generation: 1,
             render_started: Some(t0 + Duration::from_millis(2)),
             cpu_phases: phases,
+            gpu_fg: Some(2.0),
             ..Default::default()
         });
         let (mut laps, cycles) = frame(1.0, 0.0);
@@ -2019,9 +2157,20 @@ mod tests {
             groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1), ("aurora-jobs".to_string(), 10.0, 5.0, 2)],
             memory_mb: None,
         });
+        // the group is gone from the next sample (its threads
+        // exited): its counters fall to zero there, once
+        rec.workers.push_back(WorkerSample {
+            at_us: 1500,
+            groups: vec![("aurora-never".to_string(), 0.0, 0.0, 1)],
+            memory_mb: None,
+        });
         let json = rec.to_json();
         assert!(!json.contains("aurora-never"), "{json}");
         assert!(json.contains("\"aurora-jobs\":10.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs\":0.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs busiest\":0.0"), "{json}");
+        assert!(json.contains("\"aurora-jobs threads\":0"), "{json}");
+        assert_eq!(json.matches("\"aurora-jobs\":0.0").count(), 1, "{json}");
     }
 
     #[test]
@@ -2137,6 +2286,29 @@ mod tests {
         assert!(json.contains("\"name\":\"teleport\""), "{json}");
         assert!(json.contains("\"detail\":\"Elsewhere (128, 128, 32)\""), "{json}");
         assert!(json.contains("\"name\":\"settings changed\""), "{json}");
+    }
+
+    #[test]
+    fn marks_expire_with_the_retained_window() {
+        // a mark at the window's start is gone once its frames age
+        // out: it must not stretch the timeline into an interval
+        // with no frames
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        rec.record_mark("teleport", "Elsewhere");
+        rec.record_main(
+            t0 + Duration::from_secs(21),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let json = rec.to_json();
+        assert!(!json.contains("\"name\":\"teleport\""), "{json}");
+        assert!(json.contains("\"frame\":2,"), "{json}");
     }
 
     #[test]

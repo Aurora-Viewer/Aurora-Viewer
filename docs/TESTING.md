@@ -20918,15 +20918,21 @@ Toolbox's P7 switch records on demand. Either way the file is written
 when recording stops — P7 switched off or the viewer going out,
 whichever comes first (the log says `profile trace: wrote <n> frames to
 <path>`). The JSON is built and written on a worker thread in both
-cases (joined at exit, so the process cannot go out mid-write). With P7
+cases (joined at exit, with a ten-second bound: a writer still
+running past it is left behind and its trace may never appear, so
+turn P7 off and wait for the completion message in the viewer
+before closing it when the save matters). With P7
 alone the path is `aurora-trace-<date>_<time>.json.gz` (gzip; local time) in the
-logs folder beside the log file, never overwritten (a second dump in
+`profiles` folder inside the logs folder, never overwritten (a second dump in
 the same second takes a `-2` suffix); once that manual write finishes
 the file is revealed, selected, in the file manager (on Linux the
 folder opens, as file selection exists on Windows and macOS), the viewer shows
 `Profile trace: wrote <n> frames to <path>` (a failed write shows its
 error instead), and only the ten newest timestamped traces are kept
-(older ones deleted). An env path is exact (with `1`, the fixed
+(older ones deleted; pruning scans only the profiles folder, so
+an explicit capture given a generated-looking name anywhere else
+is never deleted — one deliberately placed inside the profiles
+folder is not protected). An env path is exact (with `1`, the fixed
 plain-JSON `aurora-trace.json`) and never reveals or prunes; an env
 path ending in `.gz` is gzipped, any other name stays plain JSON. The exit dump only
 logs the path (a default-path one still prunes). Recording turns
@@ -20939,7 +20945,8 @@ backlog — then the laps, with their sub-parts nested inside: `s_*`
 streaming and sync, `p_*` frame parameters, `e_*` extras, `l_*` lists,
 `a_*` agent camera, `u_*` interface groups, `m_*` the render handoff
 (pre-render work, packet build, the wait for the render thread,
-post-render capture), `v_*` avatar poses and `n_*` network events;
+post-render capture, and the inline draw when the render thread
+is off), `v_*` avatar poses and `n_*` network events;
 each event's arguments give the frame number and,
 for laps and render phases, the time spent off the processor),
 `aurora-render` (its phases in order, the packet's draws, shadow draws,
@@ -20975,11 +20982,21 @@ describes its own machine and settings. Teleports (the destination
 in the detail) and settings changes are instant marks on the main
 lane, and the header carries the region at dump time. A failed write
 keeps its recording whole, so the next dump retries it instead of
-refusing. The sync lap ends with an aggregated `s_sync_residual`
-slice for what its exclusive parts do not explain, and off-thread
-work reported as a total (a water bake worker's own time, in
-`p_water_bake_worker`) is flagged `"aggregated":true` instead of laid
-as main-thread time. The packet's thread scalars
+refusing — but only when no live recording takes precedence: a
+dump of a newer recording that succeeds clears the kept one, so
+retry a failed capture (P7 off again) before starting another
+recording when it must be preserved. The sync lap ends with an
+aggregated `s_sync_residual` slice for what its exclusive parts do
+not explain. Work reported as a duration total rather than a
+chronological slice rides its own `aggregated totals` lane,
+flagged `"aggregated":true` with `total_ms`: a water bake
+worker's own elapsed time (`p_water_bake_worker`, unclamped and
+consuming none of the collecting lap, so a bake longer than its
+frame queues there instead of overlapping the next frame), and
+the sync plan loop's move and full-sync totals (`s_sync_moves`,
+`s_sync_fulls`), which interleave per object so no running order
+exists — they still consume their lap, and `s_sync_avatars`
+nests inside the full-sync total on that lane. The packet's thread scalars
 (packet, wait_render, thread, idle, pace, input) ride its last phase
 beside its draws and, like its video-memory work (staged, moved, new
 and freed bytes, MB), also ride counters every fourth packet. The ring holds the last 20 seconds, or
@@ -20991,7 +21008,9 @@ exact (a summary packing); which lap each ran in is not recorded. An
 measured work). Search a slice name in Perfetto to sum it over a
 selection. Within a lane the placement is exact; between lanes it is
 approximate: parts are laid in running order inside their lap (their
-durations clamped to the lap), a frame or packet whose measured work
+durations clamped to the lap; the sync moves and full syncs above
+are the exception, laid as totals on the aggregated lane), a frame
+or packet whose measured work
 overruns the next start is laid queued behind it, and GPU spans of a
 backlogged packet start when the previous span ends, so no track
 partially overlaps itself (Perfetto would otherwise spill slices to

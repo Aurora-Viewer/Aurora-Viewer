@@ -3265,8 +3265,15 @@ pub struct RenderStats {
     /// GPU time of DLSS frame generation's work (ms): its copies, the
     /// generation, the interface mix and the copies for sl-ngx's
     /// presenter, after the frame's own GPU time and not in it (None in a
-    /// frame without it, or without timestamps between passes)
+    /// frame without it, or without timestamps between passes). The last
+    /// harvested duration, credited once: it can belong to the packet
+    /// just before this one when frame generation was switched off
+    /// between the harvest and this packet.
     pub gpu_fg: Option<f32>,
+    /// This packet's own frame generation work was timestamped (its
+    /// slots were timed): the per-packet FG state, unlike `gpu_fg`'s
+    /// duration, which is the last harvest's.
+    pub fg_timed: bool,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water

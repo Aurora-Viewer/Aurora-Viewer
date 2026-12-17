@@ -409,6 +409,9 @@ pub enum Part {
     ListsFaces,
     /// `Scene::build_lists`: the per-thread lists merged and sorted.
     ListsMerge,
+    /// `Scene::build_lists`: the texture usage noted from the lists
+    /// and, every thirtieth frame, the wants recomputed.
+    ListsUsage,
     /// What the build tools and the weather add to the lists:
     /// creation preview, holograms, physics-shape selection (`Lists`).
     ListsPreview,
@@ -472,6 +475,10 @@ pub enum Part {
     RenderPacket,
     /// Waiting for the render thread at the handoff.
     RenderWait,
+    /// The render call's own drawing when there is no render
+    /// thread (`AURORA_RENDER_THREAD=0`): the call time beyond the
+    /// packet build and the wait, which its own parts carry.
+    RenderInline,
     /// After the render call: capture and photo draws, the window's
     /// first showing (`Render`).
     RenderPost,
@@ -500,7 +507,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 103] = [
+    pub const ALL: [Part; 105] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -572,6 +579,7 @@ impl Part {
         Part::ListsCandidates,
         Part::ListsFaces,
         Part::ListsMerge,
+        Part::ListsUsage,
         Part::ListsPreview,
         Part::ListsWeeds,
         // (paused before the HUDs, as measured: the paused path laps
@@ -599,6 +607,7 @@ impl Part {
         Part::RenderPre,
         Part::RenderPacket,
         Part::RenderWait,
+        Part::RenderInline,
         Part::RenderPost,
         Part::PoseSetup,
         Part::PosePrep,
@@ -698,6 +707,7 @@ impl Part {
             Part::ListsCandidates => "candidates",
             Part::ListsFaces => "faces",
             Part::ListsMerge => "merge",
+            Part::ListsUsage => "usage",
             Part::ListsPreview => "preview",
             Part::ListsWeeds => "weeds",
             Part::ListsHuds => "huds",
@@ -723,6 +733,7 @@ impl Part {
             Part::RenderPre => "pre",
             Part::RenderPacket => "packet",
             Part::RenderWait => "wait",
+            Part::RenderInline => "inline",
             Part::RenderPost => "post",
             Part::PoseSetup => "pose_setup",
             Part::PosePrep => "pose_prep",
@@ -810,6 +821,7 @@ impl Part {
             Part::ListsCandidates => "l_candidates",
             Part::ListsFaces => "l_faces",
             Part::ListsMerge => "l_merge",
+            Part::ListsUsage => "l_usage",
             Part::ListsPreview => "l_preview",
             Part::ListsWeeds => "l_weeds",
             Part::ListsHuds => "l_huds",
@@ -835,6 +847,7 @@ impl Part {
             Part::RenderPre => "m_pre",
             Part::RenderPacket => "m_packet",
             Part::RenderWait => "m_wait",
+            Part::RenderInline => "m_inline",
             Part::RenderPost => "m_post",
             Part::PoseSetup => "v_pose_setup",
             Part::PosePrep => "v_pose_prep",
@@ -917,6 +930,7 @@ impl Part {
             | Part::ListsCandidates
             | Part::ListsFaces
             | Part::ListsMerge
+            | Part::ListsUsage
             | Part::ListsPreview
             | Part::ListsWeeds
             | Part::ListsHuds
@@ -935,17 +949,28 @@ impl Part {
             | Part::UiOptions
             | Part::UiRest
             | Part::UiPass => Lap::Ui,
-            Part::RenderPre | Part::RenderPacket | Part::RenderWait | Part::RenderPost => Lap::Render,
+            Part::RenderPre | Part::RenderPacket | Part::RenderWait | Part::RenderInline | Part::RenderPost => Lap::Render,
             Part::PoseSetup | Part::PosePrep | Part::PoseEval | Part::PosePublish => Lap::Poses,
             Part::EventsDrain | Part::EventsApply | Part::EventsInventory | Part::EventsSkeleton => Lap::Events,
         }
     }
 
-    /// Work done on another thread, reported as a duration total on
-    /// this frame (the bake worker's own elapsed time): the trace
-    /// labels it aggregated instead of laying it as main-thread time.
+    /// Another thread's elapsed time, reported as a duration total
+    /// on this frame (the bake worker's): the trace labels it
+    /// aggregated instead of laying it as main-thread time, and it
+    /// does not consume the collecting lap's time.
     pub(crate) fn aggregated(self) -> bool {
         matches!(self, Part::ParamsWaterBakeWorker)
+    }
+
+    /// Main-thread time measured as accumulated totals over a loop
+    /// whose iterations interleave (the sync plan loop's moves and
+    /// full syncs, per object): the totals are real lap time, so
+    /// they still consume the lap, but no running order exists to
+    /// lay them as sequential slices. The trace puts them on the
+    /// aggregated lane as totals.
+    pub(crate) fn interleaved(self) -> bool {
+        matches!(self, Part::SyncMoves | Part::SyncFulls)
     }
 
     /// The part whose slice this one is spent inside, if any: its
@@ -1251,7 +1276,15 @@ pub struct FrameProfile {
     /// yet, oldest first: starting a new dump queues a finished
     /// dump's result here instead of consuming it. A failed write's
     /// recorder rides along, back into `trace_snapshot` on poll.
-    trace_results: std::collections::VecDeque<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>,
+    /// The flag says the entry's retry state (kept recording kept,
+    /// success superseding) has already been applied, so a new dump
+    /// or the exit dump can settle the state in order without
+    /// consuming the result the poll has yet to show.
+    trace_results: std::collections::VecDeque<(
+        Result<(usize, std::path::PathBuf), String>,
+        Option<crate::profile_trace::Recorder>,
+        bool,
+    )>,
     /// A recording whose write failed, kept whole for a retry (the
     /// next dump, manual or at exit, writes it instead of refusing
     /// "not recording"). A new recording supersedes it.
@@ -1315,9 +1348,17 @@ fn trace_path_from_env() -> Option<std::path::PathBuf> {
     }
 }
 
-/// The default dump path: a timestamped file in the logs folder, so a
-/// dump never overwrites an earlier profile. Two dumps in the same
-/// second take a `-2`, `-3`, ... suffix.
+/// The folder holding the viewer's own timestamped traces: a
+/// reserved name in the logs folder, so pruning them (which scans
+/// only this folder) can never delete an explicit capture that was
+/// given a generated-looking name elsewhere.
+fn traces_dir() -> std::path::PathBuf {
+    crate::logging::logs_dir().join("profiles")
+}
+
+/// The default dump path: a timestamped file in the profiles
+/// folder, so a dump never overwrites an earlier profile. Two
+/// dumps in the same second take a `-2`, `-3`, ... suffix.
 fn default_trace_path_in(dir: &std::path::Path, stamp: &str) -> std::path::PathBuf {
     let mut path = dir.join(format!("aurora-trace-{stamp}.json.gz"));
     let mut n = 2;
@@ -1330,7 +1371,7 @@ fn default_trace_path_in(dir: &std::path::Path, stamp: &str) -> std::path::PathB
 
 /// Where a dump goes, and whether it is the default path (the only one
 /// that opens its folder afterwards): an explicit env path is exact;
-/// with none, the timestamped default in `dir`.
+/// with none, the timestamped default in `dir` (the profiles folder).
 fn resolve_trace_path(explicit: Option<&std::path::Path>, dir: &std::path::Path, stamp: &str) -> (std::path::PathBuf, bool) {
     match explicit {
         Some(path) => (path.to_path_buf(), false),
@@ -1338,7 +1379,7 @@ fn resolve_trace_path(explicit: Option<&std::path::Path>, dir: &std::path::Path,
     }
 }
 
-/// Timestamped traces kept in the logs folder; older ones are
+/// Timestamped traces kept in the profiles folder; older ones are
 /// deleted after a default-path dump, so profiles do not fill it.
 const DEFAULT_TRACES_KEPT: usize = 10;
 
@@ -1687,6 +1728,10 @@ impl FrameProfile {
                 return Err("profile trace is still writing".to_string());
             }
         }
+        // settle queued results before choosing what to write: a
+        // dump that finished since the last poll has already kept
+        // or superseded the retry snapshot
+        self.apply_trace_results();
         // a failed write's kept recording retries here when no live
         // recording is on
         let (rec, from_snapshot) = match self.trace.take() {
@@ -1703,7 +1748,7 @@ impl FrameProfile {
         // suffix only when the base name is taken in the same second)
         let explicit = self.trace_path.clone();
         let stamp = crate::snapshot::local_stamp();
-        let dir = crate::logging::logs_dir();
+        let dir = traces_dir();
         let shown = match &explicit {
             Some(path) => path.clone(),
             None => dir.join(format!("aurora-trace-{stamp}.json.gz")),
@@ -1789,11 +1834,25 @@ impl FrameProfile {
         };
         loop {
             if handle.is_finished() {
+                // queued like a polled result, then settled into
+                // the retry state at once: the exit dump decides
+                // its retry from it, so a joined success clears an
+                // older failed capture and a joined failure's
+                // recording stays eligible for the bounded retry
                 match handle.join() {
-                    Ok((Ok(_), _)) => {}
-                    Ok((Err(e), _)) => log::warn!("profile trace: {e}"),
-                    Err(_) => log::warn!("profile trace: writer panicked"),
+                    Ok((result, kept)) => {
+                        if let Err(e) = &result {
+                            log::warn!("profile trace: {e}");
+                        }
+                        self.trace_results.push_back((result, kept, false));
+                    }
+                    Err(_) => {
+                        log::warn!("profile trace: writer panicked");
+                        self.trace_results
+                            .push_back((Err("profile trace writer panicked".to_string()), None, false));
+                    }
                 }
+                self.apply_trace_results();
                 return;
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
@@ -1809,15 +1868,40 @@ impl FrameProfile {
     /// after the exit dump has joined it.
     pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
         self.queue_finished_writer();
-        let (result, kept) = self.trace_results.pop_front()?;
+        let (result, kept, applied) = self.trace_results.pop_front()?;
         // a failed write's recording is kept for the retry; a
-        // successful one supersedes any kept recording
-        if let Some(rec) = kept {
-            self.trace_snapshot = Some(rec);
-        } else if result.is_ok() {
-            self.trace_snapshot = None;
+        // successful one supersedes any kept recording (already
+        // settled by `apply_trace_results` when a dump or the exit
+        // path got here first: then the kept recording is gone)
+        if !applied {
+            if let Some(rec) = kept {
+                self.trace_snapshot = Some(rec);
+            } else if result.is_ok() {
+                self.trace_snapshot = None;
+            }
         }
         Some(result)
+    }
+
+    /// Settle queued dump results into the retry state, oldest
+    /// first, without consuming them: the frame-end poll still
+    /// shows each result, but a dump starting now (or the exit
+    /// dump) chooses what to write from the settled state — a
+    /// finished successful dump clears an older failed capture
+    /// instead of being overwritten by its retry, and a finished
+    /// failed write's recording becomes the retry candidate.
+    fn apply_trace_results(&mut self) {
+        for (result, kept, applied) in &mut self.trace_results {
+            if *applied {
+                continue;
+            }
+            *applied = true;
+            if let Some(rec) = kept.take() {
+                self.trace_snapshot = Some(rec);
+            } else if result.is_ok() {
+                self.trace_snapshot = None;
+            }
+        }
     }
 
     /// A finished dump worker's result, queued for the frame-end poll
@@ -1830,7 +1914,7 @@ impl FrameProfile {
                     Ok(pair) => pair,
                     Err(_) => (Err("profile trace writer panicked".to_string()), None),
                 };
-                self.trace_results.push_back(result);
+                self.trace_results.push_back((result.0, result.1, false));
             } else {
                 self.trace_writer = Some(handle);
             }
@@ -1845,19 +1929,25 @@ impl FrameProfile {
     /// and joined here, so the process cannot go out mid-write; joining
     /// blocks only these shutdown frames, never a measured one.
     pub fn dump_trace_on_exit(&mut self) {
-        // each wait bounded on its own: the still-writing dump gets
-        // one bound, and the active recording's dump a full bound of
-        // its own started after it, so the first cannot eat the
-        // second's time and leave it detached at the deadline; a
-        // stopped filesystem still cannot hold shutdown indefinitely
-        // (the waits are at most two bounds in the worst case)
-        if (self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some()) {
-            // finish a manual dump still writing first, so this dump
-            // is never refused for it
-            self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
-            if let Err(e) = self.dump_trace_async(false) {
-                log::warn!("profile trace: {e}");
-            }
+        // Settle finished dump results before choosing a retry, in
+        // order: a manual dump that already succeeded clears an
+        // older failed capture (its retry must not overwrite the
+        // success), and one that just failed leaves its recording
+        // as the retry candidate. Joining the still-writing dump
+        // settles its result the same way.
+        self.queue_finished_writer();
+        self.apply_trace_results();
+        self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
+        // each wait bounded on its own: the still-writing dump got
+        // one bound above, and this dump a full bound of its own
+        // started after it, so the first cannot eat the second's
+        // time and leave it detached at the deadline; a stopped
+        // filesystem still cannot hold shutdown indefinitely (the
+        // waits are at most two bounds in the worst case)
+        if ((self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some()))
+            && let Err(e) = self.dump_trace_async(false)
+        {
+            log::warn!("profile trace: {e}");
         }
         self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
     }
@@ -3242,13 +3332,13 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_usage=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         // the reordered parts keep their own values (not their
         // neighbours' in the trace order)
         assert!(l.contains("p_water_scan=2.00"), "{l}");
         assert!(l.contains("l_huds=3.00"), "{l}");
         assert!(
-            l.contains(" u_pass=0.85 | m_pre=0.00 m_packet=0.00 m_wait=0.00 m_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
+            l.contains(" u_pass=0.85 | m_pre=0.00 m_packet=0.00 m_wait=0.00 m_inline=0.00 m_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
         );
         let segment = |name: &str| l.split(name).nth(1).and_then(|s| s.split(" |").next()).unwrap_or_default();
@@ -3612,6 +3702,51 @@ mod tests {
         p.dump_trace_async(false).expect("the retry starts from the kept recording");
         p.join_trace_writer();
         assert!(dir.join("trace.json.gz").exists(), "the retry wrote the kept recording");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_successful_dump_settles_before_the_exit_retry() {
+        // an older failed capture is kept while a newer dump
+        // succeeds unpolled: at exit the success lands first and
+        // clears the retry, instead of the retry overwriting it
+        let dir = std::env::temp_dir().join(format!("aurora-trace-exit-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let mut p = FrameProfile::new(false);
+        p.trace_path = Some(dir.join("trace.json"));
+        p.trace_snapshot = Some(crate::profile_trace::Recorder::default());
+        p.trace_writer = Some(std::thread::spawn(|| (Ok((3, std::path::PathBuf::from("b.json"))), None)));
+        while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.dump_trace_on_exit();
+        assert!(
+            !dir.join("trace.json").exists(),
+            "the older failure was not retried over the success"
+        );
+        assert!(!p.trace_snapshot_pending());
+        // the poll still shows the successful dump afterwards
+        assert_eq!(p.take_finished_trace(), Some(Ok((3, std::path::PathBuf::from("b.json")))));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_joined_dump_keeps_its_recording_for_the_exit_retry() {
+        // a manual dump still writing at exit fails: its kept
+        // recording becomes the exit retry instead of being dropped
+        let dir = std::env::temp_dir().join(format!("aurora-trace-exit-failed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut p = FrameProfile::new(false);
+        p.trace_path = Some(dir.join("trace.json"));
+        p.trace_writer = Some(std::thread::spawn(|| {
+            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+        }));
+        while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.dump_trace_on_exit();
+        assert!(dir.join("trace.json").exists(), "the exit retry wrote the kept recording");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
