@@ -28945,6 +28945,10 @@ impl ApplicationHandler for App {
             },
             _ => None,
         };
+        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
+        // reaches neither egui nor a shortcut (keybinds::held_repeat)
+        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
+            if bound_key.is_some_and(|code| crate::keybinds::held_repeat(ke.repeat, &Input::key(code), &self.down)));
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
@@ -29047,6 +29051,7 @@ impl ApplicationHandler for App {
             || stationary_hidden_pointer
             || altgr_shortcut
             || claim_over_focus
+            || held_repeat
         {
             egui_winit::EventResponse {
                 consumed: false,
@@ -29188,7 +29193,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open {
+                if self.exit_prompt.open || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {
@@ -29198,8 +29203,6 @@ impl ApplicationHandler for App {
                     let pressed = ke.state == ElementState::Pressed;
                     let mods = self.key_mods(ke);
                     let altgr_text = self.altgr_text_input(ke);
-                    // W held for walking, then Ctrl+R: W's repeat keeps its hold
-                    let held_repeat = crate::keybinds::held_repeat(ke.repeat, &Input::key(code), &self.down);
                     // The spinning cat watches for its code (crate::oiia):
                     // the keys go on to do what they do.
                     if pressed && !ke.repeat {
@@ -29306,7 +29309,7 @@ impl ApplicationHandler for App {
                     // Command+Shift+W). Both keys are mods.ctrl. Reserve
                     // the physical key before gestures or movement can
                     // keep it held.
-                    if pressed && !held_repeat && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
+                    if pressed && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
                         self.check_temp_run();
                         return;
                     }
@@ -29358,7 +29361,7 @@ impl ApplicationHandler for App {
                     // would do nothing at all, and Escape would not leave
                     // the full-frame photo view while they are open.
                     let windows_drawn = self.windows_drawn();
-                    let build_shortcut = (pressed && windows_drawn && !held_repeat)
+                    let build_shortcut = (pressed && windows_drawn)
                         .then(|| {
                             crate::build::ui::Shortcut::take_native_key(
                                 &ke.logical_key,
@@ -29371,7 +29374,7 @@ impl ApplicationHandler for App {
                         })
                         .flatten();
                     let ui_shortcut = build_shortcut.is_some();
-                    let command_key = pressed && !held_repeat && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();
+                    let command_key = pressed && !altgr_text && self.settings.keybinds.triggered(&input, mods).is_some();
                     if ui_shortcut || command_key {
                         self.down.remove(&input);
                         self.check_temp_run();

@@ -2000,8 +2000,12 @@ pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<
 /// for Ctrl+R) is no shortcut press: it keeps its hold, as
 /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
 /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
-/// repeats Ctrl instead. A first press, or the repeat of a key the viewer
-/// does not hold (the R of a held Ctrl+R), still reaches the shortcuts.
+/// repeats Ctrl instead. The window event handler gives such a repeat to
+/// nothing else, egui included (its Undo, gestures, Close Window): Aurora's
+/// own, since the Second Life viewer and Firestorm do not shield a held key
+/// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
+/// on Windows. A first press, or the repeat of a key the viewer does not
+/// hold (the R of a held Ctrl+R), still reaches the shortcuts.
 pub fn held_repeat(repeat: bool, input: &Input, down: &HashSet<Input>) -> bool {
     repeat && down.contains(input)
 }
