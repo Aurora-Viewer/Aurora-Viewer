@@ -352,6 +352,9 @@ impl App {
         if self.snapshots.drawing() || self.inventory_images.photo.is_some() {
             return;
         }
+        // no photo is being drawn: a shot still under way has failed (a refused
+        // portrait is never drawn, so nothing comes back to clear it)
+        s.shooting = false;
         if s.shot_wanted {
             s.shot_wanted = false;
             s.shooting = true;
