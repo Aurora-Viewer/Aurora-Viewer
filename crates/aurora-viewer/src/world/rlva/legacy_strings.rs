@@ -57,6 +57,29 @@ pub fn remote_in(language: &str, key: Remote) -> &'static str {
     translated(language, key).unwrap_or_else(|| english(key))
 }
 
+/// The interface folders [`translated`] has a file for.
+const TRANSLATED: [&str; 8] = ["az", "de", "fr", "ja", "pl", "pt", "ru", "zh"];
+
+/// The texts RLVa answers with as an IM_BUSY_AUTO_RESPONSE: the replies
+/// RlvUtil::sendBusyMessage sends (indra/newview/rlvcommon.cpp, called from
+/// LLIMProcessing::processNewMessage and RlvHandler::onIMQuery). Firestorm
+/// never shows them to the restricted resident nor logs them.
+const BUSY_REPLIES: [Remote; 5] = [
+    Remote::BlockedReceiveIm,
+    Remote::BlockedTeleport,
+    Remote::ListDeny,
+    Remote::StopImNoSession,
+    Remote::StopImEndSession,
+];
+
+/// Whether `text` is one of RLVa's fixed busy replies, in any interface
+/// language: the one in use when it was sent may not be today's.
+pub fn is_busy_reply(text: &str) -> bool {
+    BUSY_REPLIES
+        .iter()
+        .any(|&key| english(key) == text || TRANSLATED.iter().any(|language| translated(language, key) == Some(text)))
+}
+
 fn english(key: Remote) -> &'static str {
     match key {
         Remote::HiddenGeneric => "(Hidden)",
@@ -169,5 +192,47 @@ mod tests {
             "*** The other party is not under a @startim restriction"
         );
         assert_eq!(remote_in("ja", Remote::BlockedTeleport), english(Remote::BlockedTeleport));
+    }
+
+    #[test]
+    fn every_busy_reply_is_recognised_in_every_language_and_nothing_else_is() {
+        // every catalogue Aurora ships, and more: a language with no file
+        // sends the English text
+        let languages = aurora_i18n::available_languages()
+            .map(|(code, _)| aurora_i18n::grid_code(code))
+            .chain(["en", "ko", "es"]);
+        for language in languages {
+            for key in BUSY_REPLIES {
+                assert!(is_busy_reply(remote_in(language, key)), "{language} {key:?}");
+            }
+            // what RLVa sends in place of our IM or a hidden location is
+            // dialog 0 content, kept in the history as sent
+            assert!(!is_busy_reply(remote_in(language, Remote::BlockedSendIm)), "{language}");
+            assert!(!is_busy_reply(remote_in(language, Remote::HiddenGeneric)), "{language}");
+        }
+        assert!(!is_busy_reply("hey"));
+        assert!(!is_busy_reply(""));
+    }
+
+    #[test]
+    fn the_translated_folders_are_every_folder_with_a_translation() {
+        let languages = aurora_i18n::available_languages()
+            .map(|(code, _)| aurora_i18n::grid_code(code))
+            .chain(["es", "it", "ko", "nl", "tr", "uk"]);
+        for language in languages {
+            let any = [
+                Remote::HiddenGeneric,
+                Remote::BlockedSendIm,
+                Remote::BlockedReceiveIm,
+                Remote::BlockedTeleport,
+                Remote::ListDeny,
+                Remote::ListSuffix,
+                Remote::StopImNoSession,
+                Remote::StopImEndSession,
+            ]
+            .into_iter()
+            .any(|key| translated(language, key).is_some());
+            assert_eq!(any, TRANSLATED.contains(&language), "{language}");
+        }
     }
 }

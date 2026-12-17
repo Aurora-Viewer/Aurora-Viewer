@@ -4,7 +4,7 @@
 //   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
 //   newview/llmoveview.cpp, newview/llmoveview.h,
 //   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
-//   newview/llviewermenu.cpp
+//   newview/llviewerinput.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -319,14 +319,15 @@ impl App {
     /// Reset the selected view without leaving that movement mode.
     pub(super) fn reset_gamepad_view(&mut self) {
         use crate::camera::VrView;
-        match self.vr_mode {
+        let mode = self.vr_mode;
+        match mode {
             Some(VrView::FirstPerson) => self.apply_vr_mode(VrView::FirstPerson),
-            Some(VrView::Avatar) => self.camera.vr_reset_avatar_view(&mut self.world.agent, &self.settings.camera),
-            _ if self.vr_mode == Some(VrView::Flycam) || self.joystick.active => {
-                if let Some(cam) = self.camera.flycam.as_mut() {
-                    cam.reset_orientation();
-                }
-            }
+            // the headset's avatar view, a flycam: by the app's view, so
+            // that a headset view never falls through to reset_camera_view,
+            // which would send it back here
+            _ if self
+                .camera
+                .reset_gamepad_camera_view(mode, &mut self.world.agent, &self.settings.camera, self.joystick.active) => {}
             _ if self.camera.mouselook() => {
                 self.world.agent.pitch = 0.0;
                 self.camera.reset_gamepad_mouselook_zoom();
@@ -482,6 +483,11 @@ impl App {
         }
     }
 
+    /// The joystick flycam's frame: the device flies it, and so do the
+    /// movement keys, in VR through the device's axes, on a screen through
+    /// the Game Control flycam's key path (`flycam_keys_step`), as the Legacy
+    /// Viewer's MODE_FLYCAM bindings fly its single flycam (#4613). The
+    /// avatar gets no input meanwhile.
     pub(super) fn joystick_flycam_step(&mut self, keys: &MoveInput, dt: f32) {
         if self.joystick_input_focused()
             && !self.options_ui.joystick_capturing()
@@ -517,6 +523,15 @@ impl App {
             } else {
                 cam.step(axes, profile, dt);
             }
+        }
+        if self.vr_camera.is_none() {
+            let profile = if self.joystick.flycam_gamepad {
+                &self.settings.gamepad
+            } else {
+                &self.settings.joystick
+            };
+            let allow_roll = !profile.auto_level;
+            self.flycam_keys_step(keys, allow_roll, dt);
         }
         self.input = MoveInput::default();
         self.fb_since = None;
@@ -1039,6 +1054,16 @@ impl App {
             )
         {
             self.toggle_joystick_flycam();
+        }
+        // with AURORA_DEMO_KEY=up, the key flies the flycam and the avatar
+        // stays put (#4613)
+        if mode == "flycam" && matches!(self.frame_count, 640 | 900) {
+            log::info!(
+                "demo flycam: frame={} flycam={:?} avatar={:?}",
+                self.frame_count,
+                self.camera.flycam.as_ref().map(|c| c.position),
+                self.world.agent.position
+            );
         }
     }
 }

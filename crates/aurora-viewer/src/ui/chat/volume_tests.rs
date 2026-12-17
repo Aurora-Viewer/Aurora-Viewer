@@ -96,6 +96,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             plain_history: false,
                             compact_automated: renderer == 4,
                             compact_notices: false,
+                            usernames: true,
                             menu: None,
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,
@@ -148,12 +149,9 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                                 egui::FontFamily::Proportional
                             };
                             assert_eq!(section.format.font_id.family, family, "{case}");
+                            // every volume in its sender's colour (#6040)
                             if text == "Volume text" && matches!(renderer, 0 | 5) {
-                                let color = match volume {
-                                    ChatType::Whisper => p.muted,
-                                    ChatType::Shout => p.ink,
-                                    _ => crate::ui::colors::chat_color(&line, &world),
-                                };
+                                let color = crate::ui::colors::chat_color(&line, &world);
                                 assert_eq!(section.format.color, color, "{case}");
                             }
                         }

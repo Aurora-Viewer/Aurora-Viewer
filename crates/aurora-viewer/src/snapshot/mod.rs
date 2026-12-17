@@ -263,8 +263,8 @@ pub struct Settings {
     pub base_name: String,
     pub guide: Guide,
     /// The shutter sound and the snapshot animation, for everyone around;
-    /// off: "Quiet snapshots" (PlayModeUISndSnapshot on). The photo window,
-    /// Preferences › Privacy and › Sound, and Advanced › Quiet snapshots
+    /// off: "Quiet photos" (PlayModeUISndSnapshot on). The photo window,
+    /// Preferences › Privacy and › Sound, and Advanced › Quiet photos
     /// all switch it.
     pub sound: bool,
     /// Size of a photo for the inventory (LastSnapshotToInventoryResolution).
@@ -901,6 +901,15 @@ impl ContextPass {
             ContextPass::Pending((size.0.div_ceil(CONTEXT_DIVISOR).max(16), size.1.div_ceil(CONTEXT_DIVISOR).max(16)))
         } else {
             ContextPass::None
+        }
+    }
+
+    /// The pixels left to draw for it: more than one tile's in a photo of
+    /// many small ones.
+    pub fn pixels(self) -> u64 {
+        match self {
+            ContextPass::Pending((width, height)) => u64::from(width) * u64::from(height),
+            ContextPass::None | ContextPass::Drawn => 0,
         }
     }
 
