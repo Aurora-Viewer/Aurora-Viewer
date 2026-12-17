@@ -699,7 +699,7 @@ impl Editing {
     }
 }
 
-/// "Copy to inventory"'s folder once selected (`take_visible`). Its items
+/// "Copy to inventory"'s folder once selected (`select_copied`). Its items
 /// keep arriving, and each one can move it in a date order, a folder
 /// sorting by its newest item (`ViewCache::prepare`): the list follows it so
 /// that it stays where it was on screen (`pin_copied_folder`), as
@@ -712,7 +712,7 @@ struct CopiedPin {
     since: PendingSelect,
     /// The selection the folder replaced (`selected`, `selection`,
     /// `keyboard_selection`), during the frame it is made in only: that
-    /// frame's inputs come after it (`take_visible` runs first), and a change
+    /// frame's inputs come after it (`select_copied` runs first), and a change
     /// of the view among them gives that selection back, as it would have
     /// dropped the waiting one.
     before: Option<(Option<Uuid>, HashSet<Uuid>, bool)>,
@@ -1075,6 +1075,9 @@ pub struct InventoryUi {
     /// The "Search in" field this window lists with (`sees_search_field`).
     search_field: view::SearchField,
     copied_row: Option<CopiedRow>,
+    /// The copied folder's waiting row was drawn last frame
+    /// (`forget_visible`), for `select_copied`.
+    copied_shown: bool,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
     /// once a search is emptied.
@@ -1609,7 +1612,7 @@ impl InventoryUi {
     /// (Firestorm, indra/newview/llfloateropenobject.cpp) selects it in the active
     /// inventory panel (setSelection, TAKE_FOCUS_NO). The folder is still
     /// empty, and the filter may leave it out: the selection waits until its
-    /// row is drawn (`take_visible`), so Recent Items shows it selected once
+    /// row is drawn (`select_copied`), so Recent Items shows it selected once
     /// its items arrive, and what the filter hides is never selected.
     /// The tab's saved filters are loaded first (`controls::init_filters`),
     /// as the window's first draw would: they are the view the folder waits
@@ -1683,35 +1686,54 @@ impl InventoryUi {
         self.take_visible_after(false);
     }
 
-    /// Once a frame, before the rows are drawn again: the rows drawn last
-    /// frame are forgotten, after a waiting selection whose row was among
-    /// them is made (`show_copied_folder`), and kept in place from then on
-    /// (`CopiedPin`). Not in a frame whose `input` acts on the selection
-    /// (`selection_input`): that input was given on the selection drawn
-    /// last frame, which a Delete, F2, Ctrl+C, a Ctrl-click or a key must
-    /// still find, so the folder waits for the next frame without it.
+    /// A window's two steps in one, as the tests draw it: the rows drawn
+    /// last frame forgotten, then the waiting selection made.
+    #[cfg(test)]
     fn take_visible_after(&mut self, input: bool) {
+        self.forget_visible();
+        self.select_copied(input);
+    }
+
+    /// Once a frame, whether the window is drawn or not, before its rows are
+    /// drawn again: the rows drawn last frame are forgotten (a rename whose
+    /// row is no longer drawn ends, `finish_hidden_rename`), noting whether
+    /// the copied folder's waiting row was among them (`select_copied`).
+    fn forget_visible(&mut self) {
         let dropped = self.drop_stale_pending();
         // the frame the folder was selected in is over
         if let Some(pin) = &mut self.copied_pin {
             pin.before = None;
         }
-        if !dropped
-            && !input
-            && let Some(id) = self.pending_select.as_ref().map(|pending| pending.id)
-            && self.visible.contains(&id)
-        {
-            self.pending_select = None;
-            let before = (self.selected, std::mem::take(&mut self.selection), self.keyboard_selection);
-            self.keyboard_selection = false;
-            self.selected = Some(id);
-            self.selection.insert(id);
-            self.copied_pin = Some(CopiedPin {
-                since: PendingSelect::of(self, id),
-                before: Some(before),
-            });
-        }
+        self.copied_shown = !dropped
+            && self
+                .pending_select
+                .as_ref()
+                .is_some_and(|pending| self.visible.contains(&pending.id));
         self.visible.clear();
+    }
+
+    /// In the window's own pass, before its rows: a waiting selection whose
+    /// row was drawn last frame (`forget_visible`) is made
+    /// (`show_copied_folder`), and kept in place from then on (`CopiedPin`).
+    /// Not in a frame whose `input` acts on the selection
+    /// (`selection_input`): that input was given on the selection drawn
+    /// last frame, which a Delete, F2, Ctrl+C, a Ctrl-click or a key must
+    /// still find, so the folder waits for the next frame without it.
+    fn select_copied(&mut self, input: bool) {
+        if !std::mem::take(&mut self.copied_shown) || input || self.drop_stale_pending() {
+            return;
+        }
+        let Some(id) = self.pending_select.take().map(|pending| pending.id) else {
+            return;
+        };
+        let before = (self.selected, std::mem::take(&mut self.selection), self.keyboard_selection);
+        self.keyboard_selection = false;
+        self.selected = Some(id);
+        self.selection.insert(id);
+        self.copied_pin = Some(CopiedPin {
+            since: PendingSelect::of(self, id),
+            before: Some(before),
+        });
     }
 
     /// The user chose or went elsewhere since the folder started waiting
@@ -1772,7 +1794,7 @@ impl InventoryUi {
     /// the row already selected does (`PendingSelect`); when no key is
     /// taken (letters that find no row) the folder stays selected. A folder
     /// still waiting gives way to a key taken the same way. The folder is
-    /// only selected in a frame without input (`take_visible_after`): in
+    /// only selected in a frame without input (`select_copied`): in
     /// that frame this mostly serves what comes without it, a Delete's
     /// next row.
     pub(super) fn keys_before_copied(&mut self, keys: impl FnOnce(&mut Self) -> bool) -> bool {
@@ -3970,7 +3992,7 @@ fn inventory_contents(
 /// key pressed or a text typed (Delete, F2, Enter, the arrows, letters), a
 /// clipboard command, or a mouse button pressed, held or released (a click
 /// lands on its release, after its press in an earlier frame). The copied
-/// folder waits for a frame without it (`InventoryUi::take_visible_after`).
+/// folder waits for a frame without it (`InventoryUi::select_copied`).
 /// Read in the inventory window's own pass: a window outside the viewer
 /// has its own viewport, whose input the viewer's pass does not hold.
 fn selection_input(ctx: &egui::Context) -> bool {
@@ -4320,6 +4342,7 @@ pub fn show(
     context_catalog::process_deferred(inv, st, prefs, &facts, &mut actions);
     delete::finish_detach(inv, st, prefs, &facts, &mut actions);
     bulk_permissions::show(ctx, p, inv, st, world.agent_id, &mut actions);
+    st.forget_visible();
     fetch_whole_inventory(inv, st);
     // Copied folders load their whole tree for the paste; once loaded, they
     // are not walked again every frame until the inventory changes.
@@ -4406,7 +4429,7 @@ pub fn show(
     floater.show(ctx, p, open, |ui| {
         // in the window's own pass, which holds its input when it is
         // outside the viewer (`selection_input`)
-        st.take_visible_after(selection_input(ui.ctx()));
+        st.select_copied(selection_input(ui.ctx()));
         if let Some(dual) = dual.as_deref_mut() {
             let available = ui.available_size();
             let separator_width = 8.0;
@@ -4585,9 +4608,13 @@ pub fn show(
             fetch_whole_inventory(&mut world.inventory, &mut w.state);
         }
         w.state.focus_search = w.open && (w.state.focus_search || !w.state.was_open);
-        // the waiting copied folder is taken in the window's own pass, which
-        // holds its input when it is outside the viewer (`selection_input`)
+        // the waiting copied folder is selected in the window's own pass,
+        // which holds its input when it is outside the viewer
+        // (`selection_input`)
         let takes_visible = !w.hosted();
+        if takes_visible {
+            w.state.forget_visible();
+        }
         w.state.clipboard.clone_from(&st.clipboard);
         w.state.cut = st.cut;
         clipboard::prepare(&mut w.state);
@@ -4642,7 +4669,7 @@ pub fn show(
             w.state.aurora = None;
             floater.show(ctx, p, &mut w.open, |ui| {
                 if takes_visible {
-                    w.state.take_visible_after(selection_input(ui.ctx()));
+                    w.state.select_copied(selection_input(ui.ctx()));
                 }
                 if w.additional || w.state.torn_off {
                     inventory_contents(ui, p, icons, &mut world.inventory, &mut w.state, prefs, &facts, &mut actions);
@@ -4689,7 +4716,7 @@ pub fn show(
             let floater = title_width_action(floater, layout, &mut widen, &mut narrow);
             floater.show(ctx, p, &mut w.open, |ui| {
                 if takes_visible {
-                    w.state.take_visible_after(selection_input(ui.ctx()));
+                    w.state.select_copied(selection_input(ui.ctx()));
                 }
                 aurora::contents(
                     ui,
@@ -6107,6 +6134,45 @@ mod tests {
             st.take_visible();
             assert_eq!(st.selected, None, "{key:?}");
         }
+    }
+
+    /// A window whose body is not drawn (closed, minimized) still forgets
+    /// its rows every frame, so a rename whose row it no longer draws ends
+    /// (`finish_hidden_rename`); the copied folder is only selected in a
+    /// body drawn, from the rows drawn the frame before it.
+    #[test]
+    fn a_window_not_drawn_forgets_its_rows_and_selects_nothing() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            rename: Some(InlineRename {
+                id: row,
+                name: "Renamed".into(),
+                focus: true,
+            }),
+            ..Default::default()
+        };
+        st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+        st.visible.extend([row, folder]);
+        // closed with Ctrl+W: its body is not drawn this frame
+        st.forget_visible();
+        assert!(st.visible.is_empty());
+        finish_hidden_rename(&inv, &mut st, &mut vec![]);
+        assert!(st.rename.is_none(), "the rename of a row no longer drawn ends");
+        // nor the next one: nothing drawn, nothing selected when it shows again
+        st.forget_visible();
+        st.select_copied(false);
+        assert_eq!(st.selected, Some(row));
+        assert!(st.pending_select.is_some(), "still waiting for its row");
+        st.visible.push(folder);
+        st.forget_visible();
+        st.select_copied(false);
+        assert_eq!(st.selected, Some(folder), "drawn, then selected in the body that follows");
     }
 
     /// Review of PR #5711: a command started on the selection while the
