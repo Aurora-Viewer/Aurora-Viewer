@@ -276,23 +276,6 @@ impl WebView {
         self.gesture = None;
     }
 
-    /// The page starts a navigation to `uri`. To another origin, the page
-    /// that is leaving no longer speaks for the browser, and the press it was
-    /// given does not pass to the next one: Chromium ends the transient
-    /// activation when the frame commits another document, so the next
-    /// page's `onload` `window.open` gets nothing from the click that led
-    /// there (`take_gesture`).
-    fn navigate_begin(&mut self, uri: String) {
-        if !uri.is_empty() {
-            if origin(&uri) != self.document {
-                self.document = None;
-                self.gesture = None;
-            }
-            self.location = uri;
-        }
-        self.loading = true;
-    }
-
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
         self.plugin.as_mut()
     }
@@ -525,15 +508,25 @@ impl WebView {
                         self.load_secs = Some(t.elapsed().as_secs_f32());
                     }
                     if !uri.is_empty() {
-                        self.document = origin(&uri);
+                        commit_document(&mut self.document, &mut self.gesture, &uri);
                         self.location = uri;
                     }
                     self.loading = false;
                 }
-                MediaEvent::NavigateBegin(uri) => self.navigate_begin(uri),
+                MediaEvent::NavigateBegin(uri) => {
+                    if !uri.is_empty() {
+                        // a navigation to another origin: the page that is
+                        // leaving no longer speaks for the browser
+                        if origin(&uri) != self.document {
+                            self.document = None;
+                        }
+                        self.location = uri;
+                    }
+                    self.loading = true;
+                }
                 MediaEvent::LocationChanged(uri) if !uri.is_empty() => {
                     // reported when the navigation commits
-                    self.document = origin(&uri);
+                    commit_document(&mut self.document, &mut self.gesture, &uri);
                     self.location = uri;
                 }
                 MediaEvent::CursorChanged(c) => self.cursor = c,
@@ -946,6 +939,23 @@ fn new_windows_open(ctx: &egui::Context) -> bool {
         .unwrap_or(false)
 }
 
+/// The page committed `uri` (location_changed, navigate_complete): its origin
+/// is the document that speaks for the browser from now on. A document of
+/// another origin does not inherit the press the last one was given:
+/// Chromium ends the transient activation when the frame commits another
+/// document, so the next page's `onload` `window.open` gets nothing from the
+/// click that led there (`take_gesture`). The CEF plugin's navigate_begin
+/// carries no address (MediaPluginCEF::onLoadStartCallback, Firestorm,
+/// indra/media_plugins/cef/media_plugin_cef.cpp), so this is decided at the
+/// commit.
+fn commit_document(document: &mut Option<String>, gesture: &mut Option<Instant>, uri: &str) {
+    let committed = origin(uri);
+    if committed != *document {
+        *gesture = None;
+    }
+    *document = committed;
+}
+
 /// A press on the page starts the time in which it may open one new window;
 /// its own release starts it again, a link following the release, without
 /// giving a second one. A release that ends a press made elsewhere (a drag
@@ -1135,22 +1145,22 @@ mod tests {
     }
 
     /// Review of PR #5705: a click that leads to another origin does not
-    /// lend its press to the next page; a navigation within the same origin
-    /// keeps it.
+    /// lend its press to the next page; a page of the same origin keeps it.
+    /// The plugin's navigate_begin has no address, so the commit decides.
     #[test]
     fn a_press_does_not_pass_to_a_page_of_another_origin() {
-        let mut page = WebView {
-            document: origin("https://marketplace.secondlife.com/p/1"),
-            gesture: Some(Instant::now()),
-            ..Default::default()
-        };
-        page.navigate_begin("https://marketplace.secondlife.com/p/2".into());
-        assert!(page.gesture.is_some(), "same origin: the press stays");
-        assert!(page.loading);
-        page.navigate_begin("https://example.com/".into());
-        assert_eq!(page.gesture, None, "another origin: the press is gone");
-        assert_eq!(page.document, None);
-        assert_eq!(page.location, "https://example.com/");
+        let mut document = origin("https://marketplace.secondlife.com/p/1");
+        let mut gesture = Some(Instant::now());
+        commit_document(&mut document, &mut gesture, "https://marketplace.secondlife.com/p/2#reviews");
+        assert!(gesture.is_some(), "same origin: the press stays");
+        commit_document(&mut document, &mut gesture, "https://example.com/");
+        assert_eq!(gesture, None, "another origin: the press is gone");
+        assert_eq!(document, origin("https://example.com/"));
+        // the first page of a browser (no document yet) starts without a press
+        let (mut document, mut gesture) = (None, Some(Instant::now()));
+        commit_document(&mut document, &mut gesture, "https://example.com/");
+        assert_eq!(gesture, None);
+        assert_eq!(document, origin("https://example.com/"));
     }
 
     #[test]
