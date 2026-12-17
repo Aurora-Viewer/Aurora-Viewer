@@ -239,8 +239,9 @@ enum Save {
     /// Restore gave the settings kept aside back: the file goes once they
     /// are on the disk, in turn after them (`Settings::save_then`). If they
     /// cannot be saved, it stays, and the card offers it again at the next
-    /// start.
-    ThenRemoveBackup,
+    /// start. The settings it gave back: the file goes only while it still
+    /// holds them ([`remove_restored`]).
+    ThenRemoveBackup(Box<Backup>),
 }
 
 /// The card once every answer is in, checked against the level now: a card
@@ -305,13 +306,11 @@ impl Job {
     /// with whether the last session ended in GPU trouble, whether settings
     /// are kept aside, whether they are older, and whether the Potato level
     /// changed nothing: then no card, as `--safe` changed nothing and kept
-    /// nothing), checked against the level now ([`shown_on`]). `files`: the
-    /// save queue and the file, for a removal Restore asks.
+    /// nothing), checked against the level now ([`shown_on`]).
     fn settle(
         &mut self,
         settings: &mut crate::settings::Settings,
         card: &mut Option<SafeGraphics>,
-        files: (&std::path::Path, &std::path::Path),
         start_card: impl FnOnce(bool, bool, bool, bool) -> Option<SafeGraphics>,
     ) -> Settled {
         let mut settled = Settled::default();
@@ -393,17 +392,19 @@ impl Job {
                     } else {
                         match restored {
                             Restored::Done(backup) => {
-                                (*backup).write(settings);
+                                backup.as_ref().clone().write(settings);
                                 log::info!("graphics settings restored from {FILE}");
                                 self.older = false;
                                 waiting.card = None;
-                                settled.save = Some(Save::ThenRemoveBackup);
+                                settled.save = Some(Save::ThenRemoveBackup(backup));
                             }
                             Restored::Gone => {
+                                // nothing removed: whoever removed it took
+                                // its mark of older settings along
+                                // ([`remove_now`]), and another viewer may
+                                // have kept settings aside since
+                                // (CodeRabbit on #6669)
                                 log::info!("nothing to restore: {FILE} removed meanwhile");
-                                // its mark of older settings, if any, goes
-                                // with it
-                                remove_backup(files.0, files.1.to_owned());
                                 self.older = false;
                                 waiting.card = None;
                             }
@@ -551,6 +552,25 @@ fn remove_now(path: &std::path::Path) {
         Ok(()) => forget_older(path),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => forget_older(path),
         Err(e) => log::warn!("{FILE} not removed ({e})"),
+    }
+}
+
+/// The file removed once the settings Restore gave back are saved, from a
+/// save thread of [`queue_path`], only while it still holds them
+/// (`restored`): two viewers of one user share it, and the other may have
+/// kept its own settings aside since this one read it (CodeRabbit on
+/// #6669). One that holds other settings, or cannot be read, stays: the
+/// next start offers it back, or lets it go once the level is not Potato
+/// ([`left_by_hand`]). No lock between the viewers, like the other files
+/// of the user's folder (`settings.json` is saved by the last of them,
+/// instances.rs): a backup the other writes between this read and the
+/// removal is lost, a window of one unlink.
+fn remove_restored(path: &std::path::Path, restored: &Backup) {
+    match load_backup(path) {
+        Ok(kept) if kept == *restored => remove_now(path),
+        Ok(_) => log::info!("{FILE} kept: written again since Restore read it"),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => log::warn!("{FILE} kept: not read again before its removal ({e})"),
     }
 }
 
@@ -922,21 +942,38 @@ impl App {
         }
     }
 
+    /// At exit, before the settings' last save: the answers of a Use or a
+    /// Restore chosen just before quitting, which the frame has not taken
+    /// yet, are taken now, so that the settings saved are the ones they give
+    /// (CodeRabbit on #6669: a Restore left the Potato level saved, its file
+    /// for the next start). Waits only while a step is unanswered, for the
+    /// settings' save queue, which the exit waits for next all the same
+    /// (`saves::BEFORE_READ` at most). A queue that does not answer by then
+    /// leaves the settings as they are: the file is removed only once the
+    /// settings it gave back are saved, so the next start offers it again,
+    /// and the exit stays bounded (#3466).
+    pub(super) fn settle_safe_graphics_before_exit(&mut self) {
+        if self.safe_graphics.busy() {
+            crate::saves::wait_for(&queue_path(), crate::saves::BEFORE_READ);
+            self.poll_safe_graphics();
+        }
+    }
+
     /// The answers of the save queue taken in ([`Job::settle`]): the login
     /// card they leave, shown with a repaint, and the settings they change
     /// saved.
     pub(super) fn poll_safe_graphics(&mut self) {
-        let (queue, path) = (queue_path(), backup_path());
         let settled = self
             .safe_graphics
-            .settle(&mut self.settings, &mut self.login_form.safe_graphics, (&queue, &path), start_card);
+            .settle(&mut self.settings, &mut self.login_form.safe_graphics, start_card);
         match settled.save {
             Some(Save::Plain) => {
                 self.settings.save();
                 self.snapshots.settings_changed = true;
             }
-            Some(Save::ThenRemoveBackup) => {
-                self.settings.save_then(move || remove_now(&path));
+            Some(Save::ThenRemoveBackup(restored)) => {
+                let path = backup_path();
+                self.settings.save_then(move || remove_restored(&path, &restored));
                 self.snapshots.settings_changed = true;
             }
             None => {}
@@ -1205,14 +1242,11 @@ mod tests {
         choose(&mut job, &settings, &mut card, (&queue, &path), done);
         assert_eq!(card, None, "the card hidden until the backup answers");
         assert!(job.busy(), "another Use or a Restore meanwhile is ignored");
-        assert_eq!(
-            job.settle(&mut settings, &mut card, (&queue, &path), safe_start),
-            Settled::default()
-        );
+        assert_eq!(job.settle(&mut settings, &mut card, safe_start), Settled::default());
         assert_eq!(Backup::read(&settings), high, "nothing applied before the backup");
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(
             settled,
             Settled {
@@ -1237,7 +1271,7 @@ mod tests {
         let medium = Backup::read(&settings);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(card, None);
         assert_eq!(Backup::read(&settings), medium, "the level chosen since stays");
@@ -1250,7 +1284,7 @@ mod tests {
         let (done, woke) = woken();
         choose(&mut job, &settings, &mut card, (&queue, &missing), done);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &missing), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(Backup::read(&settings), high, "nothing replaced");
         assert_eq!(card, None);
@@ -1607,10 +1641,7 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied with no wait");
         assert_eq!(card, None, "the card hidden until the backup answers");
-        assert!(
-            !job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown,
-            "no answer yet"
-        );
+        assert!(!job.settle(&mut settings, &mut card, safe_start).shown, "no answer yet");
         assert_eq!(card, None);
         assert!(job.busy(), "a Use meanwhile is ignored");
         // the Potato level's save, asked next: it finds the backup written
@@ -1623,13 +1654,10 @@ mod tests {
         let found = saved_rx.recv_timeout(Duration::from_secs(10)).expect("saved");
         assert_eq!(found, Some(before.clone()), "the backup lands before the Potato level is saved");
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active), "the way back, a frame later");
         assert!(!job.busy() && !job.older);
-        assert!(
-            !job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown,
-            "settled once"
-        );
+        assert!(!job.settle(&mut settings, &mut card, safe_start).shown, "settled once");
         // the backup cannot be written (no such folder): the Potato level
         // applies all the same, and the card says nothing was kept
         let mut settings = crate::settings::Settings::default();
@@ -1640,7 +1668,7 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied though not kept");
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::NotKept), "nothing kept aside: no offer, no way back");
         assert!(!job.older);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1661,11 +1689,11 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         // the start, before the answer
         job.waiting.as_mut().expect("waiting").start = Some(true);
-        assert!(!job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(!job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, None);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Asked), "said as asked, after trouble too");
         // over older settings it could not replace: said as older
         mark_older(&path);
@@ -1674,7 +1702,7 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         job.waiting.as_mut().expect("waiting").start = Some(false);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Older));
         assert!(job.older);
         // nothing could be kept aside: the card says so, after trouble too
@@ -1686,7 +1714,7 @@ mod tests {
             force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
             job.waiting.as_mut().expect("waiting").start = Some(trouble);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+            assert!(job.settle(&mut settings, &mut card, safe_start).shown);
             assert_eq!(card, expected, "trouble: {trouble}");
             assert!(!job.older);
         }
@@ -1739,7 +1767,7 @@ mod tests {
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
         woke2.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active));
         assert_eq!(read_backup(&path), Some(high.clone()));
         // a Use refused, overtaken by forced safe graphics: their Potato
@@ -1755,7 +1783,7 @@ mod tests {
         force(&mut lost, &mut job, &mut lost_card, (&missing_queue, &missing), "in a test", done);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut lost, &mut lost_card, (&missing_queue, &missing), safe_start);
+        let settled = job.settle(&mut lost, &mut lost_card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(Preset::matching(&lost), Some(Preset::Potato));
         assert_eq!(lost_card, Some(SafeGraphics::NotKept));
@@ -1769,7 +1797,7 @@ mod tests {
         job.declined();
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active));
         // Stay while the forced backup is unanswered: its removal lands
         // after the backup, and the late answer brings no card back
@@ -1784,7 +1812,7 @@ mod tests {
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists(), "removed after the forced backup, not before");
-        assert!(!job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(!job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, None);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -1795,7 +1823,8 @@ mod tests {
     /// writes asked before it, and the frame takes the answer: the settings
     /// back and the file removed once they are saved, the file kept when it
     /// cannot be read, nothing restored over settings changed meanwhile or
-    /// over forced safe graphics asked since.
+    /// over forced safe graphics asked since. A file another viewer of the
+    /// user kept aside after the read is never removed.
     #[test]
     fn restore_reads_the_file_on_the_save_queue() {
         use std::time::Duration;
@@ -1812,27 +1841,38 @@ mod tests {
         restore(&mut job, &settings, &mut card, (&queue, &path), done);
         assert_eq!(card, None, "hidden until the file is read");
         assert!(job.busy());
-        assert_eq!(
-            job.settle(&mut settings, &mut card, (&queue, &path), safe_start),
-            Settled::default()
-        );
+        assert_eq!(job.settle(&mut settings, &mut card, safe_start), Settled::default());
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(
             settled,
             Settled {
                 shown: true,
-                save: Some(Save::ThenRemoveBackup)
+                save: Some(Save::ThenRemoveBackup(Box::new(high.clone())))
             }
         );
         assert_eq!(Backup::read(&settings), high, "the settings kept aside are back");
         assert_eq!(card, None);
         // the App saves them, then the file goes
-        let removed = path.clone();
-        settings.clone().write_in_turn(queue.clone(), move || remove_now(&removed));
+        let (removed, restored) = (path.clone(), high.clone());
+        settings
+            .clone()
+            .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
+        // another viewer of the user kept its own settings aside after the
+        // read: they stay
+        let mut other = crate::settings::Settings::default();
+        Preset::Low.apply(&mut other);
+        write_backup(&path, &Backup::read(&other)).expect("written");
+        let (removed, restored) = (path.clone(), high.clone());
+        settings
+            .clone()
+            .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(read_backup(&path), Some(Backup::read(&other)), "not the one restored: kept");
+        std::fs::remove_file(&path).unwrap();
         // the file cannot be understood (a later version's): it stays, and
         // the card says so
         Preset::Potato.apply(&mut settings);
@@ -1842,7 +1882,7 @@ mod tests {
         let (done, woke) = woken();
         restore(&mut job, &settings, &mut card, (&queue, &path), done);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(card, Some(SafeGraphics::Unread));
         assert_eq!(Backup::read(&settings), potato, "nothing changed");
@@ -1858,7 +1898,7 @@ mod tests {
         let changed = Backup::read(&settings);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(Backup::read(&settings), changed);
         assert_eq!(card, Some(SafeGraphics::Active));
@@ -1873,20 +1913,24 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato));
         assert_eq!(card, Some(SafeGraphics::Active));
-        assert_eq!(read_backup(&path), Some(high), "kept, for the way back");
-        // no file any more: nothing restored, and the card goes
+        assert_eq!(read_backup(&path), Some(high.clone()), "kept, for the way back");
+        // no file any more: nothing restored, and the card goes; a file
+        // another viewer kept aside since the read stays
         std::fs::remove_file(&path).unwrap();
         let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
         let (done, woke) = woken();
         restore(&mut job, &settings, &mut card, (&queue, &path), done);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        write_backup(&path, &high).expect("written");
+        let settled = job.settle(&mut settings, &mut card, safe_start);
         assert_eq!(settled, Settled { shown: true, save: None });
         assert_eq!(card, None);
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(path.exists(), "not removed: it is not the file read");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1921,7 +1965,7 @@ mod tests {
         Preset::Medium.apply(&mut settings);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, None, "Medium stays, and no card says otherwise");
         assert_eq!(Preset::matching(&settings), Some(Preset::Medium));
         assert!(path.exists(), "the settings kept aside stay, for the next start to let go");
@@ -1951,7 +1995,7 @@ mod tests {
         }
         // after GPU losses on the login screen, the offer of the last
         // session's trouble shown: the backup cannot be written
-        let (dir, queue, path) = files();
+        let (dir, queue, _) = files();
         let missing = dir.join("missing").join(FILE);
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
@@ -1959,7 +2003,7 @@ mod tests {
         let (done, woke) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert!(job.settle(&mut settings, &mut card, safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::NotKept));
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "the safe graphics stay on");
         assert!(!missing.exists());
@@ -2047,7 +2091,7 @@ mod tests {
             force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
             job.waiting.as_mut().expect("waiting").start = Some(trouble);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+            assert!(job.settle(&mut settings, &mut card, safe_start).shown);
             assert_eq!(card, None, "trouble: {trouble}");
             assert!(!path.exists(), "nothing written");
             assert!(!job.older);
@@ -2063,7 +2107,7 @@ mod tests {
             let (done, woke) = woken();
             force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+            assert!(job.settle(&mut settings, &mut card, safe_start).shown);
             assert_eq!(card, after, "{before:?}");
             assert!(!path.exists(), "nothing written");
         }

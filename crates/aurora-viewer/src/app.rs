@@ -8475,6 +8475,8 @@ impl App {
         if let Some(path) = self.name_cache_path() {
             self.world.social.avatar_names.save(&path);
         }
+        // a safe graphics Use or Restore chosen just before: its settings
+        self.settle_safe_graphics_before_exit();
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
