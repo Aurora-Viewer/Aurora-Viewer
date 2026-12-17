@@ -1850,14 +1850,8 @@ exit-waiting = ログアウトしています…
 exit-logout = ログアウト
 exit-logout-hint = セッションを終了してログイン画面に戻ります。
 exit-quit = 終了
-friend-exit-title = { $count ->
-    [one] フレンド申請が返答を待っています
-   *[other] { $count }件のフレンド申請が返答を待っています
-    }
-friend-exit-body = { $count ->
-    [one] この住人からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
-   *[other] これらの住人からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
-    }
+friend-exit-title = { $count }件のフレンド申請が返答を待っています
+friend-exit-body = 以下の住人（{ $count }人）からのフレンド申請にまだ返答していません。申請はログアウトすると残りません。今終了すると消えてしまいます。
 friend-exit-answer = 今すぐ返答
 friend-exit-quit-anyway = それでも終了
 friend-exit-logout-anyway = それでもログアウト

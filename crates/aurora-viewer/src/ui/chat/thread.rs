@@ -112,6 +112,9 @@ pub(super) fn draw(
         return;
     }
     if let ChatKind::FriendOffer(offer) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::friend_card::draw_card(ui, env, line, offer, indent);
         return;
     }

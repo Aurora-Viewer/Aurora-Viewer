@@ -8449,6 +8449,10 @@ impl App {
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
             self.exit_prompt.open = false;
+            // an editor stopped the exit: no restart waits for a later quit
+            // (one given back by "Quit anyway" included)
+            self.restart_after_exit = false;
+            self.restart_into_vr = false;
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -8464,6 +8468,57 @@ impl App {
             self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
         }
+    }
+
+    /// The exit's questions: the exit prompt, then the friendship offers
+    /// still waiting (ui/friend_exit.rs). Every frame that can take an exit
+    /// draws both, the ones that show the world alone (interface off, the
+    /// Director's playback, the full-frame photo) included: a held exit
+    /// would otherwise wait behind a dialog nobody sees.
+    fn exit_dialogs(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) -> Option<ui::exit::Action> {
+        let mut exit = self.exit_prompt.show(ctx, p, self.in_world());
+        if !self.friend_exit.open() {
+            return exit;
+        }
+        let names: Vec<String> = if self.in_world() {
+            let scope = crate::world::names::NameScope::Roster;
+            self.world
+                .waiting_friend_offers()
+                .into_iter()
+                .map(|from| {
+                    Some(self.world.social.display_name_in(scope, &from))
+                        .filter(|n| n != "…")
+                        .or_else(|| self.world.person_name_in(scope, &from))
+                        .unwrap_or_else(|| from.to_string())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        match self.friend_exit.show(ctx, p, &names) {
+            Some(ui::friend_exit::Choice::Leave(held)) => {
+                log::info!("exit goes on: the friendship offers waiting are dropped");
+                self.restart_after_exit |= held.restart;
+                self.restart_into_vr |= held.restart_into_vr;
+                self.exit_prompt.request();
+                exit = Some(held.action);
+            }
+            Some(ui::friend_exit::Choice::Answer) => {
+                // the world alone shows no bell nor conversation: the
+                // interface comes back first
+                if self.interface.ui_off {
+                    self.interface.set_ui_off(ctx, false);
+                }
+                // the offers under the bell, and the first one's card
+                self.notif_ui.open = true;
+                self.notif_ui.center.tab = ui::notification_center::Tab::ToDo;
+                if let Some(first) = self.world.waiting_friend_offers().first().copied() {
+                    self.on_ctx_action(ui::context::CtxAction::Im(first));
+                }
+            }
+            None => {}
+        }
+        exit
     }
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
@@ -21124,7 +21179,7 @@ impl App {
                     ctx.memory_mut(|m| m.stop_text_input());
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     return a;
@@ -21138,7 +21193,7 @@ impl App {
                     }
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     return a;
@@ -21183,7 +21238,7 @@ impl App {
                         self.env_actions(reset);
                     }
                     // the exit's question still shows over the photo mode
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     return a;
@@ -24678,42 +24733,7 @@ impl App {
             matches!(self.screen, Screen::Login) && !self.login_form.busy || self.demo,
             self.net.runtime(),
         );
-        a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
-        if self.friend_exit.open() {
-            let names: Vec<String> = if self.in_world() {
-                let scope = crate::world::names::NameScope::Roster;
-                self.world
-                    .waiting_friend_offers()
-                    .into_iter()
-                    .map(|from| {
-                        Some(self.world.social.display_name_in(scope, &from))
-                            .filter(|n| n != "…")
-                            .or_else(|| self.world.person_name_in(scope, &from))
-                            .unwrap_or_else(|| from.to_string())
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            match self.friend_exit.show(&ctx, &p, &names) {
-                Some(ui::friend_exit::Choice::Leave(held)) => {
-                    log::info!("exit goes on: the friendship offers waiting are dropped");
-                    self.restart_after_exit |= held.restart;
-                    self.restart_into_vr |= held.restart_into_vr;
-                    self.exit_prompt.request();
-                    a.exit = Some(held.action);
-                }
-                Some(ui::friend_exit::Choice::Answer) => {
-                    // the offers under the bell, and the first one's card
-                    self.notif_ui.open = true;
-                    self.notif_ui.center.tab = ui::notification_center::Tab::ToDo;
-                    if let Some(first) = self.world.waiting_friend_offers().first().copied() {
-                        self.on_ctx_action(ui::context::CtxAction::Im(first));
-                    }
-                }
-                None => {}
-            }
-        }
+        a.exit = self.exit_dialogs(&ctx, &p);
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();

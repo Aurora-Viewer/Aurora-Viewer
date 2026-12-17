@@ -7236,6 +7236,7 @@ impl World {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
         self.close_orphan_friend_offers();
+        self.restore_friend_cards();
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }

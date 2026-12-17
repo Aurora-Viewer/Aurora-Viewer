@@ -28,7 +28,7 @@
 //! (`World::waiting_friend_offers`).
 
 use super::notifications::{Data, Response};
-use super::{ChatKind, World};
+use super::{ChatKind, ChatLine, World};
 use aurora_net::{InstantMessage, NetCommand};
 use uuid::Uuid;
 
@@ -51,6 +51,9 @@ pub struct Offer {
     pub answer: Answer,
     /// Its entry in the notification centre.
     pub notification: u64,
+    /// Its card as the conversation first showed it, for a conversation
+    /// closed and opened again while the offer waits.
+    pub card: Option<ChatLine>,
 }
 
 /// Offers kept once answered, for the conversation cards.
@@ -71,6 +74,7 @@ impl FriendOffers {
             message,
             answer: Answer::Pending,
             notification,
+            card: None,
         });
         if self.list.len() > MAX_OFFERS
             && let Some(i) = self.list.iter().position(|v| v.answer != Answer::Pending)
@@ -97,6 +101,16 @@ impl World {
             format!("{title}\n{}", im.message)
         };
         self.add_card(im, ChatKind::FriendOffer(offer), text);
+        let card = self
+            .social
+            .ims
+            .iter()
+            .find(|s| s.other == im.from_agent_id)
+            .and_then(|s| s.lines.iter().rev().find(|l| l.kind == ChatKind::FriendOffer(offer)))
+            .cloned();
+        if let Some(v) = self.friend_offers.list.iter_mut().find(|v| v.id == offer) {
+            v.card = card;
+        }
         // the service keeps the offer: its copy pairs with the card, so the
         // offer shows once (#4891)
         self.direct_offer_received(im, ChatKind::FriendOffer(offer));
@@ -131,6 +145,29 @@ impl World {
             .find(|v| v.notification == notification && v.answer == Answer::Pending)
         {
             v.answer = if accepted { Answer::Accepted } else { Answer::Declined };
+        }
+    }
+
+    /// Each frame: a conversation closed while its offer waits drops the
+    /// card with its lines (`World::leave_session`); opened again, from
+    /// anywhere, it shows the card again, at its end and not counted as
+    /// unread (the user opened it). Like the first card, it stays out of
+    /// the transcript.
+    pub(super) fn restore_friend_cards(&mut self) {
+        for v in &self.friend_offers.list {
+            if v.answer != Answer::Pending {
+                continue;
+            }
+            let Some(card) = &v.card else { continue };
+            let Some(s) = self.social.ims.iter_mut().find(|s| s.other == v.from) else {
+                continue;
+            };
+            if s.lines.iter().any(|l| l.kind == ChatKind::FriendOffer(v.id)) {
+                continue;
+            }
+            s.lines.push_back(card.clone());
+            s.clock.pushed_back();
+            super::transcripts::trim(&mut s.lines, &mut s.clock);
         }
     }
 
@@ -280,6 +317,38 @@ mod tests {
             assert!(out.iter().any(|c| matches!(c, NetCommand::DeclineFriendship { .. })), "{r:?}");
             assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Declined, "{r:?}");
         }
+    }
+
+    /// A conversation closed while its offer waits shows the card again
+    /// once opened again: once, not counted as unread; an answered offer
+    /// does not come back.
+    #[test]
+    fn a_reopened_conversation_shows_its_waiting_card_again() {
+        let cards = |w: &World| {
+            w.social
+                .ims
+                .iter()
+                .find(|s| s.other == JIN)
+                .map_or(0, |s| s.lines.iter().filter(|l| matches!(l.kind, ChatKind::FriendOffer(_))).count())
+        };
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        w.leave_session(JIN);
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 0, "closed: no conversation to show it in");
+        w.social.session_mut(JIN);
+        w.restore_friend_cards();
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 1, "opened again: the card, once");
+        assert_eq!(card(&w), id);
+        assert_eq!(w.social.ims.iter().find(|s| s.other == JIN).expect("open").unread, 0);
+        // answered, then closed and opened again: the card stays gone
+        assert!(!w.answer_friend_offer(id, true).is_empty());
+        w.leave_session(JIN);
+        w.social.session_mut(JIN);
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 0);
     }
 
     /// An entry gone without an answer leaves a card that answers nothing.
