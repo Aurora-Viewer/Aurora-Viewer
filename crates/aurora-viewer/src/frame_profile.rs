@@ -1061,11 +1061,16 @@ pub struct FrameProfile {
     /// dump joins it at once (a detached thread can be cut mid-write
     /// at exit); a manual dump is collected by `take_finished_trace`
     /// so the toggle can show where the trace went.
-    trace_writer: Option<std::thread::JoinHandle<Result<(usize, std::path::PathBuf), String>>>,
+    trace_writer: Option<std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>>,
     /// Finished dumps whose results the frame-end poll has not shown
     /// yet, oldest first: starting a new dump queues a finished
-    /// dump's result here instead of consuming it.
-    trace_results: std::collections::VecDeque<Result<(usize, std::path::PathBuf), String>>,
+    /// dump's result here instead of consuming it. A failed write's
+    /// recorder rides along, back into `trace_snapshot` on poll.
+    trace_results: std::collections::VecDeque<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>,
+    /// A recording whose write failed, kept whole for a retry (the
+    /// next dump, manual or at exit, writes it instead of refusing
+    /// "not recording"). A new recording supersedes it.
+    trace_snapshot: Option<crate::profile_trace::Recorder>,
 }
 
 // (the laps of a frame are bits of a u32)
@@ -1157,11 +1162,34 @@ const DEFAULT_TRACES_KEPT: usize = 10;
 /// second; this bound only bites on a stopped filesystem).
 const EXIT_DUMP_WAIT: Duration = Duration::from_secs(10);
 
-/// Deletes all but the newest `keep` timestamped traces in `dir`
-/// (their names are timestamps, so name order is age order). Other
-/// files, and `protect` (the trace just written, whose name can sort
-/// old if the clock moved), are left alone. Returns how many were
-/// deleted.
+/// The sort key of a generated trace name (`aurora-trace-<stamp>.json`
+/// or `.json.gz`, stamp `YYYY-MM-DD_HHMMSS` with an optional `-n`
+/// same-second suffix): (stamp, suffix). Anything else — a user's own
+/// `aurora-trace-notes.json`, the fixed env name — is never pruned.
+fn generated_trace_key(name: &str) -> Option<(String, u64)> {
+    let stem = name
+        .strip_suffix(".json.gz")
+        .or_else(|| name.strip_suffix(".json"))?
+        .strip_prefix("aurora-trace-")?;
+    let (stamp, suffix) = match stem.rsplit_once('-') {
+        Some((stamp, n)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && stamp.len() == 17 => (stamp, n.parse().ok()?),
+        _ => (stem, 0),
+    };
+    let valid = stamp.len() == 17
+        && stamp.as_bytes()[4] == b'-'
+        && stamp.as_bytes()[7] == b'-'
+        && stamp.as_bytes()[10] == b'_'
+        && stamp
+            .bytes()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 4 | 7 | 10) || b.is_ascii_digit());
+    valid.then_some((stamp.to_owned(), suffix))
+}
+
+/// Deletes all but the newest `keep` generated traces in `dir`
+/// (newest first by (stamp, same-second suffix); other files, and
+/// `protect` (the trace just written, whose name can sort old if the
+/// clock moved), are left alone. Returns how many were deleted.
 fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::path::Path>) -> usize {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return 0;
@@ -1170,18 +1198,18 @@ fn prune_old_traces(dir: &std::path::Path, keep: usize, protect: Option<&std::pa
     // the protected trace counts toward the limit: `keep` traces in
     // the folder in all, not `keep` besides the one just written
     let keep = if protect_name.is_some() { keep.saturating_sub(1) } else { keep };
-    let mut names: Vec<std::ffi::OsString> = entries
+    let mut names: Vec<((String, u64), std::ffi::OsString)> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name())
         .filter(|name| protect_name.as_ref().is_none_or(|keep_name| keep_name != name))
-        .filter(|name| {
-            name.to_str()
-                .is_some_and(|name| name.starts_with("aurora-trace-") && (name.ends_with(".json") || name.ends_with(".json.gz")))
+        .filter_map(|name| {
+            let key = name.to_str().and_then(generated_trace_key)?;
+            Some((key, name))
         })
         .collect();
-    names.sort_unstable_by(|a, b| b.cmp(a));
+    names.sort_unstable_by(|a, b| b.0.cmp(&a.0));
     let mut deleted = 0;
-    for name in names.into_iter().skip(keep) {
+    for (_, name) in names.into_iter().skip(keep) {
         match std::fs::remove_file(dir.join(&name)) {
             Ok(()) => deleted += 1,
             Err(e) => log::warn!("profile trace: cannot delete old trace {}: {e}", name.to_string_lossy()),
@@ -1296,6 +1324,7 @@ impl FrameProfile {
             trace_dumped: false,
             trace_writer: None,
             trace_results: std::collections::VecDeque::new(),
+            trace_snapshot: None,
         }
     }
 
@@ -1378,6 +1407,8 @@ impl FrameProfile {
     pub fn set_trace(&mut self, on: bool) {
         if on {
             if self.trace.is_none() {
+                // a new recording supersedes a failed write's kept one
+                self.trace_snapshot = None;
                 let mut rec = crate::profile_trace::Recorder::default();
                 rec.set_window(trace_window_from_env());
                 rec.set_event_cap(trace_events_from_env());
@@ -1425,8 +1456,14 @@ impl FrameProfile {
                 return Err("profile trace is still writing".to_string());
             }
         }
-        let Some(rec) = self.trace.take() else {
-            return Err("profile trace is not recording".to_string());
+        // a failed write's kept recording retries here when no live
+        // recording is on
+        let (rec, from_snapshot) = match self.trace.take() {
+            Some(rec) => (rec, false),
+            None => match self.trace_snapshot.take() {
+                Some(rec) => (rec, true),
+                None => return Err("profile trace is not recording".to_string()),
+            },
         };
         let (path, is_default) = resolve_trace_path(
             self.trace_path.as_deref(),
@@ -1443,7 +1480,7 @@ impl FrameProfile {
         let handle = std::thread::Builder::new().name("profile-trace".to_string()).spawn(move || {
             let rec = match rx.recv() {
                 Ok(rec) => rec,
-                Err(_) => return Err("profile trace recorder channel closed".to_string()),
+                Err(_) => return (Err("profile trace recorder channel closed".to_string()), None),
             };
             let written = write_trace_file(&rec, &path, frames, is_default);
             if written.is_ok() {
@@ -1454,13 +1491,19 @@ impl FrameProfile {
                     log::warn!("profile trace: cannot reveal {}: {e}", path.display());
                 }
             }
-            written.map(|written_path| (frames, written_path))
+            // a failed write keeps its recorder for the retry
+            let kept = (!written.is_ok()).then_some(rec);
+            (written.map(|written_path| (frames, written_path)), kept)
         });
         let handle = match handle {
             Ok(handle) => handle,
             Err(e) => {
-                self.trace = Some(rec);
-                set_recording(true);
+                if from_snapshot {
+                    self.trace_snapshot = Some(rec);
+                } else {
+                    self.trace = Some(rec);
+                    set_recording(true);
+                }
                 return Err(format!("starting profile trace writer: {e}"));
             }
         };
@@ -1468,8 +1511,12 @@ impl FrameProfile {
             // the worker stopped before receiving: its recorder comes
             // back with the error and is ours again
             let _ = handle.join();
-            self.trace = Some(e.0);
-            set_recording(true);
+            if from_snapshot {
+                self.trace_snapshot = Some(e.0);
+            } else {
+                self.trace = Some(e.0);
+                set_recording(true);
+            }
             return Err("profile trace writer stopped before receiving the recording".to_string());
         }
         self.trace_writer = Some(handle);
@@ -1501,8 +1548,8 @@ impl FrameProfile {
         loop {
             if handle.is_finished() {
                 match handle.join() {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) => log::warn!("profile trace: {e}"),
+                    Ok((Ok(_), _)) => {}
+                    Ok((Err(e), _)) => log::warn!("profile trace: {e}"),
                     Err(_) => log::warn!("profile trace: writer panicked"),
                 }
                 return;
@@ -1520,7 +1567,12 @@ impl FrameProfile {
     /// after the exit dump has joined it.
     pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
         self.queue_finished_writer();
-        self.trace_results.pop_front()
+        let (result, kept) = self.trace_results.pop_front()?;
+        // a failed write's recording is kept for the retry
+        if let Some(rec) = kept {
+            self.trace_snapshot = Some(rec);
+        }
+        Some(result)
     }
 
     /// A finished dump worker's result, queued for the frame-end poll
@@ -1530,8 +1582,8 @@ impl FrameProfile {
         if let Some(handle) = self.trace_writer.take() {
             if handle.is_finished() {
                 let result = match handle.join() {
-                    Ok(result) => result,
-                    Err(_) => Err("profile trace writer panicked".to_string()),
+                    Ok(pair) => pair,
+                    Err(_) => (Err("profile trace writer panicked".to_string()), None),
                 };
                 self.trace_results.push_back(result);
             } else {
@@ -1592,6 +1644,7 @@ impl FrameProfile {
         self.trace_path = other.trace_path.take();
         self.trace_writer = other.trace_writer.take();
         self.trace_results = std::mem::take(&mut other.trace_results);
+        self.trace_snapshot = other.trace_snapshot.take();
         self.trace_dumped = other.trace_dumped;
         self.live = other.live;
         self.frame_began = other.frame_began.take();
@@ -3079,14 +3132,17 @@ mod tests {
         }
         std::fs::write(dir.join("aurora-trace-2026-12-16_000013.json.gz"), "").expect("a gz trace file");
         std::fs::write(dir.join("aurora-trace-2026-12-16_000014.json.gz"), "").expect("a gz trace file");
+        std::fs::write(dir.join("aurora-trace-2026-12-16_000014-2.json.gz"), "").expect("a same-second trace file");
         std::fs::write(dir.join("aurora-trace.json"), "").expect("the fixed file");
+        std::fs::write(dir.join("aurora-trace-notes.json"), "").expect("the user's own file");
         std::fs::write(dir.join("aurora.log"), "").expect("the log file");
-        // 14 timestamped traces, one protected and counted toward
-        // the ten kept: 13 candidates, keep 9, so the four oldest
-        // unprotected (.json.gz counted too) are deleted
+        // 15 generated traces, one protected and counted toward
+        // the ten kept: 14 candidates, keep 9, so the five oldest
+        // unprotected (.json.gz and the -2 suffix counted too) are
+        // deleted
         assert_eq!(
             prune_old_traces(&dir, 10, Some(&dir.join("aurora-trace-2026-12-16_000001.json"))),
-            4
+            5
         );
         assert!(
             dir.join("aurora-trace-2026-12-16_000001.json").exists(),
@@ -3095,13 +3151,21 @@ mod tests {
         assert!(!dir.join("aurora-trace-2026-12-16_000002.json").exists());
         assert!(!dir.join("aurora-trace-2026-12-16_000003.json").exists());
         assert!(!dir.join("aurora-trace-2026-12-16_000005.json").exists());
-        assert!(dir.join("aurora-trace-2026-12-16_000006.json").exists());
+        assert!(!dir.join("aurora-trace-2026-12-16_000006.json").exists());
+        assert!(
+            dir.join("aurora-trace-2026-12-16_000014-2.json.gz").exists(),
+            "the same-second suffix sorts after its base"
+        );
         assert!(dir.join("aurora-trace-2026-12-16_000012.json").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000013.json.gz").exists());
         assert!(dir.join("aurora-trace-2026-12-16_000014.json.gz").exists());
         assert!(
             dir.join("aurora-trace.json").exists(),
             "the fixed env file is not a timestamped trace"
+        );
+        assert!(
+            dir.join("aurora-trace-notes.json").exists(),
+            "a user's own aurora-trace- file is never pruned"
         );
         assert!(dir.join("aurora.log").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -3206,7 +3270,7 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.trace_writer = Some(std::thread::spawn(|| {
             std::thread::sleep(Duration::from_millis(150));
-            Ok((0, std::path::PathBuf::new()))
+            (Ok((0, std::path::PathBuf::new())), None)
         }));
         p.set_trace(true);
         let err = p.dump_trace_async(false).expect_err("the busy writer refuses");
@@ -3228,7 +3292,7 @@ mod tests {
         // yet; starting recording B and dumping must queue A's
         // result, not swallow it
         let mut p = FrameProfile::new(false);
-        p.trace_writer = Some(std::thread::spawn(|| Ok((7, std::path::PathBuf::from("a.json")))));
+        p.trace_writer = Some(std::thread::spawn(|| (Ok((7, std::path::PathBuf::from("a.json"))), None)));
         while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -3251,6 +3315,37 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(shown_b.expect("B's result follows").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_recording_for_a_retry() {
+        // the parent is a file, so the write fails; the recording is
+        // kept and a second dump (now writable) writes it instead of
+        // refusing "not recording"
+        let dir = std::env::temp_dir().join(format!("aurora-trace-retry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the temp dir");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, "").expect("the blocker file");
+        let mut p = FrameProfile::new(false);
+        p.set_trace(true);
+        p.trace_path = Some(blocker.join("trace.json.gz"));
+        let err_path = p.dump_trace_async(false).expect("the dump starts");
+        assert!(err_path.starts_with(&blocker), "{}", err_path.display());
+        let mut failed = None;
+        for _ in 0..2000 {
+            if let Some(result) = p.take_finished_trace() {
+                failed = Some(result);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(failed.expect("the failure is shown").is_err());
+        p.trace_path = Some(dir.join("trace.json.gz"));
+        p.dump_trace_async(false).expect("the retry starts from the kept recording");
+        p.join_trace_writer();
+        assert!(dir.join("trace.json.gz").exists(), "the retry wrote the kept recording");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
