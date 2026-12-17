@@ -88,6 +88,17 @@ pub fn open_directory(path: &Path) -> std::io::Result<()> {
 
 /// Mask the id of capability URLs (".../cap/<uuid>").
 fn redact(line: &str) -> std::borrow::Cow<'_, str> {
+    if line.contains("webrtc::peer_connection::driver") {
+        for marker in [
+            "Skipping UDP bind on local address",
+            "Failed to bind UDP on address",
+            "Socket recv error on",
+        ] {
+            if let Some((head, _)) = line.split_once(marker) {
+                return format!("{head}{marker} [redacted]\n").into();
+            }
+        }
+    }
     if !line.contains("/cap/") {
         return line.into();
     }
@@ -434,9 +445,19 @@ enum Tee {
     Direct(Vec<Box<dyn LogSink>>),
 }
 
+// UDP diagnostics are counted at the actual socket by aurora-voice. The
+// driver prints both endpoints even for a check deferred before the send.
+fn duplicate_voice_write(text: &str) -> bool {
+    text.contains("webrtc::peer_connection::driver")
+        && (text.contains("Failed to write packet to ") || text.contains("Failed to GSO-send "))
+}
+
 impl Write for Tee {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
+        if duplicate_voice_write(&text) {
+            return Ok(buf.len());
+        }
         let text = redact(&text);
         CAPTURE.with(|c| {
             if let Some(s) = c.borrow_mut().as_mut() {
@@ -627,6 +648,15 @@ pub fn init() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_voice_driver_write_duplicates_are_suppressed() {
+        assert!(super::duplicate_voice_write(
+            "[ERROR webrtc::peer_connection::driver] Failed to write packet to address"
+        ));
+        assert!(!super::duplicate_voice_write("[ERROR other] Failed to write packet to address"));
+        assert!(!super::duplicate_voice_write("[ERROR webrtc::peer_connection::driver] read failed"));
+    }
+
     use super::{KEEP_FOR, KEEP_NEWEST, LogSink, Queue, dropped_line, is_viewer_log, parse_record, prune_choice, redact, strip_headers};
     use std::sync::mpsc::{Receiver, Sender, channel};
     use std::sync::{Arc, Mutex};

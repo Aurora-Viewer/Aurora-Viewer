@@ -387,6 +387,20 @@ fn only_a_tiled_photo_with_occlusion_draws_its_context_first() {
     assert_eq!(ContextPass::plan((40, 20), 2, true), ContextPass::Pending((16, 16)));
 }
 
+/// A photo of many small tiles has a context larger than any of them: the
+/// video memory it needs counts it, until it is drawn.
+#[test]
+fn a_context_to_draw_counts_among_the_photos_parts() {
+    let size = (5120, 3840);
+    let tiles = plan(size, 1024, u64::MAX, 64);
+    let largest = tiles.iter().map(|t| u64::from(t.draw.width) * u64::from(t.draw.height)).max();
+    let context = ContextPass::plan(size, tiles.len(), true);
+    assert_eq!(context.pixels(), 1280 * 960);
+    assert!(largest.is_some_and(|tile| tile < context.pixels()));
+    assert_eq!(ContextPass::Drawn.pixels(), 0);
+    assert_eq!(ContextPass::plan(size, tiles.len(), false).pixels(), 0);
+}
+
 #[test]
 fn the_context_is_the_first_part_and_its_tiles_keep_its_instant() {
     let t0 = std::time::Instant::now();

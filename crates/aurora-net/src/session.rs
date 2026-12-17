@@ -898,6 +898,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh.stats.loop_busy(woke);
     }
     s.object_cache.save();
+    sh.stats.connectivity.observe(Instant::now(), None);
     // Close every circuit politely.
     for (addr, sim) in s.sims.iter_mut() {
         let m = CloseCircuit::default();
@@ -1841,6 +1842,22 @@ impl Session<'_> {
 
     // ----------------------------------------------------------------- tick
 
+    fn observe_connectivity(&self, now: Instant) {
+        // last_recv is initialized when a circuit is created. During a
+        // handoff agent_moved resets, but monitoring continues after the
+        // first login arrival. Only an actual packet ends an interruption.
+        if !self.login_arrival
+            && let Some(last) = self
+                .sims
+                .values()
+                .filter(|sim| sim.packets_in > 0)
+                .map(|sim| sim.circuit.last_recv)
+                .max()
+        {
+            self.sh.stats.connectivity.observe(now, Some(now.saturating_duration_since(last)));
+        }
+    }
+
     fn tick(&mut self) {
         if self.logout_started.is_none() && self.viewer_stats.due(Instant::now(), self.agent_moved) {
             self.send_viewer_stats();
@@ -1976,6 +1993,7 @@ impl Session<'_> {
                 return;
             }
         }
+        self.observe_connectivity(now);
         let mut unacked = 0;
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
@@ -8013,6 +8031,32 @@ mod event_queue_tests {
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn only_live_circuits_can_end_an_outage_during_handoff() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let other = "127.0.0.1:13002".parse().unwrap();
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, other);
+        session.agent_moved = false;
+        session.login_arrival = true;
+        let now = Instant::now();
+        let region = session.sims.get_mut(&main).unwrap();
+        region.packets_in = 1;
+        region.circuit.last_recv = now - Duration::from_secs(12);
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted(), "initial login is still pending");
+        session.login_arrival = false;
+        session.observe_connectivity(now - Duration::from_millis(1));
+        assert!(!sh.stats.connectivity.interrupted());
+        session.observe_connectivity(now);
+        assert!(sh.stats.connectivity.interrupted());
+        session.sims.get_mut(&other).unwrap().packets_in = 1;
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted());
     }
 
     #[tokio::test]

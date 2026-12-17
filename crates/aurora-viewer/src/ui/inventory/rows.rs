@@ -201,9 +201,8 @@ pub enum Tiles {
 #[derive(Default)]
 pub struct PlainTree {
     open: HashSet<Uuid>,
-    restored: bool,
+    keep: OpenKeep,
     revision: u64,
-    saved: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
@@ -559,18 +558,57 @@ impl PlainTree {
     /// The main window's open folders, kept with the layout like egui's
     /// collapsing states were: read once, written when they change.
     pub fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
-        if !self.restored {
-            self.restored = true;
-            if let Some(open) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
-                self.open.extend(open);
-                self.revision = self.revision.wrapping_add(1);
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
+    }
+}
+
+/// The open folders of the main window, shared by its two trees (this plain
+/// one and the Aurora style's folder column): each writes its changes to the
+/// layout under one id and picks up the other's, so a folder opened in one
+/// view is open in the other and after a restart (#6180). The Second Life
+/// viewer has one tree, so one state.
+#[derive(Default)]
+pub struct OpenKeep {
+    restored: bool,
+    saved: u64,
+    seen: u64,
+    /// The open folders as of this tree's last read or write: what it opened
+    /// or closed since is laid over the shared set it reads, so neither a
+    /// newer shared set nor a folder opened before the first read is lost.
+    base: HashSet<Uuid>,
+}
+
+impl OpenKeep {
+    pub fn sync(&mut self, ctx: &egui::Context, id: egui::Id, open: &mut HashSet<Uuid>, revision: &mut u64) {
+        let turn = id.with("turn");
+        let now = ctx.data_mut(|d| d.get_temp::<u64>(turn)).unwrap_or(0);
+        let mut write = self.saved != *revision;
+        if !self.restored || now != self.seen {
+            // first read, or the other tree wrote since: its folders, with
+            // what this tree opened or closed since its last sync
+            if let Some(shared) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
+                let mut merged = shared.clone();
+                merged.retain(|f| !self.base.contains(f) || open.contains(f));
+                merged.extend(open.difference(&self.base).copied());
+                write = merged != shared;
+                if merged != *open {
+                    *open = merged;
+                    *revision = revision.wrapping_add(1);
+                }
             }
-            self.saved = self.revision;
+            self.restored = true;
+            self.seen = now;
+            self.base = open.clone();
         }
-        if self.saved != self.revision {
-            self.saved = self.revision;
-            let open = self.open.clone();
-            ctx.data_mut(|d| d.insert_persisted(id, open));
+        self.saved = *revision;
+        if write {
+            let shared = open.clone();
+            ctx.data_mut(|d| {
+                d.insert_persisted(id, shared);
+                d.insert_temp(turn, now.wrapping_add(1));
+            });
+            self.seen = now.wrapping_add(1);
+            self.base = open.clone();
         }
     }
 }
@@ -608,7 +646,9 @@ pub(super) fn scroll(
     // the Legacy style sorts as the Legacy Viewer: by name or date, the
     // explorer's columns and reversed orders staying in the Aurora style
     let sort = prefs.sort_for(st.tab);
+    let timed = std::time::Instant::now();
     st.view.prepare(inv, if st.aurora.is_some() { sort } else { sort.legacy() });
+    crate::frame_profile::step("inv_view", timed);
     let collapsed = st.expand_all.take().is_some_and(|open| {
         st.plain.expand(&st.view, inv, root, show_root, prefs.show_library, open);
         !open
@@ -627,7 +667,9 @@ pub(super) fn scroll(
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
+    let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
+    crate::frame_profile::step("inv_tree", timed);
     // what the filter or a closed group hides leaves the selection: a
     // Delete after Ctrl+A acts only on what is shown
     if st.plain.take_hidden() {

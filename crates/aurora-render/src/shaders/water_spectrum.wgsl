@@ -13,7 +13,30 @@ struct WaterSea {
     lake: vec4<f32>,            // the lakes' cascade (water_fft.rs LAKE): x its tile (0: none), y its Hs; z the wind sea's own wave's wavenumber, w its phase at frame.z (Sea::lake_wave)
     foam: vec4<f32>,            // the whitecaps' folds (water_sea.rs whitecap_folds): x the dense core's, y the veil's, z their coverage; x 0: by the roughness
     home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home)
+    drift: vec4<f32>,           // xy the wind's heading summed over time (s), zw the wind's (m): water_wind_drift (Sea::drift)
+    run: vec4<f32>,             // x the wind's speed summed over time (m), y that time (s): water_wind_run; z how far the small waves' lips have run (m) (Sea::run)
+    turn: vec4<f32>,            // xy the wind's frame's offset (m): water_wind_frame (Sea::turn)
 };
+// `p` (m) in the wind's own frame (along it, across it), for what is drawn
+// stretched along the wind: turned with it about the camera (Sea::turn,
+// types.rs WindFrame), not about the region's corner, where a wind that
+// kept turning swept it sideways by metres a second.
+fn water_wind_frame(sea: WaterSea, p: vec2<f32>) -> vec2<f32> {
+    let t=sea.wind.xy;
+    return vec2<f32>(dot(p,t),dot(p,vec2<f32>(-t.y,t.x)))+sea.turn.xy;
+}
+// How far what drifts downwind on the water at `a + b·speed` m/s has gone
+// (m): the wind's speeds summed over time (Sea::drift), never the wind now
+// times the clock (each change of the wind swept it away and back).
+fn water_wind_drift(sea: WaterSea, a: f32, b: f32) -> vec2<f32> {
+    return sea.drift.xy*a+sea.drift.zw*b;
+}
+// The same along the wind (m), for a pattern drawn in the wind's own frame
+// (Sea::run): it turns with the wind about the origin, not about a run of
+// kilometres.
+fn water_wind_run(sea: WaterSea, a: f32, b: f32) -> f32 {
+    return sea.run.y*a+sea.run.x*b;
+}
 // The whitecaps' folds: past x the dense core shows, past y the faint veil
 // (`breakers`, the chop's fold). As many as the wind makes on the sea drawn
 // (Sea::foam: Monahan's coverage, from the fold's quantiles on the CPU);
