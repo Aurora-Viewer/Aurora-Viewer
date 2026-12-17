@@ -498,7 +498,9 @@ fn restore_into(path: &std::path::Path, settings: &mut crate::settings::Settings
 /// back while settings are kept aside, said as `--safe`'s when it asked
 /// (`asked`), or as older settings when forced safe graphics (`--safe`, GPU
 /// losses, now or in an earlier session) could not keep the current ones
-/// over them (`older`). `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread`
+/// over them (`older`). `--safe` that could keep nothing aside says so
+/// (`SafeGraphics::NotKept`), with no offer.
+/// `AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread|not-kept`
 /// shows each in demo (`unread`: as after a Restore that could not read
 /// the file).
 pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo: Option<&str>) -> Option<SafeGraphics> {
@@ -508,6 +510,7 @@ pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo
         Some("asked") => return Some(SafeGraphics::Asked),
         Some("older") => return Some(SafeGraphics::Older),
         Some("unread") => return Some(SafeGraphics::Unread),
+        Some("not-kept") => return Some(SafeGraphics::NotKept),
         _ => {}
     }
     let way_back = |or| Some(if older { SafeGraphics::Older } else { or });
@@ -515,6 +518,10 @@ pub(super) fn at_start(trouble: bool, kept: bool, asked: bool, older: bool, demo
     // level aside in place of the user's settings
     if asked && kept {
         way_back(SafeGraphics::Asked)
+    } else if asked {
+        // `--safe` (the start's card waits for its backup) could keep
+        // nothing aside
+        Some(SafeGraphics::NotKept)
     } else if trouble {
         Some(SafeGraphics::Offer)
     } else if kept {
@@ -563,10 +570,12 @@ fn keeps_aside(kept: bool, on_potato: bool) -> bool {
 /// level). `--safe`'s own card stays. `older`: the settings kept aside are
 /// older than the ones the Potato level replaced ([`older_after_forced`]),
 /// which the card says, ahead of the rest.
-/// Nothing kept aside: the card as it was.
+/// Nothing kept aside: the card says so (`SafeGraphics::NotKept`), whatever
+/// it was: the Potato level is on already, so an offer's Use would keep it
+/// aside as the user's settings, and Restore would give it back.
 fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced, older: bool) -> Option<SafeGraphics> {
     match forced {
-        Forced::Failed { kept: false, .. } => card,
+        Forced::Failed { kept: false, .. } => Some(SafeGraphics::NotKept),
         _ if older => Some(SafeGraphics::Older),
         Forced::Written { .. } => Some(SafeGraphics::Active),
         Forced::KeptAlready { .. } | Forced::Failed { kept: true, .. } => match card {
@@ -828,9 +837,11 @@ mod tests {
         assert_eq!(at_start(false, true, true, false, None), Some(SafeGraphics::Asked));
         assert_eq!(at_start(true, true, true, false, None), Some(SafeGraphics::Asked));
         // the settings could not be kept aside: the Potato level all the
-        // same, but nothing to restore, so no card but trouble's offer
-        assert_eq!(at_start(false, false, true, false, None), None);
-        assert_eq!(at_start(true, false, true, false, None), Some(SafeGraphics::Offer));
+        // same, nothing to restore, and no offer (its Use would keep the
+        // Potato level aside): the card says so
+        assert_eq!(at_start(false, false, true, false, None), Some(SafeGraphics::NotKept));
+        assert_eq!(at_start(true, false, true, false, None), Some(SafeGraphics::NotKept));
+        assert_eq!(at_start(false, false, false, false, Some("not-kept")), Some(SafeGraphics::NotKept));
         assert_eq!(at_start(false, false, false, false, Some("asked")), Some(SafeGraphics::Asked));
     }
 
@@ -1199,13 +1210,10 @@ mod tests {
             card_after_forced(Some(SafeGraphics::Asked), &failed(true), older),
             Some(SafeGraphics::Older)
         );
-        // nothing kept aside: nothing to restore, the card as it was
+        // nothing kept aside: nothing to restore, and the card says so
+        // (forced_safe_graphics_that_keep_nothing_leave_no_offer)
         let older = older_after_forced(&failed(false), false);
-        assert_eq!(card_after_forced(None, &failed(false), older), None);
-        assert_eq!(
-            card_after_forced(Some(SafeGraphics::Offer), &failed(false), older),
-            Some(SafeGraphics::Offer)
-        );
+        assert_eq!(card_after_forced(None, &failed(false), older), Some(SafeGraphics::NotKept));
     }
 
     /// CodeRabbit on #6669: forced safe graphics that could not keep the
@@ -1417,7 +1425,7 @@ mod tests {
         assert!(!job.busy() && !job.older);
         assert!(!job.settle_forced(&mut card, safe_start), "settled once");
         // the backup cannot be written (no such folder): the Potato level
-        // applies all the same, and the card stays as it was
+        // applies all the same, and the card says nothing was kept
         let mut settings = crate::settings::Settings::default();
         Preset::Medium.apply(&mut settings);
         let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
@@ -1427,14 +1435,14 @@ mod tests {
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied though not kept");
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
         assert!(job.settle_forced(&mut card, safe_start));
-        assert_eq!(card, Some(SafeGraphics::Offer), "nothing kept aside: the card as it was");
+        assert_eq!(card, Some(SafeGraphics::NotKept), "nothing kept aside: no offer, no way back");
         assert!(!job.older);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// `--safe` runs before the start's card: the card waits for its
     /// backup's answer and is the start's (Asked), not the forced ones'
-    /// (Active); with nothing kept aside, trouble's offer or none.
+    /// (Active); with nothing kept aside, it says so (NotKept), no offer.
     #[test]
     fn a_safe_start_card_waits_for_its_backup() {
         use std::time::Duration;
@@ -1463,8 +1471,8 @@ mod tests {
         assert!(job.settle_forced(&mut card, safe_start));
         assert_eq!(card, Some(SafeGraphics::Older));
         assert!(job.older);
-        // nothing could be kept aside: trouble's offer, else no card
-        for (trouble, expected) in [(true, Some(SafeGraphics::Offer)), (false, None)] {
+        // nothing could be kept aside: the card says so, after trouble too
+        for (trouble, expected) in [(true, Some(SafeGraphics::NotKept)), (false, Some(SafeGraphics::NotKept))] {
             let (mut job, mut card) = (Job::default(), None);
             let (done, woke) = woken();
             let missing = dir.join("missing").join(FILE);
@@ -1564,6 +1572,44 @@ mod tests {
         assert!(!path.exists(), "removed after the forced backup, not before");
         assert!(!job.settle_forced(&mut card, safe_start));
         assert_eq!(card, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The forced safe graphics could not keep the settings aside, and none
+    /// were kept before: the Potato level is on, and an offer still shown
+    /// would keep it aside as the user's settings on Use, for Restore to
+    /// give back. The card says nothing was kept, with no Use and no Restore.
+    #[test]
+    fn forced_safe_graphics_that_keep_nothing_leave_no_offer() {
+        use std::time::Duration;
+        let failed = Forced::Failed {
+            error: std::io::Error::other("refused"),
+            kept: false,
+        };
+        for card in [
+            None,
+            Some(SafeGraphics::Offer),
+            Some(SafeGraphics::Active),
+            Some(SafeGraphics::Asked),
+            Some(SafeGraphics::Older),
+            Some(SafeGraphics::Unread),
+        ] {
+            assert_eq!(card_after_forced(card, &failed, false), Some(SafeGraphics::NotKept), "{card:?}");
+        }
+        // after GPU losses on the login screen, the offer of the last
+        // session's trouble shown: the backup cannot be written
+        let (dir, queue, _) = files();
+        let missing = dir.join("missing").join(FILE);
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        assert!(job.settle_forced(&mut card, safe_start));
+        assert_eq!(card, Some(SafeGraphics::NotKept));
+        assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "the safe graphics stay on");
+        assert!(!missing.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

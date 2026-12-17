@@ -24,6 +24,12 @@ pub enum SafeGraphics {
     /// The way back once Restore could not read the settings kept aside:
     /// nothing changed, they stay, for another try or to be dropped.
     Unread,
+    /// The safe graphics forced (`--safe`, a second GPU loss) are on, but
+    /// the settings they replaced could not be kept aside and none were
+    /// before: nothing to put back, so no Restore, and no offer either
+    /// (its Use would keep the Potato level aside as the user's settings).
+    /// Keep the safe graphics only hides it.
+    NotKept,
 }
 
 /// What the user chose on the card.
@@ -35,7 +41,8 @@ pub enum Choice {
     Keep,
     /// Active: back to the settings kept aside.
     Restore,
-    /// Active: stay on the safe graphics (the settings kept aside are dropped).
+    /// Active: stay on the safe graphics (the settings kept aside are dropped);
+    /// NotKept: hide the card.
     Stay,
 }
 
@@ -64,6 +71,10 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                 aurora_i18n::tr!("login-safe-graphics-active-title"),
                 aurora_i18n::tr!("login-safe-graphics-unread"),
             ),
+            SafeGraphics::NotKept => (
+                aurora_i18n::tr!("login-safe-graphics-active-title"),
+                aurora_i18n::tr!("login-safe-graphics-not-kept"),
+            ),
         };
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
@@ -88,10 +99,13 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                         choice = Some(Choice::Keep);
                     }
                 }
-                SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older | SafeGraphics::Unread => {
-                    let restore = aurora_i18n::tr!("login-safe-graphics-restore");
-                    if widgets::action_button(ui, p, "arrow-back-up", restore, ActionKind::Caution, size).clicked() {
-                        choice = Some(Choice::Restore);
+                SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older | SafeGraphics::Unread | SafeGraphics::NotKept => {
+                    // nothing kept aside: nothing to restore
+                    if state != SafeGraphics::NotKept {
+                        let restore = aurora_i18n::tr!("login-safe-graphics-restore");
+                        if widgets::action_button(ui, p, "arrow-back-up", restore, ActionKind::Caution, size).clicked() {
+                            choice = Some(Choice::Restore);
+                        }
                     }
                     let stay = aurora_i18n::tr!("login-safe-graphics-stay");
                     if widgets::action_button(ui, p, "x", stay, ActionKind::Flat, size).clicked() {

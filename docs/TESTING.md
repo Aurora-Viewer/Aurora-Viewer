@@ -8176,7 +8176,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
-| `AURORA_DEMO_SAFE_GRAPHICS=offer\|active\|asked\|older\|unread` | The safe graphics card on the login screen |
+| `AURORA_DEMO_SAFE_GRAPHICS=offer\|active\|asked\|older\|unread\|not-kept` | The safe graphics card on the login screen |
 | `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality is off" card on the login screen |
 | `AURORA_DEMO_VR_START_CRASH=1` | With `--vr`: a start that dies where the VR runtime opens the graphics card, then the next start without VR |
 | `AURORA_DEMO_CAMERA_LIMITS=1` | The "Camera limits are back on" card on the login screen |
@@ -11364,7 +11364,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_DEMO_CRASH=freeze`, the report then says
   `| Overlay hooks | Discord (in-game overlay or Go Live capture), DiscordHook64.dll |`
   (#1342). Nothing is injected: the image is not touched.
-- **`AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread`**, with `AURORA_DEMO=1` and
+- **`AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread|not-kept`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_LOGIN=cards` or `empty`: the login screen's safe graphics
   card, above the driver warning. `offer` is what a start after a GPU stall,
   a device loss or a frozen window shows ("Use the safe graphics" applies the
@@ -11381,7 +11381,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   restored or dropped); `unread` is the card after a Restore that could
   not read the file (held by another program, or written by a later
   version): nothing changed, the file stays, and Restore can be tried
-  again. Without the
+  again; `not-kept` is the card when the safe graphics forced could not
+  keep the settings aside and none were kept before: the Potato level is
+  on, with nothing to restore and no offer, and "Keep the safe graphics"
+  only hides it. Without the
   variable the real state is shown: the crash root's `gpu-trouble` mark,
   consumed at start, the file kept aside, or `--safe`. `--safe` itself works
   in demo too: it really applies the Potato level and keeps the values
