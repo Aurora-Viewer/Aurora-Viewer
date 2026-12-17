@@ -16162,7 +16162,7 @@ What the inventory must show with these scenarios:
   through Dozen and that the other driver failed too, never that the PC
   has no driver from the card's maker.
   Every box ends with the log of this start. Where the viewer could not
-  create its log, the box names the crash session's copy instead, said to
+  create its log, or a write to it failed (a full disk), the box names the crash session's copy instead, said to
   be one that may be deleted once the box is closed (the Windows crash
   watcher removes a normally ended session at exit), and where neither could be written it says so
   rather than name a missing file (#6694): `AURORA_LOG_NAME=missing/aurora`
