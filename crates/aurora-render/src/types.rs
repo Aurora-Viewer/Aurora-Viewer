@@ -3327,6 +3327,10 @@ pub struct RenderStats {
     /// slots were timed): the per-packet FG state, unlike `gpu_fg`'s
     /// duration, which is the last harvest's.
     pub fg_timed: bool,
+    /// How many packets' harvests `gpu_fg` sums: more than one only
+    /// when a call returned several results and the main thread
+    /// merged them (the summary average's divisor).
+    pub gpu_fg_samples: u32,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water

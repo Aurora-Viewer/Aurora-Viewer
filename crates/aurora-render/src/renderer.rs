@@ -22751,6 +22751,7 @@ impl Backend {
         // whether this packet's own FG work was timestamped, so an
         // FG-off packet cannot inherit a stale FG-on flag.
         stats.gpu_fg = self.timer.as_mut().and_then(|t| t.last_fg.take());
+        stats.gpu_fg_samples = u32::from(stats.gpu_fg.is_some());
         stats.fg_timed = fg_timer_slot.is_some();
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
