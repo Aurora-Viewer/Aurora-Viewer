@@ -2899,20 +2899,14 @@ pub(crate) fn bare_window(
         .resizable(false)
         .constrain(true);
     let slot = super::layout::slot(ctx, window_id);
-    let reset = super::layout::take_reset(ctx, window_id);
-    if reset {
-        // "Reset window positions and sizes": back to its default rect, its
-        // size and its place in one go. Not kept in reach this frame: egui
-        // does it with the last frame's size, and a window left larger than
-        // its default was pushed off its default place by that excess, a
-        // second reset needed (as `Floater::show`'s reset_size); the default
-        // rect lies within the work area.
+    if super::layout::take_reset(ctx, window_id) {
+        // "Reset window positions and sizes": back to its default rect
         super::layout::reanchor(ctx, window_id);
-        w = w.current_pos(default.min).fixed_size(default.size()).constrain(false);
+        w = w.current_pos(default.min).fixed_size(default.size());
     } else if let Some(pos) = slot.pos {
         w = w.current_pos(pos);
     }
-    if let Some(limits) = slot.limits.filter(|_| !reset) {
+    if let Some(limits) = slot.limits {
         w = w.constrain_to(limits);
     }
     let resized = drag.map(|drag| {

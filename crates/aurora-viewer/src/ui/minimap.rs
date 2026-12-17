@@ -1498,14 +1498,8 @@ impl MiniMap {
             }
         }
         self.dragging = interactive && resp.dragged();
-        // the hand shows on a press, or with Shift held; a locked map hovered
-        // keeps the plain pointer, as most of its use is hovering and
-        // clicking (human request, 2026-12-12)
-        if interactive && resp.hovered() && ui.input(|i| i.modifiers.shift) {
+        if interactive && resp.hovered() && pan_drag {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-        if interactive && pan_drag && resp.is_pointer_button_down_on() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         }
         if self.dragging {
             self.pan += resp.drag_delta();
@@ -2079,11 +2073,6 @@ impl MiniMap {
                 true,
             ) {
                 opts.mini_locked = !opts.mini_locked;
-            }
-            // Aurora: the windows' title-bar reset (#4756), here since the
-            // map has no title bar; greyed while its place is locked
-            if menu::item_if(ui, p, "restore", aurora_i18n::tr!("common-window-reset"), !opts.mini_locked) {
-                super::widgets::reset_window(ui.ctx(), "minimap");
             }
             menu::submenu(ui, p, "messages-filled", aurora_i18n::tr!("ui-minimap-chat-range"), true, |ui| {
                 let mut k = super::colors::get();
