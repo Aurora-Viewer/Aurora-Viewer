@@ -687,6 +687,9 @@ pub enum NetEvent {
         next_server: Option<String>,
         unencrypted_server: Option<String>,
     },
+    /// The login was cancelled by hand before the login server answered
+    /// (`NetClient::cancel_login`): nothing was sent, the session is over.
+    LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
