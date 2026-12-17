@@ -38,45 +38,50 @@ pub(super) fn navigate(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, fil
     if !clipboard::list_has_focus(ui, st) || st.rename.is_some() {
         return selected_after_delete;
     }
-    let selected_by_key = select_keys::handle(ui, inv, st, explorer);
-    let mut keys = Vec::new();
-    ui.input_mut(|input| {
-        input.events.retain(|event| {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } = event
-                && !modifiers.alt
-                && !modifiers.ctrl
-                && !modifiers.command
-            {
-                let arrow = match key {
-                    egui::Key::ArrowUp => Arrow::Up,
-                    egui::Key::ArrowDown => Arrow::Down,
-                    egui::Key::ArrowLeft if !explorer => Arrow::Left,
-                    egui::Key::ArrowRight if !explorer => Arrow::Right,
-                    _ => return true,
-                };
-                keys.push((arrow, modifiers.shift));
-                false
-            } else {
-                true
-            }
+    // in the frame a copied folder was selected in, the keys act on the
+    // selection it replaced (`InventoryUi::keys_before_copied`)
+    let selected_by_key = st.keys_before_copied(|st| {
+        let selected_by_key = select_keys::handle(ui, inv, st, explorer);
+        let mut keys = Vec::new();
+        ui.input_mut(|input| {
+            input.events.retain(|event| {
+                if let egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } = event
+                    && !modifiers.alt
+                    && !modifiers.ctrl
+                    && !modifiers.command
+                {
+                    let arrow = match key {
+                        egui::Key::ArrowUp => Arrow::Up,
+                        egui::Key::ArrowDown => Arrow::Down,
+                        egui::Key::ArrowLeft if !explorer => Arrow::Left,
+                        egui::Key::ArrowRight if !explorer => Arrow::Right,
+                        _ => return true,
+                    };
+                    keys.push((arrow, modifiers.shift));
+                    false
+                } else {
+                    true
+                }
+            });
         });
-    });
-    let navigated = !keys.is_empty();
-    if navigated {
-        select_keys::adopt_focus(st);
-    }
-    for (arrow, shift) in keys {
-        match arrow {
-            Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
-            Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+        let navigated = !keys.is_empty();
+        if navigated {
+            select_keys::adopt_focus(st);
         }
-    }
-    navigated || selected_after_delete || selected_by_key
+        for (arrow, shift) in keys {
+            match arrow {
+                Arrow::Up | Arrow::Down => step(inv, st, filtered, arrow == Arrow::Down, shift),
+                Arrow::Left | Arrow::Right => fold(inv, st, filtered, arrow == Arrow::Right),
+            }
+        }
+        navigated || selected_by_key
+    });
+    selected_after_delete || selected_by_key
 }
 
 /// The list's file-manager commands that act on the selection: a new

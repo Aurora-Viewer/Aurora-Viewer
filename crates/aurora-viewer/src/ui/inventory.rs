@@ -1689,6 +1689,48 @@ impl InventoryUi {
         stale
     }
 
+    /// Runs a list's selection keys (`keys`). In the frame the copied folder
+    /// was selected in (`CopiedPin::before`), they were pressed on the
+    /// selection it replaced, the one drawn last frame: they act on that
+    /// one, as they would have done if they had come before the folder's
+    /// row, so ArrowDown goes to the row after it, not after the folder.
+    /// Keys that change the selection or the keyboard's place give up the
+    /// folder and its reveal; keys that change nothing leave the folder
+    /// selected.
+    pub(super) fn keys_before_copied<R>(&mut self, keys: impl FnOnce(&mut Self) -> R) -> R {
+        let Some((id, (selected, selection, keyboard))) = self
+            .copied_pin
+            .as_ref()
+            .and_then(|pin| pin.before.clone().map(|before| (pin.since.id, before)))
+        else {
+            return keys(self);
+        };
+        let folder = (
+            std::mem::replace(&mut self.selected, selected),
+            std::mem::replace(&mut self.selection, selection.clone()),
+            std::mem::replace(&mut self.keyboard_selection, keyboard),
+        );
+        let (anchor, focus) = (self.anchor, self.focus);
+        let out = keys(self);
+        let untouched = self.selected == selected
+            && self.selection == selection
+            && self.keyboard_selection == keyboard
+            && self.anchor == anchor
+            && self.focus == focus;
+        // (Ctrl+A ends the pin itself, even over a selection it leaves as
+        // it was: `select_keys::select_all`)
+        if untouched && self.copied_pin.is_some() {
+            (self.selected, self.selection, self.keyboard_selection) = folder;
+        } else {
+            self.copied_pin = None;
+            if self.reveal == Some(id) {
+                self.reveal = None;
+                self.reveal_path.clear();
+            }
+        }
+        out
+    }
+
     /// The copied folder's waiting selection, its reveal and its pin, ended
     /// (`drop_stale_pending`, a click on a row).
     fn drop_copied(&mut self) {
@@ -3082,11 +3124,10 @@ fn search_scroll(
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
     tree_spacing(ui);
     let navigated = keyboard::navigate(ui, inv, st, true);
-    // the keys chose a row: a copied folder still waiting gives up its
-    // reveal before it would override the keys' scroll
-    if navigated {
-        st.drop_stale_pending();
-    }
+    // the keys chose a row, or changed the selection without choosing one
+    // (Esc, Invert selection): a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll or scroll to it
+    st.drop_stale_pending();
     let total = st.result_tree.rows.len();
     let mut scroll = list_scroll(ui, height);
     let restore = st.scroll_restore.take();
@@ -5601,6 +5642,222 @@ mod tests {
             let rows = frame(&mut inv, &mut st);
             assert!(fully_shown(&st, rows).1, "still fully in sight");
         }
+    }
+
+    /// Review of PR #5711: the keys pressed on Recent Items while the copied
+    /// folder comes in act on the selection drawn. In the frame the folder
+    /// is selected in, ArrowDown goes to the row after the user's row, not
+    /// after the folder, and letters that find nothing leave the folder
+    /// selected; Esc in the frame the folder enters the results, below the
+    /// list's foot, selects nothing and does not scroll to it.
+    #[test]
+    fn keys_pressed_as_the_copied_folder_comes_in_act_on_the_selection_drawn() {
+        use aurora_net::inventory::{InvFolder, InvItem};
+        for case in ["arrow", "letters", "escape"] {
+            let ctx = egui::Context::default();
+            let root = Uuid::from_u128(1);
+            let mut inv = Inventory {
+                root,
+                ..Default::default()
+            };
+            inv.folders.insert(
+                root,
+                crate::world::inventory::Folder {
+                    info: InvFolder {
+                        id: root,
+                        name: "My Inventory".into(),
+                        type_default: 8,
+                        ..Default::default()
+                    },
+                    children: vec![],
+                    items: vec![],
+                    state: FetchState::Fetched,
+                    library: false,
+                },
+            );
+            let agent = Uuid::from_u128(2);
+            let now = view::now();
+            let sample = |n: u128| Uuid::from_u128(20_000_000 + n);
+            let item = |id: u128, parent: Uuid| InvItem {
+                id: Uuid::from_u128(id),
+                parent,
+                name: format!("Notecard {id}"),
+                asset_type: 7,
+                inv_type: 7,
+                owner: agent,
+                created_at: now,
+                ..Default::default()
+            };
+            inv.created_folders(
+                (0..60)
+                    .map(|n| InvFolder {
+                        id: sample(n),
+                        parent: root,
+                        name: format!("Sample folder {n:03}"),
+                        type_default: -1,
+                        ..Default::default()
+                    })
+                    .collect(),
+            );
+            inv.add_items((0..60).map(|n| item(30_000_000 + n, sample(n))).collect());
+            // listed first, in sight, or last, below the list's foot
+            let folder = Uuid::from_u128(10_000_000);
+            inv.created_folders(vec![InvFolder {
+                id: folder,
+                parent: root,
+                name: if case == "escape" { "ZZ Copied object" } else { "AA Copied object" }.into(),
+                type_default: -1,
+                ..Default::default()
+            }]);
+            let facts = Facts {
+                agent,
+                ..Default::default()
+            };
+            let mut prefs = InventoryPreferences {
+                show_library: false,
+                ..Default::default()
+            };
+            let mut st = InventoryUi::default();
+            set_tab(&mut st, &prefs, RECENT_TAB);
+            let user = sample(5);
+            st.selected = Some(user);
+            st.selection = HashSet::from([user]);
+            let palette = crate::theme::Theme::default().palette();
+            let icons = Icons::default();
+            let mut time = 0.0;
+            // the window's frame: last frame's rows, then the list, which has
+            // the keyboard
+            let mut frame = |inv: &mut Inventory, st: &mut InventoryUi, events: Vec<egui::Event>| {
+                time += 1.0 / 60.0;
+                st.take_visible();
+                let (search, filters) = (st.search.clone(), st.filters.clone());
+                st.view
+                    .search(inv, root, &search, &prefs, &filters, RECENT_TAB, None, &facts, agent, view::now());
+                headless_output(ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(500.0, 400.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        ui.memory_mut(|m| m.request_focus(clipboard::focus_id(st)));
+                        list(
+                            ui,
+                            &palette,
+                            &icons,
+                            inv,
+                            st,
+                            &mut prefs,
+                            &facts,
+                            &mut vec![],
+                            360.0,
+                            root,
+                            true,
+                            true,
+                        );
+                    },
+                ));
+            };
+            let key = |key| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            };
+            for _ in 0..3 {
+                frame(&mut inv, &mut st, vec![]);
+            }
+            st.show_copied_folder(&inv, &InventoryPreferences::default(), folder);
+            for _ in 0..3 {
+                frame(&mut inv, &mut st, vec![]);
+            }
+            assert!(!st.visible.contains(&folder), "{case}: an empty folder is not recent");
+            assert!(st.visible.contains(&user), "{case}");
+            let offset = |st: &InventoryUi| st.list_viewport.expect("the list").0;
+            assert_eq!(offset(&st), 0.0, "{case}");
+            // its item lands
+            inv.add_items(vec![item(7_000_002, folder)]);
+            inv.generation += 1;
+            if case == "escape" {
+                frame(&mut inv, &mut st, vec![key(egui::Key::Escape)]);
+                assert!(st.selection.is_empty() && st.selected.is_none(), "Esc selects nothing");
+                assert_eq!(offset(&st), 0.0, "the list stays where it was");
+                assert!(st.pending_select.is_none());
+                assert_eq!(st.reveal, None);
+                for _ in 0..3 {
+                    frame(&mut inv, &mut st, vec![]);
+                }
+                assert!(st.selection.is_empty(), "the folder is never selected");
+                assert_eq!(offset(&st), 0.0);
+                assert!(!st.visible.contains(&folder));
+                continue;
+            }
+            frame(&mut inv, &mut st, vec![]);
+            assert!(st.visible.contains(&folder), "{case}: drawn at the top");
+            assert_eq!(st.selected, Some(user), "{case}: selected at the next frame's start");
+            let order = st.result_tree.order.clone();
+            let at = |id| order.iter().position(|row| *row == id).expect("listed");
+            assert!(at(folder) < at(user), "{case}");
+            if case == "arrow" {
+                let next = order[at(user) + 1];
+                frame(&mut inv, &mut st, vec![key(egui::Key::ArrowDown)]);
+                assert_eq!(st.selected, Some(next), "the row after the user's row");
+                assert_eq!(st.selection, HashSet::from([next]));
+                assert!(st.copied_pin.is_none(), "the folder is given up");
+                assert_eq!(st.reveal, None);
+                frame(&mut inv, &mut st, vec![]);
+                assert_eq!(st.selected, Some(next), "and stays given up");
+            } else {
+                frame(&mut inv, &mut st, vec![egui::Event::Text("qqq".into())]);
+                assert_eq!(st.selected, Some(folder), "letters that find nothing leave it selected");
+                assert_eq!(st.selection, HashSet::from([folder]));
+                assert!(st.copied_pin.is_some());
+            }
+        }
+    }
+
+    /// Ctrl+A in the frame the copied folder is selected in, over a
+    /// selection it leaves as it was (every row already selected): the
+    /// user's choice, so the folder does not come back over it.
+    #[test]
+    fn select_all_as_the_copied_folder_is_selected_keeps_the_selection_drawn() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let prefs = InventoryPreferences::default();
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            keyboard_selection: true,
+            ..Default::default()
+        };
+        st.plain.order = vec![row];
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder));
+        st.keys_before_copied(select_keys::select_all);
+        assert_eq!(st.selected, Some(row));
+        assert_eq!(st.selection, HashSet::from([row]));
+        assert!(st.copied_pin.is_none());
+        assert_eq!(st.reveal, None);
+        // keys that change nothing leave the folder selected
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            ..Default::default()
+        };
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.visible.push(folder);
+        st.take_visible();
+        st.keys_before_copied(|_| ());
+        assert_eq!(st.selected, Some(folder));
+        assert_eq!(st.selection, HashSet::from([folder]));
+        assert!(st.copied_pin.is_some());
     }
 
     #[test]

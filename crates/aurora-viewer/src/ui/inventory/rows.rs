@@ -692,11 +692,10 @@ pub(super) fn scroll(
         }
     }
     let navigated = keyboard::navigate(ui, inv, st, false);
-    // the keys chose a row: a copied folder still waiting gives up its
-    // reveal before it would override the keys' scroll
-    if navigated {
-        st.drop_stale_pending();
-    }
+    // the keys chose a row, or changed the selection without choosing one
+    // (Esc, Invert selection): a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll or scroll to it
+    st.drop_stale_pending();
     let now = std::time::Instant::now();
     for id in &st.plain.listed_open {
         inv.request_shown(*id, now);
