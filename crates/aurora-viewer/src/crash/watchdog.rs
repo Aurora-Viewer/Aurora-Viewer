@@ -498,6 +498,9 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
     let mut responsive: Option<u64> = None;
     let mut answered: Option<Answered> = None;
     let mut written: Option<Instant> = None;
+    // whether this freeze's stacks were saved once: a `freeze.txt` left
+    // by an earlier one (its removal failed) is not this freeze's
+    let mut freeze_saved = false;
     loop {
         std::thread::sleep(TICK);
         // A graphics driver gives a fatal signal its own handler when it
@@ -510,7 +513,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 let since = *hung_since.get_or_insert_with(Instant::now);
                 if captured.is_none_or(|at| at.elapsed() >= RECAPTURE) {
                     captured = Some(Instant::now());
-                    save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
+                    freeze_saved |= save_freeze(dir, main, since.elapsed().as_secs() + HUNG_AFTER);
                 }
             } else {
                 let now = unix();
@@ -518,10 +521,11 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
                 if let Some(since) = hung_since.take() {
                     captured = None;
                     let after_s = since.elapsed().as_secs() + HUNG_AFTER;
-                    let (out, told) = came_out_of_freeze(dir, now, after_s);
+                    let (out, told) = came_out_of_freeze(dir, now, after_s, freeze_saved);
+                    freeze_saved = false;
                     answered = Some(out);
                     // a sign of life that could not be written is tried
-                    // again at once, below
+                    // again below, then at each tick until one is
                     written = told.then(Instant::now);
                     // Only now: the frozen thread may have held the logger.
                     log::warn!("the window did not answer for about {after_s} s, then answered again");
@@ -529,8 +533,7 @@ fn run(dir: &Path, main: Option<&super::native::Thread>) {
             }
         }
         if written.is_none_or(|at| at.elapsed() >= ALIVE_EVERY) {
-            written = Some(Instant::now());
-            write_alive(dir, responsive, answered);
+            written = write_alive(dir, responsive, answered).then(Instant::now);
         }
     }
 }
@@ -561,17 +564,19 @@ pub fn answered_at(text: &str) -> Option<u64> {
 /// the freeze's stacks move and before the log line, which can block on a
 /// logger the main thread holds: a viewer ended in between keeps the
 /// freeze told one way or the other. The stacks are then kept under that
-/// time ([`answered_at`]). The second value says whether the sign of life
-/// was written.
-fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64) -> (Answered, bool) {
+/// time ([`answered_at`]), when this freeze saved some (`saved`): a
+/// `freeze.txt` left by an earlier freeze is never kept as this one's. The
+/// second value says whether the sign of life was written.
+fn came_out_of_freeze(dir: &Path, now: u64, after_s: u64, saved: bool) -> (Answered, bool) {
     let answered = Answered { at: now, after_s };
     let told = write_alive(dir, Some(now), Some(answered));
-    let kept = std::fs::read(dir.join("freeze.txt")).is_ok_and(|stacks| {
-        let mut text = format!("{ANSWERED_AT}{now}\n").into_bytes();
-        text.extend_from_slice(&stacks);
-        let pending = dir.join("freeze-answered.pending");
-        std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join(FREEZE_ANSWERED)).is_ok()
-    });
+    let kept = saved
+        && std::fs::read(dir.join("freeze.txt")).is_ok_and(|stacks| {
+            let mut text = format!("{ANSWERED_AT}{now}\n").into_bytes();
+            text.extend_from_slice(&stacks);
+            let pending = dir.join("freeze-answered.pending");
+            std::fs::write(&pending, text).is_ok() && std::fs::rename(pending, dir.join(FREEZE_ANSWERED)).is_ok()
+        });
     if !kept {
         // an earlier freeze's would not be shown (another time), but has
         // nothing more to tell
@@ -622,8 +627,9 @@ fn write_alive(dir: &Path, responsive: Option<u64>, answered: Option<Answered>) 
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
-    save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
+/// Returns whether `freeze.txt` now holds them.
+fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) -> bool {
+    save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main)
 }
 
 /// `gpu-stall.txt`'s line when the renderer drawing at the stall was a
@@ -653,7 +659,7 @@ pub fn stall_header(seconds: u64, setup: Option<&str>, software: bool) -> String
 /// its stack in `gpu-stall.txt`.
 #[cfg(windows)]
 pub fn save_gpu_stall(dir: &Path, header: &str) {
-    save_stacks(dir, "gpu-stall", header, None);
+    let _ = save_stacks(dir, "gpu-stall", header, None);
 }
 
 /// On Linux the render thread's stack is asked for by a signal, which a
@@ -675,7 +681,7 @@ pub fn save_gpu_stall(dir: &Path, header: &str) {
     let _ = std::thread::Builder::new().name("aurora-crash-stall".into()).spawn(move || {
         let out = stacks(&header, None);
         if GPU_ANSWERS.load(Ordering::SeqCst) == answers && dir.join("gpu-stall.txt").exists() {
-            write_stacks(&dir, "gpu-stall", out);
+            let _ = write_stacks(&dir, "gpu-stall", out);
             // an answer between the test and the rename may have removed
             // the header before the stacks took its place
             if GPU_ANSWERS.load(Ordering::SeqCst) != answers {
@@ -710,8 +716,8 @@ pub fn save_gpu_stall(dir: &Path, header: &str) {
 /// `<name>.txt`: a header line, then the main thread's stack when given and
 /// those of [`THREADS`].
 #[cfg(any(windows, target_os = "linux"))]
-fn save_stacks(dir: &Path, name: &str, header: &str, main: Option<&super::native::Thread>) {
-    write_stacks(dir, name, stacks(header, main));
+fn save_stacks(dir: &Path, name: &str, header: &str, main: Option<&super::native::Thread>) -> bool {
+    write_stacks(dir, name, stacks(header, main))
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -733,11 +739,9 @@ fn stacks(header: &str, main: Option<&super::native::Thread>) -> Vec<u8> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) {
+fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) -> bool {
     let pending = dir.join(format!("{name}.pending"));
-    if std::fs::write(&pending, out).is_ok() {
-        let _ = std::fs::rename(pending, dir.join(format!("{name}.txt")));
-    }
+    std::fs::write(&pending, out).is_ok() && std::fs::rename(pending, dir.join(format!("{name}.txt"))).is_ok()
 }
 
 /// The values of `alive.txt`, by key.
@@ -804,7 +808,7 @@ mod tests {
         // the 5 s note before the freeze, then the freeze's stacks
         write_alive(&dir, Some(1080), None);
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
-        assert!(came_out_of_freeze(&dir, 1092, 12).1);
+        assert!(came_out_of_freeze(&dir, 1092, 12, true).1);
         // no 5 s note in between: the viewer may be ended right after
         assert_eq!(value("responsive").as_deref(), Some("1092"));
         assert_eq!(value("answered_at").as_deref(), Some("1092"));
@@ -816,11 +820,11 @@ mod tests {
         assert_eq!(answered_at(&kept()), Some(1092));
         // a later freeze the window comes out of replaces them
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
-        came_out_of_freeze(&dir, 1130, 25);
+        came_out_of_freeze(&dir, 1130, 25, true);
         assert_eq!(kept(), "Answered at: 1130\nFreeze: no answer for 20 s\n");
         // answering again with no stacks saved (none could be written)
         // leaves none, not the earlier freeze's
-        came_out_of_freeze(&dir, 1140, 6);
+        came_out_of_freeze(&dir, 1140, 6, true);
         assert!(!dir.join("freeze.txt").exists() && !dir.join(FREEZE_ANSWERED).exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -831,19 +835,33 @@ mod tests {
         std::fs::create_dir(&dir).unwrap();
         let value = |key: &str| read_alive(&dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v);
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
-        came_out_of_freeze(&dir, 1000, 12);
+        came_out_of_freeze(&dir, 1000, 12, true);
         // `alive.txt` can no longer be written (a folder in the way of its
         // pending copy)
         std::fs::create_dir(dir.join("alive.pending")).unwrap();
         assert!(!write_alive(&dir, Some(1010), None));
         std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 20 s\n").unwrap();
-        assert!(!came_out_of_freeze(&dir, 1030, 25).1);
+        assert!(!came_out_of_freeze(&dir, 1030, 25, true).1);
         // the sign of life still tells the first freeze, the stacks the
         // second: the times differ, the report shows none
         assert_eq!(value("answered_at").as_deref(), Some("1000"));
         let kept = std::fs::read_to_string(dir.join(FREEZE_ANSWERED)).unwrap();
         assert_eq!(answered_at(&kept), Some(1030));
         assert!(!dir.join("freeze.txt").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_that_saved_no_stacks_keeps_none_even_with_an_earlier_freeze_txt_left() {
+        let dir = std::env::temp_dir().join(format!("aurora-watchdog-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        came_out_of_freeze(&dir, 1000, 12, true);
+        // the first freeze's `freeze.txt` could not be removed, and the
+        // second freeze could not replace it: it is not the second's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 7 s\n").unwrap();
+        assert!(came_out_of_freeze(&dir, 1030, 25, false).1);
+        assert!(!dir.join(FREEZE_ANSWERED).exists() && !dir.join("freeze.txt").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
