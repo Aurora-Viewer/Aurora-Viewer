@@ -15819,8 +15819,10 @@ impl App {
         // cross or Close in `draw_options`, or the toolbar button, the menu
         // entry and Ctrl+P through toggle_floater, each recorded as it
         // happens), followed here on every frame, whether they are drawn or
-        // not (Loading, interface hidden)
-        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings) {
+        // not (Loading, interface hidden), and the cross of their window
+        // outside while their code does not run (`outside::keep`)
+        let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
             self.settings.save();
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {

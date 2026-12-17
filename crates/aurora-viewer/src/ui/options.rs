@@ -2266,10 +2266,20 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
 /// saved too: the toggle's in egui's memory (`widgets::take_toggled_closed`),
 /// the window's own by the app (`note_close`). Any other close (RLVa, a
 /// logout) is found by the app's per-frame look at the window's state.
+///
+/// The cross of their window outside the viewer's while their code does not
+/// run (the interface hidden by Ctrl+Alt+F1, the Director, the photo:
+/// `outside::keep`) closes that window at once, and their code hears of it
+/// only once it is drawn again: saved when their window closes, and not a
+/// second time when their code then runs the close.
 #[derive(Default)]
 pub struct SaveOnClose {
     shown: bool,
     closed: bool,
+    /// Their window outside was found closed while their code did not run.
+    closed_outside: bool,
+    /// That close was saved: the close their code runs later is not.
+    saved_ahead: bool,
 }
 
 impl SaveOnClose {
@@ -2278,14 +2288,34 @@ impl SaveOnClose {
         self.closed = true;
     }
 
-    /// Once per frame, with the window's state: true when it closed since
-    /// the last call (a close recorded, or the window found closed after
-    /// being open), once for any number of closes.
-    pub fn closed(&mut self, ctx: &egui::Context, open: bool) -> bool {
+    /// Once per frame, with the window's state (`open`) and whether its
+    /// window outside was closed while its code does not run
+    /// (`closed_outside`, `Outside::closed_while_kept`): true when it closed
+    /// since the last call (a close recorded, the window found closed after
+    /// being open, or its window outside closed), once for any number of
+    /// closes.
+    pub fn closed(&mut self, ctx: &egui::Context, open: bool, closed_outside: bool) -> bool {
         let toggled = super::widgets::take_toggled_closed(ctx, WINDOW);
         let closed = std::mem::take(&mut self.closed) | toggled | (self.shown && !open);
         self.shown = open;
-        closed
+        // (the state remembered on every call, so that each new close outside is seen)
+        let was_outside = std::mem::replace(&mut self.closed_outside, closed_outside);
+        let outside_now = closed_outside && !was_outside;
+        if closed {
+            // the close their code runs at last: saved already if its
+            // window outside closed first
+            return !std::mem::take(&mut self.saved_ahead);
+        }
+        if !closed_outside {
+            // (their code ran and kept them open: the next close saves)
+            self.saved_ahead = false;
+            return false;
+        }
+        if outside_now && open {
+            self.saved_ahead = true;
+            return true;
+        }
+        false
     }
 }
 
