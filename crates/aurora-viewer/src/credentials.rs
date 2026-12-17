@@ -775,7 +775,18 @@ fn journal_lock(path: &std::path::Path, deadline: Option<std::time::Instant>) ->
 /// the login screen's first frame): the worker reads the file, before the
 /// login's reads, and they stay in it until done.
 pub fn resume_removals() {
-    queue(Job::Resume);
+    static RESUMED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if first_resume(&RESUMED) {
+        queue(Job::Resume);
+    }
+}
+
+/// Once per start: the login screen's accounts are read again at each
+/// focus of the window, and the focus coming back from a dismissed unlock
+/// dialog must not ask the store for anything (a removal another viewer
+/// left meanwhile is done at the next start, or at this viewer's exit).
+fn first_resume(done: &std::sync::atomic::AtomicBool) -> bool {
+    !done.swap(true, std::sync::atomic::Ordering::AcqRel)
 }
 
 /// The file's removals to do, read under its lock (a removal another
@@ -878,6 +889,25 @@ fn parse_journal(bytes: &[u8]) -> Option<Journal> {
             last: Vec::new(),
         }),
         Err(_) => None,
+    }
+}
+
+impl Job {
+    /// What the request asks of the store, for the log: never a user name
+    /// nor a secret.
+    fn describe(&self) -> String {
+        match self {
+            Job::Read { id, password, mfa, .. } => {
+                format!("request {id}: read (password {password}, 2FA authorization {mfa})")
+            }
+            Job::Store { id, .. } => format!("request {id}: save of a password"),
+            Job::Write { id, service, .. } => format!("request {id}: save in \"{service}\""),
+            Job::Remove { id, service, replayed, .. } => format!(
+                "request {id}: removal from \"{service}\"{}",
+                if *replayed { ", left by an earlier session" } else { "" }
+            ),
+            Job::Resume => "the removals earlier sessions left, read from the file".to_owned(),
+        }
     }
 }
 
@@ -1045,6 +1075,9 @@ fn refused(job: Job) -> Option<Done> {
 /// One job on the worker, with the bookkeeping of its removals and saves
 /// in the file at `path`; the app's answers go to `done`.
 fn settle(backend: &impl Backend, path: &std::path::Path, job: Job, done: &crossbeam_channel::Sender<Done>) {
+    // every request in the log, before the store may show its dialog: a
+    // dialog with no line of its own here was asked by another program
+    log::info!("credential store: {}", job.describe());
     match job {
         Job::Resume => {
             for job in resume(path) {
@@ -1827,6 +1860,51 @@ mod tests {
         assert!(matches!(answers.try_recv(), Ok(Done::Stored { kept: true, .. })));
         assert!(read_journal(&path).expect("readable").removals.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_removals_left_by_earlier_sessions_are_read_once_per_start() {
+        let resumed = std::sync::atomic::AtomicBool::new(false);
+        assert!(first_resume(&resumed));
+        // the login screen focused again, after a dismissed unlock dialog
+        for _ in 0..3 {
+            assert!(!first_resume(&resumed));
+        }
+    }
+
+    #[test]
+    fn every_request_names_what_it_asks_without_the_account() {
+        let read = Job::Read {
+            id: 7,
+            grid: "test-grid".into(),
+            username: "synthetic.secret-name".into(),
+            password: true,
+            mfa: false,
+        };
+        assert_eq!(read.describe(), "request 7: read (password true, 2FA authorization false)");
+        let replay = Job::Remove {
+            id: 8,
+            service: MFA_SERVICE,
+            grid: "test-grid".into(),
+            username: "synthetic.secret-name".into(),
+            asked: 1,
+            replayed: true,
+        };
+        assert!(replay.describe().contains("left by an earlier session"));
+        let save = Job::Store {
+            id: 9,
+            grid: "test-grid".into(),
+            username: "synthetic.secret-name".into(),
+            hash: HASH.into(),
+            asked: 1,
+        };
+        for job in [read, replay, save, Job::Resume] {
+            let line = job.describe();
+            assert!(
+                !line.contains("synthetic.secret-name") && !line.contains("test-grid") && !line.contains(HASH),
+                "{line}"
+            );
+        }
     }
 
     #[test]

@@ -430,6 +430,30 @@ fn field(
 
 /// Where "Remember password" keeps the login hash on this system.
 impl LoginForm {
+    /// Whether the shown account's remembered password is read now: with
+    /// Remember password on, for an account just shown, a switch just turned
+    /// on, or Try again. Never because the store refused it before: a
+    /// refused read is asked again only by Try again or another account.
+    pub fn password_read_wanted(remember: bool, changed: bool, was_checked: bool, retry: bool) -> bool {
+        remember && (changed || !was_checked || retry)
+    }
+
+    /// The window has the focus again: the accounts are read again from
+    /// their file, and the shown account from the store, unless the store
+    /// is still answering or refused (the focus comes back from its unlock
+    /// dialog, which must not open again until Try again). True when the
+    /// account is read again.
+    pub fn focus_returned(&mut self) -> bool {
+        self.accounts_loaded = false;
+        if self.store_read.is_some() || self.store_dismissed {
+            return false;
+        }
+        self.mfa_for = None;
+        self.stored = None;
+        self.stored_for = None;
+        true
+    }
+
     /// The remembered password of the shown account is still being read.
     pub fn store_waiting(&self) -> bool {
         self.store_read.as_ref().is_some_and(|read| read.password)
@@ -2279,6 +2303,81 @@ mod tests {
         form.auto_login = Some(alpha.clone());
         assert_eq!(form.auto_login_step(&key("synthetic.beta")), None);
         assert!(form.auto_login.is_none());
+    }
+
+    /// One frame of `App::sync_remembered_password`'s store requests: the
+    /// read it asks for the shown account `key`, if any.
+    fn sync_frame(form: &mut LoginForm, key: &(String, String), remember: bool, id: u64) -> Option<(bool, bool)> {
+        let was_checked = form.remember_checked;
+        let changed = form.stored_for.as_ref() != Some(key);
+        let retry = std::mem::take(&mut form.store_retry);
+        if changed || retry {
+            form.store_refused = false;
+            form.store_dismissed = false;
+        }
+        if retry {
+            form.mfa_for = None;
+        }
+        if changed {
+            form.stored = None;
+            form.account_shown(key);
+            form.stored_for = Some(key.clone());
+        }
+        form.remember_checked = remember;
+        let password = LoginForm::password_read_wanted(remember, changed, was_checked, retry);
+        requested(form, key, password, id)
+    }
+
+    /// The store's refusal, as `App::apply_store_read` applies it.
+    fn refused(form: &mut LoginForm, key: &(String, String), id: u64) {
+        let request = form.take_store_read(id, key).expect("the read waiting");
+        form.store_dismissed = true;
+        form.store_refused = request.password;
+        form.stored = None;
+        form.mfa_for = Some(key.clone());
+    }
+
+    #[test]
+    fn a_refused_read_is_asked_again_only_by_try_again_another_account_or_a_new_start() {
+        for remember in [true, false] {
+            let mut form = LoginForm::default();
+            let alpha = key("synthetic.alpha");
+            assert_eq!(sync_frame(&mut form, &alpha, remember, 1), Some((remember, true)));
+            refused(&mut form, &alpha, 1);
+            // frames, and the focus coming back from the dismissed dialog
+            for frame in 0..5 {
+                assert!(!form.focus_returned(), "focus {frame}");
+                assert_eq!(sync_frame(&mut form, &alpha, remember, 10 + frame), None, "frame {frame}");
+            }
+            // Try again reads once more, and a second refusal stops again
+            form.store_retry = true;
+            assert_eq!(sync_frame(&mut form, &alpha, remember, 20), Some((remember, true)));
+            refused(&mut form, &alpha, 20);
+            assert!(!form.focus_returned());
+            assert_eq!(sync_frame(&mut form, &alpha, remember, 21), None);
+            // another account reads its own, and coming back reads again
+            let beta = key("synthetic.beta");
+            assert_eq!(sync_frame(&mut form, &beta, remember, 30), Some((remember, true)));
+            refused(&mut form, &beta, 30);
+            assert_eq!(sync_frame(&mut form, &alpha, remember, 31), Some((remember, true)));
+            // a new start is a new form: it reads
+            assert!(sync_frame(&mut LoginForm::default(), &alpha, remember, 40).is_some());
+        }
+    }
+
+    #[test]
+    fn the_focus_reads_the_shown_account_again_only_after_an_answer_that_was_not_a_refusal() {
+        let mut form = LoginForm::default();
+        let alpha = key("synthetic.alpha");
+        assert!(sync_frame(&mut form, &alpha, true, 1).is_some());
+        assert!(!form.focus_returned(), "still answering");
+        assert!(form.take_store_read(1, &alpha).is_some());
+        form.mfa_for = Some(alpha.clone());
+        assert_eq!(sync_frame(&mut form, &alpha, true, 2), None);
+        // found or missing: the focus reads it again, once
+        assert!(form.focus_returned());
+        assert_eq!(sync_frame(&mut form, &alpha, true, 3), Some((true, true)));
+        assert_eq!(sync_frame(&mut form, &alpha, true, 4), None, "the read waits");
     }
 
     #[test]

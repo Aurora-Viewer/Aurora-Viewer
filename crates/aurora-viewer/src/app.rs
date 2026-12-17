@@ -20306,12 +20306,21 @@ impl App {
                 }
             }
         }
-        let password = self.settings.remember_password && (changed || !was_checked || retry);
+        let password = ui::login::LoginForm::password_read_wanted(self.settings.remember_password, changed, was_checked, retry);
         // the code typed for the account read again goes with the request,
         // not with its answer: a code typed while the store waits stays, and
         // Try again keeps the one already typed
         let keep_code = retry && !changed;
-        self.request_store_read(&key, password, keep_code);
+        let why = if retry {
+            "Try again"
+        } else if changed {
+            "account shown"
+        } else if password {
+            "Remember password turned on"
+        } else {
+            "its 2FA authorization not read yet"
+        };
+        self.request_store_read(&key, password, keep_code, why);
         if self.login_form.store_read.is_some() {
             // the answer comes from another thread: look again soon
             self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -20323,8 +20332,9 @@ impl App {
     /// authorization (until `mfa_for` names it). A read already waiting for
     /// this account and covering both is left to finish; otherwise a new one
     /// takes its place, and the old answer is dropped (`apply_store_read`).
-    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool) {
+    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool, why: &str) {
         if let Some((password, mfa)) = self.login_form.store_read_needed(key, password) {
+            log::info!("credential store: read asked for the shown account ({why}; password {password}, 2FA authorization {mfa})");
             if self.login_form.fresh_mfa_read(key, mfa) && !keep_code {
                 self.login_form.mfa_token.clear();
             }
@@ -28885,14 +28895,10 @@ impl ApplicationHandler for App {
                     && !self.login_form.busy
                     && self.login_form.transition.is_none()
                 {
-                    self.login_form.accounts_loaded = false;
-                    // read again, unless the store is still answering or
-                    // just refused: the focus comes back from its unlock
-                    // dialog, which must not open again until Try again
-                    if self.login_form.store_read.is_none() && !self.login_form.store_dismissed {
-                        self.login_form.mfa_for = None;
-                        self.login_form.stored = None;
-                        self.login_form.stored_for = None;
+                    if self.login_form.focus_returned() {
+                        log::debug!("login screen focused: the shown account is read again");
+                    } else {
+                        log::debug!("login screen focused: not read again (the store is answering or refused)");
                     }
                 }
             }
