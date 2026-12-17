@@ -6258,7 +6258,7 @@ both open states and the selection count. Capture at frame 620.
   sun moves (`AURORA_DEMO_SUN` moves the lighting's). For the thin air's
   sunsets: `AURORA_DEMO_CLOUDS_SUN=270,3` with `AURORA_DEMO_HORIZON`'s
   default heading (180, south) looks into a sun 3° up.
-- **`AURORA_THIN_AIR=1|0`** (also `on` / `off`): turns Preferences ›
+- **`AURORA_THIN_AIR=1|0`** (also `on` / `off`, `true` / `false`): turns Preferences ›
   Graphics › Sky and environment › Planet curvature › Thin air on or off
   for this launch without touching the setting (never saved); anything
   else leaves the setting. It shows
