@@ -1050,6 +1050,10 @@ impl Imports {
         // its settings, as a local preview does (persistence::Asset)
         let chosen = (keep && !entry.local).then(|| persistence::MeshChoices::capture(entry)).flatten();
         let loose_chosen = (keep && !entry.local).then(|| persistence::LooseChoices::capture(entry)).flatten();
+        // a glTF material of the queue keeps the map files chosen for it
+        let material_chosen = (keep && !entry.local)
+            .then(|| persistence::MaterialChoices::capture(entry))
+            .flatten();
         let options = entry.options;
         let sound_limit = self.sound_limit;
         // Reset loads a mesh of the queue with the preferences of its first
@@ -1107,6 +1111,9 @@ impl Imports {
                                 && let [entry] = entries.as_mut_slice()
                             {
                                 chosen.apply(entry, false, &prefs)?;
+                            }
+                            if let Some(chosen) = &material_chosen {
+                                chosen.apply(&mut entries)?;
                             }
                             Ok(entries)
                         })
@@ -2464,6 +2471,71 @@ mod tests {
         );
         assert!(images[2].is_none(), "no packed map over the asset");
         assert_eq!(maps::ids(value)[2], Some(asset), "the asset stays");
+    }
+
+    /// A glTF material of the queue keeps a map file chosen for a slot
+    /// across a reload, read again as it is now, and still watched; the
+    /// slots its document fills stay the document's.
+    #[test]
+    fn a_reloaded_gltf_material_keeps_the_map_file_chosen_for_it() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        let custom = files.0.join("custom-roughness.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([90; 3]))
+            .save(&custom)
+            .expect("custom map");
+        let mut entry = files.load("material-demo.gltf", Choice::Material).remove(0);
+        assert!(entry.loose_maps.is_empty(), "a document's material");
+        let Some(Source::Material { value, images }) = &mut entry.source else {
+            panic!("material")
+        };
+        let document: Vec<bool> = images.iter().map(Option::is_some).collect();
+        let slot = 2;
+        images[slot] = Some(persistence_chosen(&custom));
+        maps::set(value, slot, None);
+        assert!(watch_paths(&entry).contains(&custom));
+        // saved again since: read again as it is now
+        image::RgbImage::from_pixel(16, 16, image::Rgb([40; 3]))
+            .save(&custom)
+            .expect("custom map saved");
+        let id = entry.id;
+        let mut imports = Imports {
+            entries: vec![entry],
+            ..Default::default()
+        };
+        assert!(imports.reload(id, &jobs, &ctx), "reload starts");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        for _ in 0..1000 {
+            if !imports.entries[0].reloading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+        }
+        assert!(matches!(imports.entries[0].status, Status::Ready), "reloaded");
+        let Some(Source::Material { images, .. }) = &imports.entries[0].source else {
+            panic!("material")
+        };
+        let image = images[slot].as_ref().expect("the chosen map kept");
+        assert_eq!(
+            (image.path.as_ref(), image.pixels.width),
+            (Some(&custom), 16),
+            "read again as saved"
+        );
+        for (other, there) in document.iter().enumerate().filter(|(other, _)| *other != slot) {
+            assert_eq!(images[other].is_some(), *there, "slot {other}: the document's");
+        }
+        assert!(watch_paths(&imports.entries[0]).contains(&custom), "still watched");
+    }
+
+    /// A map file chosen for a slot, as the map picker makes it.
+    fn persistence_chosen(path: &Path) -> LocalImage {
+        let pixels = import_texture::decode_map(&read(path).expect("read")).expect("decode");
+        let mut image = local_image(pixels, "custom".into());
+        image.path = Some(path.to_owned());
+        image
     }
 
     #[test]

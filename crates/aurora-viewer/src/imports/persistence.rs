@@ -385,12 +385,7 @@ fn apply_material(parameters: &Parameters, entry: &mut Entry) -> Result<(), Stri
             // a file chosen for the slot, even the group's own
             // file: read as chosen
             Map::File(path) => {
-                let pixels = files::read(path)
-                    .and_then(|bytes| import_texture::decode_map(&bytes))
-                    .map_err(|error| error.to_string())?;
-                let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
-                image.path = Some(path.clone());
-                images[slot] = Some(image);
+                images[slot] = Some(chosen_map(path)?);
                 maps::set(value, slot, None);
             }
             Map::Asset(id) => {
@@ -427,6 +422,63 @@ impl LooseChoices {
     }
     pub(super) fn apply(&self, entry: &mut Entry) -> Result<(), String> {
         apply_material(&self.0, entry)
+    }
+}
+
+/// A map file chosen for a material slot, read again as chosen.
+fn chosen_map(path: &Path) -> Result<LocalImage, String> {
+    let pixels = files::read(path)
+        .and_then(|bytes| import_texture::decode_map(&bytes))
+        .map_err(|error| error.to_string())?;
+    let mut image = files::local_image(pixels, path.file_stem().unwrap_or_default().to_string_lossy().into_owned());
+    image.path = Some(path.to_owned());
+    Ok(image)
+}
+
+/// What a glTF material of the queue keeps across a reload (Reload, or
+/// Refresh noticing a save of one of its files): the map files chosen for
+/// its slots, read again. Its document's own maps (which have no file of
+/// their own here) and its values come from the document as it is now.
+pub(super) struct MaterialChoices {
+    material: usize,
+    files: Vec<(usize, PathBuf)>,
+}
+impl MaterialChoices {
+    pub(super) fn capture(entry: &Entry) -> Option<Self> {
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            return None;
+        };
+        if !entry.loose_maps.is_empty() {
+            return None;
+        }
+        let files: Vec<_> = images
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, image)| {
+                let image = image.as_ref().filter(|image| image.asset.is_none() && !image.from_group)?;
+                Some((slot, image.path.clone()?))
+            })
+            .collect();
+        (!files.is_empty()).then_some(Self {
+            material: entry.material_index,
+            files,
+        })
+    }
+    /// Over the materials the document gives again: the row's one.
+    pub(super) fn apply(&self, entries: &mut [Entry]) -> Result<(), String> {
+        let index = if entries.len() == 1 { 0 } else { self.material };
+        let Some(Entry {
+            source: Some(Source::Material { value, images }),
+            ..
+        }) = entries.get_mut(index)
+        else {
+            return Ok(());
+        };
+        for (slot, path) in &self.files {
+            images[*slot] = Some(chosen_map(path)?);
+            maps::set(value, *slot, None);
+        }
+        Ok(())
     }
 }
 
