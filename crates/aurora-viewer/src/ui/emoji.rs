@@ -1176,6 +1176,19 @@ mod tests {
         assert_eq!(selection.copy_text([1], |_| (String::new(), String::new())), "\u{25B6}\u{FE0E}");
     }
 
+    /// A double click on a word drawn as text selects it with the selector
+    /// after it, from either half of its letters.
+    #[test]
+    fn a_double_click_selects_a_word_with_its_selector() {
+        use crate::ui::chat::select;
+        let rows = [drawn("hello\u{FE0E}", false).0];
+        let r = rows[0].rect;
+        for x in [r.left() + 1.0, r.right() - 0.5] {
+            let (_, range, _) = select::word_at(&rows, egui::pos2(x, r.center().y)).expect("the word");
+            assert_eq!(range, 0..6, "the word and its selector, at {x}");
+        }
+    }
+
     /// A zero-width joiner between two letters stays in their run, which
     /// egui shapes whole and draws no joiner in, even on a line that has a
     /// picture.

@@ -286,7 +286,12 @@ impl Piece {
     /// The character of the piece nearest to `pos`: its end is after the
     /// characters it hides.
     fn at(&self, pos: Pos2) -> usize {
-        let at = self.drawn_at(pos);
+        self.past_hidden(self.drawn_at(pos))
+    }
+
+    /// `at`, moved after the characters the piece hides when it is the
+    /// piece's drawn end.
+    fn past_hidden(&self, at: usize) -> usize {
         if at == self.start + self.len { at + self.hidden } else { at }
     }
 
@@ -782,8 +787,12 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
-        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len + piece.hidden,
-        Shape::Galley { .. } => word_range(&row.text, piece.at(pos))?,
+        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.past_hidden(piece.start + piece.len),
+        // the word under the drawn caret, then the characters it hides
+        Shape::Galley { .. } => {
+            let word = word_range(&row.text, piece.drawn_at(pos))?;
+            word.start..piece.past_hidden(word.end)
+        }
     };
     Some((row.seq, range, &row.text))
 }
