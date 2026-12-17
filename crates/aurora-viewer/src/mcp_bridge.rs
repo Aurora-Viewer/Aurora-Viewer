@@ -1888,8 +1888,9 @@ impl App {
             reply_tx,
         } = envelope;
         // Skip queued requests whose caller already timed out or disconnected
-        // so stale mutations are never executed late.
-        if reply_tx.is_closed() {
+        // so stale mutations are never executed late, except fire-and-forget
+        // internal rollback requests whose receiver is intentionally dropped.
+        if reply_tx.is_closed() && !matches!(request, ViewerRequest::ApplyRollbacks { .. }) {
             return;
         }
         if let Err(err) = self.mcp_bridge.check_queue_capacity_for(&request) {
@@ -6742,11 +6743,12 @@ impl App {
                 ));
             }
             self.open_task_notecard(obj_uuid, item_id);
-            let preview = self
-                .task_notecards
-                .get(&(obj_uuid, item_id))
-                .and_then(|d| d.state.preview_text.as_ref());
-            return match preview {
+            let Some(doc) = self.task_notecards.get(&(obj_uuid, item_id)) else {
+                return Err(McpError::PermissionDenied(format!(
+                    "task notecard {item_id} on object {lid} could not be opened"
+                )));
+            };
+            return match doc.state.preview_text.as_ref() {
                 None => Ok(ViewerResponse::Json(json!({
                     "ok": true,
                     "item_id": item_id.to_string(),

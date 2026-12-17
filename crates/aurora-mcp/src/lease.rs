@@ -610,6 +610,9 @@ impl LeaseManager {
     /// auto-acquire if single-agent auto-lease mode is enabled).
     pub fn verify_for_mutation(&self, lease_id: Option<&str>) -> Result<String, McpError> {
         let now = Instant::now();
+        // Keep the same lock order as acquire_turn (shared -> inner) when
+        // auto_acquire may need to inspect HumanMode.
+        let shared = self.auto_acquire.then(|| self.lock_shared());
         let mut guard = self.inner.lock();
         if guard.as_ref().is_some_and(|l| l.is_expired(now)) {
             *guard = None;
@@ -628,15 +631,14 @@ impl LeaseManager {
             }
             return Ok(id);
         }
-        if self.auto_acquire {
-            let mode = self.lock_shared().mode;
-            if mode == HumanMode::Hold {
+        if let Some(sh) = shared {
+            if sh.mode == HumanMode::Hold {
                 return Err(McpError::LeaseConflict {
                     holder: "the person at the viewer (Hold)".to_owned(),
                     remaining_secs: 0,
                 });
             }
-            if mode == HumanMode::Ask {
+            if sh.mode == HumanMode::Ask {
                 return Err(McpError::NoActiveLease);
             }
             let ttl = Duration::from_secs(DEFAULT_LEASE_SECONDS);
