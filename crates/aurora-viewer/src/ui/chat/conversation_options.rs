@@ -1,12 +1,13 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
-//   newview/llimview.cpp, llui/llurlentry.cpp
+//   newview/llimview.cpp, llui/llurlentry.cpp,
+//   newview/lltoastimpanel.cpp, newview/llchatitemscontainerctrl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
@@ -30,6 +31,10 @@
 //!   fschathistory.cpp);
 //! - FSChatHistoryShowYou: "(You)" for our name (FSUrlEntryAgentSelf::getLabel,
 //!   indra/llui/llurlentry.cpp, strings.xml AgentNameSubst);
+//! - EmotesUseItalic: a `/me` emote in italics (FSChatHistory::appendMessage,
+//!   fschathistory.cpp; LLToastIMPanel, lltoastimpanel.cpp;
+//!   LLNearbyChatToastPanel, llchatitemscontainerctrl.cpp); on by default, a
+//!   deliberate deviation (see the field);
 //! - FSIMSystemMessageBrackets: the system's lines in brackets
 //!   (FSChatHistory::appendMessage);
 //! - FSIMChatHistoryFade, adapted: the Legacy Viewer fades the instant
@@ -78,6 +83,14 @@ pub struct Settings {
     pub moderator_text: FontStyle,
     /// FSChatHistoryShowYou (off).
     pub show_you: bool,
+    /// EmotesUseItalic (Legacy Viewer, indra/newview/fschathistory.cpp,
+    /// lltoastimpanel.cpp, llchatitemscontainerctrl.cpp): a `/me` emote is in
+    /// italics, or in the message's normal style. Whispers stay in italics
+    /// and shouts in bold either way. On by default (human decision
+    /// 2026-12-17; the Legacy Viewer has it off), so the change alters no
+    /// one's chat unless they turn it off; Firestorm's Hybrid mode turns it
+    /// on too (app_settings/settings_hybrid.xml).
+    pub emotes_use_italic: bool,
     /// FSIMSystemMessageBrackets (off).
     pub system_brackets: bool,
     /// How visible the history lines stay, `FADE_MIN` to 1. 1 by default:
@@ -97,6 +110,7 @@ impl Settings {
         moderator_name: FontStyle::Bold,
         moderator_text: FontStyle::Bold,
         show_you: false,
+        emotes_use_italic: true,
         system_brackets: false,
         history_fade: 1.0,
         open_on_offline: false,
@@ -304,6 +318,12 @@ pub(super) fn you(s: &Settings, line: &ChatLine) -> Option<&'static str> {
     (s.show_you && line.kind.is_own() && line.origin == Origin::Live).then(|| aurora_i18n::tr!("ui-chat-you-name"))
 }
 
+/// Whether an emote reads in italics: the option; a message that is no
+/// emote never does by it.
+pub(super) fn emote_italics(s: &Settings, emote: bool) -> bool {
+    emote && s.emotes_use_italic
+}
+
 /// Whether a system line is drawn in brackets: the option, but never the
 /// radar's own lines. FSChatHistory::appendMessage leaves CHAT_TYPE_RADAR out
 /// (`chat.mChatType != CHAT_TYPE_RADAR`), and appends `[` and `]` as their
@@ -447,6 +467,22 @@ mod tests {
         assert!(!FontStyle::Normal.emphasis().strong && !FontStyle::Normal.emphasis().italics);
         s.highlight_moderators = false;
         assert!(moderator(&s, Some(&mods), &theirs, me).is_none());
+    }
+
+    #[test]
+    fn emote_italics_follow_the_option_for_emotes_only() {
+        let mut s = Settings::DEFAULT;
+        assert!(emote_italics(&s, true), "on by default");
+        assert!(!emote_italics(&s, false));
+        s.emotes_use_italic = false;
+        assert!(!emote_italics(&s, true));
+        assert!(!emote_italics(&s, false));
+    }
+
+    #[test]
+    fn old_settings_without_the_option_keep_emotes_use_italic() {
+        let old: Settings = serde_json::from_str("{}").expect("old synthetic settings");
+        assert!(old.emotes_use_italic);
     }
 
     #[test]
