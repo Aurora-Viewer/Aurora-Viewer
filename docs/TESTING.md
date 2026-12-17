@@ -19860,7 +19860,12 @@ lasts. Teleports (the destination
 in the detail), settings changes, a region change (the new region's
 name: the teleport's arrival, or a walk across the boundary) and a
 window resize (its new size, repeated sizes once) are instant marks
-on the main lane, and the header carries the region at dump time. A failed write
+on the main lane, and the header carries the region at dump time. A
+frame whose network queue crosses 1,000 events waiting (a burst
+arriving faster than the pump drains it) also gets a
+`net queue spike` marker with the queue depth, the events applied
+that frame and the oldest applied event's age; the applied count
+itself is the `net_processed` counter. A failed write
 keeps its recording whole, so the next dump retries it instead of
 refusing — but only when no live recording takes precedence: a
 dump of a newer recording that succeeds clears the kept one, so
