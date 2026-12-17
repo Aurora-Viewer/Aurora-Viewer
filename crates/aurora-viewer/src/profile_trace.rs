@@ -244,6 +244,24 @@ const AGGREGATED_TID: u32 = 18;
 
 /// Track id of a compile worker's lane (the batch makes pipelines on
 /// at most 12 workers; `u32::MAX` is the making thread's fallback).
+/// Render phases laid inside their parent's slice (the parent's
+/// time is their sum): (child, parent).
+const NESTED_PHASES: [(&str, &str); 9] = [
+    ("finish_own", "finish"),
+    ("finish_wait", "finish"),
+    ("resources_buffer", "resources"),
+    ("resources_texture", "resources"),
+    ("resources_rest", "resources"),
+    ("egui_rest", "egui"),
+    ("egui_draw", "egui"),
+    ("submit_call", "submit"),
+    ("submit_after", "submit"),
+];
+
+fn nested_parent(name: &str) -> Option<&'static str> {
+    NESTED_PHASES.iter().find(|&&(child, _)| child == name).map(|&(_, parent)| parent)
+}
+
 fn compile_tid(worker: u32) -> u32 {
     if worker == u32::MAX { 17 } else { 5 + worker.min(11) }
 }
@@ -567,7 +585,13 @@ impl Recorder {
         let mut cursor = 0.0f32;
         for (i, &name) in RENDER_PHASES.iter().enumerate() {
             let ms = stats.cpu_phases[i];
-            cursor += ms.max(0.0);
+            // a nested part (`finish_own` in `finish`, and the
+            // other parents' parts) is recorded, but does not
+            // advance the packet's running cursor: its parent,
+            // whose time is the parts' sum, already did
+            if nested_parent(name).is_none() {
+                cursor += ms.max(0.0);
+            }
             if name == "submit" {
                 submit_us = Some(us(cursor));
             }
@@ -677,10 +701,16 @@ impl Recorder {
     /// An instant mark on the main lane (a teleport starting, a
     /// settings change), with a short detail such as the destination.
     pub fn record_mark(&mut self, name: &str, detail: &str) {
+        self.record_mark_at(Instant::now(), name, detail);
+    }
+
+    /// [`Self::record_mark`] at a known instant (a render-thread
+    /// event drained with the frame that followed it).
+    pub fn record_mark_at(&mut self, at: Instant, name: &str, detail: &str) {
         if self.marks.len() >= 4096 {
             self.marks.pop_front();
         }
-        self.marks.push_back((Instant::now(), name.to_string(), detail.to_string()));
+        self.marks.push_back((at, name.to_string(), detail.to_string()));
     }
 
     /// One extra header field (the region at dump time); a repeated
@@ -1275,6 +1305,10 @@ impl Recorder {
                 sample.phases.last().map_or("", |&(n, _, _)| n)
             };
             let mut cursor = sample.start_us.max(render_end);
+            // nested parts lay inside their parent's slice, in
+            // order, without moving the cursor: (parent, its
+            // start, the offset the parts have filled, its end)
+            let mut parents: Vec<(&'static str, u64, u64, u64)> = Vec::new();
             for &(name, ms, waited) in &sample.phases {
                 let dur = us(ms);
                 if dur > 0 {
@@ -1296,14 +1330,35 @@ impl Recorder {
                             sample.input_ms.max(0.0)
                         );
                     }
-                    event(out, &mut first, name, "render", 2, cursor, dur, &args);
+                    // clamped to the parent's end: each part's µs
+                    // rounding can push the last part past it, and
+                    // Perfetto spills a partial overlap
+                    let (at, dur) = match nested_parent(name).and_then(|parent| parents.iter_mut().find(|(p, _, _, _)| *p == parent)) {
+                        Some((_, start, off, end)) => {
+                            let at = *start + *off;
+                            let dur = dur.min(end.saturating_sub(at));
+                            *off += dur;
+                            (at, dur)
+                        }
+                        None => (cursor, dur),
+                    };
+                    if dur > 0 {
+                        event(out, &mut first, name, "render", 2, at, dur, &args);
+                    }
                 }
-                cursor += dur;
+                if nested_parent(name).is_none() {
+                    // a parent slice opens here for its parts
+                    if NESTED_PHASES.iter().any(|&(_, p)| p == name) && parents.iter().all(|&(p, _, _, _)| p != name) {
+                        parents.push((name, cursor, 0, cursor + dur));
+                    }
+                    cursor += dur;
+                }
             }
             render_end = cursor;
-            // packet totals, every packet: the phases' sum here, the
-            // GPU spans' sum at the submit offset
-            let render_total: f32 = sample.phases.iter().map(|s| s.1).sum();
+            // packet totals, every packet: the phases' sum here
+            // (nested parts counted once, through their parent),
+            // the GPU spans' sum at the submit offset
+            let render_total: f32 = sample.phases.iter().filter(|s| nested_parent(s.0).is_none()).map(|s| s.1).sum();
             counter(
                 out,
                 &mut first,
@@ -1847,6 +1902,87 @@ mod tests {
         // acquire, submit, present and the GPU span carry frame 7
         assert_eq!(json.matches("\"frame\":7").count(), 4, "{json}");
         assert!(json.contains("\"frame\":0"), "{json}");
+    }
+
+    #[test]
+    fn finish_parts_nest_in_the_finish_slice() {
+        // `finish` carries its parts' sum (the renderer's fill
+        // rule): the parts lay inside its slice in order, the
+        // packet cursor and the render_ms total count the parent
+        // once, and submit still anchors after the parent
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[phase("acquire")] = 1.0;
+        phases[phase("finish")] = 5.0;
+        phases[phase("finish_own")] = 2.0;
+        phases[phase("finish_wait")] = 3.0;
+        phases[phase("submit")] = 2.0;
+        let stats = RenderStats {
+            frame_index: 3,
+            render_started: Some(t0),
+            cpu_phases: phases,
+            ..Default::default()
+        };
+        rec.record_render(&stats);
+        let json = rec.to_json();
+        // finish at 1 ms (after acquire), 5 ms long; its parts nest
+        // at its start (own 2 ms, then wait 3 ms)
+        assert!(
+            json.contains("\"name\":\"finish\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":1000,\"dur\":5000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"finish_own\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":1000,\"dur\":2000"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"finish_wait\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":3000,\"dur\":3000"),
+            "{json}"
+        );
+        // submit follows the parent once: 1 + 5 = 6 ms in
+        assert!(
+            json.contains("\"name\":\"submit\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":6000,\"dur\":2000"),
+            "{json}"
+        );
+        // render_ms counts the parent once: 1 + 5 + 2 = 8 ms
+        assert!(json.contains("\"render_ms\":8.000"), "{json}");
+    }
+
+    #[test]
+    fn nested_parts_are_clamped_to_their_parent_s_us_rounding() {
+        // each part rounds to µs on its own: the parts can sum past
+        // the parent's rounded µs, and the last part clamps to the
+        // parent's end instead of spilling past it in Perfetto
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[phase("finish")] = 0.0011;
+        phases[phase("finish_own")] = 0.0006;
+        phases[phase("finish_wait")] = 0.0005;
+        let stats = RenderStats {
+            frame_index: 3,
+            render_started: Some(t0),
+            cpu_phases: phases,
+            ..Default::default()
+        };
+        rec.record_render(&stats);
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"name\":\"finish\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":1"),
+            "{json}"
+        );
+        assert!(
+            json.contains("\"name\":\"finish_own\",\"cat\":\"render\",\"ph\":\"X\",\"ts\":0,\"dur\":1"),
+            "{json}"
+        );
+        assert!(!json.contains("\"name\":\"finish_wait\""), "clamped away: {json}");
     }
 
     #[test]

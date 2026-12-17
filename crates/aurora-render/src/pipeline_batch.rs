@@ -13,7 +13,7 @@
 //! refused at the start still makes the renderer again.
 
 use super::{PipeDesc, make_pipeline_folded};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -48,6 +48,50 @@ fn note_compile(started: Instant, ended: Instant, label: &str, worker: u32) {
 /// thread). The viewer drains this each frame for the profile timeline.
 pub fn drain_compiles() -> Vec<(Instant, Instant, String, u32)> {
     std::mem::take(&mut COMPILES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+thread_local! {
+    /// This thread is inside a batch job's make (which notes its
+    /// compile itself): a direct make must not note twice.
+    static IN_BATCH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is making a batch job's pipeline.
+pub(super) fn in_batch() -> bool {
+    IN_BATCH.with(Cell::get)
+}
+
+/// Note a pipeline made outside the batch (a feature's, made lazily
+/// on the thread that first draws with it): its make takes the
+/// making thread's compile lane when the viewer is recording, so a
+/// stall it causes inside a frame is visible as a compile span.
+pub(super) fn note_direct_compile(started: Instant, label: &str) {
+    if !in_batch() {
+        note_compile(started, Instant::now(), label, u32::MAX);
+    }
+}
+
+/// Instant marks of render-thread events worth a place in the
+/// trace (a texture page given back, the staging pool growing):
+/// (when, label). Collected and drained like [`COMPILES`].
+static MARKERS: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+
+/// Note such a mark (only while the viewer is recording).
+pub(crate) fn note_marker(label: String) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut markers = MARKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if markers.len() > 4096 {
+        markers.drain(..2048);
+    }
+    markers.push((Instant::now(), label));
+}
+
+/// Every mark noted since the last drain. The viewer drains this
+/// each frame for the profile timeline.
+pub fn drain_markers() -> Vec<(Instant, String)> {
+    std::mem::take(&mut MARKERS.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
 /// At most this many workers: drivers compile in parallel, but each
@@ -146,7 +190,8 @@ impl Job<'_> {
             c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
         }
         let constants = borrowed(&d.constants);
-        make_pipeline_folded(
+        let was = IN_BATCH.with(|c| c.replace(true));
+        let made = make_pipeline_folded(
             device,
             self.module,
             self.fragment,
@@ -159,7 +204,9 @@ impl Job<'_> {
                 ..d.rest
             },
             &borrowed(&d.fold),
-        )
+        );
+        IN_BATCH.with(|c| c.set(was));
+        made
     }
 }
 
