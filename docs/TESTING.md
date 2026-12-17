@@ -16161,6 +16161,11 @@ What the inventory must show with these scenarios:
   `AURORA_VULKAN_DRIVERS=keep`: the box says only that this card went
   through Dozen and that the other driver failed too, never that the PC
   has no driver from the card's maker.
+  Every box ends with the log of this start. Where the viewer could not
+  create its log, the box names the crash session's copy instead, kept
+  until the next start, and where neither could be written it says so
+  rather than name a missing file (#6694): `AURORA_LOG_NAME=missing/aurora`
+  (a folder that does not exist) shows the copy's line.
   With `lost`, the renderer starts and stops at its first check for a lost
   device, as when a driver gives up on the start (#1892): the same box, then
   a crash report titled "GPU device lost at startup", read at the next start
