@@ -3,6 +3,11 @@
 //   [Firestorm] newview/skins/default/xui/en/panel_preferences_setup.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Liny Odell (FS:LO, browser home page)
+//   [Firestorm] newview/app_settings/settings.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (no neighbour region connections)
 //   [Firestorm] newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

@@ -5,6 +5,7 @@
 //   llimagej2coj/llimagej2coj.cpp, llimagej2coj/llimagej2coj.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, layer data size estimate)
 //   llimagej2crs/alimagej2crs.cpp (Alchemy viewer)
 //     Copyright (C) 2026, Rye
 //     originally LGPL 2.1 only

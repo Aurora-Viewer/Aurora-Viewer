@@ -7,6 +7,7 @@
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tozh Taurog (TT, the original LSL bridge)
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.

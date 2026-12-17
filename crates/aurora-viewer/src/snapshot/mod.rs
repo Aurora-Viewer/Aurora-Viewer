@@ -2,11 +2,13 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llcommon/lldate.cpp, newview/llfloatersnapshot.cpp,
 //   newview/llfloatersnapshot.h, newview/llsnapshotlivepreview.cpp,
-//   newview/llsnapshotlivepreview.h, newview/llviewercamera.cpp,
-//   newview/llviewercamera.h, newview/llviewerwindow.cpp,
-//   newview/llviewerwindow.h
+//   newview/llsnapshotlivepreview.h, newview/llstartup.cpp,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2010-2016, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, optional timestamps in names) and
+//     Liny Odell (FS:LO, folder kept between sessions)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -561,6 +563,18 @@ pub fn pass_bytes_per_pixel(measured: Option<f32>, samples: u32) -> u64 {
 /// pass the driver ended returns. A lit scene never is.
 pub fn blank(rgba: &[u8]) -> bool {
     rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [0, 0, 0])
+}
+
+/// Whether a pass is drawn again in smaller parts: it read back black
+/// ([`blank`]), or no frame came back for it. A cut-out photo is black where
+/// nothing is drawn: its black is not checked. A single pass with the
+/// interface or the HUDs (`overlaid`) that has no frame is not split: parts
+/// leave them out.
+pub fn draw_again(frame: Option<&[u8]>, cutout: bool, overlaid: bool) -> bool {
+    match frame {
+        Some(rgba) => !cutout && blank(rgba),
+        None => !overlaid,
+    }
 }
 
 /// The GPU time a photo pass is planned to take (ms). A driver ends a job

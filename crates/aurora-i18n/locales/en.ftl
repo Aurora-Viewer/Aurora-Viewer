@@ -1066,57 +1066,30 @@ login-accounts-remove = Remove account
 login-accounts-confirm = This affects only { $name }. Confirm?
 
 import-title = Import assets
-import-type-title = Import: { $type }
 import-open-inventory = Show in inventory
 import-lod-high = High
 import-lod-medium = Medium
 import-lod-low = Low
 import-lod-lowest = Lowest
-import-source-file = File
-import-lod-auto = Automatic generation
-import-lod-reliable = Reliable generation
-import-lod-above = LOD above
-import-mesh-info = { $models } { $models ->
-    [one] model
-    *[other] models
-    } · { $instances } { $instances ->
-    [one] instance
-    *[other] instances
-    } · { $triangles } { $triangles ->
-    [one] triangle
-    *[other] triangles
-    }
 import-lods = Levels of detail (LOD)
 import-browse = Browse…
-import-error-threshold = Error threshold
 import-lod-result-help = This LOD retains { $remaining }% of the original model’s { $original } triangles.
-import-error-threshold-help = Limit geometric deviation as a percentage of the model size. Lower values retain more detail; higher values allow more simplification. Seams and face boundaries can prevent further reduction.
-import-triangles = Triangles:
-import-generate-normals = Generate normals
 import-crease-angle = Crease angle
-import-convex-only = Convex hull only
 import-bounding-box = Bounding box
-import-decompose = Analyze convex hulls
-import-retain = Collision triangles to retain
 import-fill-surface = Surface only
 import-fill-flood = Flood fill
 import-fill-raycast = Raycast fill
 import-physics-cube = Cube
 import-physics-hex = Hexagon
 import-user-physics = Custom physics preset
-import-generated-model-limit = Additional models generated when splitting
-import-mesh-upload-timeout = Mesh transfer timeout (seconds)
 import-load-preset = Load preset
 import-save-preset = Save as preset
-import-analysis-progress = Analysis: { $percent }%
-import-animation-settings = Animation settings
 import-gltf-resource-limit = External glTF resource is too large: { $bytes } bytes; maximum { $limit } bytes per resource.
 import-mesh-fee-required = Calculate the fee before uploading.
 import-hands-spread-right = Right hand spread
 import-local-mesh-selection = No prim or mesh object selected. Select one in the world before applying this local preview.
 import-local-mesh-scale = Use imported dimensions in the preview
 import-local-meters = Assume units are meters
-import-local-mesh-rez-hint = Click in the world to create the prim that will display this local preview.
 import-voxel-resolution = Resolution
 import-physics-resolution-low = Low
 import-physics-resolution-normal = Normal
@@ -1129,30 +1102,19 @@ import-physics-resolution-help = Adjust the precision of the 3D grid used to ana
 import-max-hulls = Maximum hulls
 import-hull-vertices = Vertices per hull
 import-error-tolerance = Error tolerance
-import-modifiers = Modifiers
 import-scale = Import scale
 import-include-textures = Include textures
-import-rigging = Rigging
 import-include-weights = Include skin weights
 import-include-joints = Include joint positions
 import-lock-scale = Lock scale for repositioned joints
 import-pelvis-offset = Z offset (raise/lower the avatar)
-import-calculate-fee = Calculate fees
 import-land-impact = Land impact
-import-streaming-cost = Download
-import-server-cost = Server
-import-physics-cost = Physics
 import-physics = Physics
 import-textures = Textures
 import-edges = Edges
 import-uv-guide = UV guide
 import-pause = Pause / resume
-import-preview-own-avatar = Also play on my avatar
 import-local = Local previews
-import-load-settings = Load settings
-import-auto-weights = Automatically enable weights
-import-auto-preview-weights = Automatically preview weights
-import-default-reliable = Use reliable generation by default
 import-suffix-sl = Second Life standard
 import-suffix-games = Game engine standard
 import-suffix-words = Descriptive suffixes
@@ -1162,46 +1124,40 @@ import-preview-joints = Joints
 import-preview-overrides = Imported joint positions
 import-explode-hulls = Explode hulls
 import-local-free = Free local preview
-import-local-apply = Apply to selection
 import-local-images-only = Choose a texture or material for the local preview.
 import-local-gpu-refused = Video memory has no room for this texture; try again shortly.
+import-base-ao = AO
 import-base-standing = Standing
 import-base-walking = Walking
 import-base-sitting = Sitting
 import-base-flying = Flying
 import-animation-model = Preview model
 import-animation-model-default = Standard
+import-animation-model-own = My avatar
+import-animation-model-own-away = Your avatar is not in the world yet: Standard stands in for it.
+import-preview-in-world = Preview in-world
+import-preview-in-world-short = In-world
+import-preview-in-world-tip = Your avatar in the world plays it too, in your viewer only
+import-preview-in-world-locked = On while the preview column is hidden: your avatar in the world is the preview.
+import-preview-card = Preview
+import-preview-card-help = The preview column is hidden
+import-animation-time = { $at } s / { $length } s
 import-animation-model-choose = Add model…
 import-animation-model-remove = Remove { $name } from list
 import-animation-model-kept = The previous preview is kept.
 import-animation-model-help = Add local rigged DAE, glTF or GLB models once, then select them from this saved list. The choice applies to every queued animation and is remembered for future imports. Models must use Second Life joints, including Bento. Removing an entry keeps its file. Models are used only for previews and are not uploaded.
 import-animation-model-rigged = Choose a model weighted to the Second Life skeleton.
-import-animation-base = Preview base animation
+import-animation-base = Base pose
 import-animation-base-help = Choose the animation played on the preview mannequin alongside the selected file. This choice does not modify the imported file.
-import-mesh-choose-high = Load High LOD models…
-import-mesh-section-lods = LOD
-import-mesh-section-physics = Physics
-import-mesh-section-upload = Options
-import-lods-help = LODs reduce detail with distance: High for close views, Lowest for distant views. Use your files or generate the levels.
 import-lod-preview-help = Display this level in the preview.
-import-lod-count = { $count } triangles
-import-lod-level = LOD { $level }
-import-source = Source
-import-triangle-target = Triangle target
-import-physics-source = Collision shape
-import-physics-help = Define the model’s solid surfaces. Use a simplified file, a LOD or a preset shape.
-import-choose-physics = Choose collision file…
 import-no-source-file = No file selected
-import-upload-options-help = Set the dimensions and textures before uploading.
 import-physics-preview = Collision shape
-import-physics-preview-help = Display the collision shape in the preview.
 import-preview-camera-help = Drag to orbit · Shift+drag or drag with the middle button to pan · Scroll the wheel to zoom · Double-click to reset
 import-preview-reset-view = Reset view
-import-preview-model = Preview model
 import-preview-sphere = Sphere
 import-preview-cube = Cube
-import-preview-aurora = Aurora 3D
 import-no-map = None
+import-map-from-inventory = From your inventory
 keybinds-import-files = Open the import window
 keybinds-hide-interface = Hide / show interface
 keybinds-ui-feature = Show / hide whole interface (Rendering features › UI)
@@ -1214,11 +1170,8 @@ keybinds-look-at-last-chatter = Look at last speaker
 keybinds-mute-all-sound = Mute / unmute all sound
 keybinds-double-click-teleport = Double-click teleport on / off
 keybinds-selection-outlines = Show / hide selection outlines
-import-preview-tools = Preview tools
 import-local-mesh-instance = Model to apply
 import-local-mesh-scene = All pieces (fit to prim)
-import-suffix-help = These settings apply to the next load. Reload the model after making changes.
-import-file-associations = File matching
 import-emote-none = No expression
 import-emote-open-mouth = Open mouth
 import-emote-afraid = Afraid
@@ -1259,26 +1212,15 @@ import-menu-sounds = Sounds
 import-menu-materials = Materials
 import-menu-meshes = Meshes
 import-menu-options = Import options
-import-settings-title = Import settings
 import-texture = Texture
 import-sound = Sound
-import-sound-volume = Import volume
+import-animation-seek = Move the animation playhead
 import-sound-seek = Move the preview playhead
-import-sound-split = Split into pieces
-import-sound-piece-max = Maximum
-import-sound-pieces = { $count } pieces · { $first } to { $last }
 import-sound-too-long = Limit: { $limit } s per import. Trim or split the selection.
 import-wav-file-size-limit = WAV file is too large. Maximum size is { $limit } MiB per file.
-import-sound-clipping = Orange peaks exceed the ceiling and will be clipped.
-import-sound-start = Start
-import-sound-end = End
-import-sound-selection = Selection: { $duration } s
-import-sound-crop-help = Drag the start and end markers to trim the sound.
 import-sound-edit-invalid = Choose a valid, non-empty sound interval.
 import-animation-hands = Hand pose
 import-animation-expression = Expression
-import-animation-seconds = Seconds
-import-animation-frame = Frame
 import-animation = Animation
 import-material = PBR material
 import-mesh = Mesh
@@ -1286,9 +1228,9 @@ import-bulk = Multiple
 import-choose-files = Add files…
 import-loading = Loading files…
 import-files = Files
-import-destination = Destination
-import-no-folder = No folder available
 import-empty = Choose files to display their previews and settings.
+import-empty-title = Nothing to upload yet
+import-empty-add = Add files or a folder: their settings show here.
 import-ready = Ready
 import-restore-draft = Resume this draft
 import-preparing = Converting…
@@ -1309,13 +1251,16 @@ import-everyone-copy = Everyone can copy
 import-total = Total cost: L${ $cost }
 import-upload = Upload
 import-cancel-remaining = Cancel remaining
-import-confirm-title = Confirm upload
-import-confirm-price = These uploads will cost L${ $cost }.
 import-confirm-sound-pieces = { $count ->
     [one] 1 sound clip will be uploaded.
    *[other] { $count } sound clips will be uploaded.
 }
 import-confirm-shared-textures = Shared textures will only be uploaded once.
+import-confirm-hidden = { $count ->
+    [one] Hidden by the category filter, also uploaded: { $names }
+   *[other] Hidden by the category filter, also uploaded ({ $count }): { $names }
+}
+import-confirm-hidden-more = { $count } more
 import-price-unavailable = The upload fee is unavailable; log in before uploading.
 import-insufficient-balance = Your balance is insufficient for this import.
 import-upload-payment-title = Upload
@@ -1342,9 +1287,7 @@ import-quick-materials-size = { $count ->
 }
 import-quick-size-choice = { $size } px · L${ $cost }
 import-quick-free-full-size = Upload free images at 2048 × 2048 without asking
-import-quick-free-full-size-help = “Import textures” and “Import materials” then ask you to choose 1024 or 2048 only when the upload costs L$.
 import-quick-preview = Show an image preview before "Import textures" uploads
-import-quick-preview-help = Each pick opens its pictures, names, descriptions and upload size, then Upload or Cancel, even when the upload is free. Off: free images go up at once and paid ones ask only their price.
 import-quick-preview-position = Image { $index } of { $count }
 import-quick-preview-upload = { $count ->
     [one] Upload (L${ $cost })
@@ -1367,13 +1310,10 @@ import-unverified = Upload completed, but the new item could not be verified. Re
 import-price-changed = The upload fee changed. Check the new fee before confirming again.
 import-new-price = The upload fee is now L${ $cost }. Reload the file and confirm this new fee.
 import-resume = Resume remaining files
-import-paid = Upload payment: L${ $cost }.
 import-local-live = Reload automatically
-import-log = Log and warnings
 import-preview = Preview
 import-preview-colors = Preview colors
 import-reset-settings = Reset settings
-import-dimensions = Dimensions: { $x } × { $y } × { $z } m
 import-preview-background = Background
 import-preview-physics-fill = Physics fill
 import-preview-physics-edges = Physics edges
@@ -1383,13 +1323,12 @@ import-degenerate-physics = { $count ->
     [one] The collision shape needs repair: { $count } triangle is too small, narrow or collapsed for collision.
    *[other] The collision shape needs repair: { $count } triangles are too small, narrow or collapsed for collision.
     }
-import-physics-convex-repair = Create convex collision hulls
 import-physics-convex-help = Convex hulls approximate the collision shape and may fill openings. Visual LODs stay unchanged. Check the physics preview before requesting a quote.
 import-image-size-limit = Maximum image size
 import-image-size-single = Maximum image size
 import-image-size-inherit = Global setting ({ $size } px)
 import-image-size-pixels = { $size } px
-import-image-size-inherit-help = Global setting follows the limit beside Upload at the bottom. Its current value appears in parentheses. Larger images are automatically reduced to the selected limit.
+import-image-size-options-help = Global setting follows the Maximum image size in the import window's Options. Its current value appears in parentheses. Larger images are automatically reduced to the selected limit.
 import-image-size-global-help = Maximum image size for imports. Individual image and material choices take priority. Larger images are reduced automatically.
 import-texture-size = Upload size: { $width } × { $height } px
 import-lossless = Lossless compression
@@ -1401,7 +1340,6 @@ import-animation-info = { $duration } s · { $joints } { $joints ->
     [one] joint
     *[other] joints
     }
-import-animation-frames = { $frames } frames · { $rate } FPS
 import-priority = Priority
 import-loop = Loop
 import-loop-in = Loop start
@@ -1422,7 +1360,6 @@ import-alpha-blend = Blend
 import-alpha-mask = Mask
 import-alpha-cutoff = Alpha cutoff
 import-double-sided = Double sided
-import-no-local-image = No local image
 import-preview-image = Image
 import-preview-hair = Hair
 import-preview-female-head = Female head
@@ -2596,6 +2533,12 @@ ui-options-fsr-fg-needs = FSR frame generation needs TAA or FSR 3.1 in Anti-alia
 ui-options-metalfx-reactive = MetalFX reactive mask
 ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
 ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
+ui-options-frame-generation = Frame generation
+ui-options-metalfx-fg = MetalFX frame interpolation
+ui-options-metalfx-fg-help = Use Apple MetalFX frame interpolation to show up to twice as many frames on screen: it makes one between each two the viewer draws. It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
+ui-options-metalfx-fg-no-device = This Mac's graphics or its version of macOS has no MetalFX frame interpolation: it needs macOS 26 or later.
+ui-options-metalfx-fg-failed = MetalFX could not interpolate frames at this window size. The log says why.
+ui-options-metalfx-fg-power-saving = Paused while Low Power Mode or the computer's heat limits the frame rate. It starts again by itself when the limit ends.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calm the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free.
 ui-options-transparency = Transparency
@@ -2876,16 +2819,14 @@ splash-update-installing = Installing the update…
 splash-update-cache = Clearing the cache…
 splash-update-launching = Starting the new version…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: could not initialize Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     The graphics card has no video memory left for Aurora Viewer: another program holds it.
 
     What to try:
     • close the programs that use the graphics card (another viewer, a game, a video or 3D editor), then start Aurora Viewer again;
     • on a laptop with two graphics cards, check which one Aurora Viewer runs on.
-
-    The log of this start: { $log }
 app-graphics-start-failed-title = Could not start Aurora Viewer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer could not open a graphics card to draw its window.
 
     What to try:
@@ -2895,8 +2836,41 @@ app-graphics-start-failed =
     • restart the PC.
 
     Details: { $e }
+app-graphics-start-log = The log of this start: { $log }
+app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
+app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
+app-graphics-start-lacks =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
 
-    The log of this start: { $log }
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update can be older, or lack what Aurora Viewer needs;
+    • restart the PC.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+app-graphics-start-lacks-other =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
+
+    What to try:
+    • update the graphics driver: on Linux, a recent Mesa for Intel and AMD cards, or NVIDIA's own driver for an NVIDIA card;
+    • restart the computer.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+app-graphics-start-lacks-dozen =
+    Aurora Viewer can't use { $gpu }: { $why }
+
+    At this start, Vulkan reached the card only through Windows' compatibility layer (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”), not through a driver from the card's maker, and that layer lacks what Aurora Viewer needs.
+
+    What to try:
+    • install the graphics driver from the card maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update may come without Vulkan;
+    • restart the PC.
+app-graphics-start-lacks-dozen-beside =
+    Aurora Viewer can't use { $gpu } through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”): { $why }
+
+    Vulkan also sees another graphics driver on this PC, but Aurora Viewer couldn't start with it either.
+
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com);
+    • restart the PC.
 app-gpu-stall-title = Aurora Viewer: the graphics card is not responding
 app-gpu-stall =
     The graphics card has not finished an image for { $seconds } seconds. Aurora still works (the world, the sound, the chat go on) but nothing can be drawn until the card answers again.
@@ -3999,9 +3973,13 @@ uninstall-kind-settings = Settings
 uninstall-kind-cache = Cache
 uninstall-kind-chosen-cache = Cache (folder you chose)
 uninstall-kind-logs = Logs
+uninstall-kind-instances = Status files of the running viewers
 uninstall-kind-media-plugins = Media plugins
+uninstall-kind-ffmpeg-pack = ffmpeg downloaded for the Director’s recording
 uninstall-kind-transcripts = Chat history (folder you chose)
 uninstall-kind-blender-backups = Blender preference backups made by the add-on’s installer
+uninstall-kind-blender-live = LiveMesh connection keys (Blender and Maya)
+uninstall-kind-dlss = NVIDIA DLSS files
 uninstall-kind-menu-entry = Desktop menu entry
 uninstall-kind-viewer = The viewer
 uninstall-open-folder = Open folder
@@ -9338,6 +9316,21 @@ photo-saved = { $name } saved
 photo-saved-title = Photo saved
 photo-failed = Could not save the photo: { $error }
 photo-draw-failed = Could not draw the photo.
+photo-draw-why-memory =
+    { $failed }
+    Not enough video memory.
+photo-draw-why-lost =
+    { $failed }
+    The graphics card was reset.
+photo-draw-why-late =
+    { $failed }
+    It was not ready in time.
+photo-draw-why-nothing =
+    { $failed }
+    No picture came back.
+photo-draw-why-360 =
+    { $failed }
+    A 360° snapshot is under way.
 photo-open = Open
 photo-exit-full-frame = Press Esc to exit full frame
 photo-guide-thirds = Rule of thirds
@@ -10355,6 +10348,7 @@ monitor-fps-shown = { $fps } FPS/{ $shown }
 fg-tag = FG
 fg-tag-tip = Frame generation shows these frames: DLSS makes one between each two the viewer draws.
 fg-tag-tip-fsr = Frame generation shows these frames: FSR makes one between each two the viewer draws.
+fg-tag-tip-metalfx = Frame generation shows these frames: MetalFX makes one between each two the viewer draws.
 monitor-unit-ms-frame = ms per frame
 monitor-tile-gpu-sub = Shadows { $shadows } · objects { $objects }
 monitor-peak = peak { $value }
@@ -11321,8 +11315,6 @@ workspace-outfit-items =
 ui-inventory-received-purchases = Received items
 ui-inventory-no-received-purchases = No received items yet.
 import-local-settings = Mesh loading settings
-import-local-clear = Remove from selection
-import-local-rez = Place a prim for this preview
 ui-context-sit-stand = Sit / stand
 ui-context-save-backup = Backup
 ui-context-save-collada = Collada
@@ -13789,10 +13781,7 @@ demo-buy-land-land-use-up = Increase your monthly land use fees to US$ 15.00/mon
 demo-buy-land-land-use-same = Your land use fees do not change.
 demo-buy-land-bought = Simulated land purchase: the parcel is yours (demo).
 
-import-permissions-tab = Permissions
-import-permissions-help = These settings apply to uploaded textures, sounds, animations, materials and meshes.
 import-permissions-sharing = Sharing
-import-other-options = Other options
 import-preview-enlarge = Enlarge preview
 import-preview-enlarged = Enlarged preview — { $name }
 import-preview-gestures = Drag: rotate · Shift+drag: pan · Wheel: zoom
@@ -13800,9 +13789,6 @@ import-permissions-basic-help = Set each type’s permissions. They are saved au
 import-permissions-type = Import type
 import-permissions-fair-use = Transfer remains mandatory when copying is disabled.
 import-alpha-cutoff-short = Cutoff
-import-triangles-unit = triangles
-import-lod-count-short = { $count } triangles
-import-lod-retained = { $percent }% retained
 import-mesh-account-denied = This account is not authorized to upload meshes.
 import-fix-errors-before-upload = Fix the file errors before uploading.
 import-price-pending = The upload price is unavailable for this asset type.
@@ -14641,11 +14627,6 @@ texture-library-open-hint = Double-click to open. Drag into object contents, or 
 import-preview-settings = Preview options
 import-section-avatar = Avatar
 import-section-journal = Journal
-import-collision-step-source = Level of detail
-import-collision-step-hulls = Create convex hulls
-import-collision-use-triangles = Use triangle mesh
-import-collision-results = Results — Triangles: { $triangles } · Vertices: { $vertices } · Hulls: { $hulls }
-import-collision-results-pending = Results — Triangles: N/A · Vertices: N/A · Hulls: N/A
 import-avatar-joints = Joints
 import-avatar-model = Model
 import-avatar-positions = Position overrides for joint “{ $joint }”
@@ -14667,7 +14648,6 @@ import-log-calculating = Calculating model data.
 import-log-lod-ready = LOD{ $level }: { $triangles } triangles prepared.
 import-log-model-detail = Model { $model }, LOD{ $level }: { $vertices } vertices, { $faces } faces.
 
-import-collision-analyze = Analyze
 import-collision-analyzing = Analyzing…
 
 import-fill-mode = Fill mode
@@ -16504,22 +16484,11 @@ local-appearance-remove = Remove all local textures / materials…
 local-appearance-confirm-title = Remove local textures and materials?
 local-appearance-confirm-body = Restore the server appearance for the remembered objects in this account and grid (total: { $count }), including objects currently absent. These applications will no longer be restored after reconnecting. Your local files, preview library and mesh previews are kept.
 
-# Bulk upload folder plan
-import-folders = Folders
 import-choose-folder = Add folder…
-import-folders-enable = Organize upload folders
 import-folders-arrange = Structure
 import-folders-mirror = Mirror source folders
 import-folders-type = Group by type
 import-folders-flat = Single destination
-import-folders-preview = Inventory preview
-import-folders-path = Folder path
-import-folders-path-help = Relative folders separated by /. Leave empty to use the destination itself.
-import-folders-edit-help = Edit this destination in the Folders tab.
-import-folders-summary = { $folders } folders · { $files } selected files
-import-folders-create = Create folders
-import-folders-ready = Destinations ready. Review the files and confirm their upload below.
-import-folders-prepare-first = Create the planned folders before calculating fees or uploading.
 import-folders-invalid-path = Use non-empty folder names of at most 63 bytes, separated by /. Control characters, |, . and .. are not allowed.
 import-folders-failed = Could not create the folders. Confirmed folders are kept; review the destination before trying again. No upload was started.
 import-folders-empty = This folder contains no supported bulk upload files.
@@ -16534,14 +16503,8 @@ import-folders-other = Other
 
 # Unified import window
 import-window-title = Import
-import-queue = Import queue
 import-queue-empty = No visible files in the queue.
 import-queue-clear = Clear queue
-import-queue-resize = Drag to resize the file list. Double-click to reset its width.
-import-tab-batch = Files
-import-tab-folder = Folder preview
-import-tab-permissions = Permissions
-import-use-default-folders = Use default folders
 import-folders-auto-create = Missing destination folders will be created after you confirm the upload.
 
 import-include-source-folder = Include source folder
@@ -16549,9 +16512,6 @@ import-create-folder = Create folder
 import-create-folder-help = Put files added directly into a new folder under the selected destination. The folder is created after confirming the import.
 import-folder-name = Folder name
 import-source-folder-name-help = Name of the inventory folder for { $source }. The folder on your computer is unchanged.
-
-import-local-stage-upload = Add to upload ({ $count })
-import-local-stage-upload-help = Keep the local previews and prepare uploads of the checked files, including hidden files. Upload fees are confirmed separately.
 
 vr-view = VR view
 vr-unavailable = VR is unavailable. Check that an OpenXR runtime and headset are connected.
@@ -17190,6 +17150,9 @@ ui-options-build-flesh = Flesh
 ui-options-build-physical = Physical
 ui-options-build-temporary = Temporary
 ui-options-build-new-faces = Look of new objects
+ui-options-build-uploads = Uploads
+ui-options-build-import-bar = Upload with the floating import bar
+ui-options-build-import-bar-hint = The import window then has no Add files and Folder buttons: files come from the floating import bar (shown with its shortcut or its toolbar button), or are dropped on the window.
 ui-options-build-editing = Editing
 ui-options-about-build-page = What new objects start as, how the build tools select and edit, and the script editor.
 ui-options-build-tab-editing = Selection and editing
@@ -17848,3 +17811,481 @@ world-ban-wall-banned = Access denied
 world-ban-wall-group = Group members only
 world-ban-wall-list = Access list only
 world-ban-wall-pass = Pass available
+import-defaults-open = Upload defaults: next-owner rights per type
+import-defaults-title = Upload defaults
+import-defaults-back = Back to the list
+import-options = Options
+import-settings-rights-title = Next owner permissions
+import-settings-rights-help = What the next owner may do with each type you upload. Saved at once.
+import-settings-next-owner = Next owner
+import-settings-layout-title = Window layout
+import-settings-layout-help = Hide the preview column for a more compact window
+import-settings-with-preview = With preview
+import-settings-compact = Compact
+import-settings-layout-default = Default
+import-settings-layout-narrower = Narrower window
+import-settings-layout-queue = Queue
+import-settings-layout-settings = Settings
+import-settings-layout-preview = Preview
+import-settings-images-title = Images
+import-settings-images-help = Textures, and the images of materials and meshes
+import-settings-image-size-help = Larger images are scaled down before upload
+import-settings-free-images-help = 1024 or 2048 is asked only when the upload costs L$
+import-settings-quick-preview-help = Check each picture before it uploads, free ones too
+import-settings-payments-title = Payments
+import-settings-payments-help = What uploads cost you
+import-settings-show-payment-help = A notice of the L$ each upload cost
+import-group-live = Live from Blender
+import-group-kit-count = { $count ->
+    [one] kit · { $count } item
+   *[other] kit · { $count } items
+    }
+import-group-single = Single files
+import-add-files = Add files
+import-add-folder = Folder
+import-add-folder-help = Add a folder: its sub-folders become inventory folders
+import-category-all = Everything
+import-row-rigged = Rigged mesh
+import-row-static = Static mesh
+import-row-mesh = { $kind } · { $triangles } tris
+import-row-texture = { $width } × { $height }
+import-row-texture-resized = { $from_w } × { $from_h } → { $width } × { $height }
+import-row-material = { $count ->
+    [one] Material · { $count } map
+   *[other] Material · { $count } maps
+    }
+import-row-sound = Sound · { $seconds } s
+import-row-animation = { $kind } · { $seconds } s
+import-free = Free
+import-include-in-upload = Include in the upload
+import-group-local = Only in your viewer
+import-local-add-to-upload = Add to the upload
+import-try-on = Try it on
+import-try-create-preview = Preview
+import-try-selection = On my selection
+import-try-remove-preview = Remove Preview
+import-try-refresh = Refresh automatically: shown again each time the file is saved
+import-try-look-full = Materials
+import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colors and textures: its materials are uploaded and applied on their own.
+import-try-look-upload = Upload
+import-try-look-upload-tip = What the mesh upload keeps: its faces' colors, and their textures with Include textures.
+import-try-placing-short = Click in the world to place it
+import-try-live = Create an in-world item preview
+import-try-shown-count = { $count ->
+    [one] { $count } object
+   *[other] { $count } objects
+    }
+import-try-worn-needed = Wear a box (or any prim) and select it to try this on.
+import-try-object-needed = Place a cube to show it on, or select an object to put it on.
+import-pay-unknown = The fee cannot be counted: a checked item is not ready to go up.
+import-try-anchor-wait = An object you created, copied or rezzed is still on its way: place the preview again in a moment.
+import-try-anchor-preparing = The preview is still being prepared: click again in a moment.
+import-try-anchor-overlap = The in-world preview was given up: another object was rezzed while its cube was on its way. A plain cube may still appear where you clicked. Place the preview again.
+import-try-anchor-unsure = An object you created, copied or rezzed more than a minute ago never came and could still arrive. Click again to place the preview anyway.
+import-try-anchor-failed = The in-world preview could not be created here: building may not be allowed on this land.
+import-try-faces-needed = Select an object or some faces to put this on them.
+import-try-ready = Only you see it, and nothing is paid.
+import-live-add = Add
+import-live-add-help = Add this object to the upload. It follows Blender until you confirm the price.
+import-live-note-live = Live
+import-live-note-changed = Changed
+import-live-note-unverified = Unconfirmed
+import-live-note-updating = Updating
+import-live-note-snapshot = Snapshot
+import-live-note-gone = Not in Blender
+import-live-note-paused = Paused
+import-live-note-failed = Not updated
+import-live-up-to-date = Up to date with Blender. What you change there shows here once you pause.
+import-live-waiting = Changed in Blender: updated once you pause.
+import-live-updating = Getting the new version from Blender…
+import-live-held = Snapshot taken for the upload: changes in Blender from now on stay out of it.
+import-live-gone = Blender no longer sends this object: it keeps its last version.
+import-live-unverified = Blender did not say which version of the object it sent: it may not be the latest. Updated when the object changes, or press Try again.
+import-live-paused = Updates from Blender are off: changes made there stay out of this upload.
+import-live-failed = Blender could not prepare the new version: { $error }
+import-live-follow = Get updates from Blender
+import-live-follow-help = Take each new version of the object from Blender, keeping the settings chosen here. The price is then calculated again.
+import-live-retry = Try again
+import-live-level = Prepared in Blender
+import-confirm-live-snapshot = LiveMesh snapshot taken: changes in Blender from now on stay out of this upload.
+import-pay-question = { $count ->
+    [one] Pay L$ { $cost } for { $count } upload?
+   *[other] Pay L$ { $cost } for { $count } uploads?
+    }
+import-pay-and-upload = Pay L$ { $cost } and upload
+import-not-now = Not now
+import-uploading-count = Uploading { $done } of { $all }
+import-done-line = Uploaded and checked in your inventory · L$ { $cost } paid
+import-calculate-price = Calculate price
+import-calculating = Calculating…
+import-calculate-help = Asks the server for the price of the meshes. Nothing is paid or uploaded.
+import-upload-all = Upload all
+import-not-calculated = Not calculated yet
+import-not-calculated-help = press Calculate to see the price
+import-advanced = Advanced
+import-lod-card-hint = drag a bar, or click its number to type it
+import-lod-from-file = Load from file
+import-lod-gen-auto = Generate Auto
+import-lod-gen-precise = Generate Precise
+import-lod-gen-sloppy = Generate Sloppy
+import-lod-gen-reliable = Generate Reliable
+import-lod-use-above = Use LOD above
+import-lod-short-file = File
+import-lod-short-auto = Auto
+import-lod-short-precise = Precise
+import-lod-short-sloppy = Sloppy
+import-lod-short-reliable = Reliable
+import-lod-short-above = Above
+import-lod-same-as = same mesh as { $level }
+import-lod-file-floor = The { $file } file has { $has } triangles, fewer than the { $needed } { $level } needs to keep every material. Use the level above for { $level }, or load another file for { $file }.
+import-model-card = Model
+import-tile-drag-help = Drag sideways to change it, double-click to go back to the file's value
+import-tile-textures-on = { $count ->
+    [one] { $count } texture sent with it
+   *[other] { $count } textures sent with it
+    }
+import-tile-textures-off = plain colors only
+import-tile-weights-off = uploads as a static mesh
+import-tile-needs-weights = needs skin weights
+import-tile-needs-joints = needs joint positions
+import-tile-joints-warning = some joints are unknown or too many
+import-tile-pelvis-file = as in the file
+import-tile-pelvis-moved = raises or lowers the body
+import-figure-fee = Upload fee
+import-figure-triangles = Triangles
+import-figure-uploads-as = Uploads as
+import-figure-alpha = Alpha
+import-figure-alpha-none = None
+import-figure-alpha-opaque = Almost opaque
+import-figure-alpha-used = Used
+import-figure-maps = Maps
+import-figure-transparency = Transparency
+import-figure-length = Length
+import-figure-mono = Mono
+import-figure-priority = Priority
+import-name-help = Its name in your inventory
+import-description-hint = Description (optional)
+import-view-shaded = Shaded
+import-view-wireframe = Wireframe
+import-view-physics = Physics
+import-view-weights = Weights
+import-view-as-uploaded = As uploaded
+import-view-tiled = Tiled
+import-view-alpha = Alpha
+import-view-alpha-none = This image has no transparency to show
+import-view-shown-on = Show the image alone, or worn by a preview body
+import-view-weights-unrigged = Only a mesh uploaded with its skin weights has weights to show
+import-card-size = Size
+import-card-size-note = the file is { $width } × { $height }
+import-card-transparency = Transparency
+import-alpha-note-empty = almost opaque
+import-alpha-remove = Remove it
+import-alpha-keep = Keep it
+import-card-maps = Maps
+import-card-maps-note = choose a file, or drag a texture from inventory onto a map
+import-card-surface = Surface
+import-card-pieces = Cut into pieces
+import-pieces-off = off, it plays as one sound
+import-pieces-on = { $count ->
+    [one] 1 piece: { $first }
+   *[other] { $count } pieces: { $first } to { $last }
+}
+import-pieces-must = Longer than { $limit } s, so it goes up in pieces: Second Life plays { $limit } s at most per sound.
+import-pieces-equal = Equal pieces
+import-pieces-set-length = A set length
+import-pieces-more = More
+import-pieces-less = Less
+import-pieces-count = { $count ->
+    [one] 1 piece
+   *[other] { $count } pieces
+}
+import-pieces-type-help = Click to type the number of pieces, or a length in seconds.
+import-pieces-fits = The whole sound fits in one piece
+import-pieces-each = { $length } each
+import-pieces-each-last = { $length } each, the last { $last }
+import-pieces-footer = { $count ->
+    [one] 1 sound goes into your inventory
+   *[other] { $count } sounds go into your inventory, one per piece
+}
+import-sound-volume-label = Volume
+import-sound-volume-help = Drag the bar, or click the number to type a volume in %.
+import-sound-volume-note = never louder than the file
+import-piece-row-help = Click to hear this piece
+import-sound-view-wave = Wave
+import-sound-view-spectrum = Spectrum
+import-sound-spectrum-high = 16 kHz
+import-sound-spectrum-low = 40 Hz
+import-figure-in-second-life = In Second Life
+import-sound-whole = Whole
+import-sound-stage-hint = Click the wave to listen from there
+import-sound-stage-help = Click to listen from there. Drag the violet handles to trim. Left and Right arrows move the playhead.
+import-sound-pause = Pause
+import-sound-back = Back to the start
+import-sound-loop = Play in a loop
+import-sound-handle-help = Drag to trim the sound
+import-sound-trim-start = Trim start
+import-sound-trim-end = Trim end
+import-card-playback = Playback
+import-priority-help = Higher wins over lower ones, such as your AO's
+import-loop-once = plays once
+import-animation-info-fps = { $info } · { $rate } fps
+import-loop-repeats = Repeats { $start } s to { $end } s until stopped
+import-priority-value = Priority { $value }
+import-loop-point-frame = frame { $frame } · { $percent } %
+import-loop-point-percent = { $percent } %
+import-playback-drag-hint = Drag the loop and the ramps on the preview's player, where you watch them.
+import-handle-at = { $name } { $at } s
+import-handle-at-frame = { $name } { $at } s · frame { $frame }
+import-checks = Checked for you
+import-checks-all-good = all good
+import-checks-open = { $count ->
+    [one] 1 to look at
+   *[other] { $count } to look at
+    }
+import-checks-nothing = Nothing to fix. It can go up as it is.
+import-check-leave = Ignore
+import-check-undo = Undo
+import-check-left = Ignored: { $head }
+import-check-physics = No physics shape
+import-check-physics-detail = Second Life then builds a simple hull around the whole model, so nothing can go into its hollows.
+import-check-physics-fix = Use the Lowest level
+import-check-physics-done = The physics shape is the Lowest level
+import-check-bad-collision = Bad triangles in the collision shape
+import-check-bad-collision-detail = { $count ->
+    [one] { $count } triangle is too small, narrow or collapsed for collision, so the price cannot be calculated.
+   *[other] { $count } triangles are too small, narrow or collapsed for collision, so the price cannot be calculated.
+    }
+import-check-bad-collision-fix = Use Exact fit
+import-check-bad-collision-done = The collision shape uses Exact fit
+import-check-bad-collision-done-detail = Check the physics preview, then press Calculate price.
+import-checks-checking = checking the shape…
+import-check-analyzing = Checking the collision shape
+import-check-analyzing-detail = The price can be calculated once it is done.
+import-check-large = Larger than 1024 × 1024
+import-check-large-detail = It pays the larger fee. At 1024 it costs L$ { $saved } less and still looks sharp from a few meters.
+import-check-large-fix = Upload at 1024
+import-check-large-done = Goes up at 1024 at most
+import-check-blend = Blends with nothing to show through
+import-check-blend-detail = Nothing in it is transparent. Blending can still draw it in the wrong order with other transparent things.
+import-check-blend-fix = Make it opaque
+import-check-blend-done = Opaque, it has no transparency
+import-check-silence-start = Silence at the start
+import-check-silence-start-detail = The first { $seconds } s are silent, so it would play late.
+import-check-silence-end = Silence at the end
+import-check-silence-end-detail = It is silent after { $seconds } s.
+import-check-silence-fix = Trim the silence
+import-check-silence-start-done = Silence at the start trimmed
+import-check-silence-end-done = Silence at the end trimmed
+import-check-silence-done-detail = The file on disk is not changed.
+import-check-too-long = Too long for one sound
+import-check-too-long-detail = Second Life plays up to { $limit } s per sound. Cut into pieces, it goes up as several sounds.
+import-check-too-long-fix = Cut into pieces
+import-check-too-long-done = Cut into pieces
+import-check-loop = This looks like a loop
+import-check-loop-detail = Its last pose is its first.
+import-check-loop-fix = Loop it
+import-check-loop-done = Loops over its whole length
+import-check-loop-done-detail = Ease in and out still apply at the start and the end.
+import-set-help = Set for you. Change it in the cards below.
+import-set-from-blender = From Blender
+import-set-rigged = Skin weights on, it is rigged
+import-set-level-files = { $count ->
+    [one] 1 level from its own file
+   *[other] { $count } levels from their own files
+    }
+import-set-resized = Uploads as { $width } × { $height }
+import-set-alpha-removed = Empty alpha removed
+import-set-lossless = Lossless, it is small
+import-set-textures-first = { $count ->
+    [one] Its texture goes up first
+   *[other] Its { $count } textures go up first
+    }
+import-set-mono = Mixed to mono
+import-set-from-bvh = Converted from BVH
+import-set-maps-by-name = Maps found by their file names
+import-advanced-note = normals, level names, joints, journal
+import-dest-default = Your default folder for this type
+import-dest-new = { $count ->
+    [one] The folder marked NEW is made when it goes up
+   *[other] The folders marked NEW are made when it goes up
+    }
+import-dest-new-tag = NEW
+import-description = Description
+import-next-owner = Next owner can
+import-transfer-forced = Without copy, the next owner can always transfer it
+import-rights-texture = for every texture you upload
+import-rights-sound = for every sound you upload
+import-rights-animation = for every animation you upload
+import-rights-mesh = for every mesh you upload
+import-rights-material = for every material you upload
+import-dest-back-default = Default folder
+import-dest-in = In { $folder }
+import-dest-inside = Inside { $folder }
+import-dest-into = Into a folder
+import-dest-new-folder = New folder
+import-dest-new-folder-here = New folder here
+import-dest-new-folder-name = New folder
+import-dest-new-folder-heading = Made when it goes up
+import-dest-new-folder-drop = Don't make it
+import-description-add = Add a description
+import-right-modify-means = Change it
+import-right-copy-means = Keep copies
+import-right-transfer-means = Give or sell it
+import-their-inventory = In their inventory
+import-rights-sentence-all = They can do anything with it, like you.
+import-rights-sentence-copy-modify = They can change it and keep copies, but not give or sell it.
+import-rights-sentence-copy = They can keep copies, but not change it, give it or sell it.
+import-rights-sentence-copy-transfer = They can keep copies and give or sell it, but not change it.
+import-rights-sentence-modify-transfer = They can change it and give or sell it, but not keep copies.
+import-rights-sentence-transfer = They can give or sell it, but not change it or keep copies.
+import-queue-heading = Queue
+import-add-type = Add files of one type
+import-queue-clear-ask = Clear all { $count }?
+import-in-inventory = In your inventory
+import-dest-folder = Folder
+import-collision = Collision
+import-collision-note = how avatars and objects bump into it
+import-shape = Shape
+import-shape-hull = Hull
+import-shape-tris = { $count } tris
+import-shape-more = Other
+import-shape-file = Its physics file
+import-shape-preset = My preset
+import-shape-choose = Choose a file
+import-physics-file-needed = Choose the physics file first, or another collision shape.
+import-preset-none = Nothing saved as My preset yet: choose a physics file, then Save as preset.
+import-retain-short = Triangles kept
+import-retain-help = fewer is lighter, more follows the shape
+import-exact = Exact fit
+import-exact-help = splits it into convex pieces, so avatars can sit or walk inside
+import-exact-needs-shape = choose a level or a shape first
+import-quality-fast = Fast
+import-quality-balanced = Balanced
+import-quality-precise = Precise
+import-quality-custom = Custom
+import-quality-fast-note = few pieces, quick, lighter
+import-quality-balanced-note = the Legacy Viewer's settings
+import-quality-precise-note = more pieces, closer to the shape
+import-quality-custom-note = every setting, as in the Legacy Viewer
+import-stat-triangles = triangles
+import-stat-vertices = vertices
+import-stat-hulls = hulls
+import-size-axes = wide × deep × tall, as it goes up
+import-adv-shading = Shading
+import-adv-loading = When a file loads
+import-adv-names = File names
+import-adv-not-looked-for = Not looked for
+import-adv-no-joints = No avatar joints in this model
+import-reset-settings-help = Puts this mesh's settings back as they were when it loaded
+import-alpha-says-empty = Its alpha channel is almost all opaque: it hides nothing.
+import-alpha-remove-detail = lighter, never flickers
+import-alpha-keep-detail = as in the file
+import-lossless-help = keeps every pixel exactly, for textures of 128 × 128 or less
+import-adv-shading-about = How light falls on its surfaces.
+import-adv-normals = Smooth its shading again
+import-adv-normals-help = For a file whose surfaces look faceted
+import-adv-crease-help = Edges sharper than this stay sharp
+import-adv-loading-about = How the next model you load starts out.
+import-adv-auto-weights = Turn skin weights on
+import-adv-auto-weights-help = For a rigged model, so it bends with the avatar
+import-adv-show-weights = Show the weights
+import-adv-show-weights-help = Colors a rigged model by the bones that move it
+import-adv-reliable = Make levels with Reliable
+import-adv-reliable-help = Slower, keeps the shape best
+import-adv-pieces = Extra pieces when splitting
+import-adv-pieces-help = A model with too many parts is split; this many at most
+import-adv-timeout = Upload waits up to
+import-adv-timeout-help = Seconds before an upload that does not answer is stopped
+import-adv-names-about = A level or a physics file is found beside the model by the end of its name.
+import-adv-no-ending = no ending
+import-adv-preset-help = The file My preset loads from, in Collision
+import-adv-avatar-about = The joints of the rig this model moves.
+import-adv-log-about = What happened while it loaded, step by step.
+import-li-card = Land impact
+import-li-not-yet = Press Calculate price: Second Life weighs it three ways, and the heaviest is its land impact. Nothing is paid.
+import-li-exactly = { $value } exactly
+import-lod-limit-by = Limit by
+import-lod-limit-triangles = Triangles
+import-lod-limit-error = Error
+import-lod-hot = { $percent } % of the download
+import-lod-type-help = Click to type its limit
+import-shape-hull-line = Second Life wraps the whole model in one hull: light, but nothing can go inside it.
+import-shape-bounds-line = a box around the whole model
+import-shape-cube-line = a cube, sized to the model
+import-shape-hex-line = a six-sided prism, sized to the model
+import-collision-builtin = Nothing to count: Second Life builds it.
+import-collision-ready = Ready
+import-collision-bad = { $count ->
+    [one] { $count } bad triangle
+   *[other] { $count } bad triangles
+    }
+import-collision-repair = Repair
+import-size-cm = { $x } × { $y } × { $z } cm
+import-size-m = { $x } × { $y } × { $z } m
+import-chip-textures = Textures
+import-chip-lock = Lock scale
+import-pelvis-value = { $value } m
+import-li-stale = From before your changes. Press Calculate price again for the new figures.
+import-li-failed = The new figures could not be worked out: { $error }
+import-li-failed-fix = The new figures could not be worked out: { $error }. Undo the fix, or change the settings.
+import-li-download = Download
+import-li-download-help = How much data viewers stream to show it, at every distance
+import-li-physics = Physics
+import-li-physics-help = How hard its collision shape is to simulate
+import-li-server = Server
+import-li-server-help = What the object costs the server, at least 0.5 for a mesh
+import-li-range = { $from }–{ $to } m
+import-li-range-never = never seen
+import-li-fix-level = Make the { $level } level lighter
+import-li-fix-level-detail = Generate it with a quarter of its triangles: from that far away, few can tell.
+import-li-fix-level-action = Use 25 %
+import-li-fix-level-collision = Your collision shape is built from the { $level } level: it gets simpler too.
+import-li-fix-physics = Bump with a simpler shape
+import-li-fix-physics-detail = The Lowest level is enough for most objects.
+import-li-fix-physics-action = Use the Lowest
+import-li-fix-done = Done. Press Calculate price again to see Second Life's figure.
+import-li-about = about { $delta }
+import-collision-note-worn = worn items never collide: only used when rezzed
+import-li-worn-note = when rezzed; worn, it counts for nothing
+import-li-figures = Land impact is the heaviest of the three, rounded on the parcel. The gains beside a fix are the viewer's estimate; pressing it asks Second Life for its own figures.
+import-rig-card = Rigging
+import-rig-card-note = how it follows the avatar
+import-rig-pill = { $bones ->
+    [one] one bone
+   *[other] { $bones } bones
+}
+import-rig-pill-fitted = { $bones ->
+    [one] one bone
+   *[other] { $bones } bones
+} · { $fitted } Fitted Mesh
+import-rig-weights = Skin weights
+import-rig-weights-on = needed: it is rigged
+import-rig-joints = Joint positions
+import-rig-joints-moved = { $count ->
+    [one] one bone moved by the file
+   *[other] { $count } bones moved by the file
+}
+import-rig-joints-none = the file moves no bone
+import-rig-lock-state = keeps the joints' scale as uploaded
+import-rig-pelvis = Pelvis offset
+import-rig-pelvis-drag = drag sideways
+import-check-joints = { $count ->
+    [one] Joint positions moves one bone
+   *[other] Joint positions moves { $count } bones
+}
+import-check-joints-detail = Whoever wears it takes the file's skeleton for those bones: heads and shoulders can shift.
+import-check-joints-fix = Turn it off
+import-check-joints-done = Joint positions off: it follows each wearer's own skeleton
+import-check-joints-left = Joint positions move bones
+import-li-asking = Asking Second Life for the new figures…
+import-li-asking-after-shape = Second Life is asked for the new figures once the shape is ready.
+import-li-fix-less = { $delta } less than before the fix
+import-li-fix-more = { $delta } more than before the fix
+import-li-fix-same = The same as before the fix
+import-li-reason-pieces = Set by the server: { $count } pieces at 0.5 each. Joined into fewer objects in your 3D software, it would count less.
+import-li-reason-server = Set by the server: already as light as a mesh gets.
+import-li-reason-level = Set by the download: mostly the { $level } level, seen from { $from } to { $to } m away.
+import-li-reason-near = Set by the download: mostly the { $level } level, seen from up to { $to } m away.
+import-li-reason-download = Set by the download: the data viewers stream to show it.
+import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
+import-li-levels-head = Where the download weight comes from

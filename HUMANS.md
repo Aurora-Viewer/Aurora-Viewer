@@ -180,11 +180,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
   push and no thread is open; a PR opened before CodeRabbit came needs a
   comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. On
-  an outside contributor's PR, the reviewer talks with it: only the
-  organisation's members can. What they write in its threads teaches it
-  for the next PRs, and so does what you write there ("not here,
-  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  resume`. Outside
+  contributors talk with it on their own PRs too (answers in its threads,
+  commands); the reviewer reads those exchanges, answers where the author
+  does not, and tells you about a wrong learning. What anyone writes in
+  its threads teaches it for the next PRs, what you write there too ("not
+  here, because…"), but each learning taught in chat first waits 7 days
+  in **Pending approvals** of CodeRabbit's Learnings dashboard (it names
+  who taught it and on which PR): a CodeRabbit admin rejects the wrong
+  ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
   brings them back. It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
@@ -514,7 +518,7 @@ action; a repair that does not change the tools keeps the current session.
 
 To check these behaviours without installing or publishing anything:
 `powershell -NoProfile -File scripts/test-tools.ps1` tests the menus in
-hidden Windows consoles (a pseudo-terminal on Linux) and the restart on isolated temporary scripts.
+hidden Windows consoles (a pseudo-terminal on Linux and macOS) and the restart on isolated temporary scripts.
 
 **On Linux**, `aurora-tools.sh` is the same tool: same menus, arguments and
 installation in an empty folder; double-clicked, it opens a terminal. It needs
@@ -527,6 +531,23 @@ logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
 desktop tools like the others. Claude permissions writes the same rules for the
 Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
 there (`scripts/test-tools-console.py`, Python 3).
+
+**On macOS**, `aurora-tools.sh` is the same tool too, run from Terminal
+(`./aurora-tools.sh`), with PowerShell 7 (`brew install powershell`). What
+stands for a Windows part: Apple's command line tools (`xcode-select
+--install`, whose installer window the repair opens) for the Visual Studio C++
+tools; Homebrew for `winget`, which you install yourself from brew.sh (without
+it the repair stops at the GitHub CLI and says so, and carries on without the
+compiler cache and the search tools), with rustup.rs for Rust; a Terminal
+window for the Debug viewer's console; `RELEASE/build-release.command` for the
+`.bat`, which Finder opens in Terminal; Notification Centre for the
+notifications; `.command` files on the Desktop for the shortcuts (they can be
+kept in the Dock, right of its line);
+`~/Library/Application Support/org.Aurora.AuroraViewer/logs` for the logs;
+Finder and `pbcopy` for the folder and the clipboard. The Release viewer is
+built like the macOS release (no OpenXR loader, debug info stripped), as a
+folder like Linux's, not an application bundle. Claude permissions writes the
+rules for the Bash tool, as on Linux.
 
 | Choice | What it does |
 |---|---|
