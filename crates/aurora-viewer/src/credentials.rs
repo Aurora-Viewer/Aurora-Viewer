@@ -632,7 +632,9 @@ impl Journal {
     /// save is not written (it would bring back what the user forgot
     /// after, or put an older password over a newer one). A removal still
     /// listed counts as much as a done one: the next start would do it,
-    /// and it may be done already with its end not recorded.
+    /// and it may be done already with its end not recorded; so does a
+    /// save still listed (`saving`): the store may keep it, its record
+    /// unwritten.
     fn newer_than(&self, service: &str, written: &str, at: u64) -> Option<Newer> {
         if self
             .removals
@@ -641,9 +643,20 @@ impl Journal {
         {
             return Some(Newer::Removal);
         }
-        self.last_of(service, written)
+        let recorded = self
+            .last_of(service, written)
             .filter(|last| last.at > at)
-            .map(|last| if last.removed { Newer::Removal } else { Newer::Save })
+            .map(|last| (last.at, if last.removed { Newer::Removal } else { Newer::Save }));
+        let listed = self
+            .saving
+            .iter()
+            .filter(|saving| saving.service == service && saving.account == written && saving.at > at)
+            .map(|saving| (saving.at, Newer::Save));
+        recorded
+            .into_iter()
+            .chain(listed)
+            .max_by_key(|(when, _)| *when)
+            .map(|(_, newer)| newer)
     }
 
     /// The records of saves and removals asked more than `RETENTION` before
@@ -2336,6 +2349,18 @@ mod tests {
         journal.kept_listed(SERVICE, &written, 200);
         assert!(journal.removals.is_empty() && journal.saving.is_empty());
         assert!(journal.last_of(SERVICE, &written).is_some_and(|last| last.at == 200));
+        // a save listed after an older one outdates it, as a recorded one
+        // does: the store may keep it, its record unwritten
+        let mut listed = Journal::default();
+        listed.begin_save(SERVICE, &written, 200);
+        assert_eq!(listed.newer_than(SERVICE, &written, 100), Some(Newer::Save));
+        assert_eq!(listed.newer_than(SERVICE, &written, 200), None, "its own listing");
+        listed.removed(&removal(SERVICE, "synthetic.listed-save", 150));
+        assert_eq!(
+            listed.newer_than(SERVICE, &written, 100),
+            Some(Newer::Save),
+            "the newest of the two"
+        );
         // a removal done after a listed save settles it as well
         let mut done = Journal::default();
         done.begin_save(SERVICE, &written, 200);
