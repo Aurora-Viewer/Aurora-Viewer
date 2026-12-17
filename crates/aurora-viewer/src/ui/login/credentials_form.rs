@@ -131,7 +131,7 @@ pub fn content(
                 )
                 .on_hover_text(super::remember_password_hint());
                 if form.password.is_empty() {
-                    super::store_notice(ui, p, form);
+                    super::store_notice(ui, p, form, settings.remember_password);
                 }
                 Some(response)
             } else {
@@ -394,6 +394,7 @@ mod tests {
         theme.apply(&ctx, 1.0);
         let mut settings = Settings {
             username: "synthetic-alpha".into(),
+            remember_password: true,
             ..Default::default()
         };
         // a marker that would let Enter log in, were it the form's
@@ -434,6 +435,17 @@ mod tests {
         ctx.memory_mut(|m| m.surrender_focus(retry));
         assert!(frame(&mut form, enter()));
         assert!(!form.store_retry);
+        // Remember password off: the refusal is not said, and Try again
+        // is not drawn (it comes back with the switch)
+        settings.remember_password = false;
+        let mut form_off = LoginForm {
+            store_refused: true,
+            ..Default::default()
+        };
+        let _ = super::super::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            content(ui, &theme.palette(), &Icons::default(), &mut settings, &mut form_off, false, None);
+        }));
+        assert!(form_off.store_retry_button.is_none());
     }
 
     #[test]

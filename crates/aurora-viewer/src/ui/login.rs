@@ -148,7 +148,9 @@ pub struct LoginForm {
     pub store_read: Option<StoreRead>,
     /// The store did not give the remembered password (locked and its
     /// unlock dismissed, access refused, no store running): the form says
-    /// so, and the account keeps Remember password.
+    /// so, and the account keeps Remember password. Kept while Remember
+    /// password is off, when the form does not say it, until Try again or
+    /// another account.
     pub store_refused: bool,
     /// The last read of the shown account was refused, for its password or
     /// its authorization: the focus coming back from the store's dialog
@@ -172,6 +174,10 @@ pub struct LoginForm {
     /// authorization are still being read: the login starts once they are
     /// (`auto_login_step`).
     pub auto_login: Option<(String, String)>,
+    /// The store refused that account's password, and the form already
+    /// waits for Try again or a typed password (`AutoLoginStep::Refused`,
+    /// given once).
+    pub auto_login_refused: bool,
     /// The id of that button, as last drawn: while it has the keyboard
     /// focus, Enter presses it and does not log in (`credentials_form`).
     pub store_retry_button: Option<egui::Id>,
@@ -456,6 +462,19 @@ fn field(
         .inner
 }
 
+/// What the login `--login` asked for does once the store answered its
+/// account's reads (`LoginForm::auto_login_step`).
+#[derive(Debug, PartialEq, Eq)]
+pub enum AutoLoginStep {
+    /// The remembered password was found: the login starts.
+    Start,
+    /// The store keeps none: the account waits for a typed password.
+    TypePassword,
+    /// The store refused the read: the account waits for Try again or a
+    /// typed password, and the login stays asked for.
+    Refused,
+}
+
 /// Where "Remember password" keeps the login hash on this system.
 /// What the shown account asks of the credential store at one frame
 /// (`LoginForm::store_step`), for the app to carry out.
@@ -527,8 +546,10 @@ impl LoginForm {
         // switching Remember password off removes the password even after a
         // refused read: the user asked for it, and a refused removal waits
         // in the file for the exit and the next start
+        // the password's refusal stays while the switch is off (its notice
+        // hides, `store_notice`): turned on again, Try again is offered
+        // again, and nothing reads the store before it is pressed
         if !*remember_password {
-            self.store_refused = false;
             // switched off: forgotten even while its read still waits
             if self.stored.take().is_some() || (was_checked && !changed) {
                 self.password_forgotten(key);
@@ -731,21 +752,33 @@ impl LoginForm {
 
     /// What the login `--login` asked for does now, for the shown account
     /// `key`: nothing while its reads wait (`None`), then the login with
-    /// the password found (`Some(true)`) or, without one, the account left
-    /// waiting for a typed password (`Some(false)`). Another account shown
+    /// the password found, or the account left waiting for a typed password
+    /// (`AutoLoginStep`). A refused read keeps the login asked for: Try
+    /// again that finds the password starts it. Another account shown
     /// meanwhile drops it, and so does a password typed meanwhile: the user
-    /// logs in when it is whole.
-    pub fn auto_login_step(&mut self, key: &(String, String)) -> Option<bool> {
+    /// logs in when it is whole. It never logs in without a remembered
+    /// password.
+    pub fn auto_login_step(&mut self, key: &(String, String)) -> Option<AutoLoginStep> {
         let waiting = self.auto_login.as_ref()?;
         if waiting != key || !self.password.is_empty() {
             self.auto_login = None;
+            self.auto_login_refused = false;
             return None;
         }
         if self.store_read.as_ref().is_some_and(|read| read.key == *key) {
             return None;
         }
+        if self.store_refused && self.stored.is_none() {
+            // said once; the login waits for Try again's answer
+            return (!std::mem::replace(&mut self.auto_login_refused, true)).then_some(AutoLoginStep::Refused);
+        }
         self.auto_login = None;
-        Some(self.stored.is_some())
+        self.auto_login_refused = false;
+        Some(if self.stored.is_some() {
+            AutoLoginStep::Start
+        } else {
+            AutoLoginStep::TypePassword
+        })
     }
 
     /// What the store still has to read for the shown account `key`, as
@@ -818,11 +851,12 @@ impl LoginForm {
 
 /// What the form says about the credential store, under the password: the
 /// read still waiting (the store may be showing its unlock dialog), or the
-/// store that did not give the remembered password, with Try again.
-fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm) {
+/// store that did not give the remembered password, with Try again, while
+/// Remember password (`remember`) is on.
+fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm, remember: bool) {
     if form.store_waiting() {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-waiting")).size(12.0).color(p.muted));
-    } else if form.store_refused {
+    } else if form.store_refused && remember {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-refused")).size(12.0).color(p.warn));
         let retry = widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry"));
         form.store_retry_button = Some(retry.id);
@@ -1458,7 +1492,7 @@ pub fn show(
                         Some(&mut form.show_password),
                     );
                     if form.password.is_empty() {
-                        store_notice(ui, p, form);
+                        store_notice(ui, p, form, settings.remember_password);
                     }
                     let mut mfa = None;
                     if form.show_mfa {
@@ -2549,12 +2583,12 @@ mod tests {
         let answered = form.take_store_read(1, &alpha);
         assert!(answered.is_some());
         form.stored = Some("$1$00000000000000000000000000000000".into());
-        assert_eq!(form.auto_login_step(&alpha), Some(true));
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Start));
         assert_eq!(form.auto_login_step(&alpha), None);
         // not found: the account waits for a typed password
         form.stored = None;
         form.auto_login = Some(alpha.clone());
-        assert_eq!(form.auto_login_step(&alpha), Some(false));
+        assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::TypePassword));
         // a password being typed: the user logs in, not the store's answer
         form.auto_login = Some(alpha.clone());
         form.stored = Some("$1$00000000000000000000000000000000".into());
@@ -2725,6 +2759,105 @@ mod tests {
             assert!(form.ask_store(&alpha, step.password, step.keep_code, |_, _| 9).is_some());
             assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "the read waits");
         }
+    }
+
+    #[test]
+    fn a_command_line_login_waits_through_a_refused_read_for_try_again() {
+        let alpha = key("synthetic.alpha");
+        let found = || Store {
+            answers: Some(true),
+            ..Store::default()
+        };
+        for retry_finds in [Some(true), Some(false), None] {
+            let mut form = LoginForm::default();
+            let mut store = Store::default();
+            let mut remember = true;
+            form.auto_login = Some(alpha.clone());
+            sync_frame(&mut form, &alpha, &mut remember, &mut store);
+            assert_eq!(form.auto_login_step(&alpha), None, "the store still reads");
+            answer(&mut form, &alpha, remember, &store);
+            // refused: said once, and the login stays asked for, without a
+            // password to log in with
+            assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Refused));
+            for frame in 0..20 {
+                assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+                assert_eq!(form.auto_login_step(&alpha), None, "frame {frame}");
+            }
+            assert!(form.auto_login.is_some());
+            // Remember password off and on again: no read, no login
+            let mut off = false;
+            sync_frame(&mut form, &alpha, &mut off, &mut store);
+            assert_eq!(form.auto_login_step(&alpha), None);
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None);
+            assert_eq!(form.auto_login_step(&alpha), None);
+            assert_eq!(store.asked.len(), 1);
+            // Try again: the login waits for its answer
+            store.answers = retry_finds;
+            form.store_retry = true;
+            assert!(sync_frame(&mut form, &alpha, &mut remember, &mut store).is_some());
+            assert_eq!(form.auto_login_step(&alpha), None, "Try again still reads");
+            answer(&mut form, &alpha, remember, &store);
+            let step = form.auto_login_step(&alpha);
+            match retry_finds {
+                Some(true) => assert_eq!(step, Some(AutoLoginStep::Start)),
+                Some(false) => assert_eq!(step, Some(AutoLoginStep::TypePassword)),
+                // refused again: still waiting, quietly
+                None => {
+                    assert_eq!(step, None);
+                    assert!(form.auto_login.is_some());
+                }
+            }
+        }
+        // a password typed, or another account, after the refusal drops it
+        for typed in [true, false] {
+            let mut form = LoginForm::default();
+            let mut store = Store::default();
+            let mut remember = true;
+            form.auto_login = Some(alpha.clone());
+            sync_frame(&mut form, &alpha, &mut remember, &mut store);
+            answer(&mut form, &alpha, remember, &store);
+            assert_eq!(form.auto_login_step(&alpha), Some(AutoLoginStep::Refused));
+            let shown = if typed {
+                form.password = "par".into();
+                alpha.clone()
+            } else {
+                key("synthetic.beta")
+            };
+            let mut beta_store = found();
+            sync_frame(&mut form, &shown, &mut remember, &mut beta_store);
+            assert_eq!(form.auto_login_step(&shown), None);
+            assert!(form.auto_login.is_none());
+            assert!(!form.auto_login_refused);
+        }
+    }
+
+    #[test]
+    fn try_again_comes_back_with_remember_password_after_a_refused_read() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        let mut store = Store::default();
+        let mut remember = true;
+        sync_frame(&mut form, &alpha, &mut remember, &mut store);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.store_refused);
+        // off: the refusal stays (its notice hides), and its password is
+        // removed as the user asked
+        let mut off = false;
+        assert!(form.store_step(&alpha, &mut off).forget_password);
+        assert!(form.store_refused);
+        // on again: Try again is offered, and nothing reads before it
+        for frame in 0..20 {
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        assert!(form.store_refused);
+        assert_eq!(store.asked.len(), 1);
+        form.store_retry = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((true, true)));
+        // another account clears it
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.store_refused);
+        sync_frame(&mut form, &key("synthetic.beta"), &mut off, &mut store);
+        assert!(!form.store_refused);
     }
 
     #[test]

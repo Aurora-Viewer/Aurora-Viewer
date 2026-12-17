@@ -287,12 +287,7 @@ impl App {
         }
         let shown = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
         match self.login_form.auto_login_step(&shown) {
-            Some(true) => return self.start_command_line_login(),
-            Some(false) => {
-                log::info!("command line login: no remembered password, waiting for it to be typed");
-                self.login_form.editing = true;
-                return;
-            }
+            Some(step) => return self.command_line_login_step(step),
             None if self.login_form.auto_login.is_some() => return,
             None => {}
         }
@@ -327,14 +322,27 @@ impl App {
         // set before the store is asked, so that the cards' first selection
         // (`ui::login::first_selection`) keeps this account
         self.login_form.auto_login = Some(key.clone());
+        self.login_form.auto_login_refused = false;
         self.sync_remembered_password();
         match self.login_form.auto_login_step(&key) {
-            Some(true) => self.start_command_line_login(),
-            Some(false) => {
+            Some(step) => self.command_line_login_step(step),
+            None => log::info!("command line login: waiting for the credential store"),
+        }
+    }
+
+    /// The store answered the `--login` account's reads: the login starts
+    /// with the password found, or the form opens on the account.
+    fn command_line_login_step(&mut self, step: ui::login::AutoLoginStep) {
+        match step {
+            ui::login::AutoLoginStep::Start => self.start_command_line_login(),
+            ui::login::AutoLoginStep::TypePassword => {
                 log::info!("command line login: no remembered password, waiting for it to be typed");
                 self.login_form.editing = true;
             }
-            None => log::info!("command line login: waiting for the credential store"),
+            ui::login::AutoLoginStep::Refused => {
+                log::info!("command line login: the credential store refused the password, waiting for Try again or a typed password");
+                self.login_form.editing = true;
+            }
         }
     }
 
