@@ -64,17 +64,15 @@ impl App {
     }
 
     /// The countdown's Escape, or the Cancel beside it: the held login is
-    /// dropped, and the form says why ([`wait_cancelled_message`]).
+    /// dropped, and the form is idle again ([`idle_after_cancelled_wait`]).
     pub(super) fn cancel_login_wait(&mut self) {
         let Some(pending) = self.relogin.pending.take() else {
             return;
         };
         log::info!("login wait cancelled");
         self.relogin.retries = 0;
-        self.login_form.busy = false;
-        self.login_form.transition = None;
         self.login_progress = None;
-        self.login_form.error = Some(wait_cancelled_message(pending.message));
+        idle_after_cancelled_wait(&mut self.login_form, pending.message);
     }
 
     /// Each frame of the login screen: the countdown, Escape to cancel it,
@@ -182,6 +180,18 @@ fn wait_cancelled_message(held: Option<String>) -> String {
     held.unwrap_or_else(|| aurora_i18n::tr!("app-login-canceled").into())
 }
 
+/// The login form once a countdown is cancelled: idle, saying why, and without
+/// the two-factor code typed for the held login, as every other cancel of a
+/// login drops it (`end_login_cancel`, login_cancel.rs). A code held through
+/// the countdown is likely expired anyway, and the next login asks for a new
+/// one instead of sending it unseen.
+fn idle_after_cancelled_wait(form: &mut crate::ui::login::LoginForm, held: Option<String>) {
+    form.busy = false;
+    form.transition = None;
+    form.mfa_token.clear();
+    form.error = Some(wait_cancelled_message(held));
+}
+
 /// `AURORA_DEMO_LOGIN_WAIT=logout|sudden`: the demo account's previous
 /// session logged out, or was never seen ending, when the viewer started.
 fn demo_session() -> Option<login_wait::Session> {
@@ -213,5 +223,21 @@ mod tests {
         assert_eq!(wait_cancelled_message(None), aurora_i18n::tr!("app-login-canceled"));
         let refusal = "Your previous session is still logging out.".to_owned();
         assert_eq!(wait_cancelled_message(Some(refusal.clone())), refusal);
+    }
+
+    /// A countdown cancelled after a two-factor code was typed leaves the form
+    /// idle without that code, so the next login asks for a new one.
+    #[test]
+    fn a_cancelled_countdown_drops_the_typed_two_factor_code() {
+        let mut form = crate::ui::login::LoginForm {
+            busy: true,
+            mfa_token: "123456".into(),
+            ..Default::default()
+        };
+        idle_after_cancelled_wait(&mut form, None);
+        assert!(!form.busy);
+        assert!(form.transition.is_none());
+        assert!(form.mfa_token.is_empty());
+        assert_eq!(form.error, Some(wait_cancelled_message(None)));
     }
 }
