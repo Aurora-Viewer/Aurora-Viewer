@@ -3195,6 +3195,17 @@ pub struct RenderStats {
     /// `render_started` below belong to: the profile timeline's frame
     /// number for the render lane.
     pub frame_index: u64,
+    /// The backend packet generation `frame_index` belongs to (the
+    /// profile timeline keys packets by generation and index together:
+    /// a recreated renderer starts its index at 0 again).
+    pub generation: u64,
+    /// Generation and index of the packet the main thread built most
+    /// recently: the identity of the main-side fields of these stats
+    /// (`packet_ms`, `wait_render_ms`, `pace_ms`, the memory-work
+    /// bytes), which in threaded mode arrive with the previous
+    /// packet's result. The profile timeline keys them by this pair.
+    pub packet_generation: u64,
+    pub packet_index: u64,
     /// When this result's renderer began its acquire step, on the same
     /// monotonic clock as the viewer's instants (the profile timeline's
     /// render lane start); None when no frame was drawn for this result.

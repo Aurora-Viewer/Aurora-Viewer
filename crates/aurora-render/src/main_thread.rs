@@ -55,8 +55,54 @@ use crate::types::*;
 use crate::upload::{StagedMesh, StagedTexture, StagingPool, UploadQueue};
 use crate::writes::GpuWrites;
 use glam::{Mat4, Vec3, Vec4};
+use std::collections::VecDeque;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+
+/// Renderer instances ever made: each `Renderer` takes the next as its
+/// generation, so packets of a recreated renderer never alias the old
+/// one's (both restart their index at 0).
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One finished packet's backend statistics, kept for the profile
+/// timeline: [`Renderer::apply`] queues every result here, so a call
+/// that returns two results (a capture waited for its own) loses
+/// neither packet's phases or GPU spans. The viewer drains this each
+/// frame.
+pub struct ReadyPacket {
+    /// Generation and index of the packet these statistics belong to.
+    pub generation: u64,
+    pub index: u64,
+    pub stats: RenderStats,
+}
+
+static READY: std::sync::Mutex<VecDeque<ReadyPacket>> = std::sync::Mutex::new(VecDeque::new());
+static READY_DROPPED: AtomicU64 = AtomicU64::new(0);
+
+fn note_ready(generation: u64, index: u64, stats: RenderStats) {
+    let mut ready = READY.lock().unwrap_or_else(|e| e.into_inner());
+    if ready.len() >= 4096 {
+        ready.pop_front();
+        READY_DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
+    ready.push_back(ReadyPacket { generation, index, stats });
+}
+
+/// Every finished packet since the last drain, in finish order.
+pub fn drain_ready_packets() -> Vec<ReadyPacket> {
+    READY.lock().unwrap_or_else(|e| e.into_inner()).drain(..).collect()
+}
+
+/// Finished packets dropped from the ready queue (a viewer that never
+/// drains): the profile timeline reports them as a gap.
+pub fn ready_dropped() -> u64 {
+    READY_DROPPED.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone)]
 pub struct GpuInfo {
@@ -473,6 +519,9 @@ pub struct Renderer {
     part_pick: Option<(u32, [u32; 2])>,
     /// Frames handed over.
     frames: u64,
+    /// This backend's generation: unique per renderer instance, so a
+    /// recreated renderer's packets never alias the old one's.
+    generation: u64,
     /// The renderer's side of the last frame result, and whether it came
     /// since the last `render` returned.
     last_stats: RenderStats,
@@ -1183,6 +1232,7 @@ impl Renderer {
             drawn_answers: Vec::new(),
             part_pick: None,
             frames: 0,
+            generation: next_generation(),
             last_stats: RenderStats::default(),
             fresh: false,
             gpu_frames,
@@ -1975,6 +2025,7 @@ impl Renderer {
             log::debug!("{back} textures whose texels were not written show the loading placeholder until sent again");
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
+        note_ready(r.generation, r.index, r.stats);
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2388,6 +2439,7 @@ impl Renderer {
         let packet = FramePacket {
             output,
             index,
+            generation: self.generation,
             writes: spent.writes,
             uploads,
             scene: self.scene_gpu(),
@@ -2522,6 +2574,7 @@ impl Renderer {
                 frame_index: self.last_stats.frame_index,
                 gpu_frame_index: self.last_stats.gpu_frame_index,
                 gpu_spans: self.last_stats.gpu_spans,
+                generation: self.last_stats.generation,
                 shadow: ShadowStats {
                     gpu_ms: self.last_stats.shadow.gpu_ms,
                     ..Default::default()
@@ -2573,6 +2626,9 @@ impl Renderer {
             stats.cpu_encode_ms += stats.packet_ms;
         }
         stats.pace_ms = ms(self.gpu_waited + self.present_paced);
+        // the packet these main-side fields describe (this call's)
+        stats.packet_generation = self.generation;
+        stats.packet_index = index;
         // the pacing's gate (pacing.rs): this frame's main-thread time, from
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain

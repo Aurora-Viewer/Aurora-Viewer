@@ -1718,6 +1718,9 @@ impl FrameProfile {
         // pipelines compiled since the last frame (drained even
         // while not recording, so a later recording starts clean)
         let compiles = aurora_render::drain_pipeline_compiles();
+        // finished packets since the last frame, in finish order:
+        // both results of a two-result call keep their samples
+        let ready = aurora_render::drain_ready_packets();
         if let Some(rec) = &mut self.trace {
             if !compiles.is_empty() {
                 rec.record_compiles(compiles);
@@ -1738,8 +1741,13 @@ impl FrameProfile {
                 },
                 trace_steps,
             );
-            rec.record_render(render);
-            rec.record_gpu(render, now);
+            for packet in &ready {
+                rec.record_render(&packet.stats);
+                rec.record_gpu(&packet.stats, now);
+            }
+            // the merged stats' main-side scalars belong to the packet
+            // this submission built, by its explicit key
+            rec.record_scalars(render, now);
         }
         if self.enabled
             && let Some(median) = self.median
