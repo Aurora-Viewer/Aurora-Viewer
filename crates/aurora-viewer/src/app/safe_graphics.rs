@@ -137,11 +137,11 @@ impl Backup {
 /// fails midway leaves the settings kept aside before, never a cut file
 /// that restores nothing. The write flushes the file to the disk, and on
 /// Windows waits up to 2 s for a file another program holds: it runs on a
-/// save thread, for the login card's Use ([`queue_backup`]) as for the
-/// forced safe graphics ([`queue_keep_aside`]), and the frame takes the
-/// answer later (`poll_safe_graphics`). Every
-/// write and removal of the file goes through the settings' save queue
-/// ([`queue_path`]), so they land in the order they were asked: a Use's
+/// save thread, for the login card's Use as for the forced safe graphics
+/// ([`queue_keep_aside`]), and the frame takes the answer later
+/// (`poll_safe_graphics`). Every
+/// write, read and removal of the file goes through the settings' save
+/// queue ([`queue_path`]), so they land in the order they were asked: a
 /// write still under way never brings back a file removed after it. Once
 /// written, the file holds the current settings: no longer older ones
 /// ([`OLDER`]).
@@ -155,37 +155,59 @@ fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> 
 /// The login card's state between frames.
 #[derive(Default)]
 pub(super) struct Job {
-    /// The Use choice waiting for its backup (`poll_safe_graphics`), and the
-    /// settings it keeps aside, as they were at the click.
-    pending: Option<(std::sync::mpsc::Receiver<std::io::Result<()>>, Backup)>,
-    /// The forced safe graphics whose backup is still on the save queue.
-    forced: Option<ForcedPending>,
+    /// The steps the save queue has not answered yet ([`Waiting`]).
+    waiting: Option<Waiting>,
     /// The forced safe graphics could not keep the settings aside, and the
     /// ones kept before stay: Restore gives back those older ones, and the
     /// card says so (`SafeGraphics::Older`), after a restart too ([`OLDER`]).
     older: bool,
 }
 
-/// The forced safe graphics (`--safe`, GPU losses) whose backup the save
-/// queue has not answered yet ([`queue_keep_aside`]). The Potato level is
-/// applied already; the login card is hidden until the answers settle it
-/// ([`Job::settle_forced`]): a card drawn meanwhile would say what the
-/// backup has not decided yet (an offer whose Use would keep the Potato
-/// level aside, a way back to settings not kept).
-struct ForcedPending {
-    /// One per forced safe graphics, in the order asked: the save queue
-    /// answers them in that order.
-    answers: std::collections::VecDeque<std::sync::mpsc::Receiver<Forced>>,
+/// What the safe graphics asked of the file on the settings' save queue
+/// ([`queue_path`]) and the frame has not taken back yet: every step that
+/// writes, checks or reads the file runs there, in the order asked, after
+/// the saves asked before it, and answers through a channel and a repaint;
+/// the frame never waits for the disk ([`Job::settle`]). The login card is
+/// hidden until the answers settle it: a card drawn meanwhile would say
+/// what the file has not decided yet (an offer whose Use would keep the
+/// Potato level aside, a way back to settings not kept or being restored).
+struct Waiting {
+    /// One per choice or forced safe graphics, in the order asked: the save
+    /// queue answers them in that order.
+    steps: std::collections::VecDeque<Step>,
     /// The card they settle from: as it was before the first of them, then
     /// as each answer left it.
     card: Option<SafeGraphics>,
-    /// Whether settings are kept aside after the last answer settled.
+    /// Whether settings are kept aside after the last keep-aside answered.
     kept: bool,
-    /// The last answer: the Potato level changed nothing ([`Forced::Unchanged`]).
+    /// The last keep-aside: the Potato level changed nothing
+    /// ([`Forced::Unchanged`]).
     unchanged: bool,
     /// The start's card waits for them (`--safe` runs before it): whether
     /// the last session ended with the graphics card in trouble.
     start: Option<bool>,
+}
+
+/// A step of [`Waiting`].
+enum Step {
+    /// The settings kept aside before the Potato level, which is applied
+    /// already ([`keep_aside`]). `undo`: the login card's Use, which the
+    /// user can decline, so a backup that fails puts back the settings it
+    /// replaced (`before`) if they are still the Potato level it applied
+    /// (`applied`); `None` for the forced safe graphics, whose Potato level
+    /// stays whatever the backup's answer.
+    KeepAside {
+        answer: std::sync::mpsc::Receiver<Forced>,
+        undo: Option<Box<(Backup, Backup)>>,
+    },
+    /// Restore's read of the file ([`queue_restore`]), from the settings as
+    /// they were at the click (`at_click`). `overtaken`: forced safe graphics
+    /// asked since, whose Potato level the restored settings would undo.
+    Restore {
+        answer: std::sync::mpsc::Receiver<Restored>,
+        at_click: Box<Backup>,
+        overtaken: bool,
+    },
 }
 
 /// Whether settings are kept aside once the forced safe graphics' backup
@@ -195,150 +217,198 @@ fn kept_after(forced: &Forced) -> bool {
     !matches!(forced, Forced::Failed { kept: false, .. } | Forced::Unchanged)
 }
 
+/// What the frame does with the settings once [`Job::settle`] took the
+/// answers in.
+#[derive(Debug, Default, PartialEq)]
+struct Settled {
+    /// The login card was settled: a repaint shows it.
+    shown: bool,
+    /// The settings changed: they are saved.
+    save: Option<Save>,
+}
+
+#[derive(Debug, PartialEq)]
+enum Save {
+    /// A Use whose backup failed put the settings before it back.
+    Plain,
+    /// Restore gave the settings kept aside back: the file goes once they
+    /// are on the disk, in turn after them (`Settings::save_then`). If they
+    /// cannot be saved, it stays, and the card offers it again at the next
+    /// start.
+    ThenRemoveBackup,
+}
+
+/// The card once every answer is in, checked against the level now: a card
+/// that says the safe graphics are on is not shown once the user set
+/// another level in Preferences while the answers were on their way (the
+/// settings kept aside stay, and the next start lets them go,
+/// [`left_by_hand`]).
+fn shown_on(card: Option<SafeGraphics>, level: Option<Preset>) -> Option<SafeGraphics> {
+    let says_on = matches!(
+        card,
+        Some(SafeGraphics::Active | SafeGraphics::Asked | SafeGraphics::Older | SafeGraphics::NotKept)
+    );
+    if says_on && level != Some(Preset::Potato) { None } else { card }
+}
+
 impl Job {
-    /// The forced safe graphics' backup queued (`answer`): a Use still waiting
-    /// for its own is overtaken (its answer would apply the level again and
-    /// bring its card back after a Restore), and the login card (`card`) is
-    /// hidden until the answers settle it, from the card as it was.
-    fn forced_queued(&mut self, answer: std::sync::mpsc::Receiver<Forced>, card: &mut Option<SafeGraphics>) {
-        self.pending = None;
+    /// `step` asked on the save queue: the login card (`card`) is hidden
+    /// until the answers settle it, from the card as it was. Forced safe
+    /// graphics overtake the steps asked before them: a Use's failure no
+    /// longer puts its settings back, and a Restore's answer no longer
+    /// restores (either would undo the forced Potato level).
+    fn queued(&mut self, step: Step, card: &mut Option<SafeGraphics>) {
         let shown = card.take();
-        match &mut self.forced {
-            Some(forced) => forced.answers.push_back(answer),
-            None => {
-                self.forced = Some(ForcedPending {
-                    answers: std::collections::VecDeque::from([answer]),
-                    card: shown,
-                    kept: false,
-                    unchanged: false,
-                    start: None,
-                });
+        let forced = matches!(step, Step::KeepAside { undo: None, .. });
+        let waiting = self.waiting.get_or_insert_with(|| Waiting {
+            steps: std::collections::VecDeque::new(),
+            card: shown,
+            kept: false,
+            unchanged: false,
+            start: None,
+        });
+        if forced {
+            for earlier in &mut waiting.steps {
+                match earlier {
+                    Step::KeepAside { undo, .. } => *undo = None,
+                    Step::Restore { overtaken, .. } => *overtaken = true,
+                }
             }
         }
+        waiting.steps.push_back(step);
     }
 
-    /// A backup still unanswered, the Use's or the forced safe graphics':
-    /// a Use then is ignored (the card is hidden meanwhile). One while forced
-    /// safe graphics wait would keep the Potato level aside in place of the
-    /// user's settings.
+    /// A step still unanswered: the card's choices then are ignored (the
+    /// card is hidden meanwhile). A Use while forced safe graphics wait
+    /// would keep the Potato level aside in place of the user's settings.
     fn busy(&self) -> bool {
-        self.pending.is_some() || self.forced.is_some()
+        self.waiting.is_some()
     }
 
-    /// The login card's Keep: the card the forced safe graphics hid is
-    /// declined, so their answers settle from no card (the way back, when
-    /// settings are kept aside).
+    /// The login card's Keep, or the dismissal of `NotKept`: the card the
+    /// steps hid is not shown again, so their answers settle from no card
+    /// (the way back, when settings are kept aside).
     fn declined(&mut self) {
-        if let Some(forced) = &mut self.forced {
-            forced.card = None;
+        if let Some(waiting) = &mut self.waiting {
+            waiting.card = None;
         }
     }
 
-    /// A choice that sets the card itself (Restore's word that the file
-    /// could not be read): forced safe graphics still unanswered (the save
-    /// queue was waited for, [`saves::BEFORE_READ`](crate::saves::BEFORE_READ),
-    /// and did not answer) no longer set it when they do.
-    fn acted(&mut self) {
-        self.forced = None;
-    }
-
-    /// The forced safe graphics' answers arrived so far, taken in order:
-    /// [`older_after_forced`] and [`card_after_forced`] as each one leaves
-    /// them. Once none is left, the login card is shown again (`card`): as
-    /// they left it, or the start's card when it waited for them
-    /// (`start_card`: [`at_start`] with whether the last session ended in GPU
-    /// trouble, whether settings are kept aside, whether they are older, and
-    /// whether the Potato level changed nothing: then no card, as `--safe`
-    /// changed nothing and kept nothing).
-    /// Whether the card was settled (the frame repaints to show it).
-    fn settle_forced(
+    /// The answers arrived so far, taken in the order asked; once none is
+    /// left, the login card is shown again (`card`): as they left it, or
+    /// the start's card when it waited for them (`start_card`: [`at_start`]
+    /// with whether the last session ended in GPU trouble, whether settings
+    /// are kept aside, whether they are older, and whether the Potato level
+    /// changed nothing: then no card, as `--safe` changed nothing and kept
+    /// nothing), checked against the level now ([`shown_on`]). `files`: the
+    /// save queue and the file, for a removal Restore asks.
+    fn settle(
         &mut self,
+        settings: &mut crate::settings::Settings,
         card: &mut Option<SafeGraphics>,
+        files: (&std::path::Path, &std::path::Path),
         start_card: impl FnOnce(bool, bool, bool, bool) -> Option<SafeGraphics>,
-    ) -> bool {
-        let Some(forced) = &mut self.forced else {
-            return false;
+    ) -> Settled {
+        let mut settled = Settled::default();
+        let Some(waiting) = &mut self.waiting else {
+            return settled;
         };
-        while let Some(answer) = forced.answers.front() {
-            let outcome = match answer.try_recv() {
-                Ok(outcome) => outcome,
-                Err(std::sync::mpsc::TryRecvError::Empty) => return false,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    log::warn!("safe graphics: the check of {FILE} was dropped, the Potato level applied all the same");
-                    Forced::Failed {
-                        error: std::io::Error::other("the save was dropped"),
-                        kept: false,
+        while let Some(step) = waiting.steps.front() {
+            match step {
+                Step::KeepAside { answer, undo } => {
+                    let outcome = match answer.try_recv() {
+                        Ok(outcome) => outcome,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return settled,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                            log::warn!("safe graphics: the check of {FILE} was dropped");
+                            Forced::Failed {
+                                error: std::io::Error::other("the save was dropped"),
+                                kept: false,
+                            }
+                        }
+                    };
+                    match (undo, &outcome) {
+                        // the Use declined by the disk: nothing is replaced
+                        // with settings that could not be kept
+                        (Some(undo), Forced::Failed { .. }) => {
+                            let (before, applied) = &**undo;
+                            if Backup::read(settings) == *applied {
+                                before.clone().write(settings);
+                                settled.save = Some(Save::Plain);
+                            }
+                            waiting.card = None;
+                        }
+                        (Some(_), _) => {
+                            self.older = false;
+                            waiting.card = Some(SafeGraphics::Active);
+                            waiting.kept = true;
+                            waiting.unchanged = false;
+                        }
+                        (None, _) => {
+                            self.older = older_after_forced(&outcome, self.older);
+                            waiting.card = card_after_forced(waiting.card, &outcome, self.older);
+                            waiting.kept = kept_after(&outcome);
+                            waiting.unchanged = matches!(outcome, Forced::Unchanged);
+                        }
                     }
                 }
-            };
-            forced.answers.pop_front();
-            self.older = older_after_forced(&outcome, self.older);
-            forced.card = card_after_forced(forced.card, &outcome, self.older);
-            forced.kept = kept_after(&outcome);
-            forced.unchanged = matches!(outcome, Forced::Unchanged);
-        }
-        let Some(forced) = self.forced.take() else {
-            return false;
-        };
-        *card = match forced.start {
-            Some(trouble) => {
-                self.older = forced.kept && self.older;
-                start_card(trouble, forced.kept, self.older, forced.unchanged)
+                Step::Restore {
+                    answer,
+                    at_click,
+                    overtaken,
+                } => {
+                    let restored = match answer.try_recv() {
+                        Ok(restored) => restored,
+                        Err(std::sync::mpsc::TryRecvError::Empty) => return settled,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => Restored::Unread(std::io::Error::other("the read was dropped")),
+                    };
+                    if *overtaken {
+                        log::info!("graphics settings not restored: the safe graphics were forced meanwhile");
+                    } else if Backup::read(settings) != **at_click {
+                        // the card as it was: the file is still there
+                        log::info!("graphics settings not restored: they changed while {FILE} was read");
+                    } else {
+                        match restored {
+                            Restored::Done(backup) => {
+                                (*backup).write(settings);
+                                log::info!("graphics settings restored from {FILE}");
+                                self.older = false;
+                                waiting.card = None;
+                                settled.save = Some(Save::ThenRemoveBackup);
+                            }
+                            Restored::Gone => {
+                                log::info!("nothing to restore: {FILE} removed meanwhile");
+                                // its mark of older settings, if any, goes
+                                // with it
+                                remove_backup(files.0, files.1.to_owned());
+                                self.older = false;
+                                waiting.card = None;
+                            }
+                            Restored::Unread(e) => {
+                                // nothing changed: the file and the way
+                                // back stay, and the card says why
+                                log::warn!("graphics settings not restored: {FILE} not read ({e}), kept for another try");
+                                waiting.card = Some(SafeGraphics::Unread);
+                            }
+                        }
+                    }
+                }
             }
-            None => forced.card,
+            waiting.steps.pop_front();
+        }
+        let Some(waiting) = self.waiting.take() else {
+            return settled;
         };
-        true
-    }
-}
-
-/// `backup` written to `path` by the save thread of `queue` ([`queue_path`]),
-/// after the saves asked before; the receiver says how it went, and `done`
-/// runs once it has (a repaint, so the frame takes the answer).
-fn queue_backup(
-    queue: &std::path::Path,
-    path: std::path::PathBuf,
-    backup: Backup,
-    done: impl FnOnce() + Send + 'static,
-) -> std::sync::mpsc::Receiver<std::io::Result<()>> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    crate::saves::in_turn(queue, move || {
-        let _ = tx.send(write_backup(&path, &backup));
-        done();
-    });
-    rx
-}
-
-/// What the Use choice did once its backup was written or refused.
-#[derive(Debug, PartialEq)]
-enum UseOutcome {
-    /// The Potato level, over the settings kept aside.
-    Applied,
-    /// Nothing changed: the settings could not be kept aside.
-    Refused,
-    /// Nothing changed: the graphics settings changed while their backup
-    /// was written (Preferences), so it holds older ones than the Potato
-    /// level would replace. The caller takes the backup back.
-    Changed,
-}
-
-/// The Use choice once its backup is written or refused: the Potato level
-/// only over the settings that are kept aside (`kept`, read at the click).
-fn use_after_backup(settings: &mut crate::settings::Settings, written: std::io::Result<()>, kept: &Backup) -> UseOutcome {
-    match written {
-        Err(e) => {
-            // never replace settings that could not be kept
-            log::warn!("safe graphics not applied: {FILE} not written ({e})");
-            UseOutcome::Refused
-        }
-        Ok(()) if Backup::read(settings) != *kept => {
-            log::info!("safe graphics not applied: the graphics settings changed while {FILE} was written");
-            UseOutcome::Changed
-        }
-        Ok(()) => {
-            Preset::Potato.apply(settings);
-            log::info!("safe graphics on: Potato level, the settings before kept in {FILE}");
-            UseOutcome::Applied
-        }
+        let shown = match waiting.start {
+            Some(trouble) => {
+                self.older = waiting.kept && self.older;
+                start_card(trouble, waiting.kept, self.older, waiting.unchanged)
+            }
+            None => waiting.card,
+        };
+        *card = shown_on(shown, Preset::matching(settings));
+        settled.shown = true;
+        settled
     }
 }
 
@@ -362,24 +432,30 @@ enum Forced {
     Failed { error: std::io::Error, kept: bool },
 }
 
-/// The forced safe graphics' backup, on the save queue ([`queue_path`]):
-/// whether settings are kept aside already is read there too, after every
-/// write or removal of the file asked before (a Use's write, a Stay's
-/// removal), and the outcome is logged there (`why`: what forced them).
-/// Nothing waits for it: the receiver answers, and `done` runs once it has
-/// (a repaint, so the frame takes the answer, [`Job::settle_forced`]).
-/// `on_potato`: the Potato level would change nothing
-/// ([`potato_changes_nothing`]), from the settings before it is applied.
+/// The backup of the settings the Potato level replaces, on the save queue
+/// ([`queue_path`]): whether settings are kept aside already is read there
+/// too, after every write or removal of the file asked before, and the
+/// outcome is logged there (`why`: what asked for it). Nothing waits for
+/// it: the receiver answers, and `done` runs once it has (a repaint, so the
+/// frame takes the answer, [`Job::settle`]). `on_potato`: the Potato level
+/// would change nothing ([`potato_changes_nothing`]), from the settings
+/// before it is applied. `chosen`: the login card's Use, with the settings
+/// the Potato level made (`Settings::to_saved`), written to `queue` only
+/// once the backup is: `settings.json` never holds them without the
+/// settings they replaced kept aside, and a backup refused leaves no mark
+/// of older settings (nothing was replaced). The forced safe graphics save
+/// their Potato level themselves, after this, whatever the answer.
 fn queue_keep_aside(
     queue: &std::path::Path,
     path: &std::path::Path,
     on_potato: bool,
     backup: Backup,
     why: &'static str,
+    chosen: Option<Box<crate::settings::Settings>>,
     done: impl FnOnce() + Send + 'static,
 ) -> std::sync::mpsc::Receiver<Forced> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let job_path = path.to_owned();
+    let (job_queue, job_path) = (queue.to_owned(), path.to_owned());
     crate::saves::in_turn(queue, move || {
         let kept = job_path.exists();
         // the Potato level changes nothing: what is kept stays (a level,
@@ -395,13 +471,24 @@ fn queue_keep_aside(
         } else {
             match write_backup(&job_path, &backup) {
                 Ok(()) => Forced::Written { replaced: kept },
+                Err(error) if chosen.is_some() => Forced::Failed {
+                    kept: job_path.exists(),
+                    error,
+                },
                 Err(error) => Forced::Failed {
                     kept: kept_after_failure(&job_path),
                     error,
                 },
             }
         };
-        log_forced(why, &forced);
+        match &chosen {
+            Some(settings) if matches!(forced, Forced::Written { .. }) => {
+                settings.write_file(&job_queue);
+                log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
+            }
+            Some(_) => log::warn!("safe graphics {why} not applied: {forced:?}, the settings before put back"),
+            None => log_forced(why, &forced),
+        }
         let _ = tx.send(forced);
         done();
     });
@@ -450,16 +537,6 @@ fn remove_backup(queue: &std::path::Path, path: std::path::PathBuf) {
     crate::saves::in_turn(queue, move || remove_now(&path));
 }
 
-/// The file removed in its turn on `queue` if it still holds `backup`: a
-/// Use cancelled takes back what it wrote, never a newer backup.
-fn remove_backup_if(queue: &std::path::Path, path: std::path::PathBuf, backup: Backup) {
-    crate::saves::in_turn(queue, move || {
-        if read_backup(&path).as_ref() == Some(&backup) {
-            remove_now(&path);
-        }
-    });
-}
-
 /// The file removed, from a save thread of [`queue_path`], and its mark
 /// of [`OLDER`] with it; a file that stays keeps its mark.
 fn remove_now(path: &std::path::Path) {
@@ -483,15 +560,12 @@ fn load_backup(path: &std::path::Path) -> std::io::Result<Backup> {
     serde_json::from_slice(&bytes).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-fn read_backup(path: &std::path::Path) -> Option<Backup> {
-    load_backup(path).ok()
-}
-
-/// What Restore found in the file ([`restore_into`]).
+/// What Restore found in the file ([`restore_read`]).
 #[derive(Debug)]
 enum Restored {
-    /// The settings kept aside are back: the file can go once they are saved.
-    Done,
+    /// The settings kept aside, read whole: they come back, and the file
+    /// goes once they are saved.
+    Done(Box<Backup>),
     /// No file any more (removed meanwhile): nothing to restore.
     Gone,
     /// The file is there but could not be read (another program holds it)
@@ -501,17 +575,29 @@ enum Restored {
     Unread(std::io::Error),
 }
 
-/// Restore's read of the file: the settings kept aside written back into
-/// `settings` only when the whole file was read.
-fn restore_into(path: &std::path::Path, settings: &mut crate::settings::Settings) -> Restored {
+/// Restore's read of the file, on its save thread ([`queue_restore`]).
+fn restore_read(path: &std::path::Path) -> Restored {
     match load_backup(path) {
-        Ok(backup) => {
-            backup.write(settings);
-            Restored::Done
-        }
+        Ok(backup) => Restored::Done(Box::new(backup)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Restored::Gone,
         Err(e) => Restored::Unread(e),
     }
+}
+
+/// Restore's read on the save queue ([`queue_path`]), after the writes and
+/// removals of the file asked before it, off the frame (the read waits
+/// for a file another program holds); `done` runs once it answered.
+fn queue_restore(
+    queue: &std::path::Path,
+    path: std::path::PathBuf,
+    done: impl FnOnce() + Send + 'static,
+) -> std::sync::mpsc::Receiver<Restored> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::saves::in_turn(queue, move || {
+        let _ = tx.send(restore_read(&path));
+        done();
+    });
+    rx
 }
 
 /// The card to show at start: an offer after GPU trouble (`trouble`, as
@@ -571,9 +657,10 @@ fn offered(trouble: bool, on_potato: bool) -> bool {
 /// user's settings, over the ones kept before if any, for Restore to give
 /// back. The card it leaves (`Some`): the way back while settings are kept
 /// aside (`kept`), as the start says it (`asked`: `--safe`; `older`), else
-/// none. `None`: the Potato level changes something, and Use goes on.
+/// none: nothing was tried, so nothing failed to be kept. `None`: the
+/// Potato level changes something, and Use goes on.
 fn use_on_potato(settings: &crate::settings::Settings, kept: bool, asked: bool, older: bool) -> Option<Option<SafeGraphics>> {
-    potato_changes_nothing(settings).then(|| at_start(false, kept, asked, kept && older, None))
+    potato_changes_nothing(settings).then(|| if kept { at_start(false, true, asked, older, None) } else { None })
 }
 
 /// Settings are kept aside, but the level is no longer Potato: the user set
@@ -633,26 +720,36 @@ fn older_after_forced(forced: &Forced, older: bool) -> bool {
     }
 }
 
-/// The forced safe graphics but the save of the settings, which the caller
-/// asks next, on the same queue: the backup queued ([`queue_keep_aside`],
-/// `files`: the save queue and the file), from the settings before the
-/// Potato level, then the level applied at once, whatever the backup's
-/// answer will be. The login card waits for that answer, hidden
-/// ([`Job::forced_queued`]).
-fn force(
+/// The Potato level applied at once, and the settings it replaces kept
+/// aside on the save queue ([`queue_keep_aside`], `files`: the save queue
+/// and the file), from the settings before it. The login card waits for
+/// the answer, hidden ([`Job::queued`]). `chosen`: the login card's Use,
+/// whose backup saves the Potato level once it is written, and whose
+/// failure puts the settings back ([`Step::KeepAside`]); otherwise the
+/// forced safe graphics, whose caller saves the level next, on the same
+/// queue, whatever the answer.
+fn keep_aside(
     settings: &mut crate::settings::Settings,
     job: &mut Job,
     card: &mut Option<SafeGraphics>,
     files: (&std::path::Path, &std::path::Path),
     why: &'static str,
+    chosen: bool,
     done: impl FnOnce() + Send + 'static,
 ) {
     let (queue, path) = files;
     // read before the level is applied: what it replaces
     let on_potato = potato_changes_nothing(settings);
-    let answer = queue_keep_aside(queue, path, on_potato, Backup::read(settings), why, done);
-    job.forced_queued(answer, card);
+    let before = Backup::read(settings);
     Preset::Potato.apply(settings);
+    let (saved, undo) = if chosen {
+        let applied = Backup::read(settings);
+        (Some(Box::new(settings.to_saved())), Some(Box::new((before.clone(), applied))))
+    } else {
+        (None, None)
+    };
+    let answer = queue_keep_aside(queue, path, on_potato, before, why, saved, done);
+    job.queued(Step::KeepAside { answer, undo }, card);
 }
 
 /// `AURORA_DEMO_SAFE_GRAPHICS`, in demo only ([`at_start`]).
@@ -674,12 +771,12 @@ impl App {
         if trouble {
             log::warn!("the last session ended with the graphics card in trouble");
         }
-        if let Some(forced) = &mut self.safe_graphics.forced {
+        if let Some(waiting) = &mut self.safe_graphics.waiting {
             // `--safe`'s backup still on the save queue: the card once it
             // answers, from what it found (the Potato level is applied, so
             // nothing was set back by hand); usually before the first frame
-            forced.start = Some(trouble);
-            self.settle_forced_safe_graphics();
+            waiting.start = Some(trouble);
+            self.poll_safe_graphics();
             return;
         }
         let path = backup_path();
@@ -719,7 +816,7 @@ impl App {
         self.safe_graphics_forced("asked on the command line (--safe)");
     }
 
-    /// Unlike the login card's Use, the Potato level applies even when the
+    /// Unlike the login card's Use, the Potato level stays even when the
     /// settings could not be kept aside: these graphics are what keeps the
     /// viewer open (a third GPU loss closes it) or the window drawn (`--safe`
     /// after graphics that leave it black), and the user has no card to
@@ -731,15 +828,16 @@ impl App {
     /// never leaves the Potato level with nothing to restore. Nothing waits
     /// for the backup here: the level applies at once, and the save thread's
     /// answer settles the login card later (`poll_safe_graphics`, a frame
-    /// later at most), the card hidden meanwhile ([`ForcedPending`]).
+    /// later at most), the card hidden meanwhile ([`Waiting`]).
     fn safe_graphics_forced(&mut self, why: &'static str) {
         let ctx = self.egui_ctx.clone();
-        force(
+        keep_aside(
             &mut self.settings,
             &mut self.safe_graphics,
             &mut self.login_form.safe_graphics,
             (&queue_path(), &backup_path()),
             why,
+            false,
             move || ctx.request_repaint(),
         );
         // in turn after the backup, on the same queue
@@ -747,21 +845,17 @@ impl App {
         self.snapshots.settings_changed = true;
     }
 
-    /// The forced safe graphics' answers arrived so far settled
-    /// ([`Job::settle_forced`]); a repaint shows the card they leave.
-    fn settle_forced_safe_graphics(&mut self) {
-        if self.safe_graphics.settle_forced(&mut self.login_form.safe_graphics, start_card) {
-            self.egui_ctx.request_repaint();
-        }
-    }
-
     pub(super) fn safe_graphics_choice(&mut self, choice: Choice) {
         let (queue, path) = (queue_path(), backup_path());
+        // (the card is hidden while a step waits: a choice then is one
+        // drawn before it)
+        if self.safe_graphics.busy() && matches!(choice, Choice::Use | Choice::Restore) {
+            return;
+        }
+        let ctx = self.egui_ctx.clone();
+        let repaint = move || ctx.request_repaint();
         match choice {
             Choice::Use => {
-                if self.safe_graphics.busy() {
-                    return;
-                }
                 // (the file's removals are all asked with the card hidden,
                 // long before a click: read here, not on the queue)
                 let card = use_on_potato(&self.settings, path.exists(), crate::cli::get().safe, self.safe_graphics.older);
@@ -770,53 +864,42 @@ impl App {
                     self.login_form.safe_graphics = card;
                     return;
                 }
-                // the settings as they are at the click, written by a save
-                // thread: the card goes until they are on the disk, then
-                // comes back as the way back (`poll_safe_graphics`)
-                let ctx = self.egui_ctx.clone();
-                let kept = Backup::read(&self.settings);
-                let rx = queue_backup(&queue, path, kept.clone(), move || ctx.request_repaint());
-                self.safe_graphics.pending = Some((rx, kept));
-                self.login_form.safe_graphics = None;
+                // the Potato level at the click, as the forced ones: the
+                // settings it replaces are kept aside first, and it is saved
+                // only once they are; a backup refused puts them back
+                keep_aside(
+                    &mut self.settings,
+                    &mut self.safe_graphics,
+                    &mut self.login_form.safe_graphics,
+                    (&queue, &path),
+                    "chosen on the login card",
+                    true,
+                    repaint,
+                );
+                self.snapshots.settings_changed = true;
             }
             Choice::Keep => {
                 log::info!("safe graphics declined");
                 self.safe_graphics.declined();
                 self.login_form.safe_graphics = None;
             }
+            Choice::Dismiss => {
+                self.safe_graphics.declined();
+                self.login_form.safe_graphics = None;
+            }
             Choice::Restore => {
-                crate::saves::wait_for(&queue, crate::saves::BEFORE_READ);
-                // the forced safe graphics' answers are in by now (their
-                // backup was on the same queue): taken first, so that their
-                // word on older settings stands if the file cannot be read
-                self.settle_forced_safe_graphics();
-                match restore_into(&path, &mut self.settings) {
-                    Restored::Done => {
-                        self.safe_graphics = Job::default();
-                        log::info!("graphics settings restored from {FILE}");
-                        // the file goes once the settings it gave back are
-                        // on the disk, in turn after them: if they cannot be
-                        // saved, it stays, and the card offers it again at
-                        // the next start
-                        self.settings.save_then(move || remove_now(&path));
-                        self.snapshots.settings_changed = true;
-                        self.login_form.safe_graphics = None;
-                    }
-                    Restored::Gone => {
-                        self.safe_graphics = Job::default();
-                        log::info!("nothing to restore: {FILE} removed meanwhile");
-                        // its mark of older settings, if any, goes with it
-                        remove_backup(&queue, path);
-                        self.login_form.safe_graphics = None;
-                    }
-                    Restored::Unread(e) => {
-                        // nothing changed: the file and the way back stay,
-                        // and the card says why
-                        log::warn!("graphics settings not restored: {FILE} not read ({e}), kept for another try");
-                        self.safe_graphics.acted();
-                        self.login_form.safe_graphics = Some(SafeGraphics::Unread);
-                    }
-                }
+                // read on the save queue, after the saves of the file asked
+                // before; the settings come back when it answers
+                let answer = queue_restore(&queue, path, repaint);
+                let at_click = Box::new(Backup::read(&self.settings));
+                self.safe_graphics.queued(
+                    Step::Restore {
+                        answer,
+                        at_click,
+                        overtaken: false,
+                    },
+                    &mut self.login_form.safe_graphics,
+                );
             }
             Choice::Stay => {
                 self.safe_graphics = Job::default();
@@ -827,36 +910,27 @@ impl App {
         }
     }
 
-    /// The Use choice's backup written or refused: the Potato level and the
-    /// way back once the settings are kept aside, else nothing changed. The
-    /// settings are saved only then, so `settings.json` never holds the
-    /// Potato level before the backup is on the disk. Graphics changed in
-    /// Preferences while it was written cancel it: the Potato level would
-    /// replace settings the backup does not hold, so it is taken back, in
-    /// its turn on the queue, unless a newer one replaced it. The forced
-    /// safe graphics' answers are taken here too ([`Job::settle_forced`]).
+    /// The answers of the save queue taken in ([`Job::settle`]): the login
+    /// card they leave, shown with a repaint, and the settings they change
+    /// saved.
     pub(super) fn poll_safe_graphics(&mut self) {
-        self.settle_forced_safe_graphics();
-        let Some((rx, _)) = &self.safe_graphics.pending else {
-            return;
-        };
-        let written = match rx.try_recv() {
-            Ok(written) => written,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(std::io::Error::other("the save was dropped")),
-        };
-        let Some((_, kept)) = self.safe_graphics.pending.take() else {
-            return;
-        };
-        match use_after_backup(&mut self.settings, written, &kept) {
-            UseOutcome::Applied => {
-                self.safe_graphics.older = false;
-                self.login_form.safe_graphics = Some(SafeGraphics::Active);
+        let (queue, path) = (queue_path(), backup_path());
+        let settled = self
+            .safe_graphics
+            .settle(&mut self.settings, &mut self.login_form.safe_graphics, (&queue, &path), start_card);
+        match settled.save {
+            Some(Save::Plain) => {
                 self.settings.save();
                 self.snapshots.settings_changed = true;
             }
-            UseOutcome::Changed => remove_backup_if(&queue_path(), backup_path(), kept),
-            UseOutcome::Refused => {}
+            Some(Save::ThenRemoveBackup) => {
+                self.settings.save_then(move || remove_now(&path));
+                self.snapshots.settings_changed = true;
+            }
+            None => {}
+        }
+        if settled.shown {
+            self.egui_ctx.request_repaint();
         }
     }
 }
@@ -865,9 +939,25 @@ impl App {
 mod tests {
     use super::*;
 
+    fn read_backup(path: &std::path::Path) -> Option<Backup> {
+        load_backup(path).ok()
+    }
+
+    /// The forced safe graphics ([`keep_aside`] not chosen on the card).
+    fn force(
+        settings: &mut crate::settings::Settings,
+        job: &mut Job,
+        card: &mut Option<SafeGraphics>,
+        files: (&std::path::Path, &std::path::Path),
+        why: &'static str,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        keep_aside(settings, job, card, files, why, false, done);
+    }
+
     /// The forced safe graphics' backup, its answer waited for.
     fn keep_aside_now(queue: &std::path::Path, path: &std::path::Path, on_potato: bool, backup: Backup) -> Forced {
-        queue_keep_aside(queue, path, on_potato, backup, "in a test", || {})
+        queue_keep_aside(queue, path, on_potato, backup, "in a test", None, || {})
             .recv_timeout(std::time::Duration::from_secs(10))
             .expect("the save thread answers")
     }
@@ -1061,59 +1151,103 @@ mod tests {
         assert!(on_potato(&hidden), "the strength of an effect switched off");
     }
 
-    /// The login card's Use: the backup is written by a save thread, which
-    /// says when it is on the disk; the Potato level applies only then, and
-    /// a backup refused leaves the settings as they were.
+    /// The login card's Use, on the same path as the forced safe graphics:
+    /// the Potato level at the click, the settings it replaces kept aside on
+    /// the save queue, and the level saved there only once they are; a
+    /// backup refused puts the settings back. CodeRabbit on #6669: a Use
+    /// that wrote its backup first and applied the level on the answer was
+    /// cancelled by a level chosen in Preferences meanwhile, and its
+    /// cancellation removed the file, leaving no backup at all.
     #[test]
-    fn use_applies_the_potato_level_once_the_backup_is_written() {
-        let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&dir).unwrap();
-        let (queue, path) = (dir.join("settings.json"), dir.join(FILE));
+    fn use_applies_the_potato_level_at_once_and_keeps_the_settings_before() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
-        let before = Backup::read(&settings);
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let rx = queue_backup(&queue, path.clone(), before.clone(), move || {
-            let _ = done_tx.send(());
-        });
-        let written = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the save thread answers");
-        done_rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the frame is woken");
-        assert!(written.is_ok(), "{written:?}");
-        // complete before anything could restore it
-        assert_eq!(read_backup(&path), Some(before.clone()));
-        assert_eq!(use_after_backup(&mut settings, written, &before), UseOutcome::Applied);
-        assert_eq!(Preset::matching(&settings), Some(Preset::Potato));
-        // refused: nothing replaced
-        let mut settings = crate::settings::Settings::default();
-        Preset::High.apply(&mut settings);
-        assert_eq!(
-            use_after_backup(&mut settings, Err(std::io::Error::other("refused")), &before),
-            UseOutcome::Refused
-        );
-        assert_eq!(Backup::read(&settings), before);
-        // Medium chosen in Preferences while High was written: Medium stays
-        // (the Potato level would replace it with nothing keeping it), and
-        // the backup of High is taken back, unless a newer one replaced it
+        let high = Backup::read(&settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+        let go = hold(&queue);
+        let (done, woke) = woken();
+        keep_aside(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", true, done);
+        assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied at the click");
+        assert_eq!(card, None, "the card hidden until the backup answers");
+        assert!(job.busy(), "another Use or a Restore meanwhile is ignored");
+        assert!(!queue.exists(), "the level is not saved before its backup");
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None }, "saved by the save thread");
+        assert_eq!(card, Some(SafeGraphics::Active));
+        assert_eq!(read_backup(&path), Some(high.clone()));
+        assert!(queue.exists(), "the Potato level saved after its backup");
+        // the scene of the finding: settings kept aside before, and Medium
+        // chosen in Preferences before the answer: the backup stays (the
+        // settings at the click), Medium too, and no card says the safe
+        // graphics are on
+        settings.weather.quality = crate::weather::WeatherQuality::High;
+        let at_click = Backup::read(&settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+        let go = hold(&queue);
+        let (done, woke) = woken();
+        keep_aside(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", true, done);
         Preset::Medium.apply(&mut settings);
         let medium = Backup::read(&settings);
-        assert_eq!(use_after_backup(&mut settings, Ok(()), &before), UseOutcome::Changed);
-        assert_eq!(Backup::read(&settings), medium);
-        remove_backup_if(&queue, path.clone(), medium.clone());
-        assert!(crate::saves::wait_for(&queue, std::time::Duration::from_secs(10)));
-        assert_eq!(read_backup(&path), Some(before.clone()), "a backup it did not write stays");
-        remove_backup_if(&queue, path.clone(), before.clone());
-        assert!(crate::saves::wait_for(&queue, std::time::Duration::from_secs(10)));
-        assert!(!path.exists(), "its own is taken back");
-        // a folder that cannot hold the file: the save thread says so
-        let rx = queue_backup(&queue, dir.join("missing").join(FILE), before, || {});
-        let refused = rx
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("the save thread answers");
-        assert!(refused.is_err(), "no such folder");
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None });
+        assert_eq!(card, None, "not on the Potato level any more");
+        assert_eq!(Backup::read(&settings), medium, "the level chosen since stays");
+        assert_eq!(read_backup(&path), Some(at_click), "a backup is left");
+        // refused (a folder that cannot hold the file): the settings before
+        // come back, and the level is never saved
+        let (refused_dir, refused_queue, _) = files();
+        let missing = refused_dir.join("missing").join(FILE);
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
+        let (done, woke) = woken();
+        keep_aside(
+            &mut settings,
+            &mut job,
+            &mut card,
+            (&refused_queue, &missing),
+            "in a test",
+            true,
+            done,
+        );
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&refused_queue, &missing), safe_start);
+        assert_eq!(
+            settled,
+            Settled {
+                shown: true,
+                save: Some(Save::Plain)
+            }
+        );
+        assert_eq!(Backup::read(&settings), high, "put back");
+        assert_eq!(card, None);
+        assert!(!refused_queue.exists(), "the Potato level never saved");
+        assert!(!older_mark(&missing).exists(), "nothing replaced: no older mark");
+        // refused after another level was chosen meanwhile: that one stays
+        let (mut job, mut card) = (Job::default(), None);
+        let (done, woke) = woken();
+        keep_aside(
+            &mut settings,
+            &mut job,
+            &mut card,
+            (&refused_queue, &missing),
+            "in a test",
+            true,
+            done,
+        );
+        Preset::Low.apply(&mut settings);
+        let low = Backup::read(&settings);
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&refused_queue, &missing), safe_start);
+        assert_eq!(settled.save, None);
+        assert_eq!(Backup::read(&settings), low);
+        std::fs::remove_dir_all(refused_dir).unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1147,7 +1281,7 @@ mod tests {
         let go = held(path.clone(), older.clone());
         // the forced safe graphics' backup, asked meanwhile on a level set
         // by hand: it finds the Use's and replaces it
-        let forced = queue_keep_aside(&queue, &path, false, newer.clone(), "in a test", || {});
+        let forced = queue_keep_aside(&queue, &path, false, newer.clone(), "in a test", None, || {});
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: true }), "{forced:?}");
@@ -1165,7 +1299,7 @@ mod tests {
         write_backup(&path, &older).expect("written");
         let go = held(path.clone(), older.clone());
         remove_backup(&queue, path.clone());
-        let forced = queue_keep_aside(&queue, &path, false, newer.clone(), "in a test", || {});
+        let forced = queue_keep_aside(&queue, &path, false, newer.clone(), "in a test", None, || {});
         go.send(()).unwrap();
         let forced = forced.recv_timeout(Duration::from_secs(10)).expect("answered");
         assert!(matches!(forced, Forced::Written { replaced: false }), "{forced:?}");
@@ -1342,22 +1476,25 @@ mod tests {
         Preset::Potato.apply(&mut settings);
         let potato = Backup::read(&settings);
         // no file: nothing to restore
-        assert!(matches!(restore_into(&path, &mut settings), Restored::Gone));
+        assert!(matches!(restore_read(&path), Restored::Gone));
         assert_eq!(Backup::read(&settings), potato);
         // a file this version cannot understand (a later one's): kept
         let later = b"{\"draw_distance\": \"far\"}";
         std::fs::write(&path, later).unwrap();
-        assert!(matches!(restore_into(&path, &mut settings), Restored::Unread(_)));
+        assert!(matches!(restore_read(&path), Restored::Unread(_)));
         assert_eq!(Backup::read(&settings), potato, "nothing changed");
         assert_eq!(std::fs::read(&path).unwrap(), later, "the file stays");
         // a file that cannot be read (here a folder in its place)
         let unreadable = dir.join("unreadable");
         std::fs::create_dir(&unreadable).unwrap();
-        assert!(matches!(restore_into(&unreadable, &mut settings), Restored::Unread(_)));
+        assert!(matches!(restore_read(&unreadable), Restored::Unread(_)));
         assert_eq!(Backup::read(&settings), potato, "nothing changed");
         // read whole: the settings come back
         write_backup(&path, &kept).expect("written");
-        assert!(matches!(restore_into(&path, &mut settings), Restored::Done));
+        let Restored::Done(backup) = restore_read(&path) else {
+            panic!("read whole")
+        };
+        (*backup).write(&mut settings);
         assert_eq!(Backup::read(&settings), kept);
         assert_eq!(at_start(false, false, false, false, Some("unread")), Some(SafeGraphics::Unread));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1463,7 +1600,10 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied with no wait");
         assert_eq!(card, None, "the card hidden until the backup answers");
-        assert!(!job.settle_forced(&mut card, safe_start), "no answer yet");
+        assert!(
+            !job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown,
+            "no answer yet"
+        );
         assert_eq!(card, None);
         assert!(job.busy(), "a Use meanwhile is ignored");
         // the Potato level's save, asked next: it finds the backup written
@@ -1476,10 +1616,13 @@ mod tests {
         let found = saved_rx.recv_timeout(Duration::from_secs(10)).expect("saved");
         assert_eq!(found, Some(before.clone()), "the backup lands before the Potato level is saved");
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active), "the way back, a frame later");
         assert!(!job.busy() && !job.older);
-        assert!(!job.settle_forced(&mut card, safe_start), "settled once");
+        assert!(
+            !job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown,
+            "settled once"
+        );
         // the backup cannot be written (no such folder): the Potato level
         // applies all the same, and the card says nothing was kept
         let mut settings = crate::settings::Settings::default();
@@ -1490,7 +1633,7 @@ mod tests {
         force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "applied though not kept");
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::NotKept), "nothing kept aside: no offer, no way back");
         assert!(!job.older);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1510,21 +1653,21 @@ mod tests {
         let (done, woke) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
         // the start, before the answer
-        job.forced.as_mut().expect("pending").start = Some(true);
-        assert!(!job.settle_forced(&mut card, safe_start));
+        job.waiting.as_mut().expect("waiting").start = Some(true);
+        assert!(!job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, None);
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Asked), "said as asked, after trouble too");
         // over older settings it could not replace: said as older
         mark_older(&path);
         let (mut job, mut card) = (Job::default(), None);
         let (done, woke) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
-        job.forced.as_mut().expect("pending").start = Some(false);
+        job.waiting.as_mut().expect("waiting").start = Some(false);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Older));
         assert!(job.older);
         // nothing could be kept aside: the card says so, after trouble too
@@ -1534,53 +1677,92 @@ mod tests {
             let (done, woke) = woken();
             let missing = dir.join("missing").join(FILE);
             force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
-            job.forced.as_mut().expect("pending").start = Some(trouble);
+            job.waiting.as_mut().expect("waiting").start = Some(trouble);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle_forced(&mut card, safe_start));
+            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
             assert_eq!(card, expected, "trouble: {trouble}");
             assert!(!job.older);
         }
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// The forced safe graphics while a Use, another forced one, Keep,
-    /// Restore or Stay is under way: a Use is overtaken, the answers settle
-    /// in the order asked, and no answer comes after the user's own choice
-    /// to change the card or bring a removed backup back.
+    /// The login card's Restore, as the App asks it: the read queued, the
+    /// card hidden until it answers.
+    fn restore(
+        job: &mut Job,
+        settings: &crate::settings::Settings,
+        card: &mut Option<SafeGraphics>,
+        files: (&std::path::Path, &std::path::Path),
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let answer = queue_restore(files.0, files.1.to_owned(), done);
+        let at_click = Box::new(Backup::read(settings));
+        job.queued(
+            Step::Restore {
+                answer,
+                at_click,
+                overtaken: false,
+            },
+            card,
+        );
+    }
+
+    /// The forced safe graphics while a Use, another forced one, Keep or
+    /// Stay is under way: they overtake a Use (its failure no longer puts
+    /// its settings back over their Potato level), the answers settle in
+    /// the order asked, and no answer comes after Stay to bring a card or a
+    /// removed backup back.
     #[test]
     fn forced_safe_graphics_unanswered_meet_the_card_choices() {
         use std::time::Duration;
         let (dir, queue, path) = files();
         let mut settings = crate::settings::Settings::default();
-        Preset::Deluxe.apply(&mut settings);
-        let deluxe = Backup::read(&settings);
-        // a Use under way, overtaken: its answer is dropped, and the forced
-        // backup, on Deluxe, replaces the one it wrote
-        let (mut job, mut card) = (Job::default(), None);
+        Preset::High.apply(&mut settings);
+        let high = Backup::read(&settings);
+        // a Use under way, then forced safe graphics twice: the Use's backup
+        // stays (the second and third find it, on Potato)
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
         let go = hold(&queue);
-        let mut high = settings.clone();
-        Preset::High.apply(&mut high);
-        let rx = queue_backup(&queue, path.clone(), Backup::read(&high), || {});
-        job.pending = Some((rx, Backup::read(&high)));
+        keep_aside(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", true, || {});
         let (done, woke) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
-        assert!(job.pending.is_none(), "the Use is overtaken");
-        // and a second forced one meanwhile (on Potato now): settled after
         let (done, woke2) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
-        assert_eq!(job.forced.as_ref().map(|f| f.answers.len()), Some(2));
+        assert_eq!(job.waiting.as_ref().map(|w| w.steps.len()), Some(3));
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
         woke2.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active));
-        assert_eq!(
-            read_backup(&path),
-            Some(deluxe.clone()),
-            "the first forced backup, kept by the second"
+        assert_eq!(read_backup(&path), Some(high.clone()));
+        // a Use refused, overtaken by forced safe graphics: the Potato level
+        // stays, and the card says nothing could be kept
+        let (missing_dir, missing_queue, _) = files();
+        let missing = missing_dir.join("missing").join(FILE);
+        let mut lost = crate::settings::Settings::default();
+        Preset::Medium.apply(&mut lost);
+        let (mut job, mut lost_card) = (Job::default(), Some(SafeGraphics::Offer));
+        let go = hold(&missing_queue);
+        keep_aside(
+            &mut lost,
+            &mut job,
+            &mut lost_card,
+            (&missing_queue, &missing),
+            "in a test",
+            true,
+            || {},
         );
+        let (done, woke) = woken();
+        force(&mut lost, &mut job, &mut lost_card, (&missing_queue, &missing), "in a test", done);
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut lost, &mut lost_card, (&missing_queue, &missing), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None }, "not put back");
+        assert_eq!(Preset::matching(&lost), Some(Preset::Potato));
+        assert_eq!(lost_card, Some(SafeGraphics::NotKept));
+        std::fs::remove_dir_all(missing_dir).unwrap();
         // Keep on the card they hid: they settle from no card, the way back
-        Preset::High.apply(&mut settings);
+        Preset::Low.apply(&mut settings);
         let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Offer));
         let go = hold(&queue);
         let (done, woke) = woken();
@@ -1588,32 +1770,8 @@ mod tests {
         job.declined();
         go.send(()).unwrap();
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::Active));
-        // Restore: it waits for the queue, so the answer is in; the settings
-        // before the Potato level come back
-        Preset::Medium.apply(&mut settings);
-        let medium = Backup::read(&settings);
-        let (mut job, mut card) = (Job::default(), None);
-        let go = hold(&queue);
-        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", || {});
-        go.send(()).unwrap();
-        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
-        assert!(job.settle_forced(&mut card, safe_start), "answered once the queue is done");
-        assert!(matches!(restore_into(&path, &mut settings), Restored::Done));
-        assert_eq!(Backup::read(&settings), medium);
-        // Restore that could not read the file while the forced backup is
-        // still unanswered (the queue held past the wait): its card stays
-        let (mut job, mut card) = (Job::default(), None);
-        let go = hold(&queue);
-        let (done, woke) = woken();
-        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
-        job.acted();
-        card = Some(SafeGraphics::Unread);
-        go.send(()).unwrap();
-        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(!job.settle_forced(&mut card, safe_start));
-        assert_eq!(card, Some(SafeGraphics::Unread), "not overwritten by the late answer");
         // Stay while the forced backup is unanswered: its removal lands
         // after the backup, and the late answer brings no card back
         let (mut job, mut card) = (Job::default(), None);
@@ -1627,8 +1785,148 @@ mod tests {
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists(), "removed after the forced backup, not before");
-        assert!(!job.settle_forced(&mut card, safe_start));
+        assert!(!job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: Restore waited on the frame for the save queue
+    /// (up to 3 s) and then read the file there (up to 1 s while another
+    /// program holds it). The read now runs on the save queue, after the
+    /// writes asked before it, and the frame takes the answer: the settings
+    /// back and the file removed once they are saved, the file kept when it
+    /// cannot be read, nothing restored over settings changed meanwhile or
+    /// over forced safe graphics asked since.
+    #[test]
+    fn restore_reads_the_file_on_the_save_queue() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let high = Backup::read(&settings);
+        write_backup(&path, &high).expect("written");
+        Preset::Potato.apply(&mut settings);
+        // a save under way: the read waits behind it, the frame does not
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let go = hold(&queue);
+        let (done, woke) = woken();
+        restore(&mut job, &settings, &mut card, (&queue, &path), done);
+        assert_eq!(card, None, "hidden until the file is read");
+        assert!(job.busy());
+        assert_eq!(
+            job.settle(&mut settings, &mut card, (&queue, &path), safe_start),
+            Settled::default()
+        );
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(
+            settled,
+            Settled {
+                shown: true,
+                save: Some(Save::ThenRemoveBackup)
+            }
+        );
+        assert_eq!(Backup::read(&settings), high, "the settings kept aside are back");
+        assert_eq!(card, None);
+        // the App saves them, then the file goes
+        let removed = path.clone();
+        settings.clone().write_in_turn(queue.clone(), move || remove_now(&removed));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists());
+        // the file cannot be understood (a later version's): it stays, and
+        // the card says so
+        Preset::Potato.apply(&mut settings);
+        let potato = Backup::read(&settings);
+        std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let (done, woke) = woken();
+        restore(&mut job, &settings, &mut card, (&queue, &path), done);
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None });
+        assert_eq!(card, Some(SafeGraphics::Unread));
+        assert_eq!(Backup::read(&settings), potato, "nothing changed");
+        assert!(path.exists(), "kept for another try");
+        // settings changed while the file was read: nothing restored over
+        // them, the way back as it was
+        write_backup(&path, &high).expect("written");
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let go = hold(&queue);
+        let (done, woke) = woken();
+        restore(&mut job, &settings, &mut card, (&queue, &path), done);
+        settings.weather.quality = crate::weather::WeatherQuality::High;
+        let changed = Backup::read(&settings);
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None });
+        assert_eq!(Backup::read(&settings), changed);
+        assert_eq!(card, Some(SafeGraphics::Active));
+        assert!(path.exists());
+        // forced safe graphics asked while the read waits: their Potato
+        // level stays, and the file with it
+        Preset::Potato.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let go = hold(&queue);
+        restore(&mut job, &settings, &mut card, (&queue, &path), || {});
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None });
+        assert_eq!(Preset::matching(&settings), Some(Preset::Potato));
+        assert_eq!(card, Some(SafeGraphics::Active));
+        assert_eq!(read_backup(&path), Some(high), "kept, for the way back");
+        // no file any more: nothing restored, and the card goes
+        std::fs::remove_file(&path).unwrap();
+        let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
+        let (done, woke) = woken();
+        restore(&mut job, &settings, &mut card, (&queue, &path), done);
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        let settled = job.settle(&mut settings, &mut card, (&queue, &path), safe_start);
+        assert_eq!(settled, Settled { shown: true, save: None });
+        assert_eq!(card, None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6669: an answer that came after the user set another
+    /// level in Preferences (a `--safe` start's, a forced one's) still showed
+    /// a card saying the safe graphics are on. The card is checked against
+    /// the level once the answers are in.
+    #[test]
+    fn a_late_answer_shows_no_safe_card_once_another_level_is_set() {
+        use std::time::Duration;
+        for card in [
+            SafeGraphics::Active,
+            SafeGraphics::Asked,
+            SafeGraphics::Older,
+            SafeGraphics::NotKept,
+        ] {
+            assert_eq!(shown_on(Some(card), Some(Preset::Medium)), None, "{card:?}");
+            assert_eq!(shown_on(Some(card), None), None, "{card:?}: a custom level");
+            assert_eq!(shown_on(Some(card), Some(Preset::Potato)), Some(card));
+        }
+        for card in [SafeGraphics::Offer, SafeGraphics::Unread] {
+            assert_eq!(shown_on(Some(card), Some(Preset::Medium)), Some(card), "{card:?}");
+        }
+        // `--safe`'s answer, Medium chosen before it came
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        let (mut job, mut card) = (Job::default(), None);
+        let go = hold(&queue);
+        let (done, woke) = woken();
+        force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
+        job.waiting.as_mut().expect("waiting").start = Some(false);
+        Preset::Medium.apply(&mut settings);
+        go.send(()).unwrap();
+        woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
+        assert_eq!(card, None, "Medium stays, and no card says otherwise");
+        assert_eq!(Preset::matching(&settings), Some(Preset::Medium));
+        assert!(path.exists(), "the settings kept aside stay, for the next start to let go");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1655,7 +1953,7 @@ mod tests {
         }
         // after GPU losses on the login screen, the offer of the last
         // session's trouble shown: the backup cannot be written
-        let (dir, queue, _) = files();
+        let (dir, queue, path) = files();
         let missing = dir.join("missing").join(FILE);
         let mut settings = crate::settings::Settings::default();
         Preset::High.apply(&mut settings);
@@ -1663,7 +1961,7 @@ mod tests {
         let (done, woke) = woken();
         force(&mut settings, &mut job, &mut card, (&queue, &missing), "in a test", done);
         woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-        assert!(job.settle_forced(&mut card, safe_start));
+        assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
         assert_eq!(card, Some(SafeGraphics::NotKept));
         assert_eq!(Preset::matching(&settings), Some(Preset::Potato), "the safe graphics stay on");
         assert!(!missing.exists());
@@ -1749,9 +2047,9 @@ mod tests {
             let (mut job, mut card) = (Job::default(), None);
             let (done, woke) = woken();
             force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
-            job.forced.as_mut().expect("pending").start = Some(trouble);
+            job.waiting.as_mut().expect("waiting").start = Some(trouble);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle_forced(&mut card, safe_start));
+            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
             assert_eq!(card, None, "trouble: {trouble}");
             assert!(!path.exists(), "nothing written");
             assert!(!job.older);
@@ -1767,7 +2065,7 @@ mod tests {
             let (done, woke) = woken();
             force(&mut settings, &mut job, &mut card, (&queue, &path), "in a test", done);
             woke.recv_timeout(Duration::from_secs(10)).expect("the frame is woken");
-            assert!(job.settle_forced(&mut card, safe_start));
+            assert!(job.settle(&mut settings, &mut card, (&queue, &path), safe_start).shown);
             assert_eq!(card, after, "{before:?}");
             assert!(!path.exists(), "nothing written");
         }

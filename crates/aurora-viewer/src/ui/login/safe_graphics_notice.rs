@@ -28,7 +28,7 @@ pub enum SafeGraphics {
     /// the settings they replaced could not be kept aside and none were
     /// before: nothing to put back, so no Restore, and no offer either
     /// (its Use would keep the Potato level aside as the user's settings).
-    /// Keep the safe graphics only hides it.
+    /// Keep the safe graphics only hides it (`Choice::Dismiss`).
     NotKept,
 }
 
@@ -41,9 +41,11 @@ pub enum Choice {
     Keep,
     /// Active: back to the settings kept aside.
     Restore,
-    /// Active: stay on the safe graphics (the settings kept aside are dropped);
-    /// NotKept: hide the card.
+    /// Active: stay on the safe graphics (the settings kept aside are dropped).
     Stay,
+    /// NotKept: hide the card, nothing else (a file kept aside, a demo's
+    /// own, stays).
+    Dismiss,
 }
 
 pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, width: f32) -> Option<Choice> {
@@ -109,7 +111,12 @@ pub fn card(ui: &mut egui::Ui, p: &Palette, icons: &Icons, state: SafeGraphics, 
                     }
                     let stay = aurora_i18n::tr!("login-safe-graphics-stay");
                     if widgets::action_button(ui, p, "x", stay, ActionKind::Flat, size).clicked() {
-                        choice = Some(Choice::Stay);
+                        // nothing kept aside to drop: the card only goes
+                        choice = Some(if state == SafeGraphics::NotKept {
+                            Choice::Dismiss
+                        } else {
+                            Choice::Stay
+                        });
                     }
                 }
             }

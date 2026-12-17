@@ -4696,7 +4696,7 @@ impl Settings {
     }
 
     /// `write_saved`, its folder made first: whether the file was written.
-    fn write_file(&self, path: &Path) -> bool {
+    pub(crate) fn write_file(&self, path: &Path) -> bool {
         if let Some(dir) = path.parent()
             && let Err(e) = std::fs::create_dir_all(dir)
         {
