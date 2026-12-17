@@ -204,12 +204,32 @@ impl Backup {
 /// queue ([`queue_path`]), so they land in the order they were asked: a
 /// write still under way never brings back a file removed after it. Once
 /// written, the file holds the current settings: no longer older ones
-/// ([`OLDER`]).
+/// ([`OLDER`]). Each write is a publication of its own ([`Kept::id`]).
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
+    let kept = Kept {
+        backup: backup.clone(),
+        id: Some(uuid::Uuid::new_v4().as_u64_pair().0),
+    };
+    let bytes = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
     crate::atomic_file::write(path, &bytes)?;
     forget_older(path);
     Ok(())
+}
+
+/// The file as written: the settings kept aside, and which write of the
+/// file it is (`id`, a random number each write draws). Two viewers of one
+/// user share the file, and may keep the same settings aside one after the
+/// other: Restore removes the file only while it is still the write it
+/// read, not one with the same settings written since (CodeRabbit on
+/// #6669, [`remove_restored`]). A file written before the id holds none,
+/// and is told by its settings; a version that does not know the key
+/// ignores it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Kept {
+    #[serde(flatten)]
+    backup: Backup,
+    #[serde(default, rename = "published", skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
 }
 
 /// The login card's state between frames.
@@ -300,8 +320,8 @@ enum Save {
     /// are on the disk, in turn after them (`Settings::save_then`). If they
     /// cannot be saved, it stays, and the card offers it again at the next
     /// start. The settings it gave back: the file goes only while it still
-    /// holds them ([`remove_restored`]).
-    ThenRemoveBackup(Box<Backup>),
+    /// holds that write of them ([`remove_restored`]).
+    ThenRemoveBackup(Box<Kept>),
 }
 
 /// The card once every answer is in, checked against the level now: a card
@@ -451,12 +471,12 @@ impl Job {
                         log::info!("graphics settings not restored: they changed while {FILE} was read");
                     } else {
                         match restored {
-                            Restored::Done(backup) => {
-                                backup.as_ref().clone().write(settings);
+                            Restored::Done(kept) => {
+                                kept.backup.clone().write(settings);
                                 log::info!("graphics settings restored from {FILE}");
                                 self.older = false;
                                 waiting.card = None;
-                                settled.save = Some(Save::ThenRemoveBackup(backup));
+                                settled.save = Some(Save::ThenRemoveBackup(kept));
                             }
                             Restored::Gone => {
                                 // nothing removed: whoever removed it took
@@ -646,22 +666,25 @@ fn remove_unlocked(path: &std::path::Path) {
 }
 
 /// The file removed once the settings Restore gave back are saved, from a
-/// save thread of [`queue_path`], only while it still holds them
-/// (`restored`): two viewers of one user share it, and the other may have
-/// kept its own settings aside since this one read it (CodeRabbit on
-/// #6669). One that holds other settings, or cannot be read, stays: the
+/// save thread of [`queue_path`], only while it is still the write Restore
+/// read (`restored`, its [`Kept::id`]; its settings, for a file written
+/// before the id): two viewers of one user share it, and the other may have
+/// kept its own settings aside since this one read it, the same ones
+/// included (CodeRabbit on #6669). Another write, or a file that cannot be
+/// read, stays: the
 /// next start offers it back, or lets it go once the level is not Potato
 /// ([`left_by_hand`]). The check and the removal hold the lock between the
 /// viewers ([`locked`]): another viewer's write waits for both.
-fn remove_restored(path: &std::path::Path, restored: &Backup) {
+fn remove_restored(path: &std::path::Path, restored: &Kept) {
     if let Err(e) = locked(path, || remove_if_restored(path, restored)) {
         log::warn!("{FILE} not removed after Restore ({e}): kept, the next start lets it go once the level is not Potato");
     }
 }
 
 /// [`remove_restored`]'s check and removal, under the lock.
-fn remove_if_restored(path: &std::path::Path, restored: &Backup) {
-    match load_backup(path) {
+fn remove_if_restored(path: &std::path::Path, restored: &Kept) {
+    match load_kept(path) {
+        // the same id and settings, or no id on either and the same settings
         Ok(kept) if kept == *restored => remove_unlocked(path),
         Ok(_) => log::info!("{FILE} kept: written again since Restore read it"),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -673,7 +696,7 @@ fn remove_if_restored(path: &std::path::Path, restored: &Backup) {
 /// it (`atomic_file::read_published`): no file is `NotFound`, and a file
 /// that could not be read (held longer) or understood (a later version's)
 /// is another error, never taken for no file.
-fn load_backup(path: &std::path::Path) -> std::io::Result<Backup> {
+fn load_kept(path: &std::path::Path) -> std::io::Result<Kept> {
     let bytes = match crate::atomic_file::read_published(path) {
         crate::atomic_file::Published::Bytes(bytes) => bytes,
         crate::atomic_file::Published::Absent => return Err(std::io::ErrorKind::NotFound.into()),
@@ -705,7 +728,7 @@ fn queue_backup(
 enum Restored {
     /// The settings kept aside, read whole: they come back, and the file
     /// goes once they are saved.
-    Done(Box<Backup>),
+    Done(Box<Kept>),
     /// No file any more (removed meanwhile): nothing to restore.
     Gone,
     /// The file is there but could not be read (another program holds it)
@@ -717,8 +740,8 @@ enum Restored {
 
 /// Restore's read of the file, on its save thread ([`queue_restore`]).
 fn restore_read(path: &std::path::Path) -> Restored {
-    match load_backup(path) {
-        Ok(backup) => Restored::Done(Box::new(backup)),
+    match load_kept(path) {
+        Ok(kept) => Restored::Done(Box::new(kept)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Restored::Gone,
         Err(e) => Restored::Unread(e),
     }
@@ -1110,7 +1133,7 @@ mod tests {
     use super::*;
 
     fn read_backup(path: &std::path::Path) -> Option<Backup> {
-        load_backup(path).ok()
+        load_kept(path).ok().map(|kept| kept.backup)
     }
 
     /// The forced safe graphics ([`keep_aside`]).
@@ -1653,10 +1676,10 @@ mod tests {
         assert_eq!(Backup::read(&settings), potato, "nothing changed");
         // read whole: the settings come back
         write_backup(&path, &kept).expect("written");
-        let Restored::Done(backup) = restore_read(&path) else {
+        let Restored::Done(read) = restore_read(&path) else {
             panic!("read whole")
         };
-        (*backup).write(&mut settings);
+        read.backup.clone().write(&mut settings);
         assert_eq!(Backup::read(&settings), kept);
         assert_eq!(at_start(false, false, false, false, Some("unread")), Some(SafeGraphics::Unread));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1954,6 +1977,7 @@ mod tests {
         Preset::High.apply(&mut settings);
         let high = Backup::read(&settings);
         write_backup(&path, &high).expect("written");
+        let high_kept = load_kept(&path).expect("read");
         Preset::Potato.apply(&mut settings);
         // a save under way: the read waits behind it, the frame does not
         let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
@@ -1970,13 +1994,13 @@ mod tests {
             settled,
             Settled {
                 shown: true,
-                save: Some(Save::ThenRemoveBackup(Box::new(high.clone())))
+                save: Some(Save::ThenRemoveBackup(Box::new(high_kept.clone())))
             }
         );
         assert_eq!(Backup::read(&settings), high, "the settings kept aside are back");
         assert_eq!(card, None);
         // the App saves them, then the file goes
-        let (removed, restored) = (path.clone(), high.clone());
+        let (removed, restored) = (path.clone(), high_kept.clone());
         settings
             .clone()
             .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
@@ -1987,7 +2011,7 @@ mod tests {
         let mut other = crate::settings::Settings::default();
         Preset::Low.apply(&mut other);
         write_backup(&path, &Backup::read(&other)).expect("written");
-        let (removed, restored) = (path.clone(), high.clone());
+        let (removed, restored) = (path.clone(), high_kept.clone());
         settings
             .clone()
             .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
@@ -2072,7 +2096,7 @@ mod tests {
         // on a test machine slow enough to pass the wait, gives up: the
         // file stays either way, so nothing here hangs on timing)
         let other = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
-        let (removed, restored) = (path.clone(), high.clone());
+        let (removed, restored) = (path.clone(), load_kept(&path).expect("read"));
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
         assert!(path.exists());
         // it keeps its own settings aside, then lets the lock go
@@ -2082,8 +2106,32 @@ mod tests {
         drop(other);
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert_eq!(read_backup(&path), Some(Backup::read(&low)), "the other viewer's backup stays");
-        // the same backup as the one restored goes, under the lock
-        let (removed, restored) = (path.clone(), Backup::read(&low));
+        // CodeRabbit on #6669: the other viewer keeps the same settings
+        // aside again between Restore's read and its cleanup: another
+        // write of them, which stays
+        let read = load_kept(&path).expect("read");
+        write_backup(&path, &Backup::read(&low)).expect("written");
+        let again = load_kept(&path).expect("read");
+        assert_eq!(again.backup, read.backup, "the same settings");
+        let (removed, restored) = (path.clone(), read);
+        crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(
+            load_kept(&path).ok(),
+            Some(again.clone()),
+            "the identical backup published since stays"
+        );
+        // the write Restore read goes, under the lock
+        let (removed, restored) = (path.clone(), again);
+        crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists());
+        // a file an earlier version wrote, without the id: told by its
+        // settings, as before
+        std::fs::write(&path, serde_json::to_vec_pretty(&high).unwrap()).unwrap();
+        let read = load_kept(&path).expect("read");
+        assert_eq!(read.id, None);
+        let (removed, restored) = (path.clone(), read);
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
@@ -2103,6 +2151,7 @@ mod tests {
         Preset::High.apply(&mut settings);
         let high = Backup::read(&settings);
         write_backup(&path, &high).expect("written");
+        let high_kept = load_kept(&path).expect("read");
         let held = lock_between_viewers(&path, Duration::ZERO).expect("the lock is free");
         assert!(
             lock_between_viewers(&path, Duration::from_millis(50)).is_err(),
@@ -2123,7 +2172,7 @@ mod tests {
         assert!(!older_mark(&path).exists());
         // Stay's removal, and Restore's: the file stays
         remove_backup(&queue, path.clone());
-        let (removed, restored) = (path.clone(), high.clone());
+        let (removed, restored) = (path.clone(), high_kept);
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert_eq!(read_backup(&path), Some(high.clone()), "untouched");
@@ -2150,6 +2199,7 @@ mod tests {
         Preset::High.apply(&mut settings);
         let high = Backup::read(&settings);
         write_backup(&path, &high).expect("written");
+        let high_kept = load_kept(&path).expect("read");
         Preset::Potato.apply(&mut settings);
         let potato = Backup::read(&settings);
         // the queue answers after the exit began waiting
@@ -2168,7 +2218,7 @@ mod tests {
         });
         late.join().unwrap();
         assert!(answered);
-        assert_eq!(save, Some(Save::ThenRemoveBackup(Box::new(high.clone()))));
+        assert_eq!(save, Some(Save::ThenRemoveBackup(Box::new(high_kept))));
         assert_eq!(Backup::read(&settings), high, "the settings saved at exit are the ones restored");
         // no answer within the wait: nothing applied, the file stays
         Preset::Potato.apply(&mut settings);
