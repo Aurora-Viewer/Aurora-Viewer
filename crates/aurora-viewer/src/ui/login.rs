@@ -822,14 +822,16 @@ impl LoginForm {
     }
 
     /// A login of `key`, the old settings value's account, succeeded: true
-    /// when that value goes now, as it always did, unless its write to the
-    /// store still waits (or was refused) and this login keeps the
-    /// authorization (Remember 2FA): it then goes once a write is settled
-    /// (`legacy_mfa_written`). Another account's login leaves it.
+    /// when that value goes now, as it always did with Remember 2FA off. A
+    /// login that keeps 2FA leaves it, its migration started or not (the
+    /// read may have been refused, and the new authorization's write may
+    /// fail too): it goes once a write of it is settled
+    /// (`legacy_mfa_written`), or at a read that finds the store holds one
+    /// (`migrate_legacy_mfa`). Another account's login leaves it.
     pub fn legacy_mfa_done_at_login(&mut self, key: &(String, String)) -> bool {
         match &self.mfa_migration {
             Some((_, account)) if account != key => false,
-            Some(_) if self.remember_mfa => false,
+            _ if self.remember_mfa => false,
             _ => {
                 self.mfa_migration = None;
                 true
@@ -3284,6 +3286,11 @@ mod tests {
         assert!(!form.legacy_mfa_done_at_login(&key("synthetic.beta")));
         assert_eq!(form.mfa_migration, Some((42, alpha.clone())));
         assert!(form.legacy_mfa_done_at_login(&alpha), "a login that forgets 2FA");
+        // a login keeping 2FA before any migration began (its read refused)
+        // leaves it too
+        form.remember_mfa = true;
+        assert!(!form.legacy_mfa_done_at_login(&alpha));
+        form.remember_mfa = false;
         form.mfa_migration = Some((42, alpha.clone()));
         // settled: the old value goes
         assert!(form.legacy_mfa_written(42, true));
