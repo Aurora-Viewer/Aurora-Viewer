@@ -230,13 +230,11 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         default_inventory_type(asset_type)
     };
     // LLInventoryItem::fromLLSD: a server record outside AIS can wrap the
-    // thumbnail and the favorite in "metadata".
+    // thumbnail and the favorite in "metadata". A wrapped thumbnail without
+    // an asset id leaves the item's nil there, as at the top level: it
+    // states the picture, and clears it.
     let metadata = &v["metadata"];
-    let thumbnail = thumbnail_of(v).or_else(|| {
-        metadata["thumbnail"]
-            .has("asset_id")
-            .then(|| metadata["thumbnail"]["asset_id"].as_uuid())
-    });
+    let thumbnail = thumbnail_of(v).or_else(|| metadata.has("thumbnail").then(|| metadata["thumbnail"]["asset_id"].as_uuid()));
     let favorite = if v.has("favorite") { &v["favorite"] } else { &metadata["favorite"] };
     Some(InvItem {
         id,
@@ -427,6 +425,16 @@ mod tests {
         assert!(item.favorite && item.favorite_known);
         let bare = item_from_llsd(&llsd_map! { "item_id" => id }).expect("item");
         assert!(bare.thumbnail.is_nil() && !bare.favorite && !bare.favorite_known);
+        assert!(!bare.thumbnail_known, "a record without a thumbnail says nothing of it");
+        // a wrapped thumbnail without an asset id clears the picture, like
+        // a top-level one
+        for doc in [
+            llsd_map! { "item_id" => id, "thumbnail" => llsd_map! {} },
+            llsd_map! { "item_id" => id, "metadata" => llsd_map! { "thumbnail" => llsd_map! {} } },
+        ] {
+            let cleared = item_from_llsd(&doc).expect("item");
+            assert!(cleared.thumbnail.is_nil() && cleared.thumbnail_known);
+        }
     }
 
     #[test]

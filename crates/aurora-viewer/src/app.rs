@@ -14068,7 +14068,10 @@ impl App {
             } else {
                 build_faces
             };
-            if let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
+            // The pipette's face, a drag's and the repair bar's flash are
+            // the interface's too: none of them in a bare frame
+            if !bare
+                && let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
                 && face < 64
                 && let Some(idx) = self.world.objects.index_of_uuid(&object)
             {
@@ -14076,12 +14079,14 @@ impl App {
             }
             // The UI pass retains drag feedback for the next world frame.
             // Merge it before sync/list construction, alongside real selection.
-            for &(idx, mask) in &self.library_drag.highlighted {
-                *selected_faces.entry(idx).or_default() |= mask;
-            }
-            // the objects the test bar of the repaired levels makes flash
-            for idx in self.lod_repair_revealed() {
-                *selected_faces.entry(idx).or_default() = u64::MAX;
+            if !bare {
+                for &(idx, mask) in &self.library_drag.highlighted {
+                    *selected_faces.entry(idx).or_default() |= mask;
+                }
+                // the objects the test bar of the repaired levels makes flash
+                for idx in self.lod_repair_revealed() {
+                    *selected_faces.entry(idx).or_default() = u64::MAX;
+                }
             }
             self.scene.set_face_selection(&mut self.world, selected_faces);
             self.scene.set_face_pattern(&mut self.world, &pattern);
