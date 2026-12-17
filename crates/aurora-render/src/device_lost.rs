@@ -556,16 +556,23 @@ impl DeviceLost {
 /// (main_thread.rs), which wgpu calls within the call that made the error.
 static GPU_ERRORS: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// The same, of this thread's own calls.
+    static THREAD_GPU_ERRORS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// An error of the device: [`submit_tracked`] then knows a submit it
 /// rejected (a frame for a ray-tracing level never built, rt_levels.rs).
 pub(crate) fn note_gpu_error() {
     GPU_ERRORS.fetch_add(1, Ordering::Relaxed);
+    THREAD_GPU_ERRORS.with(|n| n.set(n.get() + 1));
 }
 
-/// The errors counted so far: more after a call than before it, and the call
-/// was rejected (a photo frame's submit, renderer.rs).
+/// The errors of this thread's calls so far: more after a call than before
+/// it, and the call was rejected (a photo frame's submit, renderer.rs). Only
+/// this thread's: an error another thread made meanwhile is not the call's.
 pub(crate) fn gpu_errors() -> u64 {
-    GPU_ERRORS.load(Ordering::Relaxed)
+    THREAD_GPU_ERRORS.with(std::cell::Cell::get)
 }
 
 /// `queue.submit` noted for the line of a device loss: the submission is
@@ -899,6 +906,19 @@ pub(crate) fn demo_upload_loss(frame: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GPU error another thread makes is not counted for this one: a photo
+    /// frame submitted meanwhile is not taken for rejected.
+    #[test]
+    fn gpu_errors_counts_this_threads_own() {
+        // the device's error count is the process's too: the GPU tests bump it
+        let _gpu = crate::test_gpu::lock();
+        let before = gpu_errors();
+        std::thread::spawn(note_gpu_error).join().expect("the other thread ran");
+        assert_eq!(gpu_errors(), before);
+        note_gpu_error();
+        assert_eq!(gpu_errors(), before + 1);
+    }
 
     /// The tests that touch the process-wide loss details take turns: the
     /// test runner runs them in parallel.

@@ -249,6 +249,45 @@ impl DrawFailure {
     }
 }
 
+/// The outfit's portrait shown for confirmation, the one portrait whose
+/// failure is told.
+const PORTRAIT: Purpose = Purpose::Portrait { preview: false };
+
+/// Why photos were given up, each kept for what it was asked for: a
+/// portrait's shutter, or a photo started meanwhile, does not clear the
+/// reason of an outfit's picture that failed before it was read. Previews
+/// keep none (drawn again and again, never told).
+#[derive(Default)]
+struct Failures(Vec<(Purpose, DrawFailure)>);
+
+impl Failures {
+    /// The last few: a reason is read within frames of its failure. The
+    /// portrait's is kept beyond them: an outfit batch reads it only once
+    /// its wait for the shot runs out (`outfit_batch::SHOT_LIMIT`).
+    const KEPT: usize = 4;
+
+    fn set(&mut self, purpose: Purpose, why: DrawFailure) {
+        if purpose.quiet() {
+            return;
+        }
+        self.forget(&purpose);
+        self.0.insert(0, (purpose, why));
+        if self.0.len() > Self::KEPT
+            && let Some(oldest) = self.0.iter().rposition(|(p, _)| *p != PORTRAIT)
+        {
+            self.0.remove(oldest);
+        }
+    }
+
+    fn forget(&mut self, purpose: &Purpose) {
+        self.0.retain(|(p, _)| p != purpose);
+    }
+
+    fn of(&self, purpose: &Purpose) -> Option<DrawFailure> {
+        self.0.iter().find(|(p, _)| p == purpose).map(|&(_, why)| why)
+    }
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
@@ -267,9 +306,10 @@ pub(super) struct Snapshots {
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
-    /// Why the last photo was given up (cleared as the next one starts), and
-    /// whether the last frame said the video memory refused its targets.
-    draw_failure: Option<DrawFailure>,
+    /// Why photos were given up (each cleared as the next of its kind
+    /// starts), and whether the last frame said the video memory refused its
+    /// targets.
+    draw_failures: Failures,
     memory_full: bool,
     pub(super) last_saved: Option<PathBuf>,
     gallery: Vec<(PathBuf, Option<egui::TextureHandle>)>,
@@ -396,27 +436,30 @@ impl Snapshots {
         }
     }
 
-    /// A new shot is asked for: the reason of the one before is not its own.
-    pub(super) fn forget_draw_failure(&mut self) {
-        self.draw_failure = None;
+    /// A new portrait shot is asked for: the reason of the one before is
+    /// not its own.
+    pub(super) fn forget_portrait_failure(&mut self) {
+        self.draw_failures.forget(&PORTRAIT);
     }
 
     /// The photo under way is given up, and why is said.
     fn give_up(&mut self, why: DrawFailure) {
-        self.job = None;
-        self.draw_failure = Some(why);
+        if let Some(job) = self.job.take() {
+            self.draw_failures.set(job.purpose, why);
+        }
         self.message = Some((why.message(), true));
     }
 
-    /// What to say of a photo that ended without its pixels.
-    pub(super) fn failure_message(&self) -> String {
-        self.draw_failure.unwrap_or(DrawFailure::NoPicture).message()
+    /// What to say of a photo asked for `purpose` that ended without its
+    /// pixels.
+    pub(super) fn failure_message(&self, purpose: &Purpose) -> String {
+        self.draw_failures.of(purpose).unwrap_or(DrawFailure::NoPicture).message()
     }
 
     /// What to say of a batch's portrait that never came back: why it was
     /// given up, or that it is late.
     pub(super) fn late_shot_message(&self) -> String {
-        self.draw_failure.unwrap_or(DrawFailure::Late).message()
+        self.draw_failures.of(&PORTRAIT).unwrap_or(DrawFailure::Late).message()
     }
 }
 
@@ -641,7 +684,7 @@ impl Default for Snapshots {
         Snapshots {
             ui: Default::default(),
             job: None,
-            draw_failure: None,
+            draw_failures: Failures::default(),
             memory_full: false,
             capturing: None,
             jobs: 0,
@@ -1380,15 +1423,9 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
-        // (a quiet preview queued behind an outfit's picture leaves that
-        // one's reason to be read)
-        if !purpose.quiet() {
-            self.snapshots.draw_failure = None;
-        }
+        self.snapshots.draw_failures.forget(&purpose);
         if self.capture_360.capturing() {
-            if !purpose.quiet() {
-                self.snapshots.draw_failure = Some(DrawFailure::Busy);
-            }
+            self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
         }
@@ -3922,6 +3959,48 @@ impl AsRef<[u8]> for SharedRgba {
 mod tests {
     use super::*;
     use crate::settings::PhotoWindowStyle;
+
+    /// An outfit's picture that failed keeps its reason through a portrait's
+    /// shutter and a portrait that fails after it; previews keep none.
+    #[test]
+    fn failure_reasons_stay_with_their_request() {
+        let outfit = Purpose::Outfit(Uuid::from_u128(1));
+        let portrait = Purpose::Portrait { preview: false };
+        let mut s = Snapshots::default();
+        s.draw_failures.set(outfit.clone(), DrawFailure::Memory);
+        s.forget_portrait_failure();
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        s.draw_failures.set(portrait.clone(), DrawFailure::Lost);
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        assert_eq!(s.failure_message(&outfit), DrawFailure::Memory.message());
+        assert_eq!(s.late_shot_message(), DrawFailure::Lost.message());
+        s.forget_portrait_failure();
+        assert_eq!(s.late_shot_message(), DrawFailure::Late.message());
+        assert_eq!(
+            s.failure_message(&Purpose::Outfit(Uuid::from_u128(2))),
+            DrawFailure::NoPicture.message()
+        );
+        s.draw_failures.set(Purpose::Preview, DrawFailure::Busy);
+        assert_eq!(s.draw_failures.of(&Purpose::Preview), None);
+        for i in 0..Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(10 + i)), DrawFailure::Late);
+        }
+        assert_eq!(s.draw_failures.of(&outfit), None, "only the last few are kept");
+        s.draw_failures.set(portrait.clone(), DrawFailure::Memory);
+        for i in 0..=Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(20 + i)), DrawFailure::Late);
+        }
+        assert_eq!(
+            s.late_shot_message(),
+            DrawFailure::Memory.message(),
+            "the portrait's waits for its batch"
+        );
+        assert_eq!(s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20))), None);
+        assert_eq!(
+            s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20 + Failures::KEPT as u128))),
+            Some(DrawFailure::Late)
+        );
+    }
 
     /// Ctrl+Shift+S opens the windowed photo styles and keeps them open
     /// (#4625); only the viewfinder is left by it.
