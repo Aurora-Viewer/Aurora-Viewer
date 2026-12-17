@@ -2319,6 +2319,17 @@ impl World {
         None
     }
 
+    /// The water height of the loaded region under a render-space position
+    /// (its own, as scene/water.rs draws it), None outside them.
+    pub fn water_height_at(&self, p: Vec3) -> Option<f32> {
+        self.regions.values().find_map(|r| {
+            let off = self.region_offset(r.handle)?;
+            let (lx, ly) = (p.x - off.x, p.y - off.y);
+            let inside = lx >= 0.0 && ly >= 0.0 && lx < r.heightmap.size_x as f32 && ly < r.heightmap.size_y as f32;
+            inside.then(|| r.info.as_ref().map(|i| i.water_height)).flatten()
+        })
+    }
+
     /// Lowest height the centre of an avatar can be drawn at, `local` being
     /// its position in its region: LLViewerObject::interpolateLinearMotion
     /// keeps an extrapolated avatar half its height above the land.

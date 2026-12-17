@@ -505,6 +505,7 @@ rate.
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
 | `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
+| `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it |
@@ -5961,7 +5962,8 @@ both open states and the selection count. Capture at frame 620.
   over the lagoon at that height above the water. Options, in any order:
   `flat` (no curvature) or `<km>r` (the planet's radius; the Earth's
   otherwise), `<degrees>d` the heading (clockwise from north, 300), `<degrees>p`
-  how far down it looks (2), `<m>w` the draw distance, `<m/s>v` the camera
+  how far down it looks (2), `<m>w` the draw distance, `<km>o` the camera
+  starts that far out that way (up to 40), `<m/s>v` the camera
   flies that way, `slow` the pictures come a few a second, `towns` what was
   seen of the regions around from above (houses and towers drawn as plain
   blocks), `objects` the same towns as light objects (houses with roofs and
@@ -5975,7 +5977,11 @@ both open states and the selection count. Capture at frame 620.
   under the horizon (`100:1000r`); `60:flat:90d:14p:64w`, the real land
   giving way to the far one in a dither, with no gap, about 96 m away;
   `5:flat:290d:0p`, the shore from sea level; `120:flat:6p:60v`, the land
-  refining as the camera comes. With `AURORA_PROFILE=1`, `perf summary`
+  refining as the camera comes; with `AURORA_SNOW=1`,
+  `1500:15p:300d:18o` and a capture (the camera is only placed for one:
+  `AURORA_CAPTURE=<file.png>`, `AURORA_CAPTURE_FRAMES=1500`), no snow
+  falling around the camera nor grey veil over the horizon so far from my
+  avatar (`g_drops=` near 0). With `AURORA_PROFILE=1`, `perf summary`
   prints `g_far=` (GPU time of its draws), `far_patches=`, `far_tris=` (in
   view) and `far_vram_mb=`, and the log a `far terrain:` line every 10 s.
   With `objects`: `40:flat:90d:6p:128w:4:objects`, no block under a house,
@@ -6259,7 +6265,10 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
-| `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
+| `AURORA_DEMO_DOME=<radius>[,shells\|pbr\|clouds\|pbrclouds[,<opacity>]]` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895); `shells`, `pbr`, `clouds` or `pbrclouds`: a second, blended shell inside it (Details) |
+| `AURORA_DEMO_DOME_GAP=<share>` | How far inside the first shell the second lies, as a share of the radius (0.03) |
+| `AURORA_DEMO_DOME_SHAPE=<height>[,<map side>]` | That dome's height as a share of its width (1) and the side of its sculpt map in texels (a power of two from 8 to 256; 64): a flattened dome, a dome of a few wide facets |
+| `AURORA_DEMO_DOME_VIEW=<azimuth>,<elevation>` | With that dome, the camera 40 m above the plaza's centre (lower in a dome too small for that) looks at the dome's wall that way (degrees) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6290,6 +6299,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_FOOT_TRACES=1` | A platform of spheres under the start position (`AURORA_DEMO_POS="x,y"`), for the foot placement traces |
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
+| `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
@@ -6407,7 +6417,10 @@ both open states and the selection count. Capture at frame 620.
   With the same build and camera, repeat with `AURORA_DEMO_SKIN_DIRECT=1`
   to exhaust the joint product pool from the first draw. The log shows
   `demo skinning: direct joint products`. Check the silhouette, sleeve
-  seams and surface on a held pose. Use the looping clip for timing.
+  seams and surface on a held pose. With raster shadows enabled, compare
+  the shadows of opaque and translucent sleeves on the ground. Move the
+  camera through a cascade boundary and check that the shadows stay
+  attached. Repeat with soft shadows enabled. Use the looping clip for timing.
   To exercise product allocation failures, run
   `cargo test --workspace gpu_skin_products_retry_exact_size -- --ignored`
   in a separate process with `AURORA_GPU_OOM=1`. The first growth fits
@@ -6538,7 +6551,28 @@ both open states and the selection count. Capture at frame 620.
   with `AURORA_RT_AB=beside,off` dark bands follow the edges of the
   wall's facets near its edge of shade (the contact shadows; none with
   `AURORA_CONTACT_SHADOWS=0`). A radius of a few hundred metres takes the
-  dome out of the shadow maps' range on the sun's side.
+  dome out of the shadow maps' range on the sun's side. With
+  `AURORA_DEMO_DOME=500`, `AURORA_DEMO_TURN=90,1,2` and
+  `AURORA_RT_SHADOWS=1`, frame 700 looks at the wall where it turns from
+  the sun: the light fades out smoothly there, and with
+  `AURORA_RT_AB=facet,off` whole facets are dark, with a stepped edge.
+  `AURORA_DEMO_DOME=500,shells[,<opacity>]` adds a second shell 3 % inside
+  the first, blended at that opacity (0.74): a layer of clouds, as the
+  domes sold with weather scenes have; `pbr` gives both shells one plain
+  PBR material, opaque both (the opacity does not apply).
+  `AURORA_DEMO_DOME_VIEW=290,20` then looks from 40 m above the plaza at
+  the wall where it turns from the sun (frame 2400 in a development
+  build, whose ray tracer starts late on its first run): the light fades
+  out smoothly on both shells, and `AURORA_RT_LIGHTS_DIAG=rays` shows no
+  ray stopped on them. `AURORA_DEMO_DOME_SHAPE=0.4,16` flattens the dome
+  and gives it 16 wide facets round. `clouds` and `pbrclouds` are `shells`
+  and `pbr` with a texture of clouds on the inner shell, more or less
+  opaque from patch to patch, and `AURORA_DEMO_DOME_GAP=0.02` brings the
+  shells to 2 % of the radius apart, about where a layer stops lying on
+  the surface behind it: with `AURORA_DEMO_DOME=500,pbrclouds` and
+  `AURORA_DEMO_DOME_VIEW=20,30` the lit wall is shaded evenly by its
+  clouds, and with `AURORA_RT_AB=layer,off` dark bands follow the edges
+  of its facets.
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel
@@ -8076,6 +8110,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SNAP=<mode>` | Window snapping: Alt attachment, free move, detachment, grouped move, resize |
 | `AURORA_DEMO_RESIZE=<mode>[,<window>]` | Resize marks of a window: corner or edge hovered, corner or edge dragged or swept in and out |
 | `AURORA_DEMO_EXIT=<mode>` | Exit modal and offline choices |
+| `AURORA_DEMO_UI_LAYERS=<n>` | The demo's layout restored with `n` stale tooltip and popup layers more, like a layout used for months; the layout is not saved in that launch, a backup restored in Preferences included |
 | `AURORA_DEMO_UI=<tab>` | Opens People (tab), the inventory and the chat |
 | `AURORA_DEMO_RADAR=1`, `tp`, `walk`, `friends`, `groups` or `profile` | People window: radar, radar after a teleport, a resident who comes and goes, Friends tab, Groups tab, a group's profile |
 | `AURORA_DEMO_RADAR_MARKS=1\|legacy` | Radar marks: crowd residents pre-marked, People › Near you and the mini-map open |
@@ -15559,6 +15594,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LABEL_STEADY=0` | Under temporal anti-aliasing, the labels' depth test of each frame alone, as before (plates shimmer behind leaves) |
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_UI_STEADY=0` or `alt` | The interface's lookups as before: the friends list walked whole for each avatar, each mini-map gathering the avatars for itself |
+| `AURORA_UI_LAYERS=all` | Every layer egui made for a tooltip or popup kept and walked, as before, instead of forgotten once not shown |
 | `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
@@ -15630,7 +15666,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FSR_QUALITY=<0-4>` | FSR's mode for this launch, with `AURORA_AA=7`: native AA, quality, balanced, performance, ultra performance |
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
-| `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
+| `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1\|snapshot:<from>[-<to>]` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
 | `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_EXPOSURE=dlss`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_FG_FAIL=<from>[-<to>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; DLSS's own exposure instead of the viewer's (Details); those evaluates failed (counted from the first), to see DLSS made again and then given up; on Linux, those frame generations failed (Details); a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
@@ -15673,7 +15709,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
-| `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
+| `AURORA_RT_LIGHTS_DIAG=sun\|lamps\|rays[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame, or with `rays` what stopped the sun's first ray of each pixel (see Details) |
 | `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to see one place with and without each (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
@@ -15798,7 +15834,7 @@ What the inventory must show with these scenarios:
   difference is what a reflection changes by when its object leaves the
   screen (`AURORA_DEMO_REFLECT_EDGE`). The image costs more rays and has
   none of the screen's detail in the reflections.
-- **`AURORA_RT_LIGHTS_DIAG=sun|lamps[,<seconds>]`** (`rt_lights_debug.rs`,
+- **`AURORA_RT_LIGHTS_DIAG=sun|lamps|rays[,<seconds>]`** (`rt_lights_debug.rs`,
   `rt_lights_debug.wgsl`; `1` is `sun`): the image is covered with colours
   that say what `cs_lights_reuse` (`rt_lights.wgsl`) did with each pixel's
   history this frame. With `,<seconds>` the colours stay that long, then
@@ -15816,6 +15852,27 @@ What the inventory must show with these scenarios:
   image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
   frame 1100: green everywhere, a pale line along each shadow's edge, red
   only on the walking avatar's outline, magenta where its shadow falls.
+  `rays`, what stopped the sun's first ray of each pixel (the shaders are
+  built with their notes for this launch only, rt_shadows.rs `RAYS_NOTED`;
+  without it the notes are empty functions): **blue** an opaque face the
+  traversal took, **cyan** a masked face met from its back, **green** a
+  strand; on a pixel turned from the sun **yellow** a face met from its
+  back, **orange** one met from its front, **magenta** a way out behind a
+  way in; **pale blue** glass that dims a ray nothing stopped, **pale
+  green** a pane that casts a share by its distance, **pink** one near the
+  surface and turned from it, **purple** one on a surface the ray goes
+  into; **brown** a contact shadow where the traced sun says lit. A tile
+  that counts its glass is faintly white, its colours solid. With
+  `,<seconds>` four views follow each other, each that long: what stopped
+  the ray, how far along it (red within four times the lift its ray
+  starts at, or within 1 m for a pane that dims the ray; yellow 16 m,
+  green 128 m, blue beyond), which object (a colour an object), then the
+  bare picture. A contact shadow's brown carries no distance and no
+  object: its pixels read red and orange in those two views. With
+  `AURORA_RT_NOISE=1`
+  beside it, the meter's `extra-rays` reads 0: the view's note stands
+  where the frame's ray count does. In the demo of `AURORA_DEMO_DOME=500,pbr` with
+  `AURORA_DEMO_DOME_VIEW=290,20`, no colour stands on the dome's wall.
 - **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs`
   `ab`): a diagnosis for the grid, where a fault cannot be captured twice
   the same way. The launch alternates between two states every `<seconds>`
@@ -15852,6 +15909,45 @@ What the inventory must show with these scenarios:
     `on_rounding`), then that shadow as before: dark bands along the
     edges of the facets of a sky dome's wall seen from inside (the demo
     under `AURORA_DEMO_DOME`).
+  - `march` (ray tracing or not): the contact shadows tell whether the
+    face in a pixel's way is one the light reaches from the plane read
+    round it, then from the march's own samples as before
+    (contact_shadows.wgsl `march_side`): hatched dark bars, Ls and
+    zigzags along the facets' edges of a far dome's wall, where a facet
+    turned from the sun was taken for a lit one and cast on the next.
+  - `facet`: the sun's ray from a face turned from it goes through the
+    one-sided faces it meets from their front, which the other rays'
+    culling leaves out, unless a rounding lies behind one (rt_common.wgsl
+    `shadows_at`), then is stopped by each as before: the facets of a sky
+    dome's wall turned from the sun dark whole, with a stepped edge, where
+    the light fades out over several of them (the demo under
+    `AURORA_DEMO_DOME=500`).
+  - `lying` (ray tracing or not): a blended layer lying on the surface
+    behind it (within 3 cm or a hundredth of its distance, turned as the
+    surface, its texture not opaque throughout; never a rigged face, which
+    keeps its own rules, nor an Aurora portal's surface) stays out of the
+    depth
+    the occlusion, the contact shadows and the traced receivers read
+    (object.wgsl `texel_lies`), then stands in it where it is opaque to
+    the eye, as it did (and as it still does with ray tracing alone, the
+    occlusion, the contact shadows and the upscalers off: nothing there
+    shows it): the contact shadows cast dark dashes from those
+    texels on the surface behind (along the clouds before a sky dome's
+    backdrop; in the demo, `AURORA_DEMO_DOME=500,pbrclouds,1` with
+    `AURORA_DEMO_DOME_GAP=0.01` and `AURORA_DEMO_DOME_VIEW=20,30`: dark
+    crescents along the opaque patches of the clouds).
+  - `layer`: a pane of glass near the surface it shades casts a share of
+    its shadow on it, none where it lies on it and all from twice as far,
+    measured from the pane's own smooth face (rt_view.wgsl
+    `layer_passes`), then all or none as before, measured from the facet
+    under it: dark lines along the edges of the facets of a sky dome
+    whose layer of clouds hangs before its backdrop (the demo under
+    `AURORA_DEMO_DOME=500,pbrclouds`).
+  - `normal`: a traced hit's normal is placed in the world by its mesh's
+    matrix of cofactors, as the view's (rt_common.wgsl `placed_normal`),
+    then by the matrix itself as before: on a mesh scaled unevenly the
+    hit's normal leans along the longer sides, and its light in a
+    reflection or in the indirect light is not the picture's.
   - `own`: a ray from a face turned from the light goes through the faces
     of its own mesh that it meets from behind only within 2 of their
     longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
@@ -15888,6 +15984,17 @@ What the inventory must show with these scenarios:
     alone (`cs_gi_filter`); without it the light of two faces runs into
     each other along the crease between them (the demo under
     `AURORA_DEMO_NEON_ROOM`).
+
+  The traced hits' name (the indirect light, its probes and the
+  reflections):
+  - `glowmap`: a hit sends its emissive colour times its emissive map, as
+    the view draws the face (rt_common.wgsl `emissive_color`); then its
+    colour alone, as before: a material with a white emissive colour and a
+    black map lights what stands around it as a white lamp wherever the
+    view does not show it (the demo of `AURORA_DEMO_DECK=map`). With HDR
+    off the view draws no emission on opaque PBR faces (common.wgsl
+    `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
+    compare the two with HDR on.
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -16016,6 +16123,15 @@ What the inventory must show with these scenarios:
   normals in its place; by default it keeps its own. `AURORA_DLSS_RR_FAIL=1`
   has Ray Reconstruction refused as if Streamline had, so DLSS falls back to
   super resolution and Preferences shows the refusal and Try again.
+  `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos and
+  films alone, as full video memory does: the features made for them are
+  counted from 1 (a line in the log each, the preview's too; the equal parts
+  of a photo share one), and those from `<from>` to `<to>` are refused. The window keeps Ray
+  Reconstruction; the log says what the refusal waits for, and then
+  `tried again` or `not tried` as a photo begins. Memory another program
+  lets go counts 60 s later (the budget is the lowest of that long).
+  `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` takes the demo's photo again and
+  again, to see a later one.
 - **DLSS's exposure: `AURORA_DLSS_EXPOSURE=dlss`** (`dlss` feature,
   docs/DLSS.md): DLSS super resolution works with the viewer's exposure,
   Preferences' times the automatic one, as the tone mapping applies it
@@ -16267,6 +16383,24 @@ What the inventory must show with these scenarios:
   costs most with many friends and many avatars around. Scene in demo:
   `AURORA_DEMO_SHARE=multi:n=500` (500 friends nearby),
   `AURORA_DEMO_RADAR=1`, `AURORA_DEMO_MAP=mini`, `AURORA_DEMO_CROWD=30`.
+- **`AURORA_UI_LAYERS=all`**: egui keeps a layer (a place and a size) for
+  every tooltip and popup it ever showed, named after its widget, and walks
+  the whole list several times a frame; Aurora saved them all in
+  `ui_layout.ron`, session after session (#6602, #5746). By default the
+  layout is restored without the tooltips and popups that are not shown,
+  and the session forgets them again once egui has made 1,024 more than it
+  kept (`ui/layout/layers.rs`); `bar_scale` reads only the layers shown.
+  `all` keeps and walks them all, as before. The log says what each
+  pruning forgot (`ui layout: … layers forgotten`, `ui layers: …`). To
+  compare, give the demo's layout a long-used one's stale layers,
+  `AURORA_DEMO_UI_LAYERS=40000` (the demo only; that launch never saves
+  the layout, which every demo of the PC shares; with `AURORA_CAPTURE`,
+  add `AURORA_CAPTURE_LAYOUT=1`, or no layout is restored), with
+  `AURORA_PROFILE=1`,
+  once with `AURORA_UI_LAYERS=all` and once without: read `ui` and
+  `u_bars`. With the bars at another scale than the windows
+  (`AURORA_UI_SCALE=0.79`, `AURORA_BAR_SCALE=1`), each of the bars' scopes
+  also walked the whole list twice: the difference is largest there.
 - **`AURORA_TEXTURE_SIZING=screen`**: the textures of a face are loaded for
   the diameter of its object on screen times the face's repeats, as before
   the Legacy Viewer's sizing (`scene/texture_importance.rs`: the circle
@@ -16315,8 +16449,9 @@ What the inventory must show with these scenarios:
   driver counts for the viewer stays the real figure. It replaces the
   budget given out, the driver's lowest of the last minute (log line
   `GPU memory budget: … given out`), which a smaller card would not show
-  either. Frame generation's gate (Linux, DLSS) takes it only when it is
-  lower than the driver's budget.
+  either. Frame generation's gate (Linux, DLSS) and the retry of Ray
+  Reconstruction for photos and films take it only when it is lower than
+  the driver's budget.
   - In demo, `AURORA_DEMO_STREAM=3000` with `AURORA_VRAM_BUDGET_MB=2048`
     behaves like a small card: the texture target leaves 20 % of the
     budget free with the rest of what the viewer holds (render targets,
@@ -16910,6 +17045,27 @@ What the inventory must show with these scenarios:
   (3020), as in the still one (2990) and as the shadow maps draw them
   (`AURORA_RT_SHADOWS=0`); read at the nearest pixel alone, the edges
   waved by two or three pixels for as long as the view moved.
+- **`AURORA_DEMO_DECK=1`**, `below`, `map` or `map-below`
+  (`demo_deck.rs`): a pale deck of 40 × 40 m, 3 m over a white floor of
+  64 × 64 m, 60 m above the plaza, for the traced light between two wide
+  faces that face each other. The view at frame 61 is from beside, 42 m
+  away and under the deck's level: it shows the floor and not the deck's
+  underside; `below` and `map-below` put it under the deck's edge, where
+  it shows both. `map`: the deck has a PBR material whose emissive colour
+  is white and whose emissive map is black, as many materials that do not
+  glow are exported: the view draws no glow on it. With
+  `AURORA_RT_SHADOWS=1` (the indirect light traces nothing without the
+  sun's traced shadows, and those are traced only on frames that draw
+  shadows: with Shadows off in the run's profile, `AURORA_SHADOWS=3`
+  too), `AURORA_RT_GI=1`, `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40`
+  and a capture at frame 2400 (the ray tracer starts after some seconds:
+  the log's `ray tracer made in … ms on a worker` line must come before
+  the capture, so capture later or set `AURORA_FPS_LIMIT=60` where the
+  frames come faster), the
+  floor in the deck's shade is as dark as under the plain deck of `1`; with
+  `AURORA_RT_AB=glowmap,off` it is white from beside, the deck's
+  underside taken for a lamp by the rays, and not from `map-below`, where
+  the view shows the underside.
 - **`AURORA_DEMO_NEON_ROOM=1`**: a closed room on the open patch at
   (100, 100), 9 × 7 × 3.4 m, its floor a metre over the ground on a
   foundation: a 3 m doorway in its south wall lets the sky in (the demo is
@@ -18909,7 +19065,9 @@ parts, against the scene without weather. `--scenes` picks some,
     the look-at marks; `tags_bubbles`; `tags_names`: the name tags
     and floating texts, itself in `tags_avatars` and `tags_texts`,
     each avatar's and object's turn, and `tags_texts_paint`,
-    `tags_classic_paint`, `tags_plates_paint`; `tags_markers`:
+    `tags_classic_paint`, `tags_plates_paint`, in which
+    `plates_face` lays the plates' texts out and `plates_surface`
+    draws their surfaces; `tags_markers`:
     contact markers and the beacon; `tags_hover`; `tags_hud`); and
     those of `u_bars`, in their order: `bars_places` (favourites and
     landmarks), `bars_status`, `bars_toolbar`, `bars_items`,
@@ -18926,7 +19084,18 @@ parts, against the scene without weather. `--scenes` picks some,
     count: every page after an input or a search, else one page at a
     time), `options_sidebar`,
     `options_page`, `options_footer`, `options_modals`) and
-    `options_after`;
+    `options_after`; the inventory window (`inventory::show`), in its
+    order: `inv_facts` (what it reads from the world: worn items,
+    names), `inv_prepare` (fetches and copied folders), `inv_window`
+    (the window itself, in which `inv_counts` counts its sidebar's
+    places, `inv_scope` chooses and searches what the list shows and
+    `inv_list` draws the list: `inv_view` sorts the inventory again
+    where it changed, `inv_tree` lists the open folders), then its
+    dialogs and other windows; a sort of the whole inventory, at the
+    window's first opening or after a change too large to follow, names
+    its parts inside `inv_view`: `view_scopes` (Trash and outfits),
+    `view_dates` (the folders' dates), `view_entries`, `view_shapes`,
+    `view_keys` (a column's sort keys), `view_sort` and `view_index`;
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
@@ -18935,7 +19104,10 @@ parts, against the scene without weather. `--scenes` picks some,
   (`laps:`), the time they spent off the processor (`off_cpu:`) and the
   frame's own named steps from 0.1 ms, longest first (`steps:`), which
   the summary's averages thin out. Opening the Preferences also writes
-  `preferences shown: page <name>`, the page that frame drew.
+  `preferences shown: page <name>`, the page that frame drew. A font
+  atlas egui emptied (at 80 % full it forgets every glyph and every
+  laid-out text, and that frame lays its texts out again) writes
+  `font atlas emptied: <before> % full before, <after> % now`.
 
   On a hybrid processor (performance and efficiency cores, read on
   Windows; `cpu cores:` at the start of the log says which), the summary

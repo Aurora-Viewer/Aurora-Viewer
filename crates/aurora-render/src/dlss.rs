@@ -1229,7 +1229,7 @@ mod sl {
         // sl-ngx's presenter (include/sl_ngx/present.h), Linux only
         #[cfg(target_os = "linux")]
         {
-            use present::{Desc, Frame, Image, Stats};
+            use present::{Desc, Frame, Image, Stats, Window};
             assert!(size_of::<Desc>() == 48 && align_of::<Desc>() == 8);
             assert!(offset_of!(Desc, surface) == 8 && offset_of!(Desc, queue_family) == 16);
             assert!(offset_of!(Desc, device_bits) == 24 && offset_of!(Desc, width) == 28);
@@ -1244,6 +1244,8 @@ mod sl {
             assert!(offset_of!(Stats, present_timing) == 56 && offset_of!(Stats, swapchains_made) == 68);
             assert!(offset_of!(Stats, copy_gpu_ms) == 80 && offset_of!(Stats, last_error) == 92);
             assert!(offset_of!(Stats, device_lost) == 96);
+            assert!(size_of::<Window>() == 48 && offset_of!(Window, blocked) == 4 && offset_of!(Window, wait_ms) == 12);
+            assert!(offset_of!(Window, blocks) == 16 && offset_of!(Window, presented_timeouts) == 40);
         }
         assert!(size_of::<ReflexOptions>() == 48 && offset_of!(ReflexOptions, mode) == 32);
         assert!(offset_of!(ReflexOptions, frame_limit_us) == 36 && offset_of!(ReflexOptions, use_markers_to_optimize) == 40);
@@ -1425,6 +1427,9 @@ mod sl {
             /// numbers; None from an sl-ngx built before them.
             pub pace: Option<unsafe extern "C" fn(*mut c_void, u32, u64) -> vk::Result>,
             pub get_pace: Option<unsafe extern "C" fn(*mut c_void, *mut PaceStats) -> vk::Result>,
+            /// Whether the window takes frames; None from an sl-ngx built
+            /// before it.
+            pub get_window: Option<unsafe extern "C" fn(*mut c_void, *mut Window) -> vk::Result>,
         }
 
         /// `SLNGX_PACE_VERSION`
@@ -1441,6 +1446,23 @@ mod sl {
             pub ready_wait_ms: f32,
             pub paced_frames: u64,
             pub pace_timeouts: u64,
+        }
+
+        /// `SLNGX_WINDOW_VERSION`
+        pub const WINDOW_VERSION: u32 = 1;
+
+        /// `SlngxPresenterWindow`
+        #[repr(C)]
+        #[derive(Clone, Copy, Default, Debug)]
+        pub struct Window {
+            pub version: u32,
+            pub blocked: u32,
+            pub waiting_for: u32,
+            pub wait_ms: f32,
+            pub blocks: u64,
+            pub frames_dropped: u64,
+            pub image_timeouts: u64,
+            pub presented_timeouts: u64,
         }
     }
 
@@ -1604,6 +1626,7 @@ mod sl {
                         get_stats: as_fn(symbol(handle, c"slngxPresenterGetStats"))?,
                         pace: as_fn(symbol(handle, c"slngxPresenterPace")),
                         get_pace: as_fn(symbol(handle, c"slngxPresenterGetPace")),
+                        get_window: as_fn(symbol(handle, c"slngxPresenterGetWindow")),
                     };
                     if fns.pace.is_none() {
                         log::info!(
@@ -2486,10 +2509,15 @@ mod imp {
     /// Ray Reconstruction refused for a photo or film frame, whatever
     /// refused it (its render targets, its guides' textures or objects,
     /// Streamline's feature, its evaluate): from there every capture, of
-    /// any size, draws super resolution, until the next device, a retry or
-    /// another model; the window's Ray Reconstruction is left as it is
+    /// any size, draws super resolution, until one begins with enough more
+    /// video memory free ([`super::SnapshotRr`]), the next device, a retry
+    /// or another model; the window's Ray Reconstruction is left as it is
     /// ([`snapshot_rr_refused`]).
-    static SNAPSHOT_RR_REFUSED: AtomicBool = AtomicBool::new(false);
+    static SNAPSHOT_RR: Mutex<super::SnapshotRr> = Mutex::new(super::SnapshotRr::NEW);
+
+    fn snapshot_rr() -> std::sync::MutexGuard<'static, super::SnapshotRr> {
+        SNAPSHOT_RR.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     /// The device was opened with Ray Reconstruction's extensions: what
     /// the renderer draws its guides by (`RenderSettings::rr_guides`), set
@@ -2546,16 +2574,63 @@ mod imp {
     }
 
     /// Ray Reconstruction was refused for a photo or film frame on the
-    /// device open now: every capture's pipelines, targets and DLSS take
-    /// super resolution ([`SNAPSHOT_RR_REFUSED`]).
+    /// device open now and is not tried again yet: the captures' pipelines,
+    /// targets and DLSS take super resolution ([`SNAPSHOT_RR`]).
     pub(crate) fn snapshot_rr_refused() -> bool {
-        SNAPSHOT_RR_REFUSED.load(Ordering::Relaxed)
+        snapshot_rr().held
     }
 
-    /// [`rr_device`], and [`snapshot_rr_refused`]: what Preferences offers
-    /// to [`retry`], as for the window's refusal ([`rr_refused_here`]).
+    /// [`rr_device`], and Ray Reconstruction refused for a capture no
+    /// smaller than the largest drawn with it since: what Preferences says
+    /// and offers to [`retry`], as for the window's refusal
+    /// ([`rr_refused_here`]).
     pub(crate) fn snapshot_rr_refused_here() -> bool {
-        rr_device() && SNAPSHOT_RR_REFUSED.load(Ordering::Relaxed)
+        rr_device() && snapshot_rr().refused.is_some()
+    }
+
+    /// That refusal ends by itself with more video memory free; otherwise
+    /// only a [`retry`] or another model ends it.
+    pub(crate) fn snapshot_rr_waits() -> bool {
+        snapshot_rr().waits()
+    }
+
+    /// A photo, a film frame or a 360° capture begins, before its pipelines
+    /// and targets are chosen: whether a Ray Reconstruction refused before
+    /// is tried again for it, which holds for all its parts. `room`: the
+    /// video memory free, in bytes, and when it was read (none without a
+    /// reading); `pixels`: its largest part's; `follows`: it came right after another, whose
+    /// super resolution it keeps ([`super::SnapshotRr::begins`]).
+    pub(crate) fn snapshot_begins(room: Option<(i64, std::time::Instant)>, pixels: u64, follows: bool) {
+        let read = room.map_or_else(std::time::Instant::now, |(_, read)| read);
+        let change = snapshot_rr().begins(room.map(|(room, _)| room), pixels, follows, read);
+        let mb = |bytes: i64| bytes >> 20;
+        match change {
+            Some(super::SnapshotRrChange::Tried { room, need }) => log::info!(
+                "DLSS: Ray Reconstruction for a snapshot of {pixels} pixels a part: tried again, {} MB of video memory free \
+                 ({} MB awaited)",
+                mb(room),
+                mb(need)
+            ),
+            Some(super::SnapshotRrChange::Held { room, need }) => log::info!(
+                "DLSS: Ray Reconstruction for a snapshot of {pixels} pixels a part: not tried, {} MB of video memory free, {} MB \
+                 awaited: super resolution draws it",
+                mb(room),
+                mb(need)
+            ),
+            None => {}
+        }
+    }
+
+    /// Another photo or film is drawn now, under the decision of the last
+    /// [`snapshot_begins`]: what it is refused is counted by its own size
+    /// and the video memory free as it began.
+    pub(crate) fn snapshot_draws(drawing: super::Drawing) {
+        snapshot_rr().draws(drawing);
+    }
+
+    /// The capture that began is over.
+    pub(crate) fn snapshot_ends() {
+        snapshot_rr().ends();
     }
 
     /// The video memory refused the render targets only Ray
@@ -2567,7 +2642,7 @@ mod imp {
     }
 
     /// The same for a photo or film frame's targets: remembered for the
-    /// captures alone ([`SNAPSHOT_RR_REFUSED`]), the window's Ray
+    /// captures alone ([`SNAPSHOT_RR`]), the window's Ray
     /// Reconstruction left as it was.
     pub(crate) fn snapshot_rr_targets_refused() {
         snapshot_refusal("the video memory refused its render targets");
@@ -3268,7 +3343,7 @@ mod imp {
         FG_REFUSED.store(sl::OK, Ordering::Relaxed);
         #[cfg(windows)]
         REFLEX_SUPPORTED.store(false, Ordering::Relaxed);
-        SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
+        snapshot_rr().forget();
         FAILED.store(false, Ordering::Relaxed);
         REFUSAL.store(false, Ordering::Relaxed);
         let probe = if xr { &XR_PROBE_BUSY } else { &PROBE_BUSY };
@@ -3435,7 +3510,7 @@ mod imp {
         // back (`rr_refused`), so a retry costs at most one more pipeline
         // rebuild
         RR_REFUSED.store(false, Ordering::Relaxed);
-        SNAPSHOT_RR_REFUSED.store(false, Ordering::Relaxed);
+        snapshot_rr().forget();
         RETRIES.fetch_add(1, Ordering::Relaxed);
         log::info!("DLSS: trying again, as asked");
     }
@@ -3445,7 +3520,7 @@ mod imp {
     /// asks Streamline with that model; refused again, it is set back
     /// (`rr_refused`).
     pub(crate) fn rr_retry() {
-        let snapshot = SNAPSHOT_RR_REFUSED.swap(false, Ordering::Relaxed);
+        let snapshot = snapshot_rr().forget();
         if RR_REFUSED.swap(false, Ordering::Relaxed) || snapshot {
             log::info!("DLSS: Ray Reconstruction tried again, with another model");
         }
@@ -3454,9 +3529,18 @@ mod imp {
     /// Ray Reconstruction refused for a photo or film frame
     /// ([`snapshot_rr_refused`]).
     fn snapshot_refusal(why: &str) {
-        if !SNAPSHOT_RR_REFUSED.swap(true, Ordering::Relaxed) {
-            log::warn!("DLSS: Ray Reconstruction for a snapshot: {why}: super resolution draws every snapshot from here, until Try again");
-        }
+        let (waits, room) = {
+            let mut rr = snapshot_rr();
+            if !rr.refuse(std::time::Instant::now()) {
+                return;
+            }
+            (rr.waits(), rr.drawing.room)
+        };
+        let until = match room.filter(|_| waits) {
+            Some(room) => format!("until enough video memory is free ({} MB now), or Try again", room >> 20),
+            None => String::from("until Try again"),
+        };
+        log::warn!("DLSS: Ray Reconstruction for a snapshot: {why}: super resolution draws the snapshots from here, {until}");
     }
 
     /// A [`retry`] came since `seen`, which is moved to it.
@@ -4349,6 +4433,9 @@ mod imp {
     /// the sleep.
     #[cfg(target_os = "linux")]
     pub(crate) fn reflex_sleep() -> bool {
+        if SLEEP_HELD.load(Ordering::Relaxed) {
+            return true;
+        }
         let Some((sleep, token)) = *lock(&SLEEP) else {
             return false;
         };
@@ -4527,6 +4614,17 @@ mod imp {
     #[cfg(target_os = "linux")]
     static PACE: Mutex<Option<(unsafe extern "C" fn(*mut std::ffi::c_void, u32, u64) -> vk::Result, usize)>> = Mutex::new(None);
 
+    /// No pace for now ([`crate::dlss_fg::Backlog::holds_pace`]).
+    #[cfg(target_os = "linux")]
+    static PACE_HELD: AtomicBool = AtomicBool::new(false);
+
+    /// No Reflex sleep for now: the presenter is behind, its window takes no
+    /// frames. Reflex then has no frame to time, and on a card clocked down
+    /// for want of work the driver's sleep grows to 32 ms: the loop, and the
+    /// windows outside the viewer's, ran at 30 a second instead of 60.
+    #[cfg(target_os = "linux")]
+    static SLEEP_HELD: AtomicBool = AtomicBool::new(false);
+
     /// The longest the main thread waits on the presenter's pace; sl-ngx
     /// holds it to 2.5 of its frame intervals.
     #[cfg(target_os = "linux")]
@@ -4561,6 +4659,9 @@ mod imp {
     /// no pace to call.
     #[cfg(target_os = "linux")]
     pub(crate) fn present_pace(frame: u32) -> bool {
+        if PACE_HELD.load(Ordering::Relaxed) {
+            return false;
+        }
         let Some((pace, raw)) = *lock(&PACE) else {
             return false;
         };
@@ -4602,6 +4703,10 @@ mod imp {
         /// the value of the last frame the presenter took: `released`
         /// reaches it once it has read every frame handed over
         taken: u64,
+        /// the one it took before `taken`
+        taken_before: u64,
+        /// whether it takes the frames as they come
+        backlog: crate::dlss_fg::Backlog,
         /// Reflex in low-latency mode on the presenter's swapchain
         reflex: bool,
         /// Reflex was wanted (the device has `VK_NV_low_latency2`): off
@@ -4766,6 +4871,8 @@ mod imp {
                 released,
                 value: 0,
                 taken: 0,
+                taken_before: 0,
+                backlog: crate::dlss_fg::Backlog::default(),
                 reflex,
                 reflex_wanted,
                 ended: false,
@@ -4917,14 +5024,73 @@ mod imp {
         }
 
         /// Waits until the presenter has read the frame handed over with
-        /// `value` (its images may be written again), at most 1 s. False
+        /// `value` (its images may be written again), at most `wait`. False
         /// past that, or on a lost device.
-        pub(crate) fn wait_released(&self, value: u64) -> bool {
+        fn wait_released(&self, value: u64, wait: std::time::Duration) -> bool {
             let semaphores = [self.released];
             let values = [value];
             let info = vk::SemaphoreWaitInfo::default().semaphores(&semaphores).values(&values);
+            let ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
             // SAFETY: the timeline lives as long as `self`
-            unsafe { self.vk.wait_semaphores(&info, 1_000_000_000) }.is_ok()
+            unsafe { self.vk.wait_semaphores(&info, ns) }.is_ok()
+        }
+
+        /// The value `released` has reached, 0 on a lost device.
+        fn released_now(&self) -> u64 {
+            // SAFETY: the timeline lives as long as `self`
+            unsafe { self.vk.get_semaphore_counter_value(self.released) }.unwrap_or(0)
+        }
+
+        /// Whether the window takes no frames, as the presenter says it;
+        /// None from an sl-ngx that does not, or once it is gone.
+        fn window_blocked(&self) -> Option<bool> {
+            let mut window = sl::present::Window {
+                version: sl::present::WINDOW_VERSION,
+                ..Default::default()
+            };
+            // SAFETY: under the lock, the presenter live on its start;
+            // `window` lives through the call
+            let r = self.call(|fns, raw| fns.get_window.map(|f| unsafe { f(raw, &mut window) }))??;
+            (r == vk::Result::SUCCESS).then_some(window.blocked != 0)
+        }
+
+        /// What the frame that starts does, its images free once `released`
+        /// reaches `slot` (0: free). While the window takes no frames, it
+        /// is drawn only once every frame before it was released: the
+        /// hand-over then never waits, and no frame is drawn for the next
+        /// one to replace. An older sl-ngx does not say so: the viewer
+        /// goes by the time ([`crate::dlss_fg::Backlog`]), and asks for the
+        /// frame before the last one released, so that the last is
+        /// presented and none waits.
+        pub(crate) fn turn(&mut self, slot: u64) -> crate::dlss_fg::Turn {
+            use crate::dlss_fg::{BEHIND_WAIT, KEEPS_UP, WINDOW_ASKED_EVERY};
+            let from = std::time::Instant::now();
+            let patience = self.backlog.patience(from);
+            let mut blocked = self.window_blocked();
+            let (value, wait) = match blocked {
+                Some(true) => (slot.max(self.taken), BEHIND_WAIT),
+                Some(false) => (slot, WINDOW_ASKED_EVERY),
+                None if self.backlog.is_behind() => (slot.max(self.taken_before), BEHIND_WAIT),
+                None => (slot, KEEPS_UP),
+            };
+            let mut room = value == 0 || self.wait_released(value, wait);
+            // (the window may stop taking frames during this wait)
+            while !room && blocked == Some(false) && from.elapsed() < patience {
+                blocked = self.window_blocked();
+                if blocked == Some(false) {
+                    room = self.wait_released(value, wait);
+                }
+            }
+            let now = std::time::Instant::now();
+            let turn = self.backlog.turn(room, blocked, self.released_now(), now);
+            self.hold_waits(now);
+            turn
+        }
+
+        /// The main thread's waits for this presenter, as it keeps up.
+        fn hold_waits(&self, now: std::time::Instant) {
+            PACE_HELD.store(self.backlog.holds_pace(now), Ordering::Relaxed);
+            SLEEP_HELD.store(self.backlog.is_behind(), Ordering::Relaxed);
         }
 
         /// Waits until the presenter has read every frame it took, at most
@@ -4934,7 +5100,7 @@ mod imp {
         /// was done; `released` is the presenter's own word that it was.
         /// False past that, or on a lost device.
         pub(crate) fn settle(&self) -> bool {
-            self.taken == 0 || self.wait_released(self.taken)
+            self.taken == 0 || self.wait_released(self.taken, std::time::Duration::from_secs(1))
         }
 
         /// Hands this frame over, once its commands are submitted:
@@ -4942,9 +5108,10 @@ mod imp {
         /// left by the frame in the transfer source layout. `ready` is
         /// signalled after everything submitted so far. Ok(Some(value)):
         /// taken, the images are the presenter's until `released` reaches
-        /// `value` ([`Presenter::wait_released`]); Ok(None): not taken
+        /// `value` ([`Presenter::turn`]); Ok(None): not taken
         /// (the presenter was paused, or still had a frame waiting after
-        /// `wait`), the images stay the viewer's. Err: the presenter is
+        /// `wait`, less where one waited in vain just before), the images
+        /// stay the viewer's. Err: the presenter is
         /// gone or failed, frame generation stops presenting through it.
         pub(crate) fn hand_over(
             &mut self,
@@ -4998,6 +5165,7 @@ mod imp {
                 released_value: value,
             };
             self.mark(sl::pcl::PRESENT_START);
+            let wait = wait.min(self.backlog.patience(std::time::Instant::now()));
             let wait_ns = u64::try_from(wait.as_nanos()).unwrap_or(u64::MAX);
             // SAFETY: under the lock, the presenter live on its start;
             // `frame` lives through the call, its images and timelines as
@@ -5007,10 +5175,17 @@ mod imp {
             self.token = None;
             match r {
                 Some(vk::Result::SUCCESS) => {
+                    self.taken_before = self.taken;
                     self.taken = value;
+                    self.backlog.handed(std::time::Instant::now());
                     Ok(Some(value))
                 }
-                Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => Ok(None),
+                Some(vk::Result::TIMEOUT | vk::Result::NOT_READY) => {
+                    let now = std::time::Instant::now();
+                    self.backlog.not_taken(self.released_now(), now);
+                    self.hold_waits(now);
+                    Ok(None)
+                }
                 Some(r) => Err(format!("slngxPresent: {r}")),
                 None => Err(String::from("the presenter was ended (Streamline shut down, or the device lost)")),
             }
@@ -5094,6 +5269,8 @@ mod imp {
             // under way is waited for by its destruction, sl-ngx's gSleepers)
             *lock(&SLEEP) = None;
             *lock(&PACE) = None;
+            PACE_HELD.store(false, Ordering::Relaxed);
+            SLEEP_HELD.store(false, Ordering::Relaxed);
             // (a sleep's failure is this presenter's: the next one's Reflex
             // starts afresh)
             *lock(&SLEEP_FAILED) = None;
@@ -5484,6 +5661,28 @@ mod imp {
         if rr && is("AURORA_DLSS_RR_FAIL", "1") {
             rr_refused("refused for a test (AURORA_DLSS_RR_FAIL=1)", report);
             return None;
+        }
+        // and =snapshot:<from>[-<to>] the captures' alone, those from and to
+        // these, the first 1, as the video memory refuses a photo's
+        // (`report` is off for nothing else that has Ray Reconstruction)
+        if rr
+            && !report
+            && let Some(range) = std::env::var("AURORA_DLSS_RR_FAIL")
+                .ok()
+                .and_then(|v| super::fg_fail_range(v.trim().strip_prefix("snapshot:")?))
+        {
+            static MADE: AtomicU64 = AtomicU64::new(0);
+            let n = MADE.fetch_add(1, Ordering::Relaxed) + 1;
+            let refused = range.contains(&n);
+            log::info!(
+                "DLSS: a snapshot's Ray Reconstruction feature {n}, {} x {}{} (AURORA_DLSS_RR_FAIL)",
+                display.0,
+                display.1,
+                if refused { ": refused for a test" } else { "" }
+            );
+            if refused {
+                return None;
+            }
         }
         let begun = std::time::Instant::now();
         let mut counted = false;
@@ -6749,6 +6948,10 @@ mod imp {
                     // drawing: what Preferences shows is no failure (one of
                     // a DLSS before this, or of a snapshot's, is over)
                     working(self.report);
+                    if self.snapshot && self.rr.is_some() {
+                        let (width, height) = self.shape.display;
+                        snapshot_rr().drawn(u64::from(width) * u64::from(height));
+                    }
                     self.reset = false;
                     self.drawn += 1;
                     if self.drawn == 1 || self.drawn.is_multiple_of(600) {
@@ -8211,6 +8414,16 @@ mod imp {
 
     pub(crate) fn snapshot_rr_targets_refused() {}
 
+    pub(crate) fn snapshot_rr_waits() -> bool {
+        false
+    }
+
+    pub(crate) fn snapshot_begins(_: Option<(i64, std::time::Instant)>, _: u64, _: bool) {}
+
+    pub(crate) fn snapshot_draws(_: super::Drawing) {}
+
+    pub(crate) fn snapshot_ends() {}
+
     pub(crate) fn rr_wanted(_: bool) -> bool {
         false
     }
@@ -8666,12 +8879,291 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
     }
 }
 
+/// Ray Reconstruction for the photos, films and 360° captures once it was
+/// refused for one (its render targets, its guides, its feature or its
+/// evaluate): they draw super resolution, then try it again by themselves as
+/// one begins with enough more video memory free, or once, a minute later,
+/// with three quarters of it. Decided as a capture
+/// begins and never during one: its parts all draw the same way.
+#[derive(Debug, PartialEq, Eq)]
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+struct SnapshotRr {
+    /// What is drawn now, and refused when it is: a photo and a film under
+    /// way at once, one decision for both, take turns.
+    drawing: Drawing,
+    /// The largest part the capture under way drew with Ray
+    /// Reconstruction, 0 for none.
+    drew: u64,
+    /// The last refusal, until a capture as large draws with Ray
+    /// Reconstruction to its end: a smaller one that does (the Photo window's preview)
+    /// says nothing of it.
+    refused: Option<SnapshotRefused>,
+    /// The captures draw super resolution.
+    held: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SnapshotRefused {
+    /// The video memory free as the refused capture began: not enough for
+    /// `pixels` (none: no reading, nothing to compare another with).
+    room: Option<i64>,
+    /// The largest part refused.
+    pixels: u64,
+    times: u32,
+    /// When it was refused, the last time.
+    at: std::time::Instant,
+}
+
+/// What a capture's start changed, for the log, in bytes.
+#[derive(Debug, PartialEq, Eq)]
+enum SnapshotRrChange {
+    Tried { room: i64, need: i64 },
+    Held { room: i64, need: i64 },
+}
+
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+impl SnapshotRr {
+    const NEW: Self = Self {
+        drawing: Drawing { room: None, pixels: 0 },
+        drew: 0,
+        refused: None,
+        held: false,
+    };
+
+    /// The video memory to have free beyond the refused capture's, so that
+    /// what comes and goes from one second to the next does not try it
+    /// again for the same refusal.
+    const MARGIN: i64 = 256 << 20;
+
+    /// Refusals after which only Try again or another model tries it: more
+    /// video memory did not help, and each costs its photo a compile.
+    const TRIES: u32 = 3;
+
+    /// The video memory a capture whose largest part has `pixels` waits
+    /// for, with a reading taken at `read`: the refused one's by the pixels, and the margin. The
+    /// first refusal, once its readings have left the sampler's window, asks
+    /// for three quarters of what there was: another program may have taken
+    /// the memory for a moment, between a reading and the refusal, and what
+    /// comes back is then never more than before, less what the viewer took
+    /// since (a photo leaves it 1 to 2 GB larger). Of what there was, for
+    /// larger parts too: a session's first photo is drawn in more parts
+    /// than the next ones, whose size may ask for more than the card has.
+    /// The minute runs from the refusal, not from the reading the refused
+    /// capture began with: a film refused after minutes of it would be
+    /// tried again at once. None: nothing to wait for, only Try again or
+    /// another model ends the refusal.
+    fn need(&self, pixels: u64, read: std::time::Instant) -> Option<i64> {
+        let refused = self.refused.filter(|r| r.times < Self::TRIES)?;
+        let then = refused.room?;
+        let room = scaled(then, pixels, refused.pixels);
+        let settled = refused.times == 1 && read.saturating_duration_since(refused.at) > crate::vram::BUDGET_WINDOW;
+        Some(if settled {
+            (room.min(then) / 4 * 3).max(Self::MARGIN)
+        } else {
+            room.saturating_add(Self::MARGIN)
+        })
+    }
+
+    fn waits(&self) -> bool {
+        self.refused.is_some_and(|r| r.times < Self::TRIES && r.room.is_some())
+    }
+
+    /// A capture begins (`snapshot_begins`), its `room` read at `read`: a
+    /// driver that answers no more leaves an old reading, and the minute
+    /// after a refusal ([`Self::need`]) is counted to it, not to now.
+    fn begins(&mut self, room: Option<i64>, pixels: u64, follows: bool, read: std::time::Instant) -> Option<SnapshotRrChange> {
+        self.ends();
+        self.drawing = Drawing { room, pixels };
+        self.refused?;
+        let fits = self.need(pixels, read).zip(room);
+        let was = self.held;
+        self.held = fits.is_none_or(|(need, room)| room < need) || (was && follows);
+        let (need, room) = fits.filter(|_| was != self.held)?;
+        Some(if self.held {
+            SnapshotRrChange::Held { room, need }
+        } else {
+            SnapshotRrChange::Tried { room, need }
+        })
+    }
+
+    /// Ray Reconstruction refused for the capture under way: super
+    /// resolution draws the rest of it. Whether this is news.
+    fn refuse(&mut self, now: std::time::Instant) -> bool {
+        if self.held {
+            return false;
+        }
+        self.held = true;
+        self.drew = 0;
+        let (before, times) = self.refused.map_or((0, 0), |r| (r.pixels, r.times));
+        let pixels = before.max(self.drawing.pixels);
+        self.refused = Some(SnapshotRefused {
+            room: self.drawing.room.map(|room| scaled(room, pixels, self.drawing.pixels)),
+            pixels,
+            times: times + 1,
+            at: now,
+        });
+        true
+    }
+
+    /// Another photo or film under the same decision (`snapshot_draws`).
+    fn draws(&mut self, drawing: Drawing) {
+        self.drawing = drawing;
+    }
+
+    /// A part of `pixels` drew with Ray Reconstruction.
+    fn drawn(&mut self, pixels: u64) {
+        self.drew = self.drew.max(pixels);
+    }
+
+    /// The capture is over, finished or stopped: none of its parts refused
+    /// and one as large as the refused drawn with Ray Reconstruction, it
+    /// ends the refusal. Not at its first part: a
+    /// later one refused would count from one again ([`Self::TRIES`]).
+    fn ends(&mut self) {
+        let drew = std::mem::take(&mut self.drew);
+        if !self.held && drew > 0 && self.refused.is_some_and(|r| drew >= r.pixels) {
+            self.refused = None;
+        }
+    }
+
+    /// Another device, Try again or another model: whether there was a
+    /// refusal to forget.
+    fn forget(&mut self) -> bool {
+        self.held = false;
+        self.drew = 0;
+        self.refused.take().is_some()
+    }
+}
+
+/// A photo or a film, for the captures' Ray Reconstruction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Drawing {
+    /// The video memory free as it began, in bytes, negative past the
+    /// budget (none without a reading).
+    pub room: Option<i64>,
+    /// The pixels of its largest part.
+    pub pixels: u64,
+}
+
+/// A photo or film under way, from its first frame to its last.
+#[derive(Debug, Clone, Copy)]
+struct Job {
+    /// its number (none: a 360° capture's faces)
+    id: Option<u64>,
+    drawing: Drawing,
+}
+
+impl Job {
+    /// The job numbered `id`, of `pixels`, is this one, not one that begins.
+    /// The faces of a 360° capture, without a number, follow each other at
+    /// one size.
+    fn is(&self, id: Option<u64>, pixels: Option<u64>) -> bool {
+        self.id == id && (id.is_some() || pixels == Some(self.drawing.pixels))
+    }
+}
+
+/// The photo, film or 360° capture under way, for the captures' Ray
+/// Reconstruction: what begins a new decision ([`snapshot_begins`]), what
+/// ends it ([`snapshot_ends`]), and what is drawn under it
+/// ([`snapshot_draws`]).
+#[derive(Default)]
+pub(crate) struct CaptureOpen(Option<OpenCapture>);
+
+struct OpenCapture {
+    /// the photo under way, the film's frames between its parts included
+    photo: Option<Job>,
+    /// the film, the window's frames and the photos between its own included
+    film: Option<Job>,
+    /// the one of the two drawn now
+    drawing: Drawing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CaptureTurn {
+    Begins,
+    Ends,
+}
+
+impl CaptureOpen {
+    pub(crate) fn is_open(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// What is drawn now, what a refusal counts by.
+    pub(crate) fn drawing(&self) -> Option<Drawing> {
+        self.0.as_ref().map(|open| open.drawing)
+    }
+
+    /// A frame, with `room` bytes of video memory free: `photo`, the photo
+    /// under way (its job's number, none for a 360° capture's face, and the
+    /// pixels of its largest part), `film`, the pixels of the film's frame
+    /// it captures (neither: the window's), `film_job`, the number of the
+    /// film rendered to files.
+    ///
+    /// A photo or film that begins while another is under way shares its
+    /// decision, whatever its size: the other's parts all draw the same
+    /// way. One that begins as none is decides anew, with a window's frame
+    /// before it or none.
+    pub(crate) fn turn(
+        &mut self,
+        photo: Option<(Option<u64>, u64)>,
+        film: Option<u64>,
+        film_job: Option<u64>,
+        room: Option<i64>,
+    ) -> Option<CaptureTurn> {
+        let before = self.0.take();
+        let photo_before = before
+            .as_ref()
+            .and_then(|open| open.photo)
+            .filter(|job| photo.is_some_and(|(id, pixels)| job.is(id, Some(pixels))));
+        let film_before = before.as_ref().and_then(|open| open.film).filter(|job| job.is(film_job, film));
+        let goes_on = photo_before.is_some() || film_before.is_some();
+        let begins = |id, pixels| Job {
+            id,
+            drawing: Drawing { room, pixels },
+        };
+        let photo = photo.map(|(id, pixels)| photo_before.unwrap_or_else(|| begins(id, pixels)));
+        let frame = film.map(|pixels| film_before.unwrap_or_else(|| begins(film_job, pixels)));
+        // (the window's frame between two of the film's: nothing new drawn)
+        let drawn = frame.or(photo).map(|job| job.drawing);
+        let ended = before.is_some() && !goes_on;
+        let drawing = drawn.or_else(|| before.filter(|_| goes_on).map(|open| open.drawing));
+        self.0 = drawing.map(|drawing| OpenCapture {
+            photo,
+            film: frame.or(film_before),
+            drawing,
+        });
+        match &self.0 {
+            Some(_) => (!goes_on).then_some(CaptureTurn::Begins),
+            None => ended.then_some(CaptureTurn::Ends),
+        }
+    }
+}
+
+/// The room `pixels` take where `room` bytes were for `of` pixels, none
+/// past the budget.
+#[cfg_attr(
+    not(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64")))),
+    allow(dead_code, reason = "builds with DLSS only")
+)]
+fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
+    let room = i128::from(room.max(0)) * i128::from(pixels) / i128::from(of.max(1));
+    i64::try_from(room).unwrap_or(i64::MAX)
+}
+
 pub(crate) use imp::{
     Dlss, closing, default_folder, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory,
     fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted,
     refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on,
-    rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_rr_refused,
-    snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins,
+    snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support,
+    support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
@@ -8796,7 +9288,7 @@ impl SimMarks {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "37f716e302589feaab54e0d8e1524e3454daf8f1";
+pub(crate) const SL_NGX_COMMIT: &str = "de3d72fcc3c392cf4a8fad0fa0da4b3bda8714f2";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
@@ -8860,6 +9352,446 @@ impl DlssExposure {
             DlssExposure::Own => "DLSS's own (AURORA_DLSS_EXPOSURE=dlss)",
             DlssExposure::Rr => "none (Ray Reconstruction)",
         }
+    }
+}
+
+#[cfg(test)]
+mod snapshot_rr_tests {
+    use super::{CaptureOpen, CaptureTurn, Drawing, SnapshotRr, SnapshotRrChange};
+    use std::time::{Duration, Instant};
+
+    const MB: i64 = 1 << 20;
+    /// The Photo window's preview, and a large photo's part.
+    const PREVIEW: u64 = 1024 * 768;
+    const PHOTO: u64 = 2688 * 2048;
+
+    /// A photo refused with `room` MB free.
+    fn refused_photo(room: Option<i64>, now: Instant) -> SnapshotRr {
+        let mut rr = SnapshotRr::NEW;
+        assert_eq!(rr.begins(room.map(|r| r * MB), PHOTO, false, now), None);
+        assert!(!rr.held, "nothing is held before a refusal");
+        assert!(rr.refuse(now));
+        assert!(rr.held && !rr.refuse(now), "the photo's next parts are refused no second time");
+        rr
+    }
+
+    #[test]
+    fn a_refused_photo_is_tried_again_with_more_memory_free() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        assert!(rr.waits());
+        // the same room, and one short of the margin: not tried
+        rr.begins(Some(300 * MB), PHOTO, false, now);
+        assert!(rr.held);
+        rr.begins(Some(556 * MB - 1), PHOTO, false, now);
+        assert!(rr.held);
+        let tried = rr.begins(Some(556 * MB), PHOTO, false, now);
+        assert_eq!(
+            tried,
+            Some(SnapshotRrChange::Tried {
+                room: 556 * MB,
+                need: 556 * MB
+            })
+        );
+        assert!(!rr.held);
+        // drawn to its end at that size, the refusal is over
+        rr.drawn(PHOTO);
+        assert!(rr.refused.is_some());
+        rr.ends();
+        assert_eq!(rr.refused, None);
+        rr.begins(Some(10 * MB), PHOTO, false, now);
+        assert!(!rr.held);
+    }
+
+    #[test]
+    fn a_previews_success_leaves_the_photos_refusal() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(1000), now);
+        // a seventh of the pixels, a seventh of the room, and the margin
+        rr.begins(Some(1000 * MB), PREVIEW, false, now);
+        assert!(!rr.held);
+        rr.drawn(PREVIEW);
+        rr.ends();
+        assert!(rr.refused.is_some(), "a preview says nothing of a photo");
+        // the next photo, with the same room, is held before it starts
+        let held = rr.begins(Some(1000 * MB), PHOTO, false, now);
+        assert_eq!(
+            held,
+            Some(SnapshotRrChange::Held {
+                room: 1000 * MB,
+                need: 1256 * MB
+            })
+        );
+        assert!(rr.held);
+    }
+
+    #[test]
+    fn a_capture_right_after_another_is_not_tried_again() {
+        let now = Instant::now();
+        // a film's frames, a burst of photos: no compile between them
+        let mut rr = refused_photo(Some(300), now);
+        rr.begins(Some(9000 * MB), PHOTO, true, now);
+        assert!(rr.held);
+        rr.begins(Some(9000 * MB), PHOTO, false, now);
+        assert!(!rr.held);
+        // but one that does not fit is held at once
+        rr.begins(Some(300 * MB), PHOTO, true, now);
+        assert!(rr.held);
+    }
+
+    #[test]
+    fn each_refusal_asks_for_more_and_the_third_waits_for_try_again() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        rr.begins(Some(600 * MB), PHOTO, false, now);
+        assert!(rr.refuse(now));
+        assert_eq!(rr.need(PHOTO, now), Some(856 * MB));
+        rr.begins(Some(900 * MB), PHOTO, false, now);
+        assert!(rr.refuse(now));
+        assert!(!rr.waits());
+        rr.begins(Some(90_000 * MB), PREVIEW, false, now);
+        assert!(rr.held);
+        assert!(rr.forget());
+        assert!(!rr.held && !rr.forget());
+        rr.begins(Some(0), PHOTO, false, now);
+        assert!(!rr.held);
+    }
+
+    #[test]
+    fn a_refused_preview_keeps_the_photos_size() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(0), now);
+        rr.begins(Some(256 * MB), PREVIEW, false, now);
+        assert!(rr.refuse(now));
+        let refused = rr.refused.expect("refused twice");
+        assert_eq!((refused.pixels, refused.times), (PHOTO, 2));
+        assert_eq!(rr.need(PREVIEW, now), Some(512 * MB));
+        assert_eq!(rr.need(PHOTO, now), Some(2048 * MB));
+        // (and a preview drawn does not end it)
+        rr.begins(Some(512 * MB), PREVIEW, false, now);
+        rr.drawn(PREVIEW);
+        rr.ends();
+        assert!(rr.refused.is_some());
+    }
+
+    /// A 360° capture, a photo in parts: the first drew, a later one not.
+    #[test]
+    fn a_later_part_refused_still_counts() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        for (times, room) in [(2, 600), (3, 900)] {
+            rr.begins(Some(room * MB), PHOTO, false, now);
+            assert!(!rr.held);
+            rr.drawn(PHOTO);
+            assert!(rr.refuse(now));
+            rr.ends();
+            assert_eq!(rr.refused.map(|r| r.times), Some(times));
+        }
+        assert!(!rr.waits());
+    }
+
+    #[test]
+    fn without_a_reading_a_refusal_stays() {
+        let now = Instant::now();
+        let mut rr = refused_photo(None, now);
+        assert!(!rr.waits());
+        rr.begins(Some(90_000 * MB), PHOTO, false, now);
+        assert!(rr.held);
+        // and one lost later leaves it too
+        let mut rr = refused_photo(Some(-200), now);
+        assert_eq!(rr.need(PHOTO, now), Some(256 * MB), "past the budget counts as none free");
+        rr.begins(None, PHOTO, false, now);
+        assert!(rr.held && rr.waits());
+    }
+
+    /// Memory taken for a moment by another program: free again, it is
+    /// what it was before the refusal, less what the viewer took since.
+    #[test]
+    fn a_minute_later_three_quarters_of_the_memory_is_enough_once() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(61);
+        let mut rr = refused_photo(Some(8000), now);
+        rr.begins(Some(7900 * MB), PHOTO, false, now + Duration::from_secs(59));
+        assert!(rr.held, "the readings of the refusal still count");
+        rr.begins(Some(5900 * MB), PHOTO, false, later);
+        assert!(rr.held, "much less than before");
+        rr.begins(Some(6000 * MB), PHOTO, false, later);
+        assert!(!rr.held);
+        // refused again, time alone tries it no more
+        assert!(rr.refuse(later));
+        let much_later = later + Duration::from_secs(3600);
+        rr.begins(Some(6200 * MB), PHOTO, false, much_later);
+        assert!(rr.held && rr.waits());
+        rr.begins(Some(6256 * MB), PHOTO, false, much_later);
+        assert!(!rr.held);
+        // and never on a card with next to nothing free
+        let mut rr = refused_photo(Some(100), now);
+        rr.begins(Some(200 * MB), PHOTO, false, later);
+        assert!(rr.held);
+    }
+
+    /// The first photo in four parts, the next whole: scaled to it, 8 GB
+    /// free would ask for 32.
+    #[test]
+    fn a_minute_later_larger_parts_ask_for_no_more() {
+        let now = Instant::now();
+        let later = now + Duration::from_secs(61);
+        let mut rr = refused_photo(Some(8000), now);
+        assert_eq!(rr.need(4 * PHOTO, now), Some(32_256 * MB));
+        assert_eq!(rr.need(4 * PHOTO, later), Some(6000 * MB));
+        rr.begins(Some(6000 * MB), 4 * PHOTO, false, later);
+        assert!(!rr.held);
+        // refused again, it goes by that size
+        assert!(rr.refuse(later));
+        assert_eq!(rr.need(4 * PHOTO, later), Some(6256 * MB));
+        assert_eq!(rr.need(PHOTO, later), Some(1756 * MB));
+    }
+
+    /// A driver that answers no more: the last reading, taken within the
+    /// minute of the refusal, stays the last however late the capture.
+    #[test]
+    fn an_old_reading_is_no_minute_later() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(8000), now);
+        rr.begins(Some(8000 * MB), PHOTO, false, now - Duration::from_secs(1));
+        assert!(rr.held);
+        rr.begins(Some(8000 * MB), PHOTO, false, now + Duration::from_secs(30));
+        assert!(rr.held);
+        rr.begins(Some(8000 * MB), PHOTO, false, now + Duration::from_secs(61));
+        assert!(!rr.held);
+    }
+
+    /// A frame with `mb` free: `photo`, the number and the size of the photo
+    /// under way, `film`, the size of the film's frame it captures.
+    fn turn(open: &mut CaptureOpen, photo: Option<(u64, u64)>, film: Option<u64>, film_job: Option<u64>, mb: i64) -> Option<CaptureTurn> {
+        open.turn(photo.map(|(id, pixels)| (Some(id), pixels)), film, film_job, Some(mb * MB))
+    }
+
+    fn drawing(mb: i64, pixels: u64) -> Drawing {
+        Drawing {
+            room: Some(mb * MB),
+            pixels,
+        }
+    }
+
+    #[test]
+    fn a_photo_in_the_middle_of_a_film_decides_nothing() {
+        let mut open = CaptureOpen::default();
+        let film = Some(1);
+        assert_eq!(turn(&mut open, None, Some(PREVIEW), film, 0), Some(CaptureTurn::Begins));
+        // the window's frame, a larger photo, the film's next frame
+        assert_eq!(turn(&mut open, None, None, film, 0), None);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, film, 0), None);
+        assert_eq!(turn(&mut open, None, Some(PREVIEW), film, 0), None);
+        // the film over, it ends with the window's frame
+        assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
+        assert!(!open.is_open());
+        assert_eq!(turn(&mut open, None, None, None, 0), None);
+    }
+
+    /// Refused at its own size, a smaller film drawn since does not end it.
+    #[test]
+    fn a_photo_refused_in_the_middle_of_a_film_counts_by_its_own_size() {
+        let now = Instant::now();
+        let mut open = CaptureOpen::default();
+        turn(&mut open, None, Some(PREVIEW), Some(1), 0);
+        assert_eq!(open.drawing().map(|d| d.pixels), Some(PREVIEW));
+        // a photo's preview, the photo itself, a smaller last part of it
+        // and the film's next frame
+        // (a photo's job gives its largest part with each of them)
+        for (photo, film, drawing) in [
+            (Some((1, PREVIEW)), None, PREVIEW),
+            (Some((2, PHOTO)), None, PHOTO),
+            (Some((2, PHOTO)), None, PHOTO),
+            (None, Some(PREVIEW), PREVIEW),
+        ] {
+            assert_eq!(turn(&mut open, photo, film, Some(1), 0), None);
+            assert_eq!(open.drawing().map(|d| d.pixels), Some(drawing));
+        }
+
+        let mut rr = SnapshotRr::NEW;
+        rr.begins(Some(8000 * MB), PREVIEW, false, now);
+        rr.drawn(PREVIEW);
+        rr.draws(drawing(7000, PHOTO));
+        assert!(rr.refuse(now));
+        rr.ends();
+        assert_eq!(rr.refused.map(|r| (r.pixels, r.room)), Some((PHOTO, Some(7000 * MB))));
+        // the next film draws with it, the photo's refusal stays
+        rr.begins(Some(8000 * MB), PREVIEW, false, now);
+        assert!(!rr.held);
+        rr.drawn(PREVIEW);
+        rr.ends();
+        assert!(rr.refused.is_some());
+        assert_eq!(rr.need(PHOTO, now), Some(7256 * MB));
+        // and a film's own refusal after its photo is the film's
+        let mut rr = SnapshotRr::NEW;
+        rr.begins(Some(8000 * MB), PREVIEW, false, now);
+        rr.draws(drawing(7000, PHOTO));
+        rr.draws(drawing(8000, PREVIEW));
+        assert!(rr.refuse(now));
+        assert_eq!(rr.refused.map(|r| (r.pixels, r.room)), Some((PREVIEW, Some(8000 * MB))));
+    }
+
+    /// A film that began long before its refusal: no minute has passed.
+    #[test]
+    fn the_minute_runs_from_the_refusal() {
+        let began = Instant::now();
+        let refused = began + Duration::from_secs(300);
+        let mut rr = SnapshotRr::NEW;
+        rr.begins(Some(8000 * MB), PHOTO, false, began);
+        assert!(rr.refuse(refused));
+        rr.begins(Some(8000 * MB), PHOTO, false, refused + Duration::from_secs(5));
+        assert!(rr.held);
+        rr.begins(Some(8000 * MB), PHOTO, false, refused + Duration::from_secs(61));
+        assert!(!rr.held);
+    }
+
+    #[test]
+    fn a_larger_capture_decides_anew() {
+        let mut open = CaptureOpen::default();
+        // a photo saved as its preview ends, its parts, then the window
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((2, PHOTO)), None, None, 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((2, PHOTO)), None, None, 0), None);
+        assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
+        // a film, a larger photo in its middle, and another photo right
+        // after the film
+        assert_eq!(turn(&mut open, None, Some(PHOTO), Some(1), 0), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((3, PHOTO + 1)), None, Some(1), 0), None);
+        assert_eq!(turn(&mut open, Some((4, PHOTO + 1)), None, None, 0), Some(CaptureTurn::Begins));
+    }
+
+    /// A photo begun in a film's middle that outlasts it draws its next
+    /// parts as its first.
+    #[test]
+    fn a_photo_goes_on_past_its_films_end() {
+        let mut open = CaptureOpen::default();
+        turn(&mut open, None, Some(PREVIEW), Some(1), 3000);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, Some(1), 7000), None);
+        assert_eq!(turn(&mut open, Some((1, PHOTO)), None, None, 2000), None);
+        assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+        assert_eq!(turn(&mut open, None, None, None, 2000), Some(CaptureTurn::Ends));
+    }
+
+    /// The Photo window's preview refreshed as the one before it ends: the
+    /// next one's first frame follows the last's, at the same size.
+    #[test]
+    fn a_photo_of_the_same_size_right_after_another_decides_anew() {
+        let mut open = CaptureOpen::default();
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 300), Some(CaptureTurn::Begins));
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 200), None);
+        assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        assert_eq!(turn(&mut open, Some((2, PREVIEW)), None, None, 3000), Some(CaptureTurn::Begins));
+        assert_eq!(open.drawing(), Some(drawing(3000, PREVIEW)));
+    }
+
+    /// A 360° capture's faces have no number: one decision for the six, and
+    /// another for a photo after them.
+    #[test]
+    fn the_faces_of_a_360_capture_go_on() {
+        let mut open = CaptureOpen::default();
+        let face = Some((None, PREVIEW));
+        assert_eq!(open.turn(face, None, None, Some(300 * MB)), Some(CaptureTurn::Begins));
+        for _ in 0..5 {
+            assert_eq!(open.turn(face, None, None, Some(200 * MB)), None);
+        }
+        assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        assert_eq!(turn(&mut open, Some((1, PREVIEW)), None, None, 200), Some(CaptureTurn::Begins));
+    }
+
+    /// Each photo between two of a film's frames counts by its own size and
+    /// the video memory it began with, the smaller one after the larger and
+    /// one of the same size too, with the window's frame between them or
+    /// none.
+    #[test]
+    fn two_photos_between_a_films_frames_count_each_by_its_own() {
+        for window_between in [true, false] {
+            for (room, pixels) in [(310, PREVIEW), (6000, PHOTO)] {
+                let mut open = CaptureOpen::default();
+                turn(&mut open, None, Some(PREVIEW), Some(1), 300);
+                turn(&mut open, Some((1, PHOTO)), None, Some(1), 7000);
+                assert_eq!(open.drawing(), Some(drawing(7000, PHOTO)));
+                if window_between {
+                    turn(&mut open, None, None, Some(1), 400);
+                }
+                assert_eq!(turn(&mut open, Some((2, pixels)), None, Some(1), room), None);
+                assert_eq!(open.drawing(), Some(drawing(room, pixels)));
+            }
+        }
+    }
+
+    /// A film started between the parts of a photo draws as the photo does,
+    /// and counts by its own size and start; the photo's next parts count by
+    /// the photo's.
+    #[test]
+    fn a_film_started_during_a_photo_counts_by_its_own_size() {
+        for (photo, film) in [(PHOTO, PREVIEW), (PREVIEW, PHOTO)] {
+            let mut open = CaptureOpen::default();
+            let photo_job = Some((1, photo));
+            assert_eq!(turn(&mut open, photo_job, None, None, 7000), Some(CaptureTurn::Begins));
+            for _ in 0..2 {
+                assert_eq!(turn(&mut open, photo_job, Some(film), Some(1), 3000), None);
+                assert_eq!(open.drawing(), Some(drawing(3000, film)));
+                assert_eq!(turn(&mut open, photo_job, None, Some(1), 2000), None);
+                assert_eq!(open.drawing(), Some(drawing(7000, photo)));
+            }
+            // the photo over, the film's frames go on as they began
+            assert_eq!(turn(&mut open, None, None, Some(1), 5000), None);
+            assert_eq!(turn(&mut open, None, Some(film), Some(1), 5000), None);
+            assert_eq!(open.drawing(), Some(drawing(3000, film)));
+            assert_eq!(turn(&mut open, None, None, None, 0), Some(CaptureTurn::Ends));
+        }
+    }
+
+    /// Two films one after the other during one long photo, with a frame
+    /// between them or none: the second counts by the memory free as it
+    /// began.
+    #[test]
+    fn a_second_film_during_a_photo_counts_by_its_own_start() {
+        for frame_between in [true, false] {
+            let mut open = CaptureOpen::default();
+            let photo = Some((1, PHOTO));
+            turn(&mut open, photo, None, None, 7000);
+            turn(&mut open, photo, Some(PREVIEW), Some(1), 3000);
+            if frame_between {
+                assert_eq!(turn(&mut open, photo, None, None, 2000), None);
+            }
+            assert_eq!(turn(&mut open, photo, Some(PREVIEW), Some(2), 300), None);
+            assert_eq!(open.drawing(), Some(drawing(300, PREVIEW)));
+        }
+    }
+
+    /// What the renderer does with a frame's turn.
+    fn follow(rr: &mut SnapshotRr, open: &CaptureOpen, turn: Option<CaptureTurn>, now: Instant) {
+        match (turn, open.drawing()) {
+            (Some(CaptureTurn::Begins), Some(new)) => {
+                rr.begins(new.room, new.pixels, false, now);
+            }
+            (Some(CaptureTurn::Ends), _) => rr.ends(),
+            (None, Some(new)) => rr.draws(new),
+            _ => {}
+        }
+    }
+
+    /// A photo tried again, some of its parts drawn, then a larger film
+    /// started: the photo is not over, and a refusal in it is its second.
+    #[test]
+    fn a_larger_film_does_not_end_the_photo_under_way() {
+        let now = Instant::now();
+        let mut rr = refused_photo(Some(300), now);
+        let mut open = CaptureOpen::default();
+        let photo = Some((1, PHOTO));
+        let began = turn(&mut open, photo, None, None, 600);
+        follow(&mut rr, &open, began, now);
+        assert!(!rr.held);
+        rr.drawn(PHOTO);
+        let film = turn(&mut open, photo, Some(2 * PHOTO), Some(1), 500);
+        follow(&mut rr, &open, film, now);
+        assert!(!rr.held, "the photo's parts all draw the same way");
+        let next = turn(&mut open, photo, None, Some(1), 400);
+        follow(&mut rr, &open, next, now);
+        assert!(rr.refuse(now));
+        assert_eq!(rr.refused.map(|r| (r.times, r.pixels, r.room)), Some((2, PHOTO, Some(600 * MB))));
     }
 }
 

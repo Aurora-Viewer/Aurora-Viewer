@@ -646,7 +646,9 @@ pub(super) fn scroll(
     // the Legacy style sorts as the Legacy Viewer: by name or date, the
     // explorer's columns and reversed orders staying in the Aurora style
     let sort = prefs.sort_for(st.tab);
+    let timed = std::time::Instant::now();
     st.view.prepare(inv, if st.aurora.is_some() { sort } else { sort.legacy() });
+    crate::frame_profile::step("inv_view", timed);
     let collapsed = st.expand_all.take().is_some_and(|open| {
         st.plain.expand(&st.view, inv, root, show_root, prefs.show_library, open);
         !open
@@ -665,7 +667,9 @@ pub(super) fn scroll(
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
+    let timed = std::time::Instant::now();
     st.plain.prepare(&st.view, inv, root, show_root, prefs.show_library);
+    crate::frame_profile::step("inv_tree", timed);
     // what the filter or a closed group hides leaves the selection: a
     // Delete after Ctrl+A acts only on what is shown
     if st.plain.take_hidden() {
