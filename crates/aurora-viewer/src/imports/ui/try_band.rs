@@ -160,7 +160,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     if !entry.from_live {
         // a row of the queue has no watch until it is asked for
         let on = entry.local_live && entry.watch.is_some();
-        if tool_lit(&mut right, p, false, "refresh", aurora_i18n::tr!("import-try-refresh"), on) {
+        let pressed = tool_lit(&mut right, p, false, "refresh", aurora_i18n::tr!("import-try-refresh"), on);
+        #[cfg(test)]
+        right
+            .ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::unique("import_try_refresh"), right.min_rect()));
+        if pressed {
             entry.local_live = !on;
             if entry.local_live {
                 // its maps and level files too, as a local preview watches
@@ -524,6 +529,32 @@ pub(super) mod tests {
             f.click(aurora_i18n::tr!("import-try-on"))
                 .iter()
                 .any(|a| matches!(a, Action::TryOn(row) if *row == id))
+        );
+    }
+
+    /// Refresh turned on for a row of the queue watches its files from the
+    /// stamps of their read, not as they are now: a version saved since the
+    /// read is loaded at the first check. Asked of the disk, the save would
+    /// look like what the row already shows.
+    #[test]
+    fn refresh_turned_on_watches_from_the_read_not_from_the_disk() {
+        let mut f = Fixture::new();
+        let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let path = f.imports.entries[0].path.clone();
+        f.imports.entries[0].read_stamp = vec![(path.clone(), Some((read_at, 7)))];
+        f.frame(Vec::new());
+        let button = f
+            .ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_try_refresh")))
+            .expect("Refresh in the dock");
+        f.click_at(button.center());
+        let entry = &f.imports.entries[0];
+        assert!(entry.local_live, "on");
+        let watch = entry.watch.as_ref().expect("watched");
+        assert_eq!(
+            watch.stamp.iter().find(|(watched, _)| *watched == path).map(|(_, value)| *value),
+            Some(Some((read_at, 7))),
+            "the stamp of the read"
         );
     }
 }

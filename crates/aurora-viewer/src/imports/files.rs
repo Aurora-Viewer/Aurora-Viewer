@@ -1884,6 +1884,113 @@ mod tests {
         assert!(matches!(imports.entries[0].status, Status::Error(_)), "the file it uses is missing");
     }
 
+    /// Reset settings loads a mesh of the queue with the preferences of its
+    /// first load, not today's: a Low file found under the first load's
+    /// endings is found again. A level file asked for before the reset and
+    /// still on its way is left by the draft the reset installs; one asked
+    /// after it applies.
+    #[test]
+    fn reset_takes_the_first_load_preferences_and_leaves_the_files_asked_before() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        std::fs::copy(files.0.join("mesh-demo.dae"), files.0.join("mesh-demo_LOD1.dae")).expect("a Low file beside it");
+        let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &mut entries[0].source else {
+            panic!("mesh")
+        };
+        assert_eq!(draft.lods[1].source, mesh::LodSource::File, "found under the first endings");
+        let scene = draft.scene.clone();
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        // Low's ending emptied in Preferences since: no longer looked for
+        imports.load_preferences.mesh_suffixes[1] = String::new();
+        // a Medium file asked for before the reset, still on its way
+        let early = imports.file_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+            draft.file_asked[mesh::Draft::file_slot(2)] = early;
+        }
+        assert!(imports.reset(id, &jobs, &ctx), "it starts");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        for _ in 0..1000 {
+            if !imports.entries[0].reloading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+        }
+        let medium = |imports: &Imports| match &imports.entries[0].source {
+            Some(Source::Mesh(draft)) => (draft.lods[1].source, draft.lods[2].path.clone()),
+            _ => panic!("mesh"),
+        };
+        assert_eq!(medium(&imports).0, mesh::LodSource::File, "the first load's endings");
+        let other = files.0.join("mesh-demo-collision.dae");
+        let reply = |request: u64| Worker::MeshFile(id, 2, request, Ok((scene.clone(), Default::default(), other.clone(), Vec::new())));
+        imports.tx.send(reply(early)).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_ne!(medium(&imports).1.as_ref(), Some(&other), "asked before the reset: left");
+        let late = imports.file_requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        imports.tx.send(reply(late)).expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        assert_eq!(medium(&imports).1.as_ref(), Some(&other), "asked after it: applied");
+    }
+
+    /// Reload fits a saved triangle target under a level file that shrank
+    /// since, as choosing that file caps it; and a saved collision file
+    /// that is gone, for a shape that does not use it, is forgotten with
+    /// the file found beside the High one, so File asks for one again.
+    #[test]
+    fn reload_fits_saved_targets_and_forgets_the_found_collision_file_with_the_lost_one() {
+        let ctx = egui::Context::default();
+        let (jobs, _results) = crate::scene::jobs::Jobs::new();
+        let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let files = Files::new();
+        std::fs::copy(files.0.join("mesh-demo-collision.dae"), files.0.join("mesh-demo_PHYS.dae")).expect("a collision file beside it");
+        let medium = files.0.join("custom-medium.dae");
+        std::fs::copy(files.0.join("mesh-demo.dae"), &medium).expect("a Medium file");
+        let mut entries = files.load("mesh-demo.dae", Choice::Mesh);
+        let id = entries[0].id;
+        let Some(Source::Mesh(draft)) = &mut entries[0].source else {
+            panic!("mesh")
+        };
+        assert!(draft.physics_path.is_some(), "the collision file found beside it");
+        draft.lods[2].source = mesh::LodSource::File;
+        draft.lods[2].path = Some(medium.clone());
+        draft.lods[2].file = Some(draft.scene.clone());
+        draft.lods[1].source = mesh::LodSource::Legacy;
+        draft.lods[1].error_mode = false;
+        draft.lods[1].triangles = 100;
+        // a collision file chosen once, lost since, the shape a box
+        draft.physics_path = Some(files.0.join("gone-hull.dae"));
+        draft.options.physics_source = 4;
+        // the Medium file saved smaller meanwhile: the 12 triangles of a cube
+        std::fs::copy(files.0.join("mesh-demo-collision.dae"), &medium).expect("saved smaller");
+        let mut imports = Imports {
+            entries,
+            ..Default::default()
+        };
+        assert!(imports.reload(id, &jobs, &ctx), "it starts");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        for _ in 0..1000 {
+            if !imports.entries[0].reloading {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            imports.poll(&ctx, &jobs, &world, &Default::default());
+        }
+        assert!(matches!(imports.entries[0].status, Status::Ready), "reloaded");
+        let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+            panic!("mesh")
+        };
+        assert!(draft.lods[1].triangles <= 12, "under the Medium file: {}", draft.lods[1].triangles);
+        assert!(draft.physics_path.is_none(), "no collision file left for File");
+        assert!(draft.physics_file.is_none());
+    }
+
     /// A stamp describes a read: a level file chosen keeps the stamp taken
     /// before its read, so a save during the read is loaded again; a file a
     /// reload reads for the first time has no stamp of its read and is
