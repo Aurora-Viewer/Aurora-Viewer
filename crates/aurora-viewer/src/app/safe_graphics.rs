@@ -124,10 +124,10 @@ enum Forced {
     /// Settings were kept aside already, and stay ([`keeps_aside`]).
     KeptAlready,
     /// Kept aside now; `replaced`: over settings kept before.
-    Written {
-        replaced: bool,
-    },
-    Failed(std::io::Error),
+    Written { replaced: bool },
+    /// Not written; `kept`: settings kept before are still there (the
+    /// write replaces the file whole or not at all).
+    Failed { error: std::io::Error, kept: bool },
 }
 
 /// The forced safe graphics' backup, on the file's save queue and waited
@@ -136,9 +136,10 @@ enum Forced {
 /// Stay's removal), with no bound but those saves' own (atomic_file.rs).
 /// `level`: the graphics level now.
 fn keep_aside_in_turn(path: &std::path::Path, level: Option<Preset>, backup: Backup) -> Forced {
-    queue_keep_aside(path, level, backup)
-        .recv()
-        .unwrap_or_else(|_| Forced::Failed(std::io::Error::other("the save was dropped")))
+    queue_keep_aside(path, level, backup).recv().unwrap_or_else(|_| Forced::Failed {
+        error: std::io::Error::other("the save was dropped"),
+        kept: false,
+    })
 }
 
 /// [`keep_aside_in_turn`] without the wait: the receiver answers.
@@ -152,7 +153,10 @@ fn queue_keep_aside(path: &std::path::Path, level: Option<Preset>, backup: Backu
         } else {
             match write_backup(&job_path, &backup) {
                 Ok(()) => Forced::Written { replaced: kept },
-                Err(e) => Forced::Failed(e),
+                Err(error) => Forced::Failed {
+                    error,
+                    kept: job_path.exists(),
+                },
             }
         };
         let _ = tx.send(forced);
@@ -223,18 +227,19 @@ fn keeps_aside(kept: bool, level: Option<Preset>) -> bool {
 }
 
 /// The login card once the safe graphics are forced: the way back whenever
-/// settings are kept aside, now or from before (a Use overtaken by the
-/// forced ones wrote them, and its own answer is dropped; an offer's Use
-/// would replace them by the Potato level). `--safe`'s own card stays.
+/// settings are kept aside, now or from before, even when the forced write
+/// failed over them (a Use overtaken by the forced ones wrote them, and its
+/// own answer is dropped; an offer's Use would replace them by the Potato
+/// level). `--safe`'s own card stays.
 /// Nothing kept aside: the card as it was.
 fn card_after_forced(card: Option<SafeGraphics>, forced: &Forced) -> Option<SafeGraphics> {
     match forced {
         Forced::Written { .. } => Some(SafeGraphics::Active),
-        Forced::KeptAlready => match card {
+        Forced::KeptAlready | Forced::Failed { kept: true, .. } => match card {
             Some(SafeGraphics::Asked) => card,
             _ => Some(SafeGraphics::Active),
         },
-        Forced::Failed(_) => card,
+        Forced::Failed { kept: false, .. } => card,
     }
 }
 
@@ -299,7 +304,10 @@ impl App {
             Forced::Written { replaced: false } => {
                 log::info!("safe graphics {why}: Potato level, the settings before kept in {FILE}");
             }
-            Forced::Failed(e) => log::warn!("safe graphics {why}: {FILE} not written ({e}), the Potato level applied all the same"),
+            Forced::Failed { error, kept } => log::warn!(
+                "safe graphics {why}: {FILE} not written ({error}), the Potato level applied all the same{}",
+                if *kept { "; the settings kept before stay" } else { "" }
+            ),
             Forced::KeptAlready => log::info!("safe graphics on {why} (settings kept aside already)"),
         }
         self.login_form.safe_graphics = card_after_forced(self.login_form.safe_graphics, &forced);
@@ -609,10 +617,23 @@ mod tests {
             assert_eq!(card_after_forced(None, &written), Some(SafeGraphics::Active));
             assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &written), Some(SafeGraphics::Active));
         }
+        // not written over settings kept before (a Use's, overtaken): they
+        // stay, and so does the way back
+        let failed = |kept| Forced::Failed {
+            error: std::io::Error::other("refused"),
+            kept,
+        };
+        assert_eq!(card_after_forced(None, &failed(true)), Some(SafeGraphics::Active));
+        assert_eq!(
+            card_after_forced(Some(SafeGraphics::Asked), &failed(true)),
+            Some(SafeGraphics::Asked)
+        );
         // nothing kept aside: nothing to restore, the card as it was
-        let failed = Forced::Failed(std::io::Error::other("refused"));
-        assert_eq!(card_after_forced(None, &failed), None);
-        assert_eq!(card_after_forced(Some(SafeGraphics::Offer), &failed), Some(SafeGraphics::Offer));
+        assert_eq!(card_after_forced(None, &failed(false)), None);
+        assert_eq!(
+            card_after_forced(Some(SafeGraphics::Offer), &failed(false)),
+            Some(SafeGraphics::Offer)
+        );
     }
 
     /// A backup replaces the older one whole, and one that cannot be written
