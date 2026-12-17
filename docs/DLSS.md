@@ -279,10 +279,23 @@ evaluate refuses Ray Reconstruction is drawn with super resolution, at once
 where it can be (a refused feature or guides), from the next frame or 360°
 face otherwise; the frame whose evaluate failed is itself drawn by FSR.
 From there every capture, of any size and in any later photo or film,
-draws super resolution until **Try again** (shown then too while Ray
-Reconstruction is on, with a note under the choice), another model or the
-next device, while the window
-goes on drawing Ray Reconstruction. The tiles of a tiled photo drawn
+draws super resolution until one begins with enough more video memory
+free: 256 MB more than the refused one began with, that room counted by the
+pixels of each one's largest part. A minute after a first refusal, three quarters
+of what was free then is enough, once: another program may have taken the
+memory for a moment. (Memory another program lets go counts after 60 seconds: the viewer
+goes by the lowest budget of that long.) Ray Reconstruction is then tried again by itself,
+for the whole photo, film or 360° capture, never from one of its parts to
+the next, nor for one that begins within two seconds of the last; a photo
+taken while a film is rendered to files goes as the film does, and a film
+started during a photo as the photo does, whatever their sizes, though what
+each is refused counts by its own size and the memory free as it began. A smaller
+capture that draws with it (the Photo window's preview) leaves the larger
+one's refusal as it was. After three refusals, or without a reading of the
+video memory, only **Try again** (shown meanwhile too while Ray
+Reconstruction is on, with a note under the choice that says which), another
+model or the next device does it. The window
+goes on drawing Ray Reconstruction all along. The tiles of a tiled photo drawn
 before the refusal stay Ray Reconstruction's. The pipelines without the
 guides are compiled once, at the next capture; the window's frames between
 captures draw super resolution with them until no capture has followed for
@@ -328,8 +341,23 @@ Reflex. It runs until neither frame generation nor Reflex wants the
 presenter (both off, the window behind another, or DLSS not drawing:
 *Reflex*, below), except while the
 second camera holds the window: the presenter starts once it closes. A
-presenter that stalled (a frame's images not given back within a second)
-is tried once more 5 seconds later; a second stall keeps the fallback.
+presenter that stalled (no frame's images given back for 10 seconds) is
+tried once more 5 seconds later; a second stall keeps the fallback.
+
+**A presenter that is behind.** The compositor may give the presenter no
+window image for a while, as it can when the window is not on screen: the
+presenter then keeps a frame for up to a second. The viewer does not wait
+with it: it skips its frames, about 60 a second, until the presenter has
+given back the last one it took, and the windows outside the viewer's are
+still drawn. sl-ngx says when its window takes no frames
+(`slngxPresenterGetWindow`: a wait of 0.25 s, past the hitches of a window
+that is shown) and when it takes them again (eight in a row without a wait
+of 0.1 s). Only the first frame that finds no room waits 0.1 s for it,
+the next ones less; the presenter's pace before the input waits for
+nothing then, nor does Reflex's sleep while the presenter is behind.
+With an sl-ngx that does not say, the viewer counts 0.3 s without a
+frame given back. The log says when it starts (`sl-ngx's presenter is
+behind`) and when it ends (`keeps up again`, with the frames skipped).
 
 **Turned off after failures in a row.** Ten frames in a row that frame
 generation fails on turn it off, as if its setting were: NGX's feature is
@@ -380,11 +408,11 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `37f716e`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md), motion vectors handed to
-NGX in pixels, frame generation made again after a GPU recovery and kept
-through a frame NGX refuses, and the viewer builds it again at start after
-an update), the SDK's
+builds `de3d72f`, the presenter with its review fixes, its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and its word on whether the
+window takes frames, motion vectors handed to NGX in pixels, frame
+generation made again after a GPU recovery and kept through a frame NGX
+refuses, and the viewer builds it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
 off and not offered (on, it can always be turned off, with a note under it).
@@ -601,13 +629,13 @@ frame rate limit applies.
     window (tried again once it closes), `AURORA_PRESENT_MODE` forcing
     another mode than Fifo, the window's surface not let go or the
     presenter not starting (a Vulkan result, a format it is not given),
-    or the presenter stopped: a
-    frame not released within 1 s, a pause refused, or the video memory
+    or the presenter stopped: no
+    frame released for 10 s, a pause refused, or the video memory
     refusing its ring. Each refusal holds
     while Reflex or frame generation runs, and is tried again once neither
     does: both off, the window behind another, or DLSS not drawing (as
-    for frame generation, a presenter that stopped can then wait up to 1 s
-    again before it refuses). A Reflex sleep or marker call that fails
+    for frame generation, a presenter that stopped then has 10 s again
+    before it refuses). A Reflex sleep or marker call that fails
     turns Reflex off on the running presenter with frame generation on
     (a mode refused is asked again at the next frame, the sleep and
     markers going on); on a presenter
@@ -658,7 +686,9 @@ more than K does.
   launch, whatever the setting; `AURORA_DLSS_RR_PRESET=<n>` uses NVIDIA's
   Ray Reconstruction preset `n` (4 D, 5 E, 6 F; 0 NVIDIA's own).
   `AURORA_DLSS_RR_FAIL=1` has the viewer refuse Ray Reconstruction as if
-  Streamline had, to check the fall back to super resolution. Its other debug
+  Streamline had, to check the fall back to super resolution;
+  `AURORA_DLSS_RR_FAIL=snapshot:<from>[-<to>]` refuses it for the photos
+  and films alone (docs/TESTING.md). Its other debug
   variables (`AURORA_DLSS_RR_SHOW`, `AURORA_DLSS_RR_TRANSPOSED`,
   `AURORA_DLSS_RR_BEHIND`) and the traced passes' denoisers
   (`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`) are in docs/TESTING.md.

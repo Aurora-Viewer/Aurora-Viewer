@@ -379,10 +379,17 @@ pub fn dlss_rr_refused() -> bool {
     dlss::rr_refused_here()
 }
 /// DLSS Ray Reconstruction refused for a photo or film frame on this device:
-/// the captures draw super resolution, the window keeps it, until
-/// [`dlss_retry`], another model or the next device (dlss.rs).
+/// the captures as large draw super resolution, the window keeps it, until
+/// one draws with it again ([`dlss_rr_snapshot_waits`]), [`dlss_retry`],
+/// another model or the next device (dlss.rs).
 pub fn dlss_rr_snapshot_refused() -> bool {
     dlss::snapshot_rr_refused_here()
+}
+/// That refusal is tried again by itself, at a photo or film that begins
+/// with enough more video memory free; if not, only [`dlss_retry`] or
+/// another model does.
+pub fn dlss_rr_snapshot_waits() -> bool {
+    dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
@@ -1222,7 +1229,7 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
-fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_fx_under_waves_noinline(p:vec3<f32>)->bool {{return false;}}
 fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;

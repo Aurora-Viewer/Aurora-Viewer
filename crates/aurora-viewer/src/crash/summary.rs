@@ -93,7 +93,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         .and_then(|code| code.trim().strip_prefix("0x").and_then(hex32));
     // A failed allocation counts only when the process then failed fast (or
     // nobody saw how it ended): one that was handled leaves a note too.
-    let oom = out_of_memory(&text("oom.txt")).filter(|_| matches!(exit_code, None | Some(FAST_FAIL)));
+    // Nor does one before the window was given up, which ended the session.
+    let window_refused = super::ended_window_refused(dir);
+    let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
     } else if let Some((size, _)) = &oom {
@@ -107,6 +109,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         (format!("Native exception 0x{code:08X}"), format!("native exception 0x{code:08X}"))
     } else if let Some((number, name)) = native_text.lines().next().and_then(native_signal) {
         (format!("Native signal {name} ({number})"), format!("native signal {name}"))
+    } else if window_refused {
+        (
+            "Window refused by the graphics driver".to_owned(),
+            "window refused by the graphics driver".to_owned(),
+        )
     } else if dir.join("failure.txt").exists() {
         // Its text is an error chain with paths: the kind alone is public.
         (
@@ -282,7 +289,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             // the same filter as the Last state rows: a value the watchdog
             // wrote is published only in a known shape
             loss_value("preset").and_then(state_value).as_deref(),
-            gpu.as_deref().and_then(driver_version),
+            gpu.as_deref().and_then(|gpu| driver_version(gpu, installed_driver_in(&head))),
             !text("overlay-hooks.txt").trim().is_empty(),
         );
         // right under the crash's kind, whichever rows come before it
@@ -621,7 +628,10 @@ fn vram_headroom(value: &str) -> Option<u8> {
     (budget > 0 && used <= budget).then(|| (((budget - used) * 100) / budget).min(100) as u8)
 }
 
-fn driver_version(gpu: &str) -> Option<String> {
+/// The GPU's vendor and driver version for the risk factors, from the GPU
+/// line; else Windows' version of the driver (`installed`, the driver
+/// check's line), which Intel's Vulkan driver gives instead of its own.
+fn driver_version(gpu: &str, installed: Option<&str>) -> Option<String> {
     let lower = gpu.to_ascii_lowercase();
     let vendor = if lower.contains("nvidia") {
         "NVIDIA"
@@ -632,16 +642,38 @@ fn driver_version(gpu: &str) -> Option<String> {
     } else {
         return None;
     };
-    let tail = gpu.split("driver ").nth(1)?;
+    // the driver field of the GPU line (`… (Vulkan, driver <name> <info>,
+    // memory …)`, aurora-render's main_thread.rs): after its first "driver ",
+    // which AMD's Windows name repeats ("AMD proprietary driver 26.3.1"),
+    // and before the memory field, whose "0 MB" read as Intel's version
+    // when its driver gives none ("Intel Corporation Intel driver")
+    let tail = gpu
+        .split_once("driver ")
+        .and_then(|(_, tail)| tail.split(',').next())
+        .unwrap_or_default();
     // the leading digits and points of the first token that starts with a
     // digit: `26.2.5` from Mesa's `26.2.5-arch3.1`, a distribution's suffix
-    let version = tail.split_whitespace().find_map(|token| {
-        let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
-        let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
-        let token = token[..end].trim_end_matches('.');
-        (!token.is_empty() && token.len() <= 24).then_some(token)
-    })?;
+    let version = tail
+        .split_whitespace()
+        .find_map(|token| {
+            let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
+            let token = token[..end].trim_end_matches('.');
+            (!token.is_empty() && token.len() <= 24).then_some(token)
+        })
+        .or(installed)?;
     Some(format!("{vendor} driver {version}"))
+}
+
+/// Windows' version of the graphics driver, from the driver check's line
+/// (`graphics driver: <driver>, installed 2024-03-12 as 31.0.101.5333: …`,
+/// app/driver_check.rs, Windows only), in the start of the session log.
+fn installed_driver_in(log: &str) -> Option<&str> {
+    let (_, line) = log.lines().find_map(|line| line.split_once("] graphics driver: "))?;
+    let (_, version) = line.split_once(", installed ")?.1.split_once(" as ")?;
+    let version = version.split(':').next()?.trim();
+    let digits = version.chars().all(|c| c.is_ascii_digit() || c == '.') && version.contains(|c: char| c.is_ascii_digit());
+    (digits && version.len() <= 24).then_some(version)
 }
 
 /// The GPU device losses the session recovered from (`gpu-recoveries.txt`:
@@ -1873,6 +1905,31 @@ mod tests {
             Some("Intel(R) UHD Graphics (integrated, 512 MB, cannot present to the window)")
         );
         assert_eq!(gpu_in("[t INFO  viewer] nothing about the card\n"), None);
+    }
+
+    #[test]
+    fn a_refused_window_has_its_own_title_and_other_failures_stay_private() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("failure.txt"), super::super::WINDOW_REFUSED).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(
+            summary.body.contains("| Crash | Window refused by the graphics driver |"),
+            "{}",
+            summary.body
+        );
+        // an allocation that failed earlier and was handled is not the cause
+        std::fs::write(dir.join("oom.txt"), OOM).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("Out of memory ("), "{}", summary.body);
+        std::fs::remove_file(dir.join("oom.txt")).unwrap();
+        // any other failure: the kind alone, never its text
+        std::fs::write(dir.join("failure.txt"), "Viewer startup / event loop error: PRIVATE_TEXT").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: startup or event loop failure (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("PRIVATE_TEXT"), "{}", summary.body);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -3200,19 +3257,99 @@ mod tests {
     #[test]
     fn driver_risk_label_keeps_only_known_vendor_and_numeric_version() {
         assert_eq!(
-            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)"),
+            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)", None),
             Some("NVIDIA driver 581.57".into())
         );
         assert_eq!(
-            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))"),
+            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))", None),
             Some("AMD driver 25.2.0".into())
         );
         // a distribution's suffix (#2482's report)
         assert_eq!(
-            driver_version("AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)"),
+            driver_version(
+                "AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)",
+                None
+            ),
             Some("AMD driver 26.2.5".into())
         );
-        assert_eq!(driver_version("Unknown hardware"), None);
+        assert_eq!(driver_version("Unknown hardware", None), None);
+        // the GPU rows of real reports: AMD's Windows driver names itself a
+        // driver before its version (#5209, #6169)
+        assert_eq!(
+            driver_version(
+                "AMD Radeon(TM) Graphics (Vulkan, driver AMD proprietary driver 26.3.1 (AMD proprietary shader compiler), memory 0 MB dedicated + 1361 MB shared)",
+                None
+            ),
+            Some("AMD driver 26.3.1".into())
+        );
+        assert_eq!(
+            driver_version(
+                "AMD Radeon RX 7600S (Vulkan, driver AMD proprietary driver 24.10.36.04 (LLPC), memory 8176 MB dedicated)",
+                None
+            ),
+            Some("AMD driver 24.10.36.04".into())
+        );
+        // Intel's Windows driver gives no version: none, never the memory's 0 (#3240)
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                None
+            ),
+            None
+        );
+        // Intel on Linux: Mesa's version
+        assert_eq!(
+            driver_version(
+                "Intel(R) Iris(R) Xe Graphics (TGL GT2) (Vulkan, driver Intel open-source Mesa driver Mesa 25.2.4, memory 0 MB dedicated + 7820 MB shared)",
+                None
+            ),
+            Some("Intel driver 25.2.4".into())
+        );
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                None
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+        // Intel on Windows: the version the driver check read from the registry
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                Some("31.0.101.5333")
+            ),
+            Some("Intel driver 31.0.101.5333".into())
+        );
+        // the Vulkan driver's own version first
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                Some("32.0.15.8157")
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+    }
+
+    #[test]
+    fn the_installed_driver_version_from_the_driver_check() {
+        let log = "[t INFO  aurora_render::main_thread] GPU: Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)\n\
+                   [t INFO  aurora_viewer::app::driver_check] graphics driver: Intel Corporation Intel driver, installed 2024-03-12 as 31.0.101.5333: recent enough\n";
+        assert_eq!(installed_driver_in(log), Some("31.0.101.5333"));
+        let old = "[t WARN  aurora_viewer::app::driver_check] graphics driver: AMD proprietary driver 23.19.25.03 (AMD proprietary shader compiler), installed 2023-01-02 as 31.0.12029.1003: out of date, installed 47 months ago\n";
+        assert_eq!(installed_driver_in(old), Some("31.0.12029.1003"));
+        // Linux and macOS: no installed version
+        assert_eq!(
+            installed_driver_in("[t INFO  aurora_viewer::app::driver_check] graphics driver: radv Mesa 26.3.1-arch1.3: recent enough\n"),
+            None
+        );
+        assert_eq!(installed_driver_in(""), None);
+        // only digits and points are published, at most 24 of them
+        let line = |version: &str| {
+            format!("[t INFO  aurora_viewer::app::driver_check] graphics driver: x, installed 2024-03-12 as {version}: recent enough\n")
+        };
+        assert_eq!(installed_driver_in(&line("31.0.x")), None);
+        assert_eq!(installed_driver_in(&line("...")), None);
+        assert_eq!(installed_driver_in(&line(&"1.".repeat(13))), None);
     }
 
     #[test]
