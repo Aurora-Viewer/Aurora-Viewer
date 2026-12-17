@@ -5141,8 +5141,12 @@ impl App {
                 self.login_progress = None;
                 // wrong name / password: do not try the remembered one again
                 if bad_credentials && self.login_form.password.is_empty() && self.login_form.stored.take().is_some() {
-                    crate::credentials::forget(&self.settings.login_uri(), &self.settings.username);
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    if self.login_form.may_forget_password(&key) {
+                        crate::credentials::forget(&self.settings.login_uri(), &self.settings.username);
+                    } else {
+                        log::info!("credential store: refused password not removed now, the store refused this account's read");
+                    }
                     self.login_form.password_forgotten(&key);
                     if let Some(mut account) = self.login_form.accounts.iter().find(|account| account.key() == key).cloned() {
                         account.remember_password = false;

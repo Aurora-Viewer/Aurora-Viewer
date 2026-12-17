@@ -156,6 +156,10 @@ pub struct LoginForm {
     pub store_dismissed: bool,
     /// "Try again" was pressed under that message.
     pub store_retry: bool,
+    /// The account whose read the store refused, kept when the login screen
+    /// forgets which account it read (a login, then the screen again): it
+    /// is not read again before Try again, another account or a new start.
+    pub refused_for: Option<(String, String)>,
     /// The account `--login` selected, while its remembered password and
     /// authorization are still being read: the login starts once they are
     /// (`auto_login_step`).
@@ -474,9 +478,11 @@ impl LoginForm {
         let changed = self.stored_for.as_ref() != Some(key);
         let retry = std::mem::take(&mut self.store_retry);
         let focus = std::mem::take(&mut self.store_focus);
-        if changed || retry {
+        // the refused account shown again after a login keeps its mark
+        if retry || (changed && self.refused_for.as_ref() != Some(key)) {
             self.store_refused = false;
             self.store_dismissed = false;
+            self.refused_for = None;
         }
         if retry {
             self.mfa_for = None;
@@ -586,6 +592,7 @@ impl LoginForm {
         use crate::credentials::Read;
         let request = self.take_store_read(read.id, key)?;
         self.store_dismissed = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
+        self.refused_for = self.store_dismissed.then(|| key.clone());
         if let Some(password) = read.password
             && remember_password
         {
@@ -632,11 +639,15 @@ impl LoginForm {
 
     /// Whether a login of `key` with Remember password off removes the
     /// password the store may still keep for it, as the reference viewers
-    /// do. Not when the store refused this account's read in this session:
+    /// do, and whether a refused login forgets the remembered password it
+    /// used. Not when the store refused this account's read in this session:
     /// the removal would open its unlock dialog again; switching Remember
     /// password off already removed it, and the next login does it.
     pub fn may_forget_password(&self, key: &(String, String)) -> bool {
-        !(self.store_dismissed && self.stored_for.as_ref() == Some(key))
+        // nor while its read still waits: refused, the removal would come
+        // right after it
+        let waiting = self.store_read.as_ref().is_some_and(|read| read.key == *key);
+        !waiting && self.refused_for.as_ref() != Some(key)
     }
 
     /// Whether the shown account's remembered password is read now: with
@@ -2596,6 +2607,19 @@ mod tests {
             );
             assert!(!form.may_forget_password(&alpha), "nor the password by the login that follows");
             assert!(form.may_forget_password(&key("synthetic.beta")));
+            // a login, then the login screen again (logout): the screen
+            // forgets the account it read, not that the store refused it
+            form.stored = None;
+            form.stored_for = None;
+            form.store_read = None;
+            for frame in 0..20 {
+                assert_eq!(
+                    sync_frame(&mut form, &alpha, &mut remember, &mut store),
+                    None,
+                    "after login {frame}"
+                );
+            }
+            assert_eq!(store.asked.len(), 1);
             if !remember {
                 // Remember password turned on after the refusal: still nothing
                 let mut on = true;
@@ -2658,12 +2682,14 @@ mod tests {
     #[test]
     fn a_2fa_authorization_is_removed_after_a_login_only_when_its_read_was_answered_or_the_box_changed() {
         let alpha = key("synthetic.alpha");
-        // never answered: the read still waits
+        // never answered: the read still waits, and neither the
+        // authorization nor the password is removed behind it
         let mut form = LoginForm::default();
         let mut store = Store::default();
         let mut remember = false;
         sync_frame(&mut form, &alpha, &mut remember, &mut store);
         assert!(!form.may_forget_mfa(&alpha));
+        assert!(!form.may_forget_password(&alpha));
         // the user unticked Remember 2FA: their choice
         form.remember_mfa_touched = true;
         assert!(form.may_forget_mfa(&alpha));
@@ -2673,6 +2699,7 @@ mod tests {
         sync_frame(&mut form, &alpha, &mut remember, &mut store);
         answer(&mut form, &alpha, remember, &store);
         assert!(form.may_forget_mfa(&alpha));
+        assert!(form.may_forget_password(&alpha));
         assert!(!form.may_forget_mfa(&key("synthetic.beta")));
         // another account shown: its own read decides
         sync_frame(&mut form, &key("synthetic.beta"), &mut remember, &mut store);
