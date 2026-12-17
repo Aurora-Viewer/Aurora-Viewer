@@ -201,8 +201,10 @@ fn folder_target(
     menu::context_menu(response, p, |ui| context::show(ui, p, inv, id, st, prefs, facts, actions));
 }
 
-/// Show the explorer in `folder`.
+/// Show the explorer in `folder`: the user's own move, which a copied
+/// folder still waiting does not undo (`InventoryUi::view_changed`).
 fn browse(st: &mut InventoryUi, prefs: &InventoryPreferences, folder: Uuid) {
+    st.view_changed();
     set_tab(st, prefs, 0);
     st.search.clear();
     st.browse = folder;

@@ -357,7 +357,7 @@ fn sort_menu(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut I
         ] {
             if menu::check(ui, p, "search", label, prefs.search_field == field, true) && prefs.search_field != field {
                 prefs.search_field = field;
-                st.search_field_changed();
+                st.view_changed();
             }
         }
     });

@@ -608,9 +608,9 @@ struct PendingSelect {
     view: (usize, String, view::Filters),
     /// The text the explorer's folder filter applies (`aurora::filter`).
     folder_filter: String,
-    /// `InventoryUi::search_field_changes` then: "Search in" lives in the
-    /// preferences, which the snapshot does not see.
-    search_field_changes: u64,
+    /// `InventoryUi::view_changes` then: the changes of the view the
+    /// snapshot does not see (`view_changed`).
+    view_changes: u64,
 }
 
 impl PendingSelect {
@@ -622,7 +622,7 @@ impl PendingSelect {
             selection: st.selection.clone(),
             view: (st.tab, st.search.clone(), st.filters.clone()),
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
-            search_field_changes: st.search_field_changes,
+            view_changes: st.view_changes,
         }
     }
 
@@ -634,7 +634,7 @@ impl PendingSelect {
             || self.view.1 != st.search
             || self.view.2 != st.filters
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
-            || self.search_field_changes != st.search_field_changes
+            || self.view_changes != st.view_changes
     }
 }
 
@@ -1008,8 +1008,9 @@ pub struct InventoryUi {
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
     copied_pin: Option<CopiedPin>,
-    /// How many times this window changed "Search in" (`search_field_changed`).
-    search_field_changes: u64,
+    /// How many changes of the view the user made that `PendingSelect`
+    /// does not see in its snapshot (`view_changed`).
+    view_changes: u64,
     copied_row: Option<CopiedRow>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
@@ -1686,12 +1687,15 @@ impl InventoryUi {
         }
     }
 
-    /// The user picked another "Search in" field (the Aurora menu, the
-    /// Legacy combo box): what a search lists changes, which cancels a
-    /// copied folder still waiting as a change of the search does
-    /// (`PendingSelect`).
-    pub(super) fn search_field_changed(&mut self) {
-        self.search_field_changes = self.search_field_changes.wrapping_add(1);
+    /// The user changed the view in a way the waiting copied folder's
+    /// snapshot does not see (`PendingSelect`), which cancels it as a change
+    /// of the search does: another "Search in" field (the Aurora menu, the
+    /// Legacy combo box), which lives in the preferences, or a sidebar click
+    /// in the explorer, which can leave the tab, search and filters as they
+    /// were (the reveal would otherwise take the explorer back to the
+    /// folder's parent).
+    pub(super) fn view_changed(&mut self) {
+        self.view_changes = self.view_changes.wrapping_add(1);
     }
 
     /// The explorer emptied its folder filter itself, on going into the
@@ -4846,7 +4850,7 @@ mod tests {
         let mut st = user();
         st.show_copied_folder(&inv, &prefs, folder);
         st.take_visible();
-        st.search_field_changed();
+        st.view_changed();
         st.visible.push(folder);
         st.take_visible();
         assert_eq!(st.selected, Some(other), "the folder is not selected over the user's row");
@@ -4858,7 +4862,7 @@ mod tests {
         st.visible.push(folder);
         st.take_visible();
         assert_eq!(st.selected, Some(folder));
-        st.search_field_changed();
+        st.view_changed();
         st.drop_stale_pending();
         assert!(st.copied_pin.is_none());
         assert_eq!(st.selected, Some(other), "the user's selection is back");

@@ -2404,6 +2404,48 @@ mod tests {
         assert!(h.st.pending_select.is_none());
     }
 
+    /// Review of PR #5711: on All with nothing filtered, a sidebar click
+    /// leaves the tab, search and filters as they were. When the copy's reply
+    /// lands in the very frame of the click, the waiting folder's reveal does
+    /// not take the explorer back to the folder's parent: the click is the
+    /// user's move (`InventoryUi::view_changed`).
+    #[test]
+    fn a_sidebar_click_in_the_frame_a_copy_arrives_is_not_undone() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let folder = Uuid::from_u128(7_000_001);
+        assert_eq!(h.st.tab, 0);
+        let (&target, &rect) =
+            h.st.side
+                .drawn
+                .iter()
+                .filter(|(id, _)| **id != root)
+                .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
+                .expect("a sidebar folder");
+        let pos = egui::pos2(rect.right() - 30.0, rect.center().y);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+        h.run(vec![button(true)]);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![button(false)]);
+        h.frames(3);
+        assert_eq!(h.st.tab, 0);
+        assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's parent");
+        assert!(h.st.pending_select.is_none());
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
     /// #5646 on All, the explorer in another folder with its folder filter
     /// open: the reveal goes into the copied folder's parent, which empties
     /// the filter (another folder), and the folder is still selected. A

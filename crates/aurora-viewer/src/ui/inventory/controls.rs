@@ -273,7 +273,7 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
                     (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
                 ] {
                     if ui.selectable_value(&mut prefs.search_field, field, label).changed() {
-                        st.search_field_changed();
+                        st.view_changed();
                     }
                 }
                 // A mode, not a field: it keeps the typed text as rules.
