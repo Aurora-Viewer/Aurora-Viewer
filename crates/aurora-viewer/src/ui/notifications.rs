@@ -586,8 +586,8 @@ pub(super) fn card(
                     // between two layouts frame after frame (#5768, as
                     // the preview in #4633).
                     let text_w = super::widgets::scrolled_width(ui).max(1.0);
-                    // Alchemy's rule for a script's dialog: the symbols its
-                    // text fonts have stay text (#6686, `Emoji::has`)
+                    // Firestorm's rule for a script's dialog: the symbols
+                    // its text fonts have stay text (#6686, `Emoji::has`)
                     emoji.script_dialog(|emoji| {
                         egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             ui.set_width(text_w);
@@ -1088,7 +1088,7 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
 
 /// Keep the real button's input, label and tooltip, and paint its laid-out
 /// text with the same color emoji renderer as the nearby-chat lines, by
-/// Alchemy's rule for a script's dialog: ▶ and ◀ stay triangles (#6686).
+/// Firestorm's rule for a script's dialog: ▶ and ◀ stay triangles (#6686).
 fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
     emoji.script_dialog(|emoji| script_button_in(ui, p, emoji, label, size))
 }
@@ -1902,7 +1902,7 @@ mod tests {
                     0 => "🌸 Flower".to_owned(),
                     1 => "✨ Sparkles".to_owned(),
                     2 => "🎵 Music".to_owned(),
-                    // text in a script's dialog, as in Alchemy's (#6686)
+                    // text in a script's dialog, as in Firestorm's (#6686)
                     3 => "▶\u{FE0F} Next".to_owned(),
                     _ => format!("Choice {i:02}"),
                 })

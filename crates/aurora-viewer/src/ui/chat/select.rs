@@ -658,6 +658,18 @@ pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &st
     atom_end_shaped(ui, behind, text, Shape::Atom(rect));
 }
 
+/// Text of the line that nothing draws (a variation selector after a symbol
+/// drawn as text: no text font has a glyph for it): copied with the line, so
+/// that its text stays the message's and the copy keeps every character.
+pub fn hidden(text: &str) {
+    CURRENT.with_borrow_mut(|c| {
+        if let Some(c) = c.as_mut() {
+            c.chars += text.chars().count();
+            c.text.push_str(text);
+        }
+    });
+}
+
 /// [`atom_end`] for a piece that may wrap (a link, [`row_rects`]): selected,
 /// its background is under each of its rows, not under their union, which
 /// covered the sender's name before a link that started on the name's row

@@ -3502,10 +3502,12 @@ badge), clickable. With `AURORA_DEMO_NOTIFS=legacy` and a capture before
 frame 700, the same menu in the Legacy toasts. `emoji` (#5418): color emoji
 in the message and fixed button labels, a blank line, a heart with its
 variation selector and a web link. Check the pictures, wrapping, links,
-button order and full label tooltips in both notification styles. `symbols` (#6686): a script's dialog drawn as Alchemy's, every triangle
+button order and full label tooltips in both notification styles.
+`symbols` (#6686): a script's dialog drawn as Firestorm's, every triangle
 as text (▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E or
 U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
-then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ 🔥 🌡 as pictures.
+then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 as pictures (⏯ and ❣ have no
+text glyph: never an empty box).
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's
