@@ -1952,20 +1952,30 @@ impl FrameProfile {
         // time and leave it detached at the deadline; a stopped
         // filesystem still cannot hold shutdown indefinitely (the
         // waits are at most two bounds in the worst case)
-        let retry_due = (self.trace.is_some() && !self.trace_dumped) || (self.trace.is_none() && self.trace_snapshot.is_some());
-        // a writer left detached at the bound may already have
+        let active_due = self.trace.is_some() && !self.trace_dumped;
+        let snapshot_due = self.trace.is_none() && self.trace_snapshot.is_some();
+        // A writer left detached at the bound may already have
         // renamed its trace into place at an explicit path without
-        // returning: retrying the older kept capture would
-        // overwrite that newer committed trace. (The default path
-        // is immune: a fresh timestamped name, written without
-        // replacing.) A writer that returned an error inside the
-        // wait was joined above and settled, so its kept recording
-        // retries here as usual.
-        if retry_due && (joined || self.trace_path.is_none()) {
+        // returning. The older kept capture must then not retry
+        // over it — but a newer active recording is not that older
+        // capture: it is saved under a default name instead, so
+        // neither dump can overwrite the other and commit order
+        // (renames happen in dump order) is preserved. (The
+        // default path is immune throughout: a fresh timestamped
+        // name, written without replacing.) A writer that returned
+        // an error inside the wait was joined above and settled, so
+        // its kept recording retries here as usual.
+        if active_due && !joined {
+            let explicit = self.trace_path.take();
             if let Err(e) = self.dump_trace_async(false) {
                 log::warn!("profile trace: {e}");
             }
-        } else if retry_due {
+            self.trace_path = explicit;
+        } else if active_due || (snapshot_due && (joined || self.trace_path.is_none())) {
+            if let Err(e) = self.dump_trace_async(false) {
+                log::warn!("profile trace: {e}");
+            }
+        } else if snapshot_due {
             log::warn!("profile trace: a dump is still writing at shutdown; the older kept capture is not retried over it");
         }
         self.join_writer(Some(Instant::now() + EXIT_DUMP_WAIT));
@@ -2294,7 +2304,7 @@ impl FrameProfile {
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
         if let Some(ms) = render.gpu_fg {
             p.gpu_fg += ms;
-            p.gpu_fg_frames += 1;
+            p.gpu_fg_frames += render.gpu_fg_samples.max(1);
         }
         if let Some(e) = render.gpu_effects {
             add(&mut p.gpu_effects, &e);

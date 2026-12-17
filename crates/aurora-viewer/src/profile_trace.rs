@@ -145,12 +145,16 @@ struct WorkerSample {
     power: Option<(f64, f64)>,
 }
 
-/// What the probe thread sends: when the interval ended, how long it
-/// was, each group's CPU time in it (ms) when the thread snapshot
-/// succeeded, the process's memory, and the system's power state when
-/// it reports one.
+/// What the probe thread sends: when the interval ended, how long
+/// it was (the memory rates' span), how long since the last
+/// successful thread snapshot (the group shares' span: the CPU
+/// baseline only advances on success, so a failed snapshot's time
+/// stays in the next reading's span), each group's CPU time in
+/// that span (ms) when the snapshot succeeded, the memory, and
+/// the system's power state when it reports one.
 type WorkerReading = (
     Instant,
+    Duration,
     Duration,
     Option<Vec<GroupTime>>,
     Option<ProcessMemory>,
@@ -411,6 +415,7 @@ impl Recorder {
             let mut before: HashMap<u32, u64> = HashMap::new();
             let _ = crate::sys_probe::sample_group_times(main_id, &mut before);
             let mut at = Instant::now();
+            let mut ok_at = at;
             while !stopping.load(Ordering::Relaxed) {
                 // in short slices, so stopping joins promptly
                 for _ in 0..25 {
@@ -430,9 +435,16 @@ impl Recorder {
                 let now = Instant::now();
                 let elapsed = now.duration_since(at);
                 at = now;
+                // the group span runs since the last successful
+                // snapshot (its CPU baseline kept on failure): a
+                // failed sample's time stays in the next span
+                let group_elapsed = now.duration_since(ok_at);
+                if groups.is_some() {
+                    ok_at = now;
+                }
                 // full (nobody drains) or gone (recorder dropped):
                 // the sample is dropped, never waited on
-                let _ = tx.try_send((now, elapsed, groups, memory, power));
+                let _ = tx.try_send((now, elapsed, group_elapsed, groups, memory, power));
             }
         });
         match spawned {
@@ -462,13 +474,13 @@ impl Recorder {
         let Some(rx) = &self.worker_rx else {
             return;
         };
-        while let Ok((at, interval, groups, memory, power)) = rx.try_recv() {
+        while let Ok((at, interval, group_interval, groups, memory, power)) = rx.try_recv() {
             // a failed thread snapshot reads as no groups: not an
             // exit wave, just no group reading this sample (the
             // memory counters below still ride it)
             let groups_valid = groups.is_some();
             let groups = groups.unwrap_or_default();
-            let interval_ms = interval.as_secs_f64() * 1000.0;
+            let interval_ms = group_interval.as_secs_f64() * 1000.0;
             // zero groups stay: a Perfetto counter holds its last
             // value, so an idle group must be emitted as 0.0 to fall
             let groups: Vec<(String, f64, f64, usize)> = groups
@@ -2319,6 +2331,7 @@ mod tests {
         tx.send((
             t0 + Duration::from_millis(5),
             Duration::from_millis(250),
+            Duration::from_millis(250),
             Some(vec![group(125.0)]),
             None,
             None,
@@ -2326,6 +2339,7 @@ mod tests {
         .expect("send busy");
         tx.send((
             t0 + Duration::from_millis(10),
+            Duration::from_millis(250),
             Duration::from_millis(250),
             Some(vec![group(0.0)]),
             None,
@@ -2491,6 +2505,7 @@ mod tests {
         };
         tx.send((
             t0 + Duration::from_millis(5),
+            Duration::from_millis(250),
             Duration::from_millis(250),
             Some(vec![group("aurora-jobs", 125.0), group("main", 250.0)]),
             None,
