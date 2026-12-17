@@ -213,7 +213,48 @@ fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> 
     let bytes = serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other)?;
     crate::atomic_file::write(path, &bytes)?;
     forget_older(path);
+    see(path, Seen::Write(Box::new(kept)));
     Ok(())
+}
+
+/// What this viewer last saw of the file, on its save thread ([`see`]): the
+/// write it read or made, none, or a file it could not read. Stay and a
+/// level set back by hand remove only that write ([`remove_now`]): another
+/// viewer of the user may have kept its own settings aside since, while the
+/// removal waited on the save queue (Codex on #6669).
+#[derive(Debug, Clone, PartialEq)]
+enum Seen {
+    None,
+    Write(Box<Kept>),
+    Unread,
+}
+
+/// [`Seen`] per file (one in the viewer, one per folder in the tests).
+fn seen_files() -> std::sync::MutexGuard<'static, std::collections::HashMap<std::path::PathBuf, Seen>> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Seen>>> = std::sync::OnceLock::new();
+    SEEN.get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What this viewer saw of the file at `path` now, from its save thread.
+fn see(path: &std::path::Path, seen: Seen) {
+    seen_files().insert(path.to_owned(), seen);
+}
+
+/// The file at `path` as it is, for [`Seen`].
+fn read_seen(path: &std::path::Path) -> Seen {
+    match load_kept(path) {
+        Ok(kept) => Seen::Write(Box::new(kept)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Seen::None,
+        Err(_) => Seen::Unread,
+    }
+}
+
+/// At start, on the save queue ([`queue_path`]): what this viewer finds of
+/// the file, the write its card is about, before any removal it asks.
+fn learn_backup(queue: &std::path::Path, path: std::path::PathBuf) {
+    crate::saves::in_turn(queue, move || see(&path, read_seen(&path)));
 }
 
 /// The file as written: the settings kept aside, and which write of the
@@ -648,19 +689,41 @@ fn remove_backup(queue: &std::path::Path, path: std::path::PathBuf) {
 }
 
 /// The file removed, from a save thread of [`queue_path`], and its mark
-/// of [`OLDER`] with it, under the lock between the viewers ([`locked`]);
-/// a file that stays keeps its mark.
+/// of [`OLDER`] with it, under the lock between the viewers ([`locked`]),
+/// only while it is still the write this viewer saw last ([`Seen`]): a
+/// write another viewer made since, or a file that cannot be read (now or
+/// when it was seen), stays, with its mark; the next start offers it again
+/// or lets it go.
 fn remove_now(path: &std::path::Path) {
-    if let Err(e) = locked(path, || remove_unlocked(path)) {
+    if let Err(e) = locked(path, || remove_if_seen(path)) {
         log::warn!("{FILE} not removed ({e}): kept, the next start offers it again or lets it go");
+    }
+}
+
+/// [`remove_now`]'s check and removal, under the lock.
+fn remove_if_seen(path: &std::path::Path) {
+    let seen = seen_files().get(path).cloned();
+    match (read_seen(path), seen) {
+        (Seen::None, _) => remove_unlocked(path),
+        (Seen::Write(now), Some(Seen::Write(seen))) if now == seen => remove_unlocked(path),
+        // two reads that failed say nothing of which write it is: kept,
+        // for a later version to read or another try
+        (Seen::Unread, _) => log::warn!("{FILE} kept: not read before its removal"),
+        _ => log::info!("{FILE} kept: written by another viewer since this one saw it"),
     }
 }
 
 /// [`remove_now`] within a step that holds the lock.
 fn remove_unlocked(path: &std::path::Path) {
     match std::fs::remove_file(path) {
-        Ok(()) => forget_older(path),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => forget_older(path),
+        Ok(()) => {
+            forget_older(path);
+            see(path, Seen::None);
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            forget_older(path);
+            see(path, Seen::None);
+        }
         Err(e) => log::warn!("{FILE} not removed ({e})"),
     }
 }
@@ -740,11 +803,13 @@ enum Restored {
 
 /// Restore's read of the file, on its save thread ([`queue_restore`]).
 fn restore_read(path: &std::path::Path) -> Restored {
-    match load_kept(path) {
-        Ok(kept) => Restored::Done(Box::new(kept)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Restored::Gone,
-        Err(e) => Restored::Unread(e),
-    }
+    let (seen, restored) = match load_kept(path) {
+        Ok(kept) => (Seen::Write(Box::new(kept.clone())), Restored::Done(Box::new(kept))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Seen::None, Restored::Gone),
+        Err(e) => (Seen::Unread, Restored::Unread(e)),
+    };
+    see(path, seen);
+    restored
 }
 
 /// Restore's read on the save queue ([`queue_path`]), after the writes and
@@ -938,6 +1003,8 @@ fn start_card(trouble: bool, kept: bool, older: bool, unchanged: bool) -> Option
 
 impl App {
     pub(super) fn safe_graphics_at_start(&mut self) {
+        // the write the start's card is about, before any removal asked
+        learn_backup(&queue_path(), backup_path());
         let trouble = crate::crash::take_gpu_trouble();
         if trouble {
             log::warn!("the last session ended with the graphics card in trouble");
@@ -2135,6 +2202,46 @@ mod tests {
         crate::saves::in_turn(&queue, move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Codex on #6669: Stay's removal, or a level set back by hand's at
+    /// start, waited on the save queue while another viewer of the user
+    /// kept its own settings aside, then removed them. A removal now takes
+    /// only the write this viewer saw last.
+    #[test]
+    fn stay_never_removes_a_backup_another_viewer_writes_meanwhile() {
+        use std::time::Duration;
+        let (dir, queue, path) = files();
+        let mut settings = crate::settings::Settings::default();
+        Preset::High.apply(&mut settings);
+        write_backup(&path, &Backup::read(&settings)).expect("written");
+        // Stay, behind a save under way; the other viewer writes meanwhile
+        let go = hold(&queue);
+        remove_backup(&queue, path.clone());
+        let mut low = crate::settings::Settings::default();
+        Preset::Low.apply(&mut low);
+        let other = Kept {
+            backup: Backup::read(&low),
+            id: Some(7),
+        };
+        crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+        go.send(()).unwrap();
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert_eq!(load_kept(&path).ok(), Some(other), "the other viewer's backup stays");
+        // once this viewer has seen it (the next start), it goes
+        learn_backup(&queue, path.clone());
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(!path.exists());
+        // a file this viewer cannot read (a later version's), seen so and
+        // still so: two failed reads do not make it the same write, so it
+        // stays
+        std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
+        learn_backup(&queue, path.clone());
+        remove_backup(&queue, path.clone());
+        assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
+        assert!(path.exists(), "an unreadable file is kept");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
