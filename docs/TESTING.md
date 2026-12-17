@@ -18952,10 +18952,20 @@ descriptor accesses: much slower, and pipelines take longer to build. The
 layer's messages go to the session log as `VALIDATION [VUID-…]` errors and
 warnings (synchronization hazards as `SYNC-HAZARD-…`). Its other settings
 can be set for the launch through its own `VK_KHRONOS_VALIDATION_*`
-variables (the layer's documentation, *Layer settings*). Known, and not the
-viewer's: naga's `VUID-StandaloneSpirv-None-10684` (wgpu mutes it) and a
-write-after-write between `scene b` and the copy of the depth to the blend
-layers, from wgpu storing a read-only depth attachment.
+variables (the layer's documentation, *Layer settings*). The layer shows
+each message 10 times at most, and all its write-after-write hazards share
+one ID: `VK_KHRONOS_VALIDATION_ENABLE_MESSAGE_LIMIT=0` shows them all, so the
+known one below cannot hide a new one. Known, and not the viewer's: naga's
+`VUID-StandaloneSpirv-None-10684` (wgpu mutes it) and a write-after-write
+between `scene b` and the copy of the depth to the blend layers, from wgpu
+storing a read-only depth attachment. Version 1.4.370 of the layer
+crashes the viewer (a segmentation fault in `vkCreateGraphicsPipelines`)
+while it instruments `fs_terrain_pbr` for its descriptor and buffer address
+checks; until a later layer fixes it, launch `gpu` with
+`VK_KHRONOS_VALIDATION_GPUAV_DESCRIPTOR_CHECKS=false`,
+`VK_KHRONOS_VALIDATION_GPUAV_POST_PROCESS_DESCRIPTOR_INDEXING=false` and
+`VK_KHRONOS_VALIDATION_GPUAV_BUFFER_ADDRESS_OOB=false`. Its other checks
+still run.
 
 ## Profiling
 
