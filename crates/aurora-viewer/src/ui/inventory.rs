@@ -6261,6 +6261,35 @@ mod tests {
             assert!(st.pending_select.is_none(), "the menu's command, rename {rename}");
             assert_eq!(st.selection, HashSet::from([row]));
         }
+        // a menu open as the folder started waiting, whose Move to... opens a
+        // picker of its own: any command chosen from a menu cancels it
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            row_menu: Some((row, egui::Pos2::ZERO)),
+            ..Default::default()
+        };
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.take_visible();
+        st.row_menu = None;
+        let ctx = egui::Context::default();
+        let mut prefs_menu = InventoryPreferences::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            context_catalog::execute(
+                context_catalog::Command::Move(row),
+                ui,
+                &inv,
+                &mut st,
+                &mut prefs_menu,
+                &Facts::default(),
+                &mut vec![],
+            );
+        }));
+        assert!(st.move_to.is_some(), "the picker opened");
+        assert!(st.pending_select.is_none(), "Move to... cancels the folder");
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selection, HashSet::from([row]));
         // a command that ends is not a start
         let mut st = InventoryUi {
             selected: Some(row),
