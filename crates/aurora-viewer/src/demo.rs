@@ -155,6 +155,9 @@ pub mod coplanar_decal;
 pub mod coplanar_layers;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
+/// AURORA_DEMO_DECK: a wide pale deck over a white floor.
+#[path = "demo_deck.rs"]
+pub mod deck;
 /// A deformed avatar to reset (AURORA_DEMO_DEFORM).
 #[path = "demo_deform.rs"]
 pub mod deform;
@@ -11353,6 +11356,8 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
             } else if *id == TEX_ORM_DISC {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 [if dx * dx + dy * dy < 256.0 { 255 } else { 0 }, 26, 255, 255]
+            } else if *id == deck::TEX_NO_GLOW {
+                [0, 0, 0, 255]
             } else if *id == TEX_PROJECTED {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 if dx * dx + dy * dy < 100.0 {
@@ -11495,6 +11500,8 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(deck::materials());
+    list.extend(dome::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

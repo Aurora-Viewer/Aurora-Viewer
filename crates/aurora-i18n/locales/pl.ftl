@@ -15485,7 +15485,6 @@ debug-settings-warning-ignore = Nie pokazuj tego ostrzeżenia ponownie
 debug-settings-type-color = Kolor
 ui-options-trees = Drzewa
 ui-options-trees-hint = Szczegółowość drzew Lindenów z daleka (domyślnie 0,5). Przy 0 drzewa i trawa nie są rysowane.
-ui-options-about-build = Jak wygląda na początku prim utworzony narzędziem Utwórz.
 ui-options-build-new-objects = Nowe obiekty
 ui-options-build-new-objects-note = Prim utworzony narzędziem Utwórz przyjmuje te ustawienia, gdy się pojawi.
 ui-options-build-size-hint = Szerokość, głębokość i wysokość w metrach (od 0,01 do 10)

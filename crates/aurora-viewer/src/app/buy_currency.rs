@@ -94,7 +94,12 @@ impl App {
     /// Each frame: the symbol shown for L$ follows the agent's region
     /// (Tea::setRegionCurrency, LFSimFeatureHandler::updateCurrencySymbols).
     pub(super) fn follow_currency_symbol(&self) {
+        let before = aurora_i18n::currency();
         aurora_i18n::set_currency(self.world.currency_symbol());
+        // the Preferences' link labels name the money: built again ahead
+        if aurora_i18n::currency() != before {
+            crate::ui::options::prepare_setting_links();
+        }
     }
 
     /// LLStatusBar::onClickBuyCurrency.

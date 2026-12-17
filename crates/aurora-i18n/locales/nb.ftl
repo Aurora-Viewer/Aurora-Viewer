@@ -15118,7 +15118,6 @@ debug-settings-warning-ignore = Ikke vis denne advarselen igjen
 debug-settings-type-color = Farge
 ui-options-trees = Trær
 ui-options-trees-hint = Detaljnivå for Linden-trær på avstand (0,5 som standard). Ved 0 tegnes ikke trær og gress.
-ui-options-about-build = Hva en prim som lages med verktøyet «Opprett», starter som.
 ui-options-build-new-objects = Nye objekter
 ui-options-build-new-objects-note = En prim som lages med verktøyet «Opprett», får disse innstillingene når den dukker opp.
 ui-options-build-size-hint = Bredde, dybde og høyde i meter (0,01 til 10)

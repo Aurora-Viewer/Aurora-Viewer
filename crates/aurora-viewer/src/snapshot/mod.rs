@@ -904,6 +904,15 @@ impl ContextPass {
         }
     }
 
+    /// The pixels left to draw for it: more than one tile's in a photo of
+    /// many small ones.
+    pub fn pixels(self) -> u64 {
+        match self {
+            ContextPass::Pending((width, height)) => u64::from(width) * u64::from(height),
+            ContextPass::None | ContextPass::Drawn => 0,
+        }
+    }
+
     /// The part drawn while part `next` of `tiles` is the next tile, and
     /// how many parts: the context counts as the first, so that it shows
     /// the tiles' instant (`Hold::for_part`).
