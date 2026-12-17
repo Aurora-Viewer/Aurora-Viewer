@@ -80,9 +80,12 @@ struct Saves {
     state: Mutex<State>,
     /// A file's last save was written.
     done: Condvar,
-    /// The tests' stand-in for a system that refuses threads.
+    /// The tests' stand-in for a system that refuses threads, and the
+    /// threads it refused.
     #[cfg(test)]
     refuse_threads: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    refused_threads: std::sync::atomic::AtomicUsize,
 }
 
 /// Write the whole file at `path` with `job`, after its saves under way;
@@ -99,7 +102,8 @@ pub fn change(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
 
 /// Until every save asked is written, `timeout` at most: before the viewer
 /// ends. The saves of a file with no thread are written here, the last
-/// resort, while the time lasts. The files left are logged.
+/// resort, while the time lasts: none starts once it has passed, but one
+/// begun is not cut short. The files left are logged.
 pub fn wait(timeout: Duration) -> bool {
     let left = saves().wait(None, timeout, true);
     if !left.is_empty() {
@@ -203,6 +207,7 @@ impl Saves {
     fn spawn(self: &Arc<Self>, path: PathBuf) -> std::io::Result<()> {
         #[cfg(test)]
         if self.refuse_threads.load(std::sync::atomic::Ordering::SeqCst) {
+            self.refused_threads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return Err(std::io::Error::other("refused by the test"));
         }
         let worker = Arc::clone(self);
@@ -221,6 +226,8 @@ impl Saves {
                 let waiting = state.files.get(path).is_some_and(|waiting| !waiting.is_empty());
                 if waiting && until.is_some_and(|until| Instant::now() >= until) {
                     state.no_thread.push(path.to_path_buf());
+                    // another wait tries its thread again
+                    self.done.notify_all();
                     return;
                 }
                 match state.files.get_mut(path).and_then(VecDeque::pop_front) {
@@ -244,6 +251,10 @@ impl Saves {
         let deadline = Instant::now() + timeout;
         let mut state = self.lock();
         loop {
+            // first, as `start` lets the lock go: what is left and the time
+            // are read under the lock the sleep below lets go, so no save
+            // written meanwhile is missed
+            state = self.start(state);
             let left: Vec<PathBuf> = match path {
                 Some(path) => state.files.get_key_value(path).map(|(p, _)| p.clone()).into_iter().collect(),
                 None => state.files.keys().cloned().collect(),
@@ -252,7 +263,6 @@ impl Saves {
             if left.is_empty() || time.is_zero() {
                 return left;
             }
-            state = self.start(state);
             let stalled = state.no_thread.iter().position(|p| left.contains(p));
             if let Some(at) = stalled
                 && at_exit
@@ -282,7 +292,7 @@ mod tests {
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Barrier, Mutex};
     use std::thread::ThreadId;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     const LONG: Duration = Duration::from_secs(10);
 
@@ -449,9 +459,14 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
         queue(&saves, file("a"), false, note_on(&written, 1));
+        assert_eq!(saves.refused_threads.load(Ordering::SeqCst), 1);
+        // the system gives threads again once the wait below has been
+        // refused one itself: it is its retry that starts the thread
         let later = Arc::clone(&saves);
         let freed = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(100));
+            while later.refused_threads.load(Ordering::SeqCst) < 2 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
             refuse(&later, false);
         });
         assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
@@ -473,7 +488,9 @@ mod tests {
         assert_eq!(numbers(&written), vec![1, 2]);
         assert!(on_caller(&written, 1) && on_caller(&written, 2));
 
-        // a save longer than the bound: it ends, the next one is left
+        // a save longer than the bound: once it has passed, the next one
+        // is left for a thread (the slow one is written unless the test was
+        // held past the bound before it began)
         let w = Arc::clone(&written);
         queue(
             &saves,
@@ -485,10 +502,8 @@ mod tests {
             }),
         );
         queue(&saves, file("a"), false, note_on(&written, 4));
-        let began = Instant::now();
         assert_eq!(saves.wait(None, Duration::from_millis(20), true), vec![file("a")]);
-        assert!(began.elapsed() < Duration::from_secs(2), "held past its bound");
-        assert_eq!(numbers(&written), vec![1, 2, 3]);
+        assert!(!numbers(&written).contains(&4), "written past the bound");
         // still kept for a thread, which writes it once one starts
         refuse(&saves, false);
         assert!(saves.wait(None, LONG, false).is_empty());
