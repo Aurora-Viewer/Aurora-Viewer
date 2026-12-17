@@ -310,18 +310,30 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         } else {
                             faded_tint
                         };
+                        // inside the border, its corners concentric with
+                        // the border's; the border again over it: the blur's
+                        // edge left bright pixels at each corner (human
+                        // report, 2026-12-14, the import window's Add files
+                        // menu)
                         shapes.push(aurora_render::glass_panel_faded(
                             rect.shrink(1.0),
-                            radius,
+                            (radius - 1.0).max(0.0),
                             tint.gamma_multiply(fade),
                             blur.unwrap_or(0.0) * fade,
                         ));
                     }
-                    if distinct.contains(&layer) {
+                    let edge = if distinct.contains(&layer) {
+                        p.muted_dim
+                    } else if p.panel_alpha < 255 {
+                        frame_border(p)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if edge != Color32::TRANSPARENT {
                         shapes.push(egui::Shape::rect_stroke(
                             rect,
                             radius,
-                            Stroke::new(1.0, p.muted_dim.gamma_multiply(fade)),
+                            Stroke::new(1.0, edge.gamma_multiply(fade)),
                             egui::StrokeKind::Inside,
                         ));
                     }

@@ -1,8 +1,25 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/llmeshrepository.cpp, newview/llmodelpreview.cpp,
-//   newview/llmodelpreview.h
-//     Copyright (C) 2010-2020, Linden Research, Inc.
+//   [Firestorm] newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llmodelpreview.cpp, newview/llmodelpreview.h
+//     Copyright (C) 2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llprimitive/llmodel.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llprimitive/lldaeloader.cpp
+//     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/gltf/llgltfloader.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llmodelpreview.cpp
+//     Copyright (C) 2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -291,6 +308,10 @@ impl Draft {
     }
 }
 
+/// Re-express an authored LOD in the High model's frame. Collision files do
+/// not go through it (see `file_model`). The Second Life viewer keeps LOD
+/// files in their own unit cube too: that divergence is a separate decision
+/// (TASKS.md, #5212 follow-up).
 fn aligned(model: &Model, high: &Model) -> Model {
     let mut model = model.clone();
     for face in &mut model.faces {
@@ -342,10 +363,22 @@ fn file_model(draft: &Draft, scene: &Scene, index: usize, faces: bool, above: Op
         }
         return Err(AssetError::invalid("LOD model names/counts disagree"));
     };
-    let mut model = aligned(&scene.models[matched], high);
     if !faces {
-        return Ok(model);
+        // A collision file keeps its own unit cube, so it fills the visual
+        // model's box whatever its origin, size or units: the Second Life
+        // viewer's loaders normalize each model to its own extents
+        // (LLModel::normalizeVolumeFaces, indra/llprimitive/llmodel.cpp,
+        // from LLDAELoader::loadModelsFromDomMesh and LLGLTFLoader),
+        // LLModelPreview::rebuildUploadData (indra/newview/llmodelpreview.cpp)
+        // takes the matched physics model as it is, LLModel::writeModel writes
+        // it over its own position domain and normalized scale, and
+        // LLMeshUploadThread::generateHulls (indra/newview/llmeshrepository.cpp)
+        // builds the base hull from that same model. Creators rely on that
+        // stretch; re-expressing the file in the visual model's frame shrank
+        // or moved the collision shape (#5212).
+        return Ok(scene.models[matched].clone());
     }
+    let mut model = aligned(&scene.models[matched], high);
     let bindings = |scene: &Scene, index: usize| {
         scene.material_bindings.get(&index).cloned().unwrap_or_else(|| {
             scene.models[index]

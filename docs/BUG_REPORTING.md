@@ -75,7 +75,9 @@ repository's crash triage.
 What each part tells the one who fixes it:
 
 - **Crash**: `Rust panic`, `Native exception 0x…`, `Startup or event loop
-  failure`, `GPU not responding` (the graphics card still held a frame when
+  failure`, `Window refused by the graphics driver` (Linux, after DLSS frame
+  generation or Reflex: the driver refused the window for ten seconds and
+  the viewer closed), `GPU not responding` (the graphics card still held a frame when
   the session ended, the window answering: closed from the stall notice or
   by other means; the stack is the render thread's, waiting in the driver,
   and the row "GPU not responding" says for how long), `Freeze` (the window
@@ -158,7 +160,9 @@ What each part tells the one who fixes it:
   what the report already has: the heavy effects first (contact shadows,
   GTAO, SSR…), video-memory headroom of 10 % or less, an overlay hook, a
   region change in the last 60 s, then the preset, driver and session
-  length. A list, not a diagnosis: no rating comes with it, since the order
+  length. The driver is the Vulkan driver's version, else the version
+  Windows lists for it (Intel's Vulkan driver gives none), and is left out
+  when neither is known. A list, not a diagnosis: no rating comes with it, since the order
   is a guess at weight and no crash statistics back it yet.
 - **GPU work at the loss**: the frame last submitted to the card and the
   last one it finished, each with its age at the loss, and what that says:
