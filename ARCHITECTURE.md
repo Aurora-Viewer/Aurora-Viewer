@@ -2134,7 +2134,7 @@ before chat history and bubbles. `version.rs` retains immediate handshakes,
 including legacy/new strings, protocol 3.4.3 and implementation 2.4.2, with
 creator/name-based 2.9.28 compatibility. Name regexes compile once per edit
 and use bounded fancy-regex evaluation for native lookarounds/backreferences.
-`login.rs` persists only UUID-scoped next-login flags. Ordered, coalesced atomic
+`login.rs` persists only next-login flags, keyed by avatar UUID and by a one-way hash of grid and login name. Ordered, coalesced atomic
 writes run on its own worker; shutdown flushes the final snapshot. Demo mode
 uses in-memory state. Global disable clears these flags as well as all locks.
 Native teleport entry points preflight the common RLVa action guard before

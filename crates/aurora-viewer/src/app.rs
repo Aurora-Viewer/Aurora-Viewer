@@ -3967,9 +3967,16 @@ impl App {
             .and_then(|account| account.agent);
         // RLVa starts with the login (STATE_LOGIN_CLEANUP, llstartup.cpp),
         // before a stored teleport lock is read. RLVa being on, with no
-        // stored lock, leaves the chosen start (world/rlva/login.rs).
+        // stored flag follows Firestorm's default, the last location
+        // (world/rlva/login.rs).
         self.rlva_switch.login_starts(self.settings.rlva_enabled);
-        let start = if self.rlva_login.requires_last(self.rlva_switch.running(), login_agent) {
+        self.rlva_login.begin_session(&self.settings.login_uri(), &self.settings.username);
+        let start = if self.rlva_login.requires_last(
+            self.rlva_switch.running(),
+            login_agent,
+            &self.settings.login_uri(),
+            &self.settings.username,
+        ) {
             StartLocation::Last
         } else {
             start

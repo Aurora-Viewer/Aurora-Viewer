@@ -13,14 +13,17 @@ login screen, before RLVa has started, the switch applies at once both ways;
 turning it on during a session waits for the next login. Starting with it
 off releases all restrictions and discards queued commands.
 The preference persists; object locks never do. The native next-login flag
-persists separately by avatar UUID. It forces the last position on the next
-login with RLVa still enabled only when the last ready session stored it
-true: `@tploc` was set, or the avatar was sitting under `@unsit`
-(`RlvSettings::updateLoginLastLocation`). With no stored flag the chosen
-start location is kept. Firestorm's `RLVaLoginLastLocation` defaults to
-true; Aurora keeps the chosen start until a session stores a lock, because
-0.9.14 emptied the catalogue and that default then replaced Home, a
-favourite and a region whenever RLVa was enabled. A start with RLVa off
+persists separately, by avatar UUID and by a one-way hash of the grid and login
+name (so an account whose UUID was never saved, with Remember username off, is
+still found; no login name is written to disk). Case, spaces, `first.last` and a
+bare name (last name Resident) are one account; other accounts and other grids
+stay separate. A remembered avatar's UUID flag is read first, the hashed key
+when the UUID is unknown. As in Firestorm, where `RLVaLoginLastLocation`
+defaults to true (`RlvSettings::getLoginLastLocation`), an account with no
+stored flag logs in at the last location. A flag stored false (the last ready
+session had neither `@tploc` nor a sit under `@unsit`) keeps the chosen start
+location, and one stored true forces the last position
+(`RlvSettings::updateLoginLastLocation`). A start with RLVa off
 ignores the flag and keeps it: only a running RLVa changes it.
 Its ordered, coalesced writes run off the frame thread and flush at shutdown;
 offline demos never read or write this catalogue.
