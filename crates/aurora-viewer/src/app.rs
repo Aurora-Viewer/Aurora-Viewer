@@ -10873,13 +10873,12 @@ impl App {
         let held = |a: Action| self.controls_held.contains(&a);
         i.forward |= held(Action::Forward);
         i.back |= held(Action::Back);
-        if self.shift != self.settings.arrows_strafe {
-            i.strafe_left |= held(Action::Left);
-            i.strafe_right |= held(Action::Right);
-        } else {
-            i.turn_left |= held(Action::Left);
-            i.turn_right |= held(Action::Right);
-        }
+        // The pad's Turn Left / Turn Right always turn, whatever "Arrows:
+        // strafe" says, as Firestorm's movement floater turns with them
+        // (LLFloaterMove::turnLeft / turnRight, indra/newview/llmoveview.cpp).
+        // The keyboard's arrow keys above still follow the setting.
+        i.turn_left |= held(Action::Left);
+        i.turn_right |= held(Action::Right);
         i.strafe_left |= held(Action::StrafeLeft);
         i.strafe_right |= held(Action::StrafeRight);
         i.up |= held(Action::Up);
@@ -15416,6 +15415,12 @@ impl App {
         let mut library_drop = None;
         let t_pass = Instant::now();
         let mut windows_ms = 0.0;
+        // The Controls window's pad holds nothing unless it is drawn this
+        // frame: cleared before the interface, so every path that does not
+        // draw it (login, Loading, a disconnect mid-drag, the interface off,
+        // Director and Photo) lets go of it.
+        self.controls_held.clear();
+        self.controls_pad_yaw = 0.0;
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
@@ -21023,9 +21028,6 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
-                    // the Controls window is not drawn, so its pad holds nothing
-                    self.controls_held.clear();
-                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // the Director's track plays: the world alone, and the
@@ -21040,9 +21042,6 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
-                    // the Controls window is not drawn, so its pad holds nothing
-                    self.controls_held.clear();
-                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // the full-frame photo view: the world and its own strip only
@@ -21088,9 +21087,6 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
-                    // the Controls window is not drawn, so its pad holds nothing
-                    self.controls_held.clear();
-                    self.controls_pad_yaw = 0.0;
                     return a;
                 }
                 // a held photo (freeze frame) instead of the world, under the windows

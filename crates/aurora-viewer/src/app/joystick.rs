@@ -196,9 +196,18 @@ impl App {
             self.world.agent.yaw = previous_body_yaw;
             return;
         }
+        // VR first person with mouse look off turns the rig with the turn
+        // keys, so the pad's gradual turn joins them there. The pad's Left
+        // and Right buttons are already left out of the held buttons while
+        // it turns, so one gesture counts once.
+        let pad_yaw = if self.vr_mode == Some(crate::camera::VrView::FirstPerson) && !self.settings.camera.vr.mouse_look {
+            std::mem::take(&mut self.input.pad_yaw)
+        } else {
+            0.0
+        };
         let (key_yaw, yaw_rate, orbit_rate, consume_turn_keys) = vr_turn_input(
             self.world.agent.rotate_grabbed,
-            self.input.keyboard_yaw(),
+            self.input.keyboard_yaw() + pad_yaw,
             std::mem::take(&mut self.input.joystick_yaw),
         );
         let turn = yaw_rate * dt.clamp(0.0, 0.2);

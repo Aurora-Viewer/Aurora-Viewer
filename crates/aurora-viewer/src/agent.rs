@@ -99,6 +99,7 @@ impl MoveInput {
             || (self.down && !crouch_latched)
             || self.joystick_yaw != 0.0
             || self.joystick_pitch != 0.0
+            || self.pad_yaw != 0.0
     }
 }
 

@@ -2027,6 +2027,9 @@ struct PadPress {
     frame: u64,
     origin: Action,
     position: Pos2,
+    /// The horizontal span of the button the press started on: the turn's
+    /// dead zone is this column.
+    column: (f32, f32),
     time: f64,
 }
 
@@ -2048,11 +2051,12 @@ fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Act
     let gesture = ui.data_mut(|d| {
         let last = d.get_temp::<PadPress>(drag_id);
         let continuing = down && last.is_some_and(|last| last.frame == frame || (!pressed && last.frame + 1 == frame));
-        let gesture = if let Some((_, action)) = started {
+        let gesture = if let Some((resp, action)) = started {
             pos.map(|position| PadPress {
                 frame,
                 origin: *action,
                 position,
+                column: (resp.rect.left(), resp.rect.right()),
                 time,
             })
         } else if continuing {
@@ -2081,7 +2085,8 @@ fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Act
     let Some(gesture) = gesture else { return (Vec::new(), 0.0) };
     let under = buttons.iter().find(|(resp, _)| resp.contains_pointer()).map(|(_, action)| *action);
     if matches!(gesture.origin, Action::Forward | Action::Back) {
-        let (held, amount) = pad_joystick(gesture.origin, pos.unwrap_or(gesture.position) - gesture.position);
+        let pointer = pos.unwrap_or(gesture.position);
+        let (held, amount) = pad_joystick(gesture.origin, pointer - gesture.position, pointer.x, gesture.column);
         // The button under the pointer still wins for Forward and Back, so
         // dragging from Forward onto Back walks backward even though Back
         // sits above the joystick's lower threshold.
@@ -2110,20 +2115,24 @@ fn pad_gesture(ui: &egui::Ui, drag_id: egui::Id, buttons: &[(egui::Response, Act
 
 /// LLJoystickAgentTurn::onHeldDown / LLJoystick::updateSlop
 /// (indra/newview/lljoystickbutton.cpp): egui's downward y reverses dy.
-fn pad_joystick(origin: Action, delta: Vec2) -> (Vec<Action>, f32) {
+fn pad_joystick(origin: Action, delta: Vec2, pointer_x: f32, column: (f32, f32)) -> (Vec<Action>, f32) {
     let dy = if origin == Action::Forward {
         1.5 * PAD_BUTTON
     } else {
         -1.5 * PAD_BUTTON
     } - delta.y;
-    // No turn while the pointer stays within half a button of the press
-    // sideways, so a small drift keeps walking or backing straight. Past
-    // it the turn grows from zero and still reaches full speed.
-    let sideways = delta.x.abs() - PAD_BUTTON / 2.0;
-    let amount = if sideways <= 0.0 {
-        0.0
+    // No turn while the pointer stays inside the origin button's own
+    // column, so a small drift keeps walking or backing straight. Past
+    // its left or right edge the turn grows from zero and still reaches
+    // full speed, so a pointer on a Turn button always turns, even when
+    // the press started near Forward's edge.
+    let (left, right) = column;
+    let amount = if pointer_x < left {
+        ((left - pointer_x) / dy.abs()).clamp(0.0, 1.0)
+    } else if pointer_x > right {
+        -((pointer_x - right) / dy.abs()).clamp(0.0, 1.0)
     } else {
-        -(delta.x.signum() * sideways / dy.abs()).clamp(-1.0, 1.0)
+        0.0
     };
     let mut held = Vec::new();
     if dy > PAD_BUTTON {
@@ -2647,7 +2656,7 @@ mod tests {
 
     #[test]
     fn movement_joystick_turns_gradually_and_crosses_thresholds() {
-        let forward = |x, y| pad_joystick(Action::Forward, Vec2::new(x, y));
+        let forward = |x, y| pad_joystick(Action::Forward, Vec2::new(x, y), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0));
         assert_eq!(forward(0.0, 0.0), (vec![Action::Forward], 0.0));
         assert_eq!(forward(-15.0, 0.0), (vec![Action::Forward], 0.0), "inside the dead zone");
         assert_eq!(forward(-30.0, 0.0), (vec![Action::Forward, Action::Left], 1.0 / 6.0));
@@ -2659,27 +2668,64 @@ mod tests {
         assert!(!forward(0.0, 44.0).0.contains(&Action::Forward), "Forward is unlit over Back");
         assert_eq!(forward(0.0, 101.0).0, vec![Action::Back]);
         assert_eq!(forward(0.0, 60.0).1, 0.0);
-        assert_eq!(pad_joystick(Action::Back, Vec2::ZERO).0, vec![Action::Back]);
-        assert!(pad_joystick(Action::Back, Vec2::new(0.0, -20.0)).0.is_empty());
-        assert_eq!(pad_joystick(Action::Back, Vec2::new(0.0, -101.0)).0, vec![Action::Forward]);
+        assert_eq!(
+            pad_joystick(Action::Back, Vec2::ZERO, 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)).0,
+            vec![Action::Back]
+        );
+        assert!(
+            pad_joystick(Action::Back, Vec2::new(0.0, -20.0), 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0))
+                .0
+                .is_empty()
+        );
+        assert_eq!(
+            pad_joystick(Action::Back, Vec2::new(0.0, -101.0), 0.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)).0,
+            vec![Action::Forward]
+        );
     }
 
     #[test]
     fn a_small_sideways_drift_does_not_turn() {
         for x in [-20.0, -8.0, -1.0, 1.0, 8.0, 20.0] {
             assert_eq!(
-                pad_joystick(Action::Forward, Vec2::new(x, 0.0)),
+                pad_joystick(Action::Forward, Vec2::new(x, 0.0), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)),
                 (vec![Action::Forward], 0.0),
                 "drift of {x} from Forward"
             );
             assert_eq!(
-                pad_joystick(Action::Back, Vec2::new(x, 0.0)),
+                pad_joystick(Action::Back, Vec2::new(x, 0.0), x, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0)),
                 (vec![Action::Back], 0.0),
                 "drift of {x} from Back"
             );
         }
-        let (_, yaw) = pad_joystick(Action::Forward, Vec2::new(-21.0, 0.0));
+        let (_, yaw) = pad_joystick(Action::Forward, Vec2::new(-21.0, 0.0), -21.0, (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0));
         assert!(yaw > 0.0 && yaw < 0.05, "just past the dead zone the turn starts slowly, was {yaw}");
+    }
+
+    #[test]
+    fn a_pointer_on_a_turn_button_turns_from_a_press_near_forwards_edge() {
+        // Forward spans -20..20. A press near its left edge, at -18.
+        let column = (-PAD_BUTTON / 2.0, PAD_BUTTON / 2.0);
+        let press = -18.0;
+        // Still inside Forward's column: no turn.
+        assert_eq!(pad_joystick(Action::Forward, Vec2::new(-1.0, 0.0), -19.0, column).1, 0.0);
+        assert_eq!(pad_joystick(Action::Forward, Vec2::new(37.0, 0.0), 19.0, column).1, 0.0);
+        // Turn Left sits left of Forward with a 4 point gap, so its centre
+        // is at -44. The pointer is only 26 from the press, which the old
+        // dead zone around the press would have kept from turning.
+        let on_turn_left = -44.0;
+        let (held, yaw) = pad_joystick(Action::Forward, Vec2::new(on_turn_left - press, 0.0), on_turn_left, column);
+        assert!(held.contains(&Action::Left), "a pointer on Turn Left turns left");
+        assert!(
+            (yaw - 24.0 / 60.0).abs() < 1e-6,
+            "the turn grows from Forward's left edge, was {yaw}"
+        );
+        // And on Turn Right, centre at 44, from a press near Forward's right edge.
+        let (held, yaw) = pad_joystick(Action::Forward, Vec2::new(44.0 - 18.0, 0.0), 44.0, column);
+        assert!(held.contains(&Action::Right), "a pointer on Turn Right turns right");
+        assert!((yaw + 24.0 / 60.0).abs() < 1e-6, "was {yaw}");
+        // Just past the edge the turn starts from zero.
+        let (_, yaw) = pad_joystick(Action::Back, Vec2::new(-3.0, 0.0), -21.0, column);
+        assert!(yaw > 0.0 && yaw < 0.05, "was {yaw}");
     }
 
     #[test]
