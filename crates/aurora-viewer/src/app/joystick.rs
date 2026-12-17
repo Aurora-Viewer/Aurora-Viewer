@@ -319,14 +319,15 @@ impl App {
     /// Reset the selected view without leaving that movement mode.
     pub(super) fn reset_gamepad_view(&mut self) {
         use crate::camera::VrView;
-        match self.vr_mode {
+        let mode = self.vr_mode;
+        match mode {
             Some(VrView::FirstPerson) => self.apply_vr_mode(VrView::FirstPerson),
-            Some(VrView::Avatar) => self.camera.vr_reset_avatar_view(&mut self.world.agent, &self.settings.camera),
-            _ if self.vr_mode == Some(VrView::Flycam) || self.joystick.active => {
-                if let Some(cam) = self.camera.flycam.as_mut() {
-                    cam.reset_orientation();
-                }
-            }
+            // the headset's avatar view, a flycam: by the app's view, so
+            // that a headset view never falls through to reset_camera_view,
+            // which would send it back here
+            _ if self
+                .camera
+                .reset_gamepad_camera_view(mode, &mut self.world.agent, &self.settings.camera, self.joystick.active) => {}
             _ if self.camera.mouselook() => {
                 self.world.agent.pitch = 0.0;
                 self.camera.reset_gamepad_mouselook_zoom();

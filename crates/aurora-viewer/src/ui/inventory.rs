@@ -3126,6 +3126,7 @@ fn list_destination(st: &InventoryUi, root: Uuid) -> Uuid {
 /// search, a filter or a tab other than the plain inventory), searched and
 /// its folders fetched.
 fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPreferences, facts: &Facts) -> (Uuid, bool) {
+    let _timed = crate::frame_profile::Scope::new("inv_scope");
     // LLSidepanelInventory::observeInboxModifications/onInboxChanged
     // (indra/newview/llsidepanelinventory.cpp): scope and fetch the full FT_INBOX.
     // Aurora presents it as a tab, as requested, instead of a second bottom pane.
@@ -3179,6 +3180,7 @@ fn list(
     filtered: bool,
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
+    let _timed = crate::frame_profile::Scope::new("inv_list");
     let key = ListKey {
         tab: st.tab,
         filtered,
@@ -3439,12 +3441,14 @@ fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
 /// The additional window first opens on the left of the main one, so that
 /// both lists sit side by side; then where the resident left it.
 fn additional_window_pos(ctx: &egui::Context, screen: egui::Rect) -> egui::Pos2 {
-    let main = egui::AreaState::load(ctx, egui::Id::unique("inventory"))
+    let id = egui::Id::unique("inventory");
+    let main = egui::AreaState::load(ctx, id)
         .filter(|state| state.size.is_some())
-        .map_or_else(
-            || egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE),
-            |state| state.rect(),
-        );
+        .map(|state| state.rect())
+        // the main window not shown since the start, or since the session
+        // forgot its size (ui/layout/layers.rs): where it was last placed
+        .or_else(|| crate::ui::layout::placed_rect(ctx, id))
+        .unwrap_or_else(|| egui::Rect::from_min_size(egui::pos2(screen.right() - DEFAULT_SIZE.x - 20.0, 56.0), DEFAULT_SIZE));
     let left = main.left() - DEFAULT_SIZE.x - 12.0;
     if left >= screen.left() + 8.0 {
         egui::pos2(left, main.top())
@@ -3463,9 +3467,9 @@ fn title_width_action<'a>(
     narrow: &'a mut bool,
 ) -> widgets::Floater<'a> {
     if layout == aurora::Layout::Compact {
-        floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
+        floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
     } else {
-        floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
+        floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
     }
 }
 
@@ -3498,6 +3502,8 @@ pub fn show(
     script_settings: &super::scripts::settings::ScriptSettings,
     classic: bool,
 ) -> Vec<InvAction> {
+    // the parts of the window's frame, named while profiling (`inv_*`)
+    let timed = std::time::Instant::now();
     let mut actions = Vec::new();
     let mut dual_actions = Vec::new();
     st.dual_layout = dual.is_some();
@@ -3692,6 +3698,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_facts", timed);
     let inv = &mut world.inventory;
     // the split view: each pane knows the other's folder (`other_pane`)
     // (None while it lists Recent, Worn, Favorites or results: no folder
@@ -3771,6 +3778,7 @@ pub fn show(
             }
         }
     }
+    let timed = crate::frame_profile::step("inv_prepare", timed);
     let screen = ctx.content_rect();
     let default_size = if dual.is_some() { DUAL_SIZE } else { DEFAULT_SIZE };
     let default_position = if dual.is_some() {
@@ -3869,6 +3877,7 @@ pub fn show(
             aurora::contents(ui, p, icons, inv, st, prefs, &facts, images, &mut actions);
         }
     });
+    crate::frame_profile::step("inv_window", timed);
     if dual.is_some() && (widen || narrow) {
         let height = widgets::floater_size(ctx, "inventory").map_or(DUAL_SIZE.y, |size| size.y);
         let width = if narrow { DUAL_COMPACT_WIDTH } else { DUAL_SIZE.x };
