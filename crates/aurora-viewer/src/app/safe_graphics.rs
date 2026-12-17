@@ -67,10 +67,12 @@ impl Backup {
     }
 }
 
+/// Replaces the file whole or not at all (`atomic_file::write`): a write that
+/// fails midway leaves the settings kept aside before, never a cut file
+/// that restores nothing.
 fn write_backup(path: &std::path::Path, backup: &Backup) -> std::io::Result<()> {
-    serde_json::to_vec_pretty(backup)
-        .map_err(std::io::Error::other)
-        .and_then(|b| std::fs::write(path, b))
+    let bytes = serde_json::to_vec_pretty(backup).map_err(std::io::Error::other)?;
+    crate::atomic_file::write(path, &bytes)
 }
 
 fn read_backup(path: &std::path::Path) -> Option<Backup> {
@@ -351,23 +353,45 @@ mod tests {
         assert!(keeps_aside(false, Some(Preset::Potato)));
     }
 
-    /// A backup that cannot be written leaves the older one as it was (the
-    /// caller then applies the forced Potato level all the same).
+    /// A backup replaces the older one whole, and one that cannot be written
+    /// leaves the older one as it was (the caller then applies the forced
+    /// Potato level all the same).
     #[test]
     fn a_backup_not_written_leaves_the_older_one() {
         let dir = std::env::temp_dir().join(format!("aurora-safe-graphics-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
+        let path = dir.join(FILE);
         let mut settings = crate::settings::Settings::default();
         Preset::Deluxe.apply(&mut settings);
-        let older = Backup::read(&settings);
-        let path = dir.join(FILE);
-        write_backup(&path, &older).expect("written");
+        write_backup(&path, &Backup::read(&settings)).expect("written");
         Preset::High.apply(&mut settings);
-        // a folder in the file's place: the write fails
-        let blocked = dir.join("blocked");
-        std::fs::create_dir(&blocked).unwrap();
-        assert!(write_backup(&blocked, &Backup::read(&settings)).is_err());
-        assert_eq!(read_backup(&path), Some(older));
+        let older = Backup::read(&settings);
+        write_backup(&path, &older).expect("replaced");
+        assert_eq!(read_backup(&path), Some(older.clone()), "the newer backup replaces the older whole");
+        // the folder refuses the new file: the write fails before anything
+        // is replaced (Unix only: Windows ignores a read-only folder)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            Preset::Medium.apply(&mut settings);
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // (root creates files in a read-only folder: nothing to check)
+            let probe = dir.join("probe");
+            let folder_refuses = std::fs::File::create(&probe).is_err();
+            let refused = write_backup(&path, &Backup::read(&settings));
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+            if !folder_refuses {
+                let _ = std::fs::remove_file(&probe);
+                eprintln!("the folder did not refuse new files: skipped");
+            } else {
+                // a write in place would go through: the existing file
+                // stays writable in a read-only folder
+                assert!(refused.is_err(), "the backup is written through a new file, not in place");
+                assert_eq!(read_backup(&path), Some(older));
+                let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+                assert_eq!(left, [std::ffi::OsString::from(FILE)], "no temporary file left");
+            }
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
