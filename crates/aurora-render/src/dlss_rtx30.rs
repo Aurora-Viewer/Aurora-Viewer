@@ -1137,6 +1137,11 @@ fn ngx_sites() -> Option<NgxSites> {
     match locate_ngx_sites() {
         Some(found) => {
             *SITES.lock().unwrap_or_else(|e| e.into_inner()) = Some(found);
+            // (said once where an earlier miss was warned: the retry
+            // landing is otherwise invisible in the log)
+            if LOGGED.load(Ordering::Relaxed) {
+                log::info!("DLSS RTX 30: NGX core arch branches located; set-options now flipped");
+            }
             Some(found)
         }
         None => {
