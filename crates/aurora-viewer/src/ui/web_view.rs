@@ -1,15 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
+// Firestorm sources (indra/):
+//   [Firestorm] llui/llfloater.cpp, llui/llfloater.h, newview/llmediactrl.cpp,
 //   newview/llmediactrl.h, llui/llview.cpp, llui/llview.h,
 //   newview/llviewermedia.cpp, newview/llviewermedia.h,
 //   newview/llviewermediaobserver.h, newview/llviewerwindow.cpp,
 //   newview/llviewerwindow.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//   [Firestorm] newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/menu_media_ctrl.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -29,10 +32,11 @@
 //! own page sends are handed to its window (`folder_commands`).
 //! The sign-up window's browser (`WebView::accept_join_commands`) hands its
 //! window the sign-up page's commands instead (`join_requests`).
+//! A right click on the page opens its menu (`PageMenu`).
 
 use crate::media::pack::PackState;
 use crate::media::private_profile::PrivateProfile;
-use aurora_media::{BrowserSettings, Cookie, MediaEvent, MediaPlugin, Modifiers, MouseEvent, PluginPaths};
+use aurora_media::{BrowserSettings, Cookie, EditCommand, MediaEvent, MediaPlugin, Modifiers, MouseEvent, PluginPaths};
 use egui::{Color32, Vec2};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -150,6 +154,12 @@ pub struct WebView {
     /// This view among the window's pages, for the one capture they share
     /// (`CaptureOwner`); given at its first `show`.
     token: u64,
+    /// The page's right-click menu while it is open.
+    menu: Option<PageMenu>,
+    /// The menus opened so far: each opening has an id of its own, so that
+    /// a right click elsewhere on the page while one is open opens the new
+    /// one instead of closing both (as `ui/text_menu.rs` does).
+    menus_opened: u64,
     nav_started: Option<Instant>,
     /// "Load time: N seconds" (LLPanelProfileWeb::handleMediaEvent).
     pub load_secs: Option<f32>,
@@ -251,6 +261,7 @@ impl WebView {
         self.focused = false;
         self.captured = false;
         self.last_pos = None;
+        self.menu = None;
         self.cookie_set = false;
         self.document = None;
         self.folder_commands.clear();
@@ -584,7 +595,10 @@ impl WebView {
                 }
             }
         }
-        if let Some(focused) = pointer.focus {
+        // the press that picks an entry of the page's menu is not a press
+        // elsewhere: the page keeps the keyboard its entry is for
+        let on_menu = self.menu.as_ref().is_some_and(|m| pointer_on_menu(ui.ctx(), m.id));
+        if let Some(focused) = pointer.focus.filter(|&f| f || !on_menu) {
             self.focused = focused;
             p.focus(focused);
         }
@@ -607,6 +621,46 @@ impl WebView {
             }
             if pointer.double_click {
                 p.mouse_event(MouseEvent::DoubleClick, 0, x, y, mods);
+            }
+        }
+        // the right click itself is not sent: the plugin reads the left
+        // button only (Firestorm sends it, and the plugin drops it)
+        if pointer.menu
+            && let Some(pos) = ui.input(|i| i.pointer.interact_pos())
+        {
+            self.menus_opened += 1;
+            let id = egui::Id::unique(("web-view-menu", self.token, self.menus_opened));
+            // the link under the pointer now, read once: the status line
+            // follows the pointer as it moves onto the menu. A right click
+            // opens the menu only over the page (`read_web_pointer`), which
+            // has had the pointer's moves, so the link is this page's.
+            self.menu = Some(PageMenu::new(id, pos, p.hovered_link()));
+            egui::Popup::open_id(ui.ctx(), id);
+        }
+        // a page disabled under another window drops its menu (egui closes a
+        // menu that is not drawn)
+        if !ui.is_enabled() {
+            self.menu = None;
+        }
+        if let Some(menu) = self.menu.take() {
+            let mut chosen = None;
+            super::menu::context_menu_at(ui, menu.id, menu.pos, pal, |ui| chosen = page_menu(ui, pal, &menu));
+            match chosen {
+                Some(PageAction::CopyLink(url)) => ui.ctx().copy_text(url),
+                Some(PageAction::OpenLink(url)) => {
+                    super::context::request(ui.ctx(), super::context::CtxAction::OpenUrlExternal(url));
+                }
+                Some(PageAction::Edit(cmd)) => {
+                    // the command runs in the page's focused frame: the page
+                    // has the keyboard, as the right click gave it
+                    self.focused = true;
+                    p.focus(true);
+                    p.edit(cmd);
+                }
+                None => {}
+            }
+            if egui::Popup::is_id_open(ui.ctx(), menu.id) {
+                self.menu = Some(menu);
             }
         }
         if self.focused {
@@ -638,8 +692,12 @@ struct WebPointer {
     missed_release: bool,
     /// Double click on this view.
     double_click: bool,
-    /// Keyboard focus to take or give up, on a primary press.
+    /// Keyboard focus to take or give up, on a primary press or a right
+    /// click (`menu`, here or on another page).
     focus: Option<bool>,
+    /// Right click on this view: its menu opens at the pointer
+    /// (LLMediaCtrl::handleRightMouseDown).
+    menu: bool,
     /// Wheel clicks while the pointer is over this view (down positive).
     wheel: Option<i32>,
     /// The page holds the pointer after this frame: from a press on it to
@@ -664,6 +722,20 @@ struct CaptureOwner {
 /// The key of the `CaptureOwner` in the context's data.
 fn owner_id() -> egui::Id {
     egui::Id::unique("web-view-capture-owner")
+}
+
+/// The page a right click gave the keyboard, and the frame it did: the
+/// other pages let it go, as for a press (one keyboard focus), those drawn
+/// before it at the next frame.
+#[derive(Clone, Copy, Debug)]
+struct MenuFocus {
+    token: u64,
+    frame: u64,
+}
+
+/// The key of the `MenuFocus` in the context's data.
+fn menu_focus_id() -> egui::Id {
+    egui::Id::unique("web-view-menu-focus")
 }
 
 /// While a page holds the pointer, nothing behind it scrolls: the captor
@@ -713,7 +785,7 @@ fn read_web_pointer(ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, enab
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let owner = ui.data(|d| d.get_temp::<CaptureOwner>(owner_id));
     let held_elsewhere = owner.is_some_and(|o| o.token != token && if o.held { o.frame + 1 >= frame } else { o.frame == frame });
-    let (latest, interact, pressed, released, down, focus_lost) = ui.input(|i| {
+    let (latest, interact, pressed, released, down, focus_lost, right_click) = ui.input(|i| {
         (
             i.pointer.latest_pos(),
             i.pointer.interact_pos(),
@@ -723,14 +795,36 @@ fn read_web_pointer(ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, enab
             // lost now, not merely absent: a press can reach a window that
             // has not got the system focus yet (LLViewerWindow::handleFocusLost)
             i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))),
+            i.pointer.secondary_clicked(),
         )
     });
     let hit = |pos: egui::Pos2| enabled && pointer_hits_web_view(ui, resp, rect, pos);
     let on_view = interact.is_some_and(hit);
+    // a right click on the page opens its menu, under the press's rules
+    // (the topmost view, in its clip, enabled), and not while another page
+    // holds the pointer. It opens on the click, as every menu of the
+    // viewer, where Firestorm opens it on the button's press.
+    let menu = right_click && on_view && !held_elsewhere;
+    // it takes the keyboard too (LLMediaCtrl::handleRightMouseDown's
+    // setFocus), from the other pages as well; a right click elsewhere
+    // leaves the keyboard where it is (LLToolPie::handleRightMouseDown
+    // claims not to handle it "so UI focus stays same")
+    if menu {
+        ui.data_mut(|d| d.insert_temp(menu_focus_id(), MenuFocus { token, frame }));
+    }
+    let taken = ui
+        .data(|d| d.get_temp::<MenuFocus>(menu_focus_id()))
+        .is_some_and(|m| m.token != token && m.frame + 1 >= frame);
     // a press anywhere decides the focus, even one another page takes: a
     // page drawn after it that had the keyboard loses it, as there is one
     // keyboard focus (LLMediaCtrl::handleMouseDown's setFocus takes it)
-    let focus = (enabled && pressed).then_some(on_view);
+    let focus = if enabled && pressed {
+        Some(on_view)
+    } else if menu {
+        Some(true)
+    } else {
+        taken.then_some(false)
+    };
     // another page holds the pointer: this one gets none of it (a capture
     // of this one left from before ends with it)
     if held_elsewhere {
@@ -786,6 +880,7 @@ fn read_web_pointer(ui: &egui::Ui, resp: &egui::Response, rect: egui::Rect, enab
         missed_release: lost,
         double_click: resp.double_clicked() && on_view,
         focus,
+        menu,
         wheel,
         captured: still,
     }
@@ -822,6 +917,93 @@ fn wheel_clicks(ui: &egui::Ui) -> Option<i32> {
             .sum()
     });
     (clicks != 0.0).then_some((-clicks).round() as i32)
+}
+
+/// The page's right-click menu, as it was when it opened. Firestorm's
+/// (LLMediaCtrl::handleRightMouseDown, indra/newview/llmediactrl.cpp, and
+/// menu_media_ctrl.xml) is Cut, Copy and Paste for the page, plus Open Web
+/// Inspector and Show Source with the MediaPluginDebugging setting, left
+/// out here. Aurora's own: over a link, "Copy link address" and "Open link
+/// in external browser" come first, so that a link can be copied (#6492).
+#[derive(Clone, Debug, PartialEq)]
+struct PageMenu {
+    id: egui::Id,
+    /// Where the right click was: the menu stays there.
+    pos: egui::Pos2,
+    /// The link under the pointer at the right click, for "Copy link
+    /// address".
+    copy_link: Option<String>,
+    /// That link when it is a web page, for "Open link in external
+    /// browser": the system browser only takes those (`external_address`).
+    open_link: Option<String>,
+}
+
+impl PageMenu {
+    /// `link`: the link under the pointer (`MediaPlugin::hovered_link`).
+    fn new(id: egui::Id, pos: egui::Pos2, link: Option<&str>) -> PageMenu {
+        let link = link.map(str::trim).filter(|l| !l.is_empty());
+        PageMenu {
+            id,
+            pos,
+            copy_link: link.map(str::to_owned),
+            open_link: link.and_then(super::web_browser::external_address),
+        }
+    }
+}
+
+/// What an entry of the page's menu does.
+#[derive(Clone, Debug, PartialEq)]
+enum PageAction {
+    CopyLink(String),
+    /// In the system browser whatever the browser choice, after the checks
+    /// of a clicked link, as the web browser's "Open in browser" button
+    /// (LLWeb::loadURLExternal).
+    OpenLink(String),
+    /// Cut, Copy or Paste in the page (LLViewerMediaImpl::cut, copy, paste,
+    /// indra/newview/llviewermedia.cpp).
+    Edit(EditCommand),
+}
+
+/// The entries of the page's menu; the one chosen, if any. Cut and Copy are
+/// greyed out where the page does not get them (`keys::page_runs`: Linux
+/// under X11), as the shortcuts do nothing there; otherwise the three are
+/// always enabled, as the shortcuts send them whatever the page holds: the
+/// viewer does not know what the page can cut (Firestorm asks the plugin,
+/// Edit.EnableCut).
+fn page_menu(ui: &mut egui::Ui, pal: &crate::theme::Palette, menu: &PageMenu) -> Option<PageAction> {
+    use super::menu;
+    let mut chosen = None;
+    if let Some(link) = &menu.copy_link
+        && menu::item(ui, pal, "link-filled", aurora_i18n::tr!("web-view-copy-link-address"))
+    {
+        chosen = Some(PageAction::CopyLink(link.clone()));
+    }
+    if let Some(link) = &menu.open_link
+        && menu::item(ui, pal, "external-link-filled", aurora_i18n::tr!("web-view-open-link-external"))
+    {
+        chosen = Some(PageAction::OpenLink(link.clone()));
+    }
+    if menu.copy_link.is_some() {
+        menu::separator(ui, pal);
+    }
+    // the icons and labels of the text fields' menu (`ui/text_menu.rs`)
+    for (cmd, icon, label) in [
+        (EditCommand::Cut, "cut", aurora_i18n::tr!("common-cut")),
+        (EditCommand::Copy, "copy-filled", aurora_i18n::tr!("common-copy-2")),
+        (EditCommand::Paste, "clipboard-text-filled", aurora_i18n::tr!("common-paste")),
+    ] {
+        if menu::item_if(ui, pal, icon, label, crate::media::keys::page_runs(cmd)) {
+            chosen = Some(PageAction::Edit(cmd));
+        }
+    }
+    chosen
+}
+
+/// Whether this frame's pointer is on the menu `id` (`menu::context_menu_at`
+/// draws it in a foreground area of that id).
+fn pointer_on_menu(ctx: &egui::Context, id: egui::Id) -> bool {
+    ctx.input(|i| i.pointer.interact_pos())
+        .is_some_and(|pos| ctx.layer_id_at(pos) == Some(egui::LayerId::new(egui::Order::Foreground, id)))
 }
 
 /// `scheme://host:port` of a web address.
@@ -957,6 +1139,7 @@ mod tests {
         press: bool,
         release: bool,
         focus: Option<bool>,
+        menu: bool,
         wheel: Option<i32>,
         /// Where the page saw the pointer move this frame.
         moved: Option<egui::Pos2>,
@@ -971,6 +1154,7 @@ mod tests {
             press: false,
             release: false,
             focus: None,
+            menu: false,
             wheel: None,
             moved: None,
             contains_pointer: false,
@@ -997,6 +1181,7 @@ mod tests {
             frame.press = pointer.press;
             frame.release = pointer.release;
             frame.focus = pointer.focus;
+            frame.menu = pointer.menu;
             frame.wheel = pointer.wheel;
             frame.moved = pointer.moved;
             frame.contains_pointer = contains_pointer;
@@ -1039,6 +1224,15 @@ mod tests {
         egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        }
+    }
+
+    fn secondary_button(pos: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
             pressed,
             modifiers: egui::Modifiers::default(),
         }
@@ -1140,10 +1334,14 @@ mod tests {
     }
 
     /// One frame of a page whose lower half is clipped away when `clip`
-    /// (scrolled out of view): the point in that half, and whether the page
-    /// gets it.
-    fn clipped_page_hit(frames: &mut crate::ui::widgets::elide_tests::Frames, events: Vec<egui::Event>, clip: bool) -> (egui::Pos2, bool) {
-        let mut out = (egui::Pos2::ZERO, false);
+    /// (scrolled out of view): the point in that half, whether the page gets
+    /// it, and the page's pointer decision.
+    fn clipped_page_hit(
+        frames: &mut crate::ui::widgets::elide_tests::Frames,
+        events: Vec<egui::Event>,
+        clip: bool,
+    ) -> (egui::Pos2, bool, WebPointer) {
+        let mut out = (egui::Pos2::ZERO, false, WebPointer::default());
         frames.run(events, |ui| {
             egui::Window::new("Chat")
                 .id(egui::Id::unique("clipped-web-view"))
@@ -1155,7 +1353,8 @@ mod tests {
                     if clip {
                         ui.set_clip_rect(egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)));
                     }
-                    out = (below, pointer_hits_web_view(ui, &resp, rect, below));
+                    let pointer = read_web_pointer(ui, &resp, rect, true, false, 31);
+                    out = (below, pointer_hits_web_view(ui, &resp, rect, below), pointer);
                 });
         });
         out
@@ -1165,14 +1364,43 @@ mod tests {
     fn covered_web_view_ignores_a_click_outside_its_clip() {
         let mut frames = crate::ui::widgets::elide_tests::Frames::new();
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
-        let (below, _) = clipped_page_hit(&mut frames, Vec::new(), false);
+        let (below, ..) = clipped_page_hit(&mut frames, Vec::new(), false);
         clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], false);
         // the pointer on that point: the page gets it while it is in view…
-        let (_, open) = clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], false);
+        let (_, open, _) = clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], false);
         assert!(open, "the point at {below:?} has to be on the page while nothing clips it");
         // …and not once the clip hides it
-        let (_, clipped) = clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], true);
+        let (_, clipped, _) = clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], true);
         assert!(!clipped, "a click in the clipped-away part of a web view must not reach the page");
+    }
+
+    /// A right click in the clipped-away part of a page opens no menu; in
+    /// view, it does.
+    #[test]
+    fn a_right_click_outside_the_clip_opens_no_menu() {
+        let right_click = |clip: bool| {
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            let (below, ..) = clipped_page_hit(&mut frames, Vec::new(), clip);
+            clipped_page_hit(&mut frames, vec![egui::Event::PointerMoved(below)], clip);
+            let (.., press) = clipped_page_hit(
+                &mut frames,
+                vec![egui::Event::PointerMoved(below), secondary_button(below, true)],
+                clip,
+            );
+            let (.., release) = clipped_page_hit(
+                &mut frames,
+                vec![egui::Event::PointerMoved(below), secondary_button(below, false)],
+                clip,
+            );
+            (press, release)
+        };
+        let (press, release) = right_click(false);
+        assert!(!press.menu && release.menu, "the menu opens on the click, in view");
+        assert_eq!(release.focus, Some(true));
+        let (press, release) = right_click(true);
+        assert!(!press.menu && !release.menu, "no menu for the clipped-away part");
+        assert_eq!(release.focus, None);
     }
 
     /// One frame of two pages side by side, `a` and `b`, each a `WebView`'s
@@ -1564,5 +1792,288 @@ mod tests {
         // window covered is now on the page)
         let after = page_frame(&mut frames, vec![egui::Event::PointerMoved(away + egui::vec2(8.0, 0.0))], cover_pos);
         assert_eq!(after.moved, None, "after the release, a move out of the page is not the page's");
+    }
+
+    /// A right click on the page opens its menu and gives it the keyboard;
+    /// one on the window over the page opens nothing; a left click still
+    /// sends Down and Up and opens no menu, and a right click sends neither.
+    #[test]
+    fn a_right_click_opens_the_menu_on_the_page_not_on_the_window_above() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        let mut cover_pos = egui::pos2(900.0, 640.0);
+        let mut laid = page_frame(&mut frames, Vec::new(), cover_pos);
+        cover_pos = laid.page.center() - egui::vec2(30.0, 24.0);
+        for _ in 0..3 {
+            laid = page_frame(&mut frames, Vec::new(), cover_pos);
+        }
+        let covered = laid.page.center();
+        assert!(laid.cover.contains(covered), "Inventory covers the middle of the page");
+        let open = uncovered_point(laid.page, laid.cover).expect("a point of the page the window leaves");
+        let right_click = |frames: &mut crate::ui::widgets::elide_tests::Frames, at: egui::Pos2| {
+            page_frame(frames, vec![egui::Event::PointerMoved(at)], cover_pos);
+            let press = page_frame(frames, vec![egui::Event::PointerMoved(at), secondary_button(at, true)], cover_pos);
+            let release = page_frame(frames, vec![egui::Event::PointerMoved(at), secondary_button(at, false)], cover_pos);
+            (press, release)
+        };
+
+        let (press, release) = right_click(&mut frames, covered);
+        assert!(
+            !press.menu && !release.menu && release.focus.is_none(),
+            "a right click on the window over the page opened its menu={} or took the keyboard {:?}",
+            release.menu,
+            release.focus
+        );
+
+        let (press, release) = right_click(&mut frames, open);
+        assert!(release.menu, "a right click on the uncovered page opens its menu");
+        assert!(!press.menu, "on the click, not on the press");
+        assert_eq!(release.focus, Some(true), "and gives the page the keyboard");
+        assert!(
+            !press.press && !press.release && !release.press && !release.release,
+            "the right button sends the page no Down nor Up"
+        );
+
+        page_frame(&mut frames, vec![egui::Event::PointerMoved(open)], cover_pos);
+        let press = page_frame(
+            &mut frames,
+            vec![egui::Event::PointerMoved(open), pointer_button(open, true)],
+            cover_pos,
+        );
+        let release = page_frame(
+            &mut frames,
+            vec![egui::Event::PointerMoved(open), pointer_button(open, false)],
+            cover_pos,
+        );
+        assert!(
+            press.press && release.release && press.focus == Some(true),
+            "a left click is unchanged"
+        );
+        assert!(!press.menu && !release.menu, "and opens no menu");
+    }
+
+    /// A disabled page (under another window, `ui/signup.rs`) opens no menu.
+    #[test]
+    fn a_disabled_page_opens_no_menu() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        let run = |frames: &mut crate::ui::widgets::elide_tests::Frames, events: Vec<egui::Event>, enabled: bool| {
+            let mut out = (egui::Rect::NOTHING, WebPointer::default());
+            frames.run(events, |ui| {
+                egui::Window::new("Sign up")
+                    .id(egui::Id::unique("disabled-web-view"))
+                    .fixed_pos(egui::pos2(24.0, 24.0))
+                    .collapsible(false)
+                    .show(ui.ctx(), |ui| {
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(360.0, 220.0), egui::Sense::click_and_drag());
+                        out = (rect, read_web_pointer(ui, &resp, rect, enabled, false, 41));
+                    });
+            });
+            out
+        };
+        run(&mut frames, Vec::new(), true);
+        let (page, _) = run(&mut frames, Vec::new(), true);
+        let at = page.center();
+        for enabled in [false, true] {
+            run(&mut frames, vec![egui::Event::PointerMoved(at)], enabled);
+            run(
+                &mut frames,
+                vec![egui::Event::PointerMoved(at), secondary_button(at, true)],
+                enabled,
+            );
+            let (_, release) = run(
+                &mut frames,
+                vec![egui::Event::PointerMoved(at), secondary_button(at, false)],
+                enabled,
+            );
+            assert_eq!(release.menu, enabled, "enabled={enabled}");
+        }
+    }
+
+    /// A right click on one page takes the keyboard from the other, drawn
+    /// after it (the same frame) or before it (the next one); while one
+    /// page holds the pointer, a right click on the other opens nothing.
+    #[test]
+    fn a_right_click_on_one_page_takes_the_keyboard_from_the_other() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        two_pages(&mut frames, Vec::new(), None);
+        let laid = two_pages(&mut frames, Vec::new(), None);
+        let (on_a, on_b) = (laid.a.center(), laid.b.center());
+        // on A, drawn first: B lets the keyboard go in the same frame
+        two_pages(&mut frames, vec![egui::Event::PointerMoved(on_a)], None);
+        two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_a), secondary_button(on_a, true)],
+            None,
+        );
+        let on_page_a = two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_a), secondary_button(on_a, false)],
+            None,
+        );
+        assert!(on_page_a.a_pointer.menu && !on_page_a.b_pointer.menu);
+        assert_eq!(on_page_a.a_pointer.focus, Some(true));
+        assert_eq!(on_page_a.b_pointer.focus, Some(false), "the other page lets the keyboard go");
+        // on B, drawn after it: A lets it go at the next frame
+        two_pages(&mut frames, vec![egui::Event::PointerMoved(on_b)], None);
+        two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_b), secondary_button(on_b, true)],
+            None,
+        );
+        let on_page_b = two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_b), secondary_button(on_b, false)],
+            None,
+        );
+        assert!(on_page_b.b_pointer.menu && !on_page_b.a_pointer.menu);
+        assert_eq!(on_page_b.b_pointer.focus, Some(true));
+        let next = two_pages(&mut frames, vec![egui::Event::PointerMoved(on_b)], None);
+        assert_eq!(next.a_pointer.focus, Some(false), "page A, drawn before, lets it go a frame later");
+        assert_eq!(next.b_pointer.focus, None, "page B keeps it");
+        for _ in 0..2 {
+            let later = two_pages(&mut frames, vec![egui::Event::PointerMoved(on_b)], None);
+            assert_eq!((later.a_pointer.focus, later.b_pointer.focus), (None, None), "once only");
+        }
+        // A holds the pointer: a right click on B is not B's
+        two_pages(&mut frames, vec![egui::Event::PointerMoved(on_a)], None);
+        two_pages(&mut frames, vec![egui::Event::PointerMoved(on_a), pointer_button(on_a, true)], None);
+        two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_b), secondary_button(on_b, true)],
+            None,
+        );
+        let held = two_pages(
+            &mut frames,
+            vec![egui::Event::PointerMoved(on_b), secondary_button(on_b, false)],
+            None,
+        );
+        assert!(
+            !held.b_pointer.menu && !held.a_pointer.menu,
+            "no menu while page A holds the pointer"
+        );
+    }
+
+    #[test]
+    fn the_menu_offers_the_link_under_the_pointer() {
+        let id = egui::Id::unique("page-menu");
+        let pos = egui::pos2(10.0, 20.0);
+        let none = PageMenu::new(id, pos, None);
+        assert_eq!((none.copy_link, none.open_link), (None, None), "no link: Cut, Copy and Paste only");
+        let blank = PageMenu::new(id, pos, Some("  "));
+        assert_eq!((blank.copy_link, blank.open_link), (None, None));
+        let web = PageMenu::new(id, pos, Some("https://example.org/a?b=c#d"));
+        assert_eq!(web.copy_link.as_deref(), Some("https://example.org/a?b=c#d"));
+        assert_eq!(web.open_link.as_deref(), Some("https://example.org/a?b=c#d"));
+        let http = PageMenu::new(id, pos, Some("http://example.org/"));
+        assert_eq!(http.open_link.as_deref(), Some("http://example.org/"));
+        // copied, but only a web page goes to the system browser
+        for link in [
+            "secondlife:///app/agent/3d6181b0-6a4b-97ef-18d8-722652995cf1/about",
+            "mailto:someone@example.org",
+            "file:///c:/page.html",
+            "javascript:alert(1)",
+        ] {
+            let menu = PageMenu::new(id, pos, Some(link));
+            assert_eq!(menu.copy_link.as_deref(), Some(link));
+            assert_eq!(menu.open_link, None, "{link} is not opened outside");
+        }
+    }
+
+    /// One frame of the page's menu, open at `pos`: the texts painted and
+    /// where, the entry chosen, and whether this frame's pointer is on the
+    /// menu.
+    fn menu_frame(
+        frames: &mut crate::ui::widgets::elide_tests::Frames,
+        events: Vec<egui::Event>,
+        menu: &PageMenu,
+    ) -> (Vec<(String, egui::Rect)>, Option<PageAction>, bool) {
+        let p = crate::theme::Theme::default().palette();
+        let mut chosen = None;
+        let texts = frames.run(events, |ui| {
+            crate::ui::menu::context_menu_at(ui, menu.id, menu.pos, &p, |ui| chosen = page_menu(ui, &p, menu));
+        });
+        let on_menu = pointer_on_menu(&frames.ctx, menu.id);
+        (texts.into_iter().map(|t| (t.source, t.rect)).collect(), chosen, on_menu)
+    }
+
+    #[test]
+    fn the_menu_shows_the_link_entries_over_a_link_only() {
+        let labels = |link: Option<&str>| {
+            let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            let menu = PageMenu::new(egui::Id::unique("page-menu-labels"), egui::pos2(200.0, 200.0), link);
+            egui::Popup::open_id(&frames.ctx, menu.id);
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                (texts, ..) = menu_frame(&mut frames, Vec::new(), &menu);
+            }
+            texts.into_iter().map(|(text, _)| text).collect::<Vec<_>>()
+        };
+        let edit = [
+            aurora_i18n::tr!("common-cut"),
+            aurora_i18n::tr!("common-copy-2"),
+            aurora_i18n::tr!("common-paste"),
+        ];
+        let copy_link = aurora_i18n::tr!("web-view-copy-link-address");
+        let open_link = aurora_i18n::tr!("web-view-open-link-external");
+        let plain = labels(None);
+        assert!(edit.iter().all(|l| plain.iter().any(|t| t == l)), "Cut, Copy and Paste: {plain:?}");
+        assert!(!plain.iter().any(|t| t == copy_link || t == open_link), "no link entry: {plain:?}");
+        let web = labels(Some("https://example.org/"));
+        let at = |label: &str| web.iter().position(|t| t == label);
+        assert!(
+            at(copy_link) < at(open_link) && at(open_link) < at(edit[0]),
+            "link entries first: {web:?}"
+        );
+        assert!(edit.iter().all(|l| at(l).is_some()));
+        let app = labels(Some("secondlife:///app/agent/3d6181b0-6a4b-97ef-18d8-722652995cf1/about"));
+        assert!(app.iter().any(|t| t == copy_link) && !app.iter().any(|t| t == open_link), "{app:?}");
+    }
+
+    /// The press that picks an entry is on the menu (the page keeps the
+    /// keyboard, `pointer_on_menu`), and the entry under the click is the
+    /// one chosen.
+    #[test]
+    fn a_click_on_the_menu_picks_its_entry() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        let link = "https://example.org/page";
+        let menu = PageMenu::new(egui::Id::unique("page-menu-click"), egui::pos2(200.0, 200.0), Some(link));
+        egui::Popup::open_id(&frames.ctx, menu.id);
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            (texts, ..) = menu_frame(&mut frames, Vec::new(), &menu);
+        }
+        let area = frames.ctx.read_response(menu.id).expect("the menu is drawn").rect;
+        let copy_link = aurora_i18n::tr!("web-view-copy-link-address");
+        let first = texts
+            .iter()
+            .find(|(text, _)| text == copy_link)
+            .map(|(_, rect)| rect.center())
+            .expect("Copy link address is drawn");
+        assert!(area.contains(first));
+        let (_, _, beside) = menu_frame(
+            &mut frames,
+            vec![egui::Event::PointerMoved(area.max + egui::vec2(20.0, 20.0))],
+            &menu,
+        );
+        assert!(!beside, "a point beside the menu is not on it");
+        // the first entry, "Copy link address"
+        menu_frame(&mut frames, vec![egui::Event::PointerMoved(first)], &menu);
+        let (_, chosen, on_menu) = menu_frame(
+            &mut frames,
+            vec![egui::Event::PointerMoved(first), pointer_button(first, true)],
+            &menu,
+        );
+        assert!(on_menu, "the press is on the menu");
+        assert_eq!(chosen, None);
+        let (_, chosen, _) = menu_frame(
+            &mut frames,
+            vec![egui::Event::PointerMoved(first), pointer_button(first, false)],
+            &menu,
+        );
+        assert_eq!(chosen, Some(PageAction::CopyLink(link.to_owned())));
     }
 }
