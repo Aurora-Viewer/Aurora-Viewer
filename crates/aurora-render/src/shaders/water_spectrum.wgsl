@@ -181,10 +181,16 @@ fn water_swash_rise(theta: f32) -> vec2<f32> {
 // (One swell of one height broke on the same line every period, as a
 // metronome.) Their phase is the swell's over many waves (`sea.foam.w`);
 // none on the wind sea's own wave where the swell does not reach.
+// Along the crests they are laid across the open sea's way (`trains[0]`),
+// not the swell's local one: measured from the sea's home, which stays in
+// the world as the regions change, kilometres away a few degrees of the
+// refracted swell's turn (round a rock, over a shoal) moved them by whole
+// groups within metres, and a storm's swell stood up and folded in jagged
+// sheets there (the human, 2026-12-14 and 16).
 fn water_sets(sea: WaterSea, at: WaterSeaAt, p: vec2<f32>, time: f32, shift: f32) -> f32 {
     if(clamp(at.lake,0.0,1.0)>0.5){return 1.0;}
     let theta=at.phase-(sea.foam.w+sea.omega.x*(time-sea.frame.z))+shift;
-    let dir=at.wave/max(length(at.wave),1e-4);
+    let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);
     let along=dot(p-sea.home.xy,vec2<f32>(-dir.y,dir.x))*(6.2831853/190.0);
     return 1.0+0.35*(0.62*sin(theta/7.0+along)+0.38*sin(theta/11.0+0.6*along+2.1));
 }

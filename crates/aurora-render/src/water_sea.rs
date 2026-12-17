@@ -553,17 +553,22 @@ impl Sea {
         swell.phase + swell.turn - (phase + omega * (time - self.frame[2]))
     }
 
-    /// The main wave's set at `xy` at `time` (`wave_set`), for itself and
-    /// for the one reaching the shore (`Sea::local_in_set`).
+    /// The main wave's set at `p` near `xy` at `time` (`wave_set`), for
+    /// itself and for the one reaching the shore (`Sea::local_in_set`),
+    /// `swell` read at `xy`: where the water drawn at `xy` comes from, as
+    /// `water_sets` reads it at each point of the water's mesh.
     /// (Not on the wind sea's own wave where the swell does not reach.)
-    fn sets(&self, xy: Vec2, time: f32, at: &SeaPoint, swell: &SwellPoint) -> [f32; 2] {
+    fn sets(&self, p: Vec2, xy: Vec2, time: f32, at: &SeaPoint, swell: &SwellPoint) -> [f32; 2] {
         if swell.lake > 0.5 {
             return [1.0, 1.0];
         }
-        let theta = swell.phase - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
+        let theta = swell.phase + swell.wave.dot(p - xy) - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
+        // (laid across the open sea's way, not the refracted swell's: see
+        // `wave_set`)
+        let way = Vec2::new(self.trains[0][0], self.trains[0][1]);
         [
-            wave_set(swell.wave, self.at_home(xy), theta),
-            wave_set(swell.wave, self.at_home(xy), theta + shore_shift(at, swell.wave)),
+            wave_set(way, self.at_home(p), theta),
+            wave_set(way, self.at_home(p), theta + shore_shift(at, swell.wave)),
         ]
     }
 
@@ -627,12 +632,18 @@ impl Sea {
     /// (`WaterGround::sea_point`).
     pub fn surface(&self, xy: Vec2, time: f32, trains: usize, level: f32, at: &SeaPoint) -> f32 {
         let swell = self.swell_at(xy, at);
-        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
+        // (the sets where the water comes from, as the GPU reads them: laid
+        // across the open sea's way, they change along a refracted swell's
+        // sway)
+        let local = |p: Vec2| self.local_in_set(at, swell.shadow, swell.chop, self.sets(p, xy, time, at, &swell));
         let mut source = xy;
         for _ in 0..3 {
-            source = xy - self.open(source, xy, time, trains, &swell, &local, at.ocean.as_deref()).truncate();
+            source = xy
+                - self
+                    .open(source, xy, time, trains, &swell, &local(source), at.ocean.as_deref())
+                    .truncate();
         }
-        level + self.open(source, xy, time, trains, &swell, &local, at.ocean.as_deref()).z
+        level + self.open(source, xy, time, trains, &swell, &local(source), at.ocean.as_deref()).z
     }
 
     /// How fast the water at rendered world `xy` moves sideways at `time`
@@ -643,15 +654,17 @@ impl Sea {
     /// alone: its chop gives none.)
     pub fn flow(&self, xy: Vec2, time: f32, trains: usize, at: &SeaPoint) -> Vec2 {
         let swell = self.swell_at(xy, at);
-        let local = self.local_in_set(at, swell.shadow, swell.chop, self.sets(xy, time, at, &swell));
+        // (the sets where the water comes from, as `surface`)
+        let local = |p: Vec2| self.local_in_set(at, swell.shadow, swell.chop, self.sets(p, xy, time, at, &swell));
         let ocean = at.ocean.as_deref();
         let mut source = xy;
         for _ in 0..3 {
-            source = xy - self.open(source, xy, time, trains, &swell, &local, ocean).truncate();
+            source = xy - self.open(source, xy, time, trains, &swell, &local(source), ocean).truncate();
         }
         const H: f32 = 0.05;
-        let ahead = self.open(source, xy, time + H, trains, &swell, &local, ocean);
-        let behind = self.open(source, xy, time - H, trains, &swell, &local, ocean);
+        let there = local(source);
+        let ahead = self.open(source, xy, time + H, trains, &swell, &there, ocean);
+        let behind = self.open(source, xy, time - H, trains, &swell, &there, ocean);
         let flow = (ahead - behind).truncate() / (2.0 * H);
         if flow.is_finite() { flow } else { Vec2::ZERO }
     }
@@ -677,15 +690,20 @@ pub const SET_CYCLE: f32 = TAU * 77.0;
 
 /// The main swell's sets (same as `water_sets`): how much higher or lower
 /// than its mean (0.65 to 1.35) the wave whose phase is `theta` (its sets'
-/// phase, `Sea::foam`'s w: over many waves) stands at `p`, its local wave
-/// vector `wave`. A swell comes in groups, a few big waves then a lull,
-/// every seven waves, never quite the same twice (a slower group of eleven
-/// across it); the groups ride with the
-/// crests and vary slowly along them, so a set wave breaks first somewhere
-/// and peels along the beach. (One swell of one height broke on the same
-/// line every period, as a metronome.)
-pub fn wave_set(wave: Vec2, p: Vec2, theta: f32) -> f32 {
-    let dir = wave / wave.length().max(1e-4);
+/// phase, `Sea::foam`'s w: over many waves) stands at `p` (from the sea's
+/// home, `Sea::at_home`), `way` the open sea's swell's way. A swell comes
+/// in groups, a few big waves then a lull, every seven waves, never quite
+/// the same twice (a slower group of eleven across it); the groups ride
+/// with the crests and vary slowly along them, so a set wave breaks first
+/// somewhere and peels along the beach. (One swell of one height broke on
+/// the same line every period, as a metronome.) Laid across the open sea's
+/// way, not the refracted swell's local one: the home stays in the world as
+/// the regions change, and kilometres from it a few degrees of the swell's
+/// turn (round a rock, over a shoal) moved the sets by whole groups within
+/// metres; a storm's swell stood up and folded in jagged sheets there (the
+/// human, 2026-12-14 and 16). Same as `water_sets`.
+pub fn wave_set(way: Vec2, p: Vec2, theta: f32) -> f32 {
+    let dir = way / way.length().max(1e-4);
     let along = p.dot(Vec2::new(-dir.y, dir.x)) * (TAU / 190.0);
     1.0 + 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
 }
@@ -1684,6 +1702,43 @@ mod tests {
         assert!((at(TAU, 0.0) - at(0.0, 0.0)).abs() < 0.3);
         // along the same crest, a set's peak comes at another place
         assert!((at(0.0, 0.0) - at(0.0, 95.0)).abs() > 0.15, "{} {}", at(0.0, 0.0), at(0.0, 95.0));
+    }
+
+    /// Kilometres from the sea's home, where the refracted swell turns a
+    /// few degrees between two points a metre apart (round a rock), their
+    /// sets are all but the same: laid across the open sea's way, not the
+    /// local one (by the local way they differed by over a tenth of the
+    /// swell's height, and the mesh stood up in sheets). The shader does the
+    /// same.
+    #[test]
+    fn far_from_home_the_sets_hold_where_the_swell_turns() {
+        let mut sea = Sea::default();
+        sea.trains[0] = [1.0, 0.0, TAU / 400.0, 5.0];
+        sea.home = [-6000.0, 2500.0, 0.0, 0.0];
+        let at = SeaPoint::open(20.0);
+        let point = |xy: Vec2, turn: f32| SwellPoint {
+            phase: xy.x * TAU / 400.0,
+            wave: Vec2::from_angle(turn) * (TAU / 400.0),
+            shadow: 1.0,
+            chop: 1.0,
+            lake: 0.0,
+            turn: 0.0,
+            fade: 1.0,
+        };
+        let (a, b) = (Vec2::new(10.0, 20.0), Vec2::new(11.0, 20.0));
+        for time in [0.0, 7.0, 31.0, 90.0] {
+            let one = sea.sets(a, a, time, &at, &point(a, 0.0))[0];
+            let other = sea.sets(b, b, time, &at, &point(b, 0.08))[0];
+            assert!((one - other).abs() < 0.01, "{time}: {one} {other}");
+        }
+        // (by the local way, as before: an eighth of the swell's height apart)
+        let local = |xy: Vec2, turn: f32| wave_set(Vec2::from_angle(turn), sea.at_home(xy), 0.0);
+        assert!((local(a, 0.0) - local(b, 0.08)).abs() > 0.1, "{} {}", local(a, 0.0), local(b, 0.08));
+        let shader = crate::water_spectrum_wgsl();
+        assert!(
+            shader.contains("let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);"),
+            "the shader's sets"
+        );
     }
 
     #[test]
