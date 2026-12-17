@@ -327,6 +327,27 @@ fn the_demo_calling_card_keeps_its_key_in_the_prepared_views() {
 }
 
 #[test]
+fn a_new_item_takes_the_folder_order_at_once() {
+    // `add_items_inner` places a new item by `item_order_key`, numbers by
+    // value, as the next full sort would.
+    let mut inv = fixture();
+    let item = |n: u128, name: &str| InvItem {
+        id: id(n),
+        parent: id(8000),
+        name: name.into(),
+        asset_type: 7,
+        ..Default::default()
+    };
+    inv.add_items(vec![item(9120, "user2"), item(9121, "user10")]);
+    inv.add_items(vec![item(9122, "user3")]);
+    let placed = inv.folders[&id(8000)].items.clone();
+    let pos = |n: u128| placed.iter().position(|row| *row == id(n));
+    assert!(pos(9120) < pos(9122) && pos(9122) < pos(9121), "{placed:?}");
+    inv.sort_children(id(8000));
+    assert_eq!(inv.folders[&id(8000)].items, placed);
+}
+
+#[test]
 fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal() {
     let mut inv = fixture();
     inv.items.insert(

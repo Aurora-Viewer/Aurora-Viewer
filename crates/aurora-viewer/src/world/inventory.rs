@@ -577,10 +577,10 @@ impl Inventory {
                 && (f.state == FetchState::Fetched || self.repaired_parents.get(&it.id) == Some(&it.parent))
                 && !f.items.contains(&it.id)
             {
-                let key = it.name.to_lowercase();
+                let key = item_order_key(&it);
                 let at = f
                     .items
-                    .partition_point(|other| items.get(other).is_some_and(|o| o.name.to_lowercase() <= key));
+                    .partition_point(|other| items.get(other).is_some_and(|o| item_order_key(o) <= key));
                 f.items.insert(at, it.id);
             }
             self.items.insert(it.id, it);
@@ -1371,8 +1371,9 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
     rx
 }
 
-/// The order of a folder's items: `sort_children` and a renamed calling card
-/// (`name_calling_cards`) place them by it, so both agree.
+/// The order of a folder's items: `sort_children`, a new or renamed item
+/// (`add_items_inner`) and a renamed calling card (`name_calling_cards`)
+/// place them by it, so all agree.
 fn item_order_key(item: &InvItem) -> crate::natural_order::Key {
     crate::natural_order::key(&item.name)
 }
