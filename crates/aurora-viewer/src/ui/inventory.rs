@@ -642,7 +642,7 @@ impl PendingSelect {
 /// keep arriving, and each one can move it in a date order, a folder
 /// sorting by its newest item (`ViewCache::prepare`): the list follows it so
 /// that it stays where it was on screen (`pin_copied_folder`), as
-/// LLFolderView::update (indra/llui/llfolderview.cpp) pins the selected
+/// LLFolderView::update (Firestorm, indra/llui/llfolderview.cpp) pins the selected
 /// item's place "when new items arrive". A change of the selection or of the
 /// view ends it, as it ends the waiting selection, and so does the wheel, a
 /// press or a drag on the list (mouse capture stops LLFolderView's scroll);
@@ -1542,7 +1542,7 @@ impl InventoryUi {
     /// The folder "Copy to inventory" just made for an object's contents,
     /// selected on the tab in use with its search and filters kept (#5646),
     /// as LLFloaterOpenObject::callbackMoveInventory
-    /// (indra/newview/llfloateropenobject.cpp) selects it in the active
+    /// (Firestorm, indra/newview/llfloateropenobject.cpp) selects it in the active
     /// inventory panel (setSelection, TAKE_FOCUS_NO). The folder is still
     /// empty, and the filter may leave it out: the selection waits until its
     /// row is drawn (`take_visible`), so Recent Items shows it selected once
@@ -1560,7 +1560,7 @@ impl InventoryUi {
 
     /// "Copy to inventory"'s folder selected in the inventory window in
     /// front (`show_copied_folder`), as LLInventoryPanel::
-    /// getActiveInventoryPanel (indra/newview/llinventorypanel.cpp) picks
+    /// getActiveInventoryPanel (Firestorm, indra/newview/llinventorypanel.cpp) picks
     /// the topmost visible inventory floater, a minimized one expanded.
     /// The windows that list the whole inventory count (this one, the
     /// additional and torn-off ones); Firestorm's folder windows are left
