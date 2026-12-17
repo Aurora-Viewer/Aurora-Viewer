@@ -1,9 +1,10 @@
 //! Planet curvature in the offline demo
-//! (`AURORA_DEMO_HORIZON=<eye height m>[:flat|:<radius km>]`): the setting is
-//! turned on with the Earth's radius (or the one given; `flat` keeps it off,
-//! for before / after), and the camera stands over the sea at the demo
-//! region's southern edge, `height` metres above the water, looking level to
-//! the south over the void water. Flat, the sea runs out to the middle of the
+//! (`AURORA_DEMO_HORIZON=<eye height m>[:flat|:<radius km>[:<pitch>[:<heading>]]]`):
+//! the setting is turned on with the Earth's radius (or the one given; `flat`
+//! keeps it off, for before / after), and the camera stands over the sea at
+//! the demo region's southern edge, `height` metres above the water, looking
+//! level to the south over the void water (or down by `pitch` degrees, up
+//! when negative, and toward the compass `heading`). Flat, the sea runs out to the middle of the
 //! picture; curved, it ends at the horizon's dip under it (0.1° from 10 m,
 //! 0.56° from 300 m on the Earth), with the sky below.
 //!
@@ -25,6 +26,10 @@ pub struct Scenario {
     pub height: f32,
     /// The planet's radius (km); None: flat.
     pub radius_km: Option<f32>,
+    /// How far the view looks down (degrees; negative: up).
+    pub pitch: f32,
+    /// Where it looks (compass degrees; 180: south).
+    pub heading: f32,
 }
 
 /// The scenario asked for, None outside demo mode or when unset.
@@ -44,7 +49,7 @@ fn parse(value: &str) -> Option<Scenario> {
         .parse::<f32>()
         .ok()
         .filter(|h| h.is_finite())?
-        .clamp(1.0, 3000.0);
+        .clamp(1.0, 4096.0);
     let radius_km = match parts.next().map(str::trim) {
         None | Some("") => Some(crate::settings::PLANET_RADIUS_KM),
         Some("flat") => None,
@@ -53,7 +58,15 @@ fn parse(value: &str) -> Option<Scenario> {
             *crate::settings::PLANET_RADIUS_KM_RANGE.end(),
         )),
     };
-    Some(Scenario { height, radius_km })
+    let mut number = || parts.next().and_then(|p| p.trim().parse::<f32>().ok()).filter(|p| p.is_finite());
+    let pitch = number().unwrap_or(0.0).clamp(-89.0, 89.0);
+    let heading = number().unwrap_or(180.0);
+    Some(Scenario {
+        height,
+        radius_km,
+        pitch,
+        heading,
+    })
 }
 
 /// The test planet's radius (km), None outside demo mode or when unset.
@@ -92,7 +105,9 @@ pub fn apply(settings: &mut crate::settings::Settings) {
 pub fn view() -> Option<(Vec3, Vec3)> {
     let s = scenario()?;
     let eye = Vec3::new(128.0, 1.0, WATER + s.height);
-    Some((eye, eye + Vec3::new(0.0, -1000.0, 0.0)))
+    let (p, h) = (s.pitch.to_radians(), s.heading.to_radians());
+    let look = Vec3::new(p.cos() * h.sin(), p.cos() * h.cos(), -p.sin());
+    Some((eye, eye + look * 1000.0))
 }
 
 #[cfg(test)]
@@ -106,32 +121,45 @@ mod tests {
             parse("10"),
             Some(Scenario {
                 height: 10.0,
-                radius_km: earth
+                radius_km: earth,
+                pitch: 0.0,
+                heading: 180.0
             })
         );
         assert_eq!(
             parse("300:flat"),
             Some(Scenario {
                 height: 300.0,
-                radius_km: None
+                radius_km: None,
+                pitch: 0.0,
+                heading: 180.0
             })
         );
         assert_eq!(
             parse(" 25 : 2000 "),
             Some(Scenario {
                 height: 25.0,
-                radius_km: Some(2000.0)
+                radius_km: Some(2000.0),
+                pitch: 0.0,
+                heading: 180.0
             })
         );
         assert_eq!(
             parse("0.1"),
             Some(Scenario {
                 height: 1.0,
-                radius_km: earth
+                radius_km: earth,
+                pitch: 0.0,
+                heading: 180.0
             })
         );
         // within the setting's radii, as the renderer draws them
         assert_eq!(parse("10:50").and_then(|s| s.radius_km), Some(150.0));
+        // up to the build limit, with a pitch and a heading
+        assert_eq!(
+            parse("5000:167:-30:90").map(|s| (s.height, s.pitch, s.heading)),
+            Some((4096.0, -30.0, 90.0))
+        );
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:-5"), None);
     }

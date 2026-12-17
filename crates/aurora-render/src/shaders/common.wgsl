@@ -553,6 +553,66 @@ fn world_clip(p: vec3<f32>) -> vec4<f32> {
     return frame.view_proj * vec4<f32>(apply_curvature(p, frame.curvature), 1.0);
 }
 
+// ------------------------------------------------------ thin air (TEST BUILD)
+//
+// The air is full up to a base over the water (above the clouds, so they
+// float in a blue sky) and thins above it as the Earth's does, both
+// scaled with planet curvature's radius (curvature.rs `thin_air`): on the
+// world map globe's planet (~167 km) the base is 3 km and the scale height
+// ~220 m, so the sky goes black within a kilometre or so over the base,
+// with a bright band of air along the planet's edge; on an Earth it is all
+// out of reach. A part of planet curvature: off on the flat regions. Base and scale: curvature.rs `thin_air`, in curvature.w
+// (base + 1; 0: off, the flat cards) and cam_right.w.
+const AIR_EARTH_R: f32 = 6371000.0;
+fn air_on() -> bool { return frame.curvature.w > 0.0; }
+fn air_planet_r() -> f32 {
+    if (frame.curvature.z > 0.0) { return 0.5 / frame.curvature.z; }
+    return AIR_EARTH_R;
+}
+fn air_scale_h() -> f32 { return max(frame.cam_right.w, 10.0); }
+// A region height as a height in the air (0 at the base).
+fn air_height(z: f32) -> f32 { return max(z - frame.params.y - (frame.curvature.w - 1.0), 0.0); }
+// Mean density (1 at the base) of the air between two heights in the air.
+fn air_mean(za: f32, zb: f32) -> f32 {
+    let h = air_scale_h();
+    let a = min(za, zb);
+    let b = max(za, zb);
+    if (b - a < 1.0) { return exp(-a / h); }
+    return h * (exp(-a / h) - exp(-b / h)) / (b - a);
+}
+// Air along a ray against a vertical column from the base: the Chapman
+// function, approximated as 1 / (mu + 1 / G) with G its grazing value.
+fn air_chapman(r: f32, mu: f32) -> f32 {
+    let g = sqrt(0.5 * 3.14159265 * r / air_scale_h());
+    return 1.0 / (max(mu, 0.0) + 1.0 / g);
+}
+fn air_along(h: f32, mu: f32) -> f32 {
+    let big_r = air_planet_r();
+    let hs = air_scale_h();
+    let r = big_r + h;
+    if (mu >= 0.0) { return exp(-h / hs) * air_chapman(r, mu); }
+    // down: to the tangent point and back up, less the part behind the camera
+    let ht = max(r * sqrt(max(1.0 - mu * mu, 0.0)) - big_r, 0.0);
+    return max(2.0 * exp(-ht / hs) * air_chapman(big_r + ht, 0.0) - exp(-h / hs) * air_chapman(r, -mu), 0.0);
+}
+// The share of the base's sky light a direction keeps from the camera's
+// height: the scattered light saturates with the air crossed (1 - e^-k tau).
+fn air_sky_share(dir: vec3<f32>) -> f32 {
+    if (!air_on()) { return 1.0; }
+    let h = air_height(frame.camera_pos.z);
+    if (h < 1.0) { return 1.0; }
+    let mu = clamp(dir.z, -1.0, 1.0);
+    let k = 0.25;
+    let here = 1.0 - exp(-k * air_along(h, mu));
+    let base = 1.0 - exp(-k * air_chapman(air_planet_r(), mu));
+    return clamp(here / max(base, 1e-4), 0.0, 1.0);
+}
+// The haze between the camera and a point thins with the air crossed.
+fn air_path_share(world_pos: vec3<f32>) -> f32 {
+    if (!air_on()) { return 1.0; }
+    return air_mean(air_height(frame.camera_pos.z), air_height(world_pos.z));
+}
+
 struct DrawRecord {
     model: mat4x4<f32>,
     base_color: vec4<f32>,
@@ -1821,9 +1881,9 @@ fn apply_air_fog(col:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
     if (frame_sky_ll().x < 0.5) {
         // a sky with a reflection probe ambiance: hazeF.glsl, as its surfaces
         // are lit by softenLightF's non-classic branch (env.rs)
-        return weather_fog(ll_haze(col, ll_atmos(world_pos - frame.camera_pos.xyz)), world_pos);
+        return weather_fog(ll_haze(col, ll_atmos((world_pos - frame.camera_pos.xyz) * air_path_share(world_pos))), world_pos);
     }
-    let dist = distance(world_pos, frame.camera_pos.xyz);
+    let dist = distance(world_pos, frame.camera_pos.xyz) * air_path_share(world_pos);
     let height_factor = exp(-max(world_pos.z - frame.params.y, 0.0) * 0.004);
     let f = 1.0 - exp(-dist * frame.fog.w * height_factor);
     return weather_fog(mix(col, frame.fog.rgb, clamp(f, 0.0, 1.0)), world_pos);
