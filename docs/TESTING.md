@@ -20995,9 +20995,10 @@ renderer's ready queue. The JSON streams into the file (or its
 gzip) event by event; it is never held whole in memory.
 Pipelines compiled while recording ride `compile <n>` lanes (one per
 compile worker, `compile main` for the making thread): each slice is
-named by the pipeline's label and lasts the measured make time, so a
-settings change that recompiles the scene set shows which shaders
-cost the stall. `AURORA_PROFILE_EXTRA=objects,avatars` (either, both
+named by the pipeline's label, spans the measured make's actual
+start and end, and is collected only while recording, so a settings
+change that recompiles the scene set shows which shaders cost the
+stall (make time on the CPU, not GPU execution time). `AURORA_PROFILE_EXTRA=objects,avatars` (either, both
 or `all`) adds instant marks on the `main` lane for the three costliest
 object syncs (`sync_obj <local id>`) and avatar poses
 (`pose <avatar id, first 8>`) of each frame, with the measured ms in

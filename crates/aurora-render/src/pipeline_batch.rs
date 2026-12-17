@@ -18,24 +18,35 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-/// Pipelines made since the last drain, for the profile timeline
-/// (`RenderStats::pipeline_compiles`): (when it finished, its label,
-/// ms it took to make, worker slot). Drained every frame the viewer
-/// renders; capped so a viewer that never asks cannot grow it.
-static COMPILES: Mutex<Vec<(Instant, String, f32, u32)>> = Mutex::new(Vec::new());
+/// Pipelines made since the last drain, for the profile timeline:
+/// (when the make started, when it finished, its label, worker slot).
+/// Collected only while the viewer asks (a recording is active), so
+/// compiles from before one never enter it; drained every frame
+/// regardless, and capped so a viewer that never asks cannot grow it.
+static COMPILES: Mutex<Vec<(Instant, Instant, String, u32)>> = Mutex::new(Vec::new());
+static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn note_compile(ended: Instant, label: &str, ms: f32, worker: u32) {
+/// Whether pipeline makes are noted for the profile timeline (the
+/// viewer sets this with its recording state).
+pub fn set_compile_collect(on: bool) {
+    COLLECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn note_compile(started: Instant, ended: Instant, label: &str, worker: u32) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let mut compiles = COMPILES.lock().unwrap_or_else(|e| e.into_inner());
     if compiles.len() > 16_384 {
         compiles.drain(..8_192);
     }
-    compiles.push((ended, label.to_owned(), ms, worker));
+    compiles.push((started, ended, label.to_owned(), worker));
 }
 
-/// Every compile noted since the last drain: (when it finished, its
-/// label, ms it took, worker slot; `u32::MAX` on the making thread).
-/// The viewer drains this each frame for the profile timeline.
-pub fn drain_compiles() -> Vec<(Instant, String, f32, u32)> {
+/// Every compile noted since the last drain: (when its make started,
+/// when it finished, its label, worker slot; `u32::MAX` on the making
+/// thread). The viewer drains this each frame for the profile timeline.
+pub fn drain_compiles() -> Vec<(Instant, Instant, String, u32)> {
     std::mem::take(&mut COMPILES.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
@@ -275,7 +286,7 @@ impl<'a> Batch<'a> {
                                 let (job, slot) = (&jobs[i], &made[i]);
                                 let started = Instant::now();
                                 let pipeline = job.make(device);
-                                note_compile(Instant::now(), &job.desc.label, started.elapsed().as_secs_f32() * 1000.0, n as u32);
+                                note_compile(started, Instant::now(), &job.desc.label, n as u32);
                                 let _ = slot.set(pipeline);
                             }
                         });
@@ -305,7 +316,7 @@ impl<'a> Batch<'a> {
                 }
                 let started = Instant::now();
                 let pipeline = job.make(device);
-                note_compile(Instant::now(), &job.desc.label, started.elapsed().as_secs_f32() * 1000.0, u32::MAX);
+                note_compile(started, Instant::now(), &job.desc.label, u32::MAX);
                 let _ = slot.set(pipeline);
             }
         }

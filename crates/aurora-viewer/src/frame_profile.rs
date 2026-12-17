@@ -63,6 +63,8 @@ static RECORDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 
 fn set_recording(on: bool) {
     RECORDING.store(on, std::sync::atomic::Ordering::Relaxed);
+    // pipeline makes are noted only while recording (at the producer)
+    aurora_render::set_pipeline_compile_collect(on);
 }
 
 /// Whether object-sync timing runs (named and recording).

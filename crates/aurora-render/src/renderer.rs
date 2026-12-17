@@ -4323,6 +4323,7 @@ mod depth_commands;
 mod pipeline_batch;
 use pipeline_batch::Resolve as _;
 pub use pipeline_batch::drain_compiles as drain_pipeline_compiles;
+pub use pipeline_batch::set_compile_collect as set_pipeline_compile_collect;
 
 #[path = "pipeline_fold.rs"]
 mod pipeline_fold;
