@@ -1165,6 +1165,17 @@ pub enum RenderError {
     DeviceLost,
     #[error("the graphics card's video memory is full")]
     VideoMemoryFull,
+    /// Every card failed to open, and one lacks a feature Aurora needs
+    /// (`adapter_choice::Lack`): the first such card in the order tried,
+    /// the one the user most likely wants, so that the start's message
+    /// names it and says what it lacks (#6148). `driver`: the Vulkan driver
+    /// that showed it, its own or Microsoft's Dozen, alone or beside another.
+    #[error("device request failed: {gpu}: {}", .lack.message())]
+    Lacks {
+        gpu: String,
+        lack: crate::adapter_choice::Lack,
+        driver: crate::adapter_choice::Driver,
+    },
 }
 
 /// A device lost while the backend is being made: the error, at the points
@@ -21166,6 +21177,9 @@ impl Backend {
             FrameTarget::Surface(t)
                 if fg_on
                     && self.fg_hold == 0
+                    // (wanted again since `apply_surface`, as after its
+                    // failures: the next frame's turns vsync off first)
+                    && !self.vsync
                     && dlss_cmds.is_some()
                     && self.ui_blur.is_none()
                     && self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) =>
@@ -21767,15 +21781,7 @@ impl Backend {
                         // may end before they say it, the render targets
                         // short of video memory)
                         crate::dlss_fg::set_running(false);
-                        log::error!(
-                            "DLSS frame generation: turned off after failures in a row ({}): {}",
-                            failed.error,
-                            if self.fg_gave_up.will_retry() {
-                                "tried once more in a few seconds"
-                            } else {
-                                "tried again at another window size, or once its setting is turned off and on"
-                            }
-                        );
+                        log::error!("{}", self.fg_gave_up.off_line(&failed.error));
                     }
                     // (what the evaluate recorded, the feature's creation
                     // among it: `dlss::FgFailed`)
@@ -22042,6 +22048,13 @@ impl Backend {
             #[cfg(windows)]
             if let Some(dlss) = fg_dlss {
                 dlss.fg_end();
+                // (off from the next frame after failures in a row, as
+                // Linux's: `fg_on`)
+                match dlss.fg_outcome() {
+                    Some(Ok(())) => self.fg_gave_up.ran(),
+                    Some(Err(e)) if self.fg_gave_up.failed() => log::error!("{}", self.fg_gave_up.off_line(&e)),
+                    _ => {}
+                }
             }
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);

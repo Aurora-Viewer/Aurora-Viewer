@@ -2793,16 +2793,14 @@ splash-update-installing = 正在安装更新…
 splash-update-cache = 正在清理缓存…
 splash-update-launching = 正在启动新版本…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer：无法初始化 Metal：" }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     显卡没有可供 Aurora Viewer 使用的显存了。另一个程序正在占用显存。
 
     可以尝试：
     • 关闭正在使用显卡的程序（例如其他查看器、游戏、视频编辑器或 3D 编辑器），再启动 Aurora Viewer。
     • 如果笔记本电脑有两块显卡，请检查 Aurora Viewer 正在使用哪一块。
-
-    本次启动的日志：{ $log }
 app-graphics-start-failed-title = Aurora Viewer 无法启动
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer 无法初始化用于绘制窗口的显卡。
 
     可以尝试以下方法：
@@ -2812,8 +2810,7 @@ app-graphics-start-failed =
     • 重启电脑。
 
     详细信息：{ $e }
-
-    本次启动的日志：{ $log }
+app-graphics-start-log = 本次启动的日志：{ $log }
 app-gpu-stall-title = Aurora Viewer：显卡无响应
 app-gpu-stall =
     显卡已持续 { $seconds } 秒未能完成一帧画面。Aurora 仍在工作（世界、声音、聊天照常），但在显卡重新响应前无法绘制任何内容。

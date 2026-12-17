@@ -10989,7 +10989,7 @@ Viewer's upload window.
   proportions (the 2D font's images are wider than tall), and the same
   colour emojis, same size, in the input field and in the sent line.
   `AURORA_EMOJI_FONT=<file>` compares two fonts.
-- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|missing|normal|recovery|freeze|freeze-answered|oom|overflow|thread`**, only
+- **`AURORA_DEMO_CRASH=panic|panic-os|native|native-jump|native-null|missing|normal|recovery|freeze|freeze-answered|start-hang|oom|overflow|thread`**, only
   with `AURORA_DEMO`: triggers a Rust panic (`panic-os`: one whose message
   prints the operating system's error 2, and `public-report.md` then holds
   ``OS error: `2 (NotFound)` `` under "Rust panic"), a native exception
@@ -11005,7 +11005,7 @@ Viewer's upload window.
   that crashed after its normal close (a native crash trace written in
   the exit that follows) is reported instead. No
   connection and no GPU initialisation, except for `freeze` and
-  `freeze-answered`: the viewer
+  `freeze-answered` (and `start-hang`, below): the viewer
   starts and its main thread stops answering once the window shows. With
   `freeze`, 13 s later the process ends itself with exit code 1, as Task
   Manager's End task would. The window then says "Frozen, then ended" and `public-report.md`
@@ -11020,7 +11020,16 @@ Viewer's upload window.
   `| Window | answering again 3 s before the end, after not answering for about 8 s |`
   (the seconds may differ by one; where no watcher sees the end, as on
   Linux, the end is the last sign of life and the row says
-  `0 s before the end`). `oom`
+  `0 s before the end`). `start-hang` stops the start just before the
+  renderer is made, its window never shown: 10 s later the watchdog saves
+  the stacks (90 s for a real start), and 14 s in the process ends itself
+  with exit code 1. The report holds `| Window | never shown |`,
+  `| Startup step | before the renderer |` and a `### Stack` section that
+  opens with "Where the start stood, the window never shown (Startup step
+  row)." This holds on Windows and Linux only: the macOS build has no
+  watchdog (`watchdog::start` does nothing there), and the watchdog writes
+  the sign of life these rows and stacks come from, so a macOS report has
+  none of the three. `oom`
   asks for 64 TB at start: the allocator's failure path writes `oom.txt`
   and the process fails fast (`0xC0000409`); the report says
   `| Crash | Out of memory (70368744177664 bytes) |` with the allocation's
@@ -11120,7 +11129,7 @@ Viewer's upload window.
 - **`AURORA_DEMO_LOGIN=cards1|derez1`**: a single saved account; `derez1` starts its validation. With no neighbour card to shatter, a faint echo of the chosen card breaks apart towards both sides from under it. Capture `AURORA_CAPTURE_FRAMES=30|36|42` and compare with `derez` (three cards).
 - **`AURORA_DEMO_SIGNUP=1|<page>`** (#3796, `ui/signup.rs`): opens the sign-up window of the login screen's "Create an account" once, at the first frame of the login screen. `1` loads Second Life's sign-up page (join.secondlife.com, so the network and the media plugins are needed); any other value is the address of a page shown in its place (an `https://` or `file:///` page), for a capture without the network. That page's `secondlife:///app/floaterjoin/close`, `tos`, `tc` and `privacy` work as on the real page (close the window, open the Terms of Service, the Terms and Conditions or the Privacy Policy over it); `join/<name>/<password>` is refused from any page that is not https on secondlife.com, as outside the demo, so it never fills the form from a test page. The log says `sign-up: opening …`, `sign-up: the page asks …` (the command, never the name or password) and `sign-up: window closed`. Never type real details into the sign-up form in a test: the account would be created on the grid.
 - **`AURORA_LOGIN_SNOW=1|0`** (`ui/aurora_bg/snow.rs`): the aurora sky of the login screen and of the loading screens snows from the 1st to the 31st of December (local date); `1` (or `on`) makes it snow on any date, `0` (or `off`) stops it in December. It works with a normal launch too, not only in the demo. Look for three depths of flakes (small and slow behind the far ridgeline, middle ones between the ridges, large quick ones in front), one slow wind that rises and dies down, a light frosting on the high crests, and through the login cards' glass only blurred blobs at the place of the flakes outside. "Reduce animations" (Preferences › Accessibility) always stops it. Use it with `AURORA_DEMO_LOGIN=empty` or `cards`, and `AURORA_CAPTURE` for a still.
-- **`AURORA_DEMO_LOGIN_WAIT=logout|sudden|refused`** (#956, `login_wait.rs`): the demo account's previous session logged out when the viewer started (`logout`: Log in waits up to 10 s), was never seen ending (`sudden`: a crash or a killed viewer, up to 60 s from its last sign of life), or the offline login server answers once as the grid does while it logs out a previous session (`refused`: the grid's message, then a 60 s countdown before trying again). The login screen shows the countdown in the connection progress (“Previous session… 7 s · Esc cancels”, “Session still open… 57 s” after a refusal); Escape cancels it and gives the form back, the end of the countdown sends the login (the demo then says it cannot connect). Use it with `AURORA_DEMO_LOGIN=cards` or `connecting`, and `AURORA_DEMO_LOGIN_SUBMIT=<frame>` for captures. The log says `login waits <n> s for the previous session (…)`. Nothing is read from or written to `last_sessions.json` in demo mode.
+- **`AURORA_DEMO_LOGIN_WAIT=logout|sudden|refused`** (#956, `login_wait.rs`): the demo account's previous session logged out when the viewer started (`logout`: Log in waits up to 10 s), was never seen ending (`sudden`: a crash or a killed viewer, up to 60 s from its last sign of life), or the offline login server answers once as the grid does while it logs out a previous session (`refused`: the grid's message, then a 60 s countdown before trying again). The login screen shows the countdown in the connection progress (“Previous session… 7 s · Esc cancels”, “Session still open… 57 s” after a refusal); Escape or the ✕ beside it cancels it and gives the form back (with the grid's refusal after `refused`, else “Login canceled.”), the end of the countdown sends the login (the demo then says it cannot connect). Use it with `AURORA_DEMO_LOGIN=cards` or `connecting`, and `AURORA_DEMO_LOGIN_SUBMIT=<frame>` for captures. The log says `login waits <n> s for the previous session (…)`. Nothing is read from or written to `last_sessions.json` in demo mode.
 - **`AURORA_DEMO_LOGIN=add-mfa`**: one saved account and the Add form open with a second synthetic identity typed in; Log in sends it to the offline server, which asks for the second factor 1.2 s later. The challenge must stay in the Add form with the new identity (never the saved card's), and the log line `demo login: request for a new account` names which identity was sent, without the name. `AURORA_DEMO_LOGIN_SUBMIT=<frame>[,<frame>…]` presses Log in at those frames for captures (`AURORA_DEMO_LOGIN_SUBMIT=40`, `AURORA_CAPTURE_FRAMES=170`). The demo never touches the system credential store.
 - **`AURORA_DEMO_LOGIN=mfa-refused`**: the first-account form with a synthetic code typed in. The offline server refuses a request that carries a code the way the grid refuses a wrong one, and challenges a request without one. With `AURORA_DEMO_LOGIN_SUBMIT=40,300`, the log must read `code true` for the first request and `code false` for the second, and the second answer opens an empty code field (capture frames 200 and 500).
 - **`AURORA_DEMO_LOGIN=server-error`**: the first-account form, ready to submit. The offline login server answers the login with an HTTP 500, as a grid whose login server fails: Log in shows the translated "The login server could not complete the login (HTTP 500)…" text under the form, never the raw "network error: HTTP 500 Internal Server Error". With `AURORA_DEMO_LOGIN_SUBMIT=40` the log reads `demo login: the login server answers HTTP 500` (capture frame 200; `--language fr|ja` for the other texts).
@@ -15654,7 +15663,7 @@ What the inventory must show with these scenarios:
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
-| `AURORA_GPU_START_FAIL=1` or `lost` | Start as if no graphics card could draw the window, or as if the driver lost the device during the start: the message the user gets then |
+| `AURORA_GPU_START_FAIL=1`, `lacks`, `dozen`, `dozen-beside` or `lost` | Start as if no graphics card could draw the window, as if the card lacked a feature Aurora needs, or as if the driver lost the device during the start: the message the user gets then |
 | `AURORA_PIPELINE_CACHE=0` | No pipeline cache of Aurora's own: every pipeline compiled by the driver, or taken from its own cache, as before |
 | `AURORA_HOVER_CHECK=1` | Diagnostics of the hover cursor |
 | `AURORA_HOVER_TRACE=1` | Log line at each change of the hover cursor's target or of its source |
@@ -15700,7 +15709,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_RR_SHOW=<guide>`, `AURORA_DLSS_RR_SHOW_SCALE=<x>`, `AURORA_DLSS_RR_TRANSPOSED=1`, `AURORA_DLSS_RR_BEHIND=1`, `AURORA_DLSS_RR_FAIL=1\|snapshot:<from>[-<to>]` | Ray Reconstruction debugging (`dlss` feature): a guide drawn over the image, the camera matrices transposed, the surface behind the blended faces opaque to the eye, a refusal as if from Streamline |
 | `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
-| `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_EXPOSURE=dlss`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_FG_FAIL=<from>[-<to>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; DLSS's own exposure instead of the viewer's (Details); those evaluates failed (counted from the first), to see DLSS made again and then given up; on Linux, those frame generations failed (Details); a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
+| `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_EXPOSURE=dlss`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_FG_FAIL=<from>[-<to>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; DLSS's own exposure instead of the viewer's (Details); those evaluates failed (counted from the first), to see DLSS made again and then given up; those frame generations failed (Details); a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
 | `AURORA_LOW_POWER_MODE=1` or `0` | Low Power Mode counts as on, or off, for this launch, whatever the system says: the frame rate limit of power saving |
@@ -16175,8 +16184,9 @@ What the inventory must show with these scenarios:
   viewer's exposure follows over two seconds and DLSS's own at once
   (a flicker or a pulse in fine detail).
 - **Frame generation failed: `AURORA_DLSS_FG_FAIL=<from>[-<to>]`** (`dlss`
-  feature, Linux; docs/DLSS.md): fails the generations from `<from>` to
-  `<to>`, counted from the first; `<from>` alone, every one from it on. Ten
+  feature; docs/DLSS.md): fails the generations from `<from>` to
+  `<to>`, counted from the first (on Windows, the frames that ask Streamline
+  for one); `<from>` alone, every one from it on. Ten
   failures in a row turn frame generation off: Preferences, under its switch,
   and the log say whether it will be tried again by itself, and it is tried once
   more, at least 5 seconds later and with the window in front, or behind
@@ -16321,6 +16331,24 @@ What the inventory must show with these scenarios:
   report: it is no crash); it now shows a native error box with what to try
   and the log's path, then exits. Automated captures (`AURORA_CAPTURE`) skip
   the box. The same box shows when the window itself cannot be created.
+  With `lacks`, the box of a card that lacks a feature Aurora needs (#6148):
+  the card's name (a made-up "Intel(R) HD Graphics 5500"), what it lacks
+  (descriptor indexing) and the driver of its maker to install, the
+  website advice on Windows and Mesa's on Linux; with `dozen`, the same
+  card seen only through Microsoft's Dozen (Vulkan on Direct3D 12,
+  "Intel(R) Iris(R) Xe Graphics"): the box says that at this start Vulkan
+  reached the card only through Dozen, not through a driver from the card's
+  maker; with `dozen-beside`, the same card through
+  Dozen while Vulkan also lists another GPU driver, as with
+  `AURORA_VULKAN_DRIVERS=keep`: the box says only that this card went
+  through Dozen and that the other driver failed too, never that the PC
+  has no driver from the card's maker.
+  Every box ends with the log of this start. Where the viewer could not
+  create its log, or a write to it failed (a full disk), the box names the crash session's copy instead, said to
+  be one that may be deleted once the box is closed (the Windows crash
+  watcher removes a normally ended session at exit), and where neither could be written it says so
+  rather than name a missing file (#6694): `AURORA_LOG_NAME=missing/aurora`
+  (a folder that does not exist) shows the copy's line.
   With `lost`, the renderer starts and stops at its first check for a lost
   device, as when a driver gives up on the start (#1892): the same box, then
   a crash report titled "GPU device lost at startup", read at the next start
@@ -16480,7 +16508,7 @@ What the inventory must show with these scenarios:
   driver counts for the viewer stays the real figure. It replaces the
   budget given out, the driver's lowest of the last minute (log line
   `GPU memory budget: … given out`), which a smaller card would not show
-  either. Frame generation's gate (Linux, DLSS) and the retry of Ray
+  either. Frame generation's gate (Linux and Windows, DLSS) and the retry of Ray
   Reconstruction for photos and films take it only when it is lower than
   the driver's budget.
   - In demo, `AURORA_DEMO_STREAM=3000` with `AURORA_VRAM_BUDGET_MB=2048`

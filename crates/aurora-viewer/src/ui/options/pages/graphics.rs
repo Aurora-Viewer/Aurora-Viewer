@@ -2340,9 +2340,9 @@ fn fg_status_line(status: &aurora_render::DlssFgStatus) -> String {
     use aurora_render::{DlssFgHeld, DlssFgRefusal, DlssFgShown};
     let line = match &status.shown {
         DlssFgShown::Off => return tr!("ui-options-dlss-fg-status-not-running").to_owned(),
-        // (Linux: its feature not made for want of video memory)
+        // (its feature not made for want of video memory)
         DlssFgShown::HeldForMemory => return tr!("ui-options-dlss-fg-status-held-room").to_owned(),
-        // (Linux: the viewer turned it off after failures in a row, its
+        // (the viewer turned it off after failures in a row, its
         // one try again still to come or used)
         DlssFgShown::GaveUp { retries: true } => return tr!("ui-options-dlss-fg-status-gave-up").to_owned(),
         DlssFgShown::GaveUp { retries: false } => return tr!("ui-options-dlss-fg-status-gave-up-again").to_owned(),

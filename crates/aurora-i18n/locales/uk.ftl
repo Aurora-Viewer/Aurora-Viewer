@@ -2513,16 +2513,14 @@ splash-update-installing = Встановлення оновлення…
 splash-update-cache = Очищення кешу…
 splash-update-launching = Запуск нової версії…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: не вдалося ініціалізувати Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     У відеокарти не лишилося відеопам'яті для Aurora Viewer: її займає інша програма.
 
     Що спробувати:
     • закрийте програми, які використовують відеокарту (інший переглядач, гру, відео- або 3D-редактор), і знову запустіть Aurora Viewer;
     • на ноутбуці з двома відеокартами перевірте, на якій із них працює Aurora Viewer.
-
-    Журнал цього запуску: { $log }
 app-graphics-start-failed-title = Aurora Viewer не може запуститися
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer не вдалося відкрити відеокарту, щоб малювати своє вікно.
 
     Що спробувати:
@@ -2532,8 +2530,7 @@ app-graphics-start-failed =
     • перезавантажте ПК.
 
     Подробиці: { $e }
-
-    Журнал цього запуску: { $log }
+app-graphics-start-log = Журнал цього запуску: { $log }
 app-gpu-stall-title = Aurora Viewer: відеокарта не відповідає
 app-gpu-stall =
     Відеокарта вже { $seconds } с не може завершити зображення. Aurora працює далі (світ, звук і чат тривають), але нічого не можна намалювати, доки карта знову не відповість.
