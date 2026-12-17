@@ -111,6 +111,7 @@ pub fn content(
             } else {
                 None
             };
+            let key = (settings.login_uri(), settings.username.trim().to_lowercase());
             let password = if new_account || !form.show_mfa || (form.stored.is_none() && form.password.is_empty()) {
                 super::caption(ui, p, aurora_i18n::tr!("ui-login-password"));
                 let response = field(
@@ -130,11 +131,11 @@ pub fn content(
                     aurora_i18n::tr!("ui-login-remember-password"),
                 )
                 .on_hover_text(super::remember_password_hint());
-                if form.password.is_empty() {
-                    super::store_notice(ui, p, form, settings.remember_password);
-                }
+                super::store_notice(ui, p, form, settings.remember_password, &key);
                 Some(response)
             } else {
+                // the 2FA authorization still read, or refused
+                super::store_notice(ui, p, form, settings.remember_password, &key);
                 None
             };
             let mfa = if form.show_mfa {
@@ -220,6 +221,9 @@ pub fn content(
                 && !settings.login_uri().is_empty()
                 && (!form.password.is_empty() || form.stored.is_some())
                 && (!form.show_mfa || !form.mfa_token.trim().is_empty())
+                // a login that would send the remembered 2FA authorization
+                // waits for its read, unless a code is typed
+                && !form.mfa_waiting(&key)
                 && (form.tos_message.is_none() || form.agree_tos)
                 && (form.critical_message.is_none() || form.read_critical)
                 && (form.next_server.is_none() || form.accept_next_server)
@@ -446,6 +450,164 @@ mod tests {
             content(ui, &theme.palette(), &Icons::default(), &mut settings, &mut form_off, false, None);
         }));
         assert!(form_off.store_retry_button.is_none());
+    }
+
+    /// One frame of the form, with what it drew: whether it logs in, and
+    /// the texts' positions.
+    fn form_frame(
+        ctx: &egui::Context,
+        settings: &mut Settings,
+        form: &mut LoginForm,
+        events: Vec<egui::Event>,
+    ) -> (bool, Vec<(String, egui::Pos2)>) {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(text) => out.push((text.galley.text().to_owned(), text.pos + egui::vec2(3.0, 5.0))),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+                _ => {}
+            }
+        }
+        let theme = crate::theme::Theme::default();
+        let mut submitted = false;
+        let output = super::super::test_output(ctx.run_ui(
+            egui::RawInput {
+                events,
+                ..Default::default()
+            },
+            |ui| submitted = content(ui, &theme.palette(), &Icons::default(), settings, form, false, None),
+        ));
+        let mut drawn = Vec::new();
+        output.shapes.iter().for_each(|clipped| texts(&clipped.shape, &mut drawn));
+        (submitted, drawn)
+    }
+
+    fn enter_key() -> Vec<egui::Event> {
+        vec![egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        }]
+    }
+
+    fn drawn(texts: &[(String, egui::Pos2)], label: &str) -> Option<egui::Pos2> {
+        texts.iter().rev().find(|(text, _)| text == label).map(|(_, pos)| *pos)
+    }
+
+    #[test]
+    fn a_login_that_would_send_the_remembered_2fa_authorization_waits_for_its_read_or_a_code() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        let key = (settings.login_uri(), "synthetic-alpha".to_owned());
+        // Remember password off: the authorization is read alone, and the
+        // card remembers 2FA
+        let waiting = |form: &mut LoginForm| {
+            form.store_read = Some(super::super::StoreRead {
+                id: 1,
+                key: key.clone(),
+                password: false,
+                mfa: true,
+            });
+        };
+        let mut form = LoginForm {
+            password: "synthetic-typed".into(),
+            remember_mfa: true,
+            focused: true,
+            ..Default::default()
+        };
+        waiting(&mut form);
+        assert!(form.mfa_waiting(&key));
+        let (submitted, texts) = form_frame(&ctx, &mut settings, &mut form, enter_key());
+        assert!(!submitted, "the login waits for the read");
+        assert!(
+            drawn(&texts, aurora_i18n::tr!("ui-login-store-waiting-mfa")).is_some(),
+            "and says so"
+        );
+        // a code typed instead: its field first, then the login goes ahead
+        let code = drawn(&texts, aurora_i18n::tr!("ui-login-store-mfa-code")).expect("the way to type a code");
+        for pressed in [true, false] {
+            form_frame(
+                &ctx,
+                &mut settings,
+                &mut form,
+                vec![
+                    egui::Event::PointerMoved(code),
+                    egui::Event::PointerButton {
+                        pos: code,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+        }
+        assert!(form.show_mfa, "the code field shows");
+        assert!(!form_frame(&ctx, &mut settings, &mut form, enter_key()).0, "no code yet");
+        form.mfa_token = "123456".into();
+        assert!(!form.mfa_waiting(&key));
+        let (submitted, texts) = form_frame(&ctx, &mut settings, &mut form, enter_key());
+        assert!(submitted, "a typed code needs no read");
+        assert!(drawn(&texts, aurora_i18n::tr!("ui-login-store-waiting-mfa")).is_none());
+        // the read answered: no wait, no code needed
+        let mut form = LoginForm {
+            password: "synthetic-typed".into(),
+            remember_mfa: true,
+            focused: true,
+            ..Default::default()
+        };
+        assert!(form_frame(&ctx, &mut settings, &mut form, enter_key()).0);
+        // Remember 2FA off: nothing would be sent, nothing to wait for
+        form.remember_mfa = false;
+        waiting(&mut form);
+        assert!(!form.mfa_waiting(&key));
+        let (submitted, texts) = form_frame(&ctx, &mut settings, &mut form, enter_key());
+        assert!(submitted && drawn(&texts, aurora_i18n::tr!("ui-login-store-waiting-mfa")).is_none());
+    }
+
+    #[test]
+    fn a_refused_2fa_read_offers_try_again_without_remember_password() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        let key = (settings.login_uri(), "synthetic-alpha".to_owned());
+        // the authorization's read was refused, Remember password off
+        let mut form = LoginForm {
+            password: "synthetic-typed".into(),
+            remember_mfa: true,
+            focused: true,
+            store_dismissed: true,
+            refused_for: Some(key.clone()),
+            ..Default::default()
+        };
+        let (submitted, texts) = form_frame(&ctx, &mut settings, &mut form, Vec::new());
+        assert!(!submitted);
+        assert!(drawn(&texts, aurora_i18n::tr!("ui-login-store-refused-mfa")).is_some());
+        let retry = form.store_retry_button.expect("Try again drawn");
+        ctx.memory_mut(|m| m.request_focus(retry));
+        form_frame(&ctx, &mut settings, &mut form, Vec::new());
+        assert!(
+            !form_frame(&ctx, &mut settings, &mut form, enter_key()).0,
+            "Enter on Try again does not log in"
+        );
+        assert!(form.store_retry);
+        assert!(!settings.remember_password, "Remember password stays off");
+        // nothing is said when Remember 2FA is off: no authorization to send
+        let mut off = LoginForm {
+            store_dismissed: true,
+            refused_for: Some(key),
+            ..Default::default()
+        };
+        let (_, texts) = form_frame(&ctx, &mut settings, &mut off, Vec::new());
+        assert!(drawn(&texts, aurora_i18n::tr!("ui-login-store-refused-mfa")).is_none());
+        assert!(off.store_retry_button.is_none());
     }
 
     #[test]

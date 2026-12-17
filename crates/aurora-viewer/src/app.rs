@@ -5438,7 +5438,14 @@ impl App {
                 self.login_form.mfa_token.clear();
                 self.login_form.agree_tos = false;
                 self.login_form.read_critical = false;
-                self.settings.mfa_hash.clear();
+                // the old settings' 2FA value, unless the store's write of
+                // it still waits for this account (`legacy_mfa_done_at_login`)
+                if self
+                    .login_form
+                    .legacy_mfa_done_at_login(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
+                {
+                    self.settings.mfa_hash.clear();
+                }
                 if let Some(path) = self.name_cache_path() {
                     self.world.social.avatar_names.load(&path);
                 }
@@ -20372,7 +20379,15 @@ impl App {
                         log::debug!("credential store: removal {id} refused, kept for the exit");
                     }
                 }
-                crate::credentials::Done::Written { .. } => {}
+                // the old settings' 2FA value goes once the store has it
+                crate::credentials::Done::Written { id, settled } => {
+                    if self.login_form.legacy_mfa_written(id, settled) {
+                        self.settings.mfa_hash.clear();
+                        if !self.demo {
+                            self.settings.save();
+                        }
+                    }
+                }
                 crate::credentials::Done::Stored { id, kept } => {
                     let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
                         continue;
@@ -20427,19 +20442,20 @@ impl App {
         answered: bool,
     ) {
         self.login_form.mfa_authorization = authorization;
-        // Migrate the old global value only for the user/grid it was saved with.
+        // Migrate the old global value only for the user/grid it was saved
+        // with; the settings file keeps it until the store has it
+        // (`poll_credentials`): an exit while the store waits loses nothing.
         if answered && !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
-            if self.login_form.mfa_authorization.is_none() {
-                let authorization = crate::credentials::MfaAuthorization::renewed(
-                    std::mem::take(&mut self.settings.mfa_hash),
-                    None,
-                    crate::credentials::now(),
-                );
-                crate::credentials::store_mfa(&key.0, &key.1, &authorization);
-                self.login_form.mfa_authorization = Some(authorization);
+            let legacy = self.settings.mfa_hash.clone();
+            if self
+                .login_form
+                .migrate_legacy_mfa(key, &legacy, crate::credentials::now(), |authorization| {
+                    crate::credentials::store_mfa(&key.0, &key.1, authorization)
+                })
+            {
+                self.settings.mfa_hash.clear();
+                self.settings.save();
             }
-            self.settings.mfa_hash.clear();
-            self.settings.save();
         }
         // a choice the user made while the store was read stays
         self.login_form.mfa_read(key, answered);

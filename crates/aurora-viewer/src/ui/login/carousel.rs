@@ -767,7 +767,12 @@ pub fn show(
             form.pending_connect = Some(index);
         } else if form.accounts.get(index).is_some_and(|a| a.uri != settings.login_uri()) {
             form.pending_connect = None;
-        } else if form.block_reason.is_none() && (!form.password.is_empty() || form.stored.is_some()) {
+        } else if form.block_reason.is_none()
+            && (!form.password.is_empty() || form.stored.is_some())
+            // the 2FA authorization still read: the form says so, and logs
+            // in once it is read or a code is typed
+            && !form.mfa_waiting(&(settings.login_uri(), settings.username.trim().to_lowercase()))
+        {
             if let Some((_, chosen)) = cards.iter().find(|(i, _)| *i == index) {
                 form.transition = Some(derez::Transition::new(
                     &ctx,

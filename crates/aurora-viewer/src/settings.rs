@@ -1216,7 +1216,9 @@ pub struct Settings {
     pub window_display_recovery: bool,
     /// Start in a borderless window covering the current monitor.
     pub window_fullscreen: bool,
-    /// Legacy single-account authorization, read once for migration only.
+    /// Legacy single-account authorization, read once for migration only,
+    /// and written back to the file alone until the credential store has
+    /// taken it (`file_value`).
     #[serde(skip_serializing)]
     pub mfa_hash: String,
     pub font: String,
@@ -4729,6 +4731,21 @@ impl Settings {
         self.to_saved().write_saved(path);
     }
 
+    /// `self` as the file holds it: with the old single-account 2FA value
+    /// (`mfa_hash`) while it waits for the credential store to take it
+    /// (`LoginForm::migrate_legacy_mfa`), so that an exit meanwhile does not
+    /// lose it. Only the file: a backup, the settings list and every other
+    /// copy of the settings leave it out (`skip_serializing`).
+    fn file_value(&self) -> serde_json::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        if !self.mfa_hash.is_empty()
+            && let serde_json::Value::Object(map) = &mut value
+        {
+            map.insert("mfa_hash".to_owned(), serde_json::Value::String(self.mfa_hash.clone()));
+        }
+        Ok(value)
+    }
+
     /// Write `self`, a copy from `to_saved`, as the file at `path`.
     fn write_saved(&self, path: &Path) {
         if self.save_blocked {
@@ -4741,10 +4758,12 @@ impl Settings {
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
-            Some(newer) => serde_json::to_value(self)
+            Some(newer) => self
+                .file_value()
                 .map(|ours| crate::tolerant::merge_over_newer(&newer.theirs, ours, &newer.loaded, &newer.kept))
                 .and_then(|merged| serde_json::to_vec_pretty(&merged)),
-            None => serde_json::to_vec_pretty(self),
+            None if self.mfa_hash.is_empty() => serde_json::to_vec_pretty(self),
+            None => self.file_value().and_then(|value| serde_json::to_vec_pretty(&value)),
         };
         match bytes {
             Ok(b) => {
@@ -6272,6 +6291,31 @@ mod tests {
         fresh.save_to(&path);
         assert_ne!(std::fs::read(&path).expect("new profile saved"), before);
         assert_eq!(Settings::load_from(&path).draw_distance, fresh.draw_distance);
+    }
+
+    #[test]
+    fn the_old_2fa_value_stays_in_the_file_alone_until_the_store_has_it() {
+        let path = scratch_settings_file();
+        let mut settings = Settings {
+            mfa_hash: "synthetic-legacy-authorization".into(),
+            ..Settings::default()
+        };
+        settings.save_to(&path);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("saved")
+                .contains("synthetic-legacy-authorization")
+        );
+        assert_eq!(Settings::load_from(&path).mfa_hash, "synthetic-legacy-authorization");
+        // never in another copy of the settings
+        assert!(serde_json::to_value(&settings).expect("json").get("mfa_hash").is_none());
+        let backup = serde_json::to_string(&backup::Backup::new(&settings, None)).expect("json");
+        assert!(!backup.contains("synthetic-legacy-authorization"));
+        // the store took it: the file no longer holds it
+        settings.mfa_hash.clear();
+        settings.save_to(&path);
+        assert!(Settings::load_from(&path).mfa_hash.is_empty());
+        assert!(!std::fs::read_to_string(&path).expect("saved").contains("mfa_hash"));
     }
 
     #[test]

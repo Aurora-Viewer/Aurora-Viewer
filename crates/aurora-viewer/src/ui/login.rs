@@ -73,6 +73,10 @@ pub struct LoginForm {
     /// The login being answered sent the account's remembered
     /// authorization: a challenge then says it is no longer valid.
     pub mfa_sent: bool,
+    /// The store's write of the old single-account 2FA value of the
+    /// settings (`migrate_legacy_mfa`), and its account, until the store
+    /// answers it: the settings keep that value until then.
+    pub mfa_migration: Option<(u64, (String, String))>,
     /// The window got the focus back and the shown account is read again
     /// (`focus_returned`): the reason the log gives for that read.
     pub store_focus: bool,
@@ -753,6 +757,86 @@ impl LoginForm {
         self.store_read.as_ref().is_some_and(|read| read.password)
     }
 
+    /// The remembered 2FA authorization of `key` is still being read, and
+    /// a login would send it (Remember 2FA on, no code typed): the login
+    /// waits for the read, or for a code typed (`ui-login-store-mfa-code`
+    /// shows its field). Aurora's own, as the store's thread is: the
+    /// reference viewers read it at once.
+    pub fn mfa_waiting(&self, key: &(String, String)) -> bool {
+        self.remember_mfa && self.mfa_token.trim().is_empty() && self.store_read.as_ref().is_some_and(|read| read.key == *key && read.mfa)
+    }
+
+    /// The store refused the read of `key` (its 2FA authorization, or its
+    /// password before it), and the form does not offer the password's Try
+    /// again (`password_notice`: Remember password off, or a password
+    /// typed): it offers its own, for the authorization Remember 2FA would
+    /// send. Like the password's, it reads the account again only when
+    /// pressed, without turning Remember password on.
+    pub fn mfa_refused(&self, key: &(String, String), password_notice: bool) -> bool {
+        self.remember_mfa && !password_notice && self.store_dismissed && self.refused_for.as_ref() == Some(key)
+    }
+
+    /// The old single-account 2FA value of the settings (`legacy`), once
+    /// the store answered the read of `key` (its authorization applied to
+    /// `mfa_authorization`): dropped when the store keeps one, else written
+    /// to it (`write`, which gives the write's id) and kept in the settings
+    /// until that write is answered (`legacy_mfa_written`): an exit while
+    /// the store waits loses nothing. True when the settings' value goes
+    /// now.
+    pub fn migrate_legacy_mfa(
+        &mut self,
+        key: &(String, String),
+        legacy: &str,
+        now: u64,
+        write: impl FnOnce(&crate::credentials::MfaAuthorization) -> Option<u64>,
+    ) -> bool {
+        if self.mfa_authorization.is_some() {
+            self.mfa_migration = None;
+            return true;
+        }
+        let authorization = crate::credentials::MfaAuthorization::renewed(legacy.to_owned(), None, now);
+        let written = write(&authorization);
+        self.mfa_authorization = Some(authorization);
+        match written {
+            Some(id) => {
+                self.mfa_migration = Some((id, key.clone()));
+                false
+            }
+            // nothing valid to keep: nothing to wait for
+            None => {
+                self.mfa_migration = None;
+                true
+            }
+        }
+    }
+
+    /// The store answered the 2FA write `id`: true when it is the old
+    /// settings value's (`migrate_legacy_mfa`) and the store settled it, so
+    /// that value goes now. A write not done keeps it, and the next read the
+    /// store answers for its account writes it again.
+    pub fn legacy_mfa_written(&mut self, id: u64, settled: bool) -> bool {
+        if self.mfa_migration.as_ref().is_none_or(|(write, _)| *write != id) {
+            return false;
+        }
+        self.mfa_migration = None;
+        if !settled {
+            log::info!("credential store: the old 2FA value was not written, kept in the settings for the next answered read");
+        }
+        settled
+    }
+
+    /// A login of `key` succeeded: true when the old settings value goes
+    /// now, as it always did, unless its write to the store still waits
+    /// and this login keeps the authorization (Remember 2FA): it then goes
+    /// once that write is answered (`legacy_mfa_written`).
+    pub fn legacy_mfa_done_at_login(&mut self, key: &(String, String)) -> bool {
+        if self.remember_mfa && self.mfa_migration.as_ref().is_some_and(|(_, account)| account == key) {
+            return false;
+        }
+        self.mfa_migration = None;
+        true
+    }
+
     /// Remember 2FA as the store's answer sets it (`default`), unless the
     /// user changed it for this account while the store was read.
     pub fn remembered_mfa_choice(&mut self, default: bool) {
@@ -860,16 +944,44 @@ impl LoginForm {
     }
 }
 
-/// What the form says about the credential store, under the password: the
-/// read still waiting (the store may be showing its unlock dialog), or the
-/// store that did not give the remembered password, with Try again, while
-/// Remember password (`remember`) is on.
-fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm, remember: bool) {
-    if form.store_waiting() {
+/// What the form says about the credential store, under the password,
+/// for the shown account `key`: while no password is typed, the read still
+/// waiting (the store may be showing its unlock dialog), or the store that
+/// did not give the remembered password, with Try again, while Remember
+/// password (`remember`) is on; else the 2FA authorization a login would
+/// send still being read, with a way to type a code instead, or not given,
+/// with its own Try again (`LoginForm::mfa_refused`).
+fn store_notice(ui: &mut egui::Ui, p: &Palette, form: &mut LoginForm, remember: bool, key: &(String, String)) {
+    let typed = !form.password.is_empty();
+    let retry = if !typed && form.store_waiting() {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-waiting")).size(12.0).color(p.muted));
-    } else if form.store_refused && remember {
+        None
+    } else if !typed && form.store_refused && remember {
         ui.label(RichText::new(aurora_i18n::tr!("ui-login-store-refused")).size(12.0).color(p.warn));
-        let retry = widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry"));
+        Some(widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry")))
+    } else if form.mfa_waiting(key) {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-login-store-waiting-mfa"))
+                .size(12.0)
+                .color(p.muted),
+        );
+        if !form.show_mfa && widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-mfa-code")).clicked() {
+            form.show_mfa = true;
+            // the code field takes the keyboard
+            form.focused = false;
+        }
+        None
+    } else if form.mfa_refused(key, !typed && form.store_refused && remember) {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-login-store-refused-mfa"))
+                .size(12.0)
+                .color(p.warn),
+        );
+        Some(widgets::flat_button(ui, p, aurora_i18n::tr!("ui-login-store-retry")))
+    } else {
+        None
+    };
+    if let Some(retry) = retry {
         form.store_retry_button = Some(retry.id);
         if retry.clicked() {
             form.store_retry = true;
@@ -1502,9 +1614,8 @@ pub fn show(
                         &mut form.password,
                         Some(&mut form.show_password),
                     );
-                    if form.password.is_empty() {
-                        store_notice(ui, p, form, settings.remember_password);
-                    }
+                    let key = (settings.login_uri(), settings.username.trim().to_lowercase());
+                    store_notice(ui, p, form, settings.remember_password, &key);
                     let mut mfa = None;
                     if form.show_mfa {
                         ui.add_space(4.0);
@@ -1601,7 +1712,8 @@ pub fn show(
                     ui.add_space(10.0);
                     let can = form.block_reason.is_none()
                         && !settings.username.trim().is_empty()
-                        && (!form.password.is_empty() || form.stored.is_some());
+                        && (!form.password.is_empty() || form.stored.is_some())
+                        && !form.mfa_waiting(&(settings.login_uri(), settings.username.trim().to_lowercase()));
                     let (r, resp) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 38.0),
                         if can { Sense::click() } else { Sense::hover() },
@@ -3098,5 +3210,85 @@ mod tests {
         form.account_shown(&key("synthetic.beta"));
         form.remembered_mfa_choice(false);
         assert!(!form.remember_mfa);
+    }
+
+    #[test]
+    fn try_again_reads_a_refused_2fa_authorization_alone_keeping_what_was_typed() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm {
+            remember_mfa: true,
+            ..LoginForm::default()
+        };
+        let mut store = Store::default();
+        let mut remember = false;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((false, true)));
+        assert!(form.mfa_waiting(&alpha), "the login waits for it");
+        answer(&mut form, &alpha, remember, &store);
+        assert!(!form.mfa_waiting(&alpha));
+        assert!(form.store_dismissed && !form.store_refused);
+        // its own Try again, as the password's is not offered
+        form.remember_mfa = true;
+        assert!(form.mfa_refused(&alpha, false));
+        assert!(!form.mfa_refused(&alpha, true), "not beside the password's");
+        assert!(!form.mfa_refused(&key("synthetic.beta"), false));
+        // nothing reads it again on its own: frames, the focus back
+        form.password = "synthetic-typed".into();
+        form.mfa_token = "123456".into();
+        for frame in 0..50 {
+            if frame % 10 == 0 {
+                assert!(!form.focus_returned());
+            }
+            assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), None, "frame {frame}");
+        }
+        // Try again: the authorization alone, Remember password still off,
+        // the password and the code typed kept
+        form.store_retry = true;
+        assert_eq!(sync_frame(&mut form, &alpha, &mut remember, &mut store), Some((false, true)));
+        assert!(!remember);
+        assert_eq!((form.password.as_str(), form.mfa_token.as_str()), ("synthetic-typed", "123456"));
+        assert!(!form.mfa_refused(&alpha, false), "waiting again");
+        store.answers = Some(true);
+        answer(&mut form, &alpha, remember, &store);
+        assert!(form.mfa_authorization.is_some() && !form.store_dismissed);
+        assert_eq!(store.asked.len(), 2);
+    }
+
+    #[test]
+    fn the_old_2fa_value_of_the_settings_goes_only_once_the_store_has_it() {
+        let alpha = key("synthetic.alpha");
+        let mut form = LoginForm::default();
+        // the store keeps none: written, and kept until the write answers
+        let mut written = None;
+        assert!(!form.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |authorization| {
+            written = Some(authorization.hash.clone());
+            Some(41)
+        }));
+        assert_eq!(written.as_deref(), Some("synthetic-legacy"));
+        assert!(form.mfa_authorization.is_some(), "the login can send it meanwhile");
+        assert!(!form.legacy_mfa_written(40, true), "another write");
+        // not written: kept, for the next answered read
+        assert!(!form.legacy_mfa_written(41, false));
+        assert!(form.mfa_migration.is_none());
+        form.mfa_authorization = None;
+        assert!(!form.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |_| Some(42)));
+        // a login keeping it while the write waits keeps the old value too
+        form.remember_mfa = true;
+        assert!(!form.legacy_mfa_done_at_login(&alpha));
+        assert!(form.legacy_mfa_done_at_login(&key("synthetic.beta")), "another account's login");
+        assert!(form.mfa_migration.is_none());
+        form.mfa_migration = Some((42, alpha.clone()));
+        form.remember_mfa = false;
+        assert!(form.legacy_mfa_done_at_login(&alpha), "a login that forgets 2FA");
+        form.mfa_migration = Some((42, alpha.clone()));
+        // settled: the old value goes
+        assert!(form.legacy_mfa_written(42, true));
+        assert!(form.mfa_migration.is_none());
+        // the store already keeps one: the old value goes at once, unwritten
+        let mut kept = LoginForm {
+            mfa_authorization: Some(crate::credentials::MfaAuthorization::renewed("synthetic-kept".into(), None, 1_000)),
+            ..LoginForm::default()
+        };
+        assert!(kept.migrate_legacy_mfa(&alpha, "synthetic-legacy", 1_000, |_| unreachable!("not written")));
+        assert_eq!(kept.mfa_authorization.as_ref().map(|a| a.hash.as_str()), Some("synthetic-kept"));
     }
 }
