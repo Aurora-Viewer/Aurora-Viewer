@@ -20314,7 +20314,7 @@ impl App {
                 crate::login_accounts::save(&mut self.login_form.accounts, account);
             }
         }
-        self.request_store_read(&key, step.password, step.keep_code, step.why);
+        self.request_store_read(&key, step.password, step.keep_code, step.fresh, step.why);
         if self.login_form.store_read.is_some() {
             // the answer comes from another thread: look again soon
             self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
@@ -20326,10 +20326,10 @@ impl App {
     /// authorization (until `mfa_for` names it). A read already waiting for
     /// this account and covering both is left to finish; otherwise a new one
     /// takes its place, and the old answer is dropped (`apply_store_read`).
-    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool, why: &str) {
+    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool, fresh: bool, why: &str) {
         self.login_form.ask_store(key, password, keep_code, |password, mfa| {
             log::info!("credential store: read asked for the shown account ({why}; password {password}, 2FA authorization {mfa})");
-            crate::credentials::request_read(&key.0, &key.1, password, mfa)
+            crate::credentials::request_read(&key.0, &key.1, password, mfa, fresh)
         });
     }
 

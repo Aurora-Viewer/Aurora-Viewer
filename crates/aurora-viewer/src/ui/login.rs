@@ -466,6 +466,9 @@ pub struct StoreStep {
     pub password: bool,
     /// The code typed stays with a read asked again (Try again).
     pub keep_code: bool,
+    /// Try again, or an account just shown: the store's thread asks the
+    /// store even for an account it saw refused (`credentials::Latch`).
+    pub fresh: bool,
     /// Why, for the log.
     pub why: &'static str,
 }
@@ -542,6 +545,7 @@ impl LoginForm {
             // request, not with its answer: a code typed while the store
             // waits stays, and Try again keeps the one already typed
             keep_code: retry && !changed,
+            fresh: retry || changed,
             why,
         }
     }

@@ -320,7 +320,7 @@ pub enum Done {
 /// authorization (when `mfa`) of this account, on the worker; the answer
 /// comes back from `poll` as `Done::Read` with the returned id. A newer
 /// request supersedes the ones still waiting: only the last runs.
-pub fn request_read(grid: &str, username: &str, password: bool, mfa: bool) -> u64 {
+pub fn request_read(grid: &str, username: &str, password: bool, mfa: bool, fresh: bool) -> u64 {
     let id = next_id();
     queue(Job::Read {
         id,
@@ -328,6 +328,7 @@ pub fn request_read(grid: &str, username: &str, password: bool, mfa: bool) -> u6
         username: username.to_owned(),
         password,
         mfa,
+        fresh,
     });
     id
 }
@@ -938,6 +939,9 @@ enum Job {
         username: String,
         password: bool,
         mfa: bool,
+        /// Asked by Try again or for an account just shown, rather than
+        /// widened or asked again by the same screen (`Latch`).
+        fresh: bool,
     },
     Store {
         id: u64,
@@ -983,33 +987,31 @@ static WORKER: std::sync::OnceLock<Worker> = std::sync::OnceLock::new();
 /// runs it first, before the reads.
 static RESUME_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
 fn next_id() -> u64 {
-    NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The account whose read the store just refused, on the worker, and the
-/// last request id given out then: the reads of that account asked before
-/// the refusal was known (an account read again while its dialog was
-/// shown, a read widened by Remember password) are answered as refused
-/// without asking the store, so a Cancel is not followed by another
-/// dialog. A read asked later (Try again, the account shown again after
-/// another) has a higher id and runs.
+/// The account whose read the store refused last, on the worker: its
+/// reads asked again by the same screen (widened by Remember password,
+/// asked again while the dialog was shown, or before the app saw the
+/// refusal) are answered as refused without asking the store, so a Cancel
+/// is not followed by another dialog. Only a fresh read (Try again, the
+/// account shown again after another) asks the store again.
 #[derive(Default)]
 struct Latch {
-    refused: Option<(String, String, u64)>,
+    refused: Option<(String, String)>,
 }
 
 impl Latch {
-    fn skips(&self, grid: &str, username: &str, id: u64) -> bool {
-        self.refused
-            .as_ref()
-            .is_some_and(|(g, u, upto)| g == grid && u == username && id <= *upto)
+    fn skips(&self, grid: &str, username: &str, fresh: bool) -> bool {
+        !fresh && self.refused.as_ref().is_some_and(|(g, u)| g == grid && u == username)
     }
 
-    fn refused(&mut self, grid: String, username: String, upto: u64) {
-        self.refused = Some((grid, username, upto));
+    /// The answer to a read that ran: a refusal latches its account, any
+    /// other answer lets it go.
+    fn answered(&mut self, grid: String, username: String, refused: bool) {
+        self.refused = refused.then_some((grid, username));
     }
 }
 
@@ -1133,6 +1135,7 @@ pub(crate) fn refused_read(id: u64, password: bool, mfa: bool) -> LoginRead {
         username: String::new(),
         password,
         mfa,
+        fresh: false,
     }) {
         Some(Done::Read(read)) => read,
         _ => unreachable!("a read is answered"),
@@ -1180,9 +1183,10 @@ fn settle_with(backend: &impl Backend, path: &std::path::Path, job: Job, done: &
             id,
             ref grid,
             ref username,
+            fresh,
             ..
         } => {
-            if latch.skips(grid, username, id) {
+            if latch.skips(grid, username, fresh) {
                 log::info!("credential store: request {id}: not run, asked before the store refused this account");
                 if let Some(Done::Read(read)) = refused(job) {
                     log::info!("credential store: request {}: {}", read.id, read.describe());
@@ -1194,11 +1198,8 @@ fn settle_with(backend: &impl Backend, path: &std::path::Path, job: Job, done: &
             if let Some(answer) = run(backend, job, now()) {
                 if let Done::Read(read) = &answer {
                     log::info!("credential store: request {}: {}", read.id, read.describe());
-                    if read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused)) {
-                        // every id given out so far was asked before the app knows
-                        let upto = NEXT_ID.load(std::sync::atomic::Ordering::Relaxed).saturating_sub(1);
-                        latch.refused(account.0, account.1, upto);
-                    }
+                    let refused = read.password == Some(Read::Refused) || matches!(read.mfa, Some(Read::Refused));
+                    latch.answered(account.0, account.1, refused);
                 }
                 let _ = done.send(answer);
             }
@@ -1327,11 +1328,19 @@ fn remove(backend: &impl Backend, path: &std::path::Path, id: u64, removal: Remo
 /// unlock dialog. Writes and removals all stay, in order.
 fn coalesce(batch: Vec<Job>) -> Vec<Job> {
     let last_read = batch.iter().rposition(|job| matches!(job, Job::Read { .. }));
+    // a Try again or an account shown in the batch keeps the read that
+    // replaces it fresh (`Latch`)
+    let any_fresh = batch.iter().any(|job| matches!(job, Job::Read { fresh: true, .. }));
     batch
         .into_iter()
         .enumerate()
         .filter(|(index, job)| !matches!(job, Job::Read { .. }) || Some(*index) == last_read)
-        .map(|(_, job)| job)
+        .map(|(_, mut job)| {
+            if let Job::Read { fresh, .. } = &mut job {
+                *fresh |= any_fresh;
+            }
+            job
+        })
         .collect()
 }
 
@@ -1403,6 +1412,7 @@ fn run(backend: &impl Backend, job: Job, now: u64) -> Option<Done> {
             username,
             password,
             mfa,
+            ..
         } => {
             let password = password.then(|| backend.get(SERVICE, &grid, &username).map(|hash| is_hash(&hash).then_some(hash)));
             let mfa = (mfa && password != Some(Read::Refused))
@@ -1641,6 +1651,7 @@ mod tests {
             username: "synthetic.resident".into(),
             password,
             mfa,
+            fresh: true,
         }
     }
 
@@ -1669,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn reads_of_a_refused_account_asked_before_the_refusal_do_not_ask_the_store_again() {
+    fn reads_of_a_refused_account_asked_again_by_the_same_screen_do_not_ask_the_store() {
         let locked = MemoryBackend {
             refuse: true,
             ..MemoryBackend::default()
@@ -1677,14 +1688,20 @@ mod tests {
         let path = std::path::Path::new("unused-by-reads.json");
         let (done, answers) = crossbeam_channel::unbounded();
         let mut latch = Latch::default();
+        let job = |id, username: &str, password, fresh| Job::Read {
+            id,
+            grid: "test-grid".into(),
+            username: username.into(),
+            password,
+            mfa: true,
+            fresh,
+        };
         // the authorization alone is refused (Remember password off); a read
-        // of the same account widened by Remember password, and one asked
-        // again while the dialog was shown, wait behind it
-        let first = next_id();
-        let (widened, again) = (next_id(), next_id());
-        settle_with(&locked, path, read(first, false, true), &done, &mut latch);
-        settle_with(&locked, path, read(widened, true, true), &done, &mut latch);
-        settle_with(&locked, path, read(again, false, true), &done, &mut latch);
+        // of the same account widened by Remember password, before or after
+        // the app saw the refusal, and one asked again meanwhile
+        settle_with(&locked, path, job(1, "synthetic.resident", false, true), &done, &mut latch);
+        settle_with(&locked, path, job(2, "synthetic.resident", true, false), &done, &mut latch);
+        settle_with(&locked, path, job(3, "synthetic.resident", false, false), &done, &mut latch);
         assert_eq!(locked.calls.borrow().len(), 1, "one dialog: {:?}", locked.calls.borrow());
         let refused: Vec<_> = answers
             .try_iter()
@@ -1696,23 +1713,38 @@ mod tests {
         assert_eq!(
             refused,
             [
-                (first, None, Some(Read::Refused)),
-                (widened, Some(Read::Refused), None),
-                (again, None, Some(Read::Refused)),
+                (1, None, Some(Read::Refused)),
+                (2, Some(Read::Refused), None),
+                (3, None, Some(Read::Refused)),
             ]
         );
-        // another account asks the store; so does Try again, asked after
-        let other = Job::Read {
-            id: first,
+        // another account asks the store, and so does the first one shown
+        // again after it, or Try again (fresh reads)
+        settle_with(&locked, path, job(4, "synthetic.other", false, true), &done, &mut latch);
+        assert_eq!(locked.calls.borrow().len(), 2);
+        settle_with(&locked, path, job(5, "synthetic.resident", false, true), &done, &mut latch);
+        assert_eq!(locked.calls.borrow().len(), 3);
+        // a store that answers lets the account go
+        let open = MemoryBackend::default();
+        settle_with(&open, path, job(6, "synthetic.resident", false, true), &done, &mut latch);
+        settle_with(&open, path, job(7, "synthetic.resident", true, false), &done, &mut latch);
+        assert_eq!(open.calls.borrow().len(), 3, "{:?}", open.calls.borrow());
+    }
+
+    #[test]
+    fn a_fresh_read_replaced_in_its_batch_keeps_the_read_that_replaces_it_fresh() {
+        let read = |id, fresh| Job::Read {
+            id,
             grid: "test-grid".into(),
-            username: "synthetic.other".into(),
+            username: "synthetic.resident".into(),
             password: false,
             mfa: true,
+            fresh,
         };
-        settle_with(&locked, path, other, &done, &mut latch);
-        assert_eq!(locked.calls.borrow().len(), 2);
-        settle_with(&locked, path, read(next_id(), false, true), &done, &mut latch);
-        assert_eq!(locked.calls.borrow().len(), 3);
+        let kept = coalesce(vec![read(1, true), read(2, false)]);
+        assert!(matches!(kept.as_slice(), [Job::Read { id: 2, fresh: true, .. }]));
+        let kept = coalesce(vec![read(1, false), read(2, false)]);
+        assert!(matches!(kept.as_slice(), [Job::Read { id: 2, fresh: false, .. }]));
     }
 
     #[test]
@@ -2026,6 +2058,7 @@ mod tests {
             username: "synthetic.secret-name".into(),
             password: true,
             mfa: false,
+            fresh: true,
         };
         assert_eq!(read.describe(), "request 7: read (password true, 2FA authorization false)");
         let replay = Job::Remove {
@@ -2245,6 +2278,7 @@ mod tests {
                 username: user.into(),
                 password: true,
                 mfa: false,
+                fresh: true,
             },
             0,
         ) {
@@ -2359,6 +2393,7 @@ mod tests {
             username: "synthetic.resident".into(),
             password,
             mfa,
+            fresh: true,
         }) {
             Some(Done::Read(read)) => (read.id, read.password, read.mfa),
             _ => panic!("not a read"),
