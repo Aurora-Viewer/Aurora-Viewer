@@ -63,6 +63,10 @@ struct MainFrame {
     /// (part, ms); parts of zero are left out when recorded.
     parts: Vec<(Part, f32)>,
     counts: FrameCounts,
+    /// This frame's network queue crossed `NET_SPIKE_QUEUE` upward
+    /// from the previous recorded frame (decided at capture time,
+    /// so pruning the predecessor cannot invent a crossing).
+    net_spike: bool,
     /// Named steps over the shown threshold, costliest first.
     steps: Vec<(&'static str, f32)>,
     /// Optional per-item marks (`AURORA_PROFILE_EXTRA`): (offset from
@@ -206,6 +210,9 @@ pub struct Recorder {
     /// When the current stretch of packets that presented nothing
     /// last got its marker (see `note_presentation`).
     not_presenting_at: Option<Instant>,
+    /// The previous recorded frame's network queue depth, for the
+    /// next frame's spike crossing; `None` until the first frame.
+    prev_net_queue: Option<usize>,
     /// Extra header fields (key, value) the app seeds while
     /// recording; the last value per key wins.
     context: Vec<(String, String)>,
@@ -241,6 +248,7 @@ impl Default for Recorder {
             marks: std::collections::VecDeque::new(),
             resize_marked: None,
             not_presenting_at: None,
+            prev_net_queue: None,
             context: Vec::new(),
             worker_rx: None,
             worker_stop: None,
@@ -588,12 +596,17 @@ impl Recorder {
                 (ms > 0.0).then_some((part, ms))
             })
             .collect();
+        let net_spike = self
+            .prev_net_queue
+            .is_some_and(|prev| prev < NET_SPIKE_QUEUE && counts.net_queue >= NET_SPIKE_QUEUE);
+        self.prev_net_queue = Some(counts.net_queue);
         let frame = MainFrame {
             seq: self.seq,
             start_us,
             laps,
             parts,
             counts,
+            net_spike,
             steps,
             extras: std::mem::take(&mut self.next_extras),
         };
@@ -1193,9 +1206,6 @@ impl Recorder {
         // (slice_spill_overlapping_complete_event).
         let mut main_end = 0u64;
         let mut steps_end = 0u64;
-        // the previous frame's network queue depth, for the spike
-        // marker's upward crossing (`NET_SPIKE_QUEUE`)
-        let mut prev_net_queue = 0usize;
         let mut agg_end = 0u64;
         for frame in &self.frames {
             let total_us: u64 = frame.laps.iter().map(|&(_, ms, _)| us(ms)).sum();
@@ -1279,9 +1289,10 @@ impl Recorder {
                 );
             }
             // a burst of network events arriving faster than the
-            // pump drains them: one marker per upward crossing of
-            // the queue-depth threshold, with what the frame applied
-            if prev_net_queue < NET_SPIKE_QUEUE && frame.counts.net_queue >= NET_SPIKE_QUEUE {
+            // pump drains them: the crossing was decided at capture
+            // time (see `MainFrame::net_spike`), with what the frame
+            // applied
+            if frame.net_spike {
                 let c = &frame.counts;
                 let args = format!(
                     "{{\"frame\":{},\"net_queue\":{},\"net_processed\":{},\"net_oldest_ms\":{}}}",
@@ -1289,7 +1300,6 @@ impl Recorder {
                 );
                 instant(out, &mut first, "net queue spike", frame.start_us, &args);
             }
-            prev_net_queue = frame.counts.net_queue;
             if frame.seq % 4 == 0 {
                 let c = &frame.counts;
                 for (name, value) in [
@@ -2578,6 +2588,34 @@ mod tests {
         );
         // the applied-events counter rides the every-fourth sampling
         assert!(json.contains("\"name\":\"net_processed\",\"ph\":\"C\""), "{json}");
+    }
+
+    #[test]
+    fn net_queue_spikes_survive_pruning_without_inventing_crossings() {
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let (laps, cycles) = frame(1.0, 0.0);
+        let record = |rec: &mut Recorder, at_ms: u64, queue: usize| {
+            rec.record_main(
+                t0 + Duration::from_millis(at_ms),
+                &laps,
+                &cycles,
+                &Parts::default(),
+                FrameCounts {
+                    net_queue: queue,
+                    ..FrameCounts::default()
+                },
+                Vec::new(),
+            );
+        };
+        record(&mut rec, 0, 0);
+        // the crossing: this frame keeps its marker when the frame
+        // before it expires out of the retained window
+        record(&mut rec, 19_000, 1500);
+        record(&mut rec, 21_000, 1600);
+        let json = rec.to_json();
+        assert_eq!(json.matches("\"name\":\"net queue spike\"").count(), 1, "{json}");
+        assert!(json.contains("\"net_queue\":1500"), "{json}");
     }
 
     #[test]
