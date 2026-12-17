@@ -20360,8 +20360,16 @@ impl App {
         for done in crate::credentials::poll() {
             match done {
                 crate::credentials::Done::Read(read) => self.apply_store_read(read),
-                // the worker keeps the removals and writes for itself
-                crate::credentials::Done::Removed { .. } | crate::credentials::Done::Written { .. } => {}
+                // the worker keeps the removals and writes for itself: the
+                // app only notes how a removal ended
+                crate::credentials::Done::Removed { id, removed } => {
+                    if removed {
+                        log::debug!("credential store: removal {id} done");
+                    } else {
+                        log::debug!("credential store: removal {id} refused, kept for the exit");
+                    }
+                }
+                crate::credentials::Done::Written { .. } => {}
                 crate::credentials::Done::Stored { id, kept } => {
                     let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
                         continue;
