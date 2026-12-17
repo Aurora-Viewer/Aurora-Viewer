@@ -410,6 +410,8 @@ impl Sea {
                 lake: 0.0,
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }
         })
     }
@@ -563,13 +565,10 @@ impl Sea {
             return [1.0, 1.0];
         }
         let theta = swell.phase + swell.wave.dot(p - xy) - (self.foam[3] + self.omega[0] * (time - self.frame[2]));
-        // (laid across the open sea's way, not the refracted swell's: see
-        // `wave_set`)
+        // (along the swell's rays: see `wave_set`)
         let way = Vec2::new(self.trains[0][0], self.trains[0][1]);
-        [
-            wave_set(way, self.at_home(p), theta),
-            wave_set(way, self.at_home(p), theta + shore_shift(at, swell.wave)),
-        ]
+        let set = |theta: f32| wave_set(way, self.at_home(p), swell.along, swell.seam, theta);
+        [set(theta), set(theta + shore_shift(at, swell.wave))]
     }
 
     /// The trains' Gerstner offset (xyz) at `p` near `xy`, where the sea is
@@ -694,23 +693,24 @@ pub const SET_CYCLE: f32 = TAU * 77.0;
 /// The main swell's sets (same as `water_sets`): how much higher or lower
 /// than its mean (0.65 to 1.35) the wave whose phase is `theta` (its sets'
 /// phase, `Sea::foam`'s w: over many waves) stands at `p` (from the sea's
-/// home, `Sea::at_home`), `way` the open sea's swell's way. A swell comes
-/// in groups, a few big waves then a lull, every seven waves, never quite
-/// the same twice (a slower group of eleven across it); the groups ride
-/// with the crests and vary slowly along them, so a set wave breaks first
-/// somewhere and peels along the beach. (One swell of one height broke on
-/// the same line every period, as a metronome.) Laid across the open sea's
-/// way, not the refracted swell's local one: the home stays in the world as
-/// the regions change, and kilometres from it a few degrees of the swell's
-/// turn (round a rock, over a shoal) moved the sets by whole groups within
-/// metres; a storm's swell stood up and folded in jagged sheets there (the
-/// human, 2026-12-14 and 16). So they peel along a beach facing the open
-/// sea; along one the swell wraps round, a set comes in all along it at
-/// once (TASKS.md).
-pub fn wave_set(way: Vec2, p: Vec2, theta: f32) -> f32 {
+/// home, `Sea::at_home`). A swell comes in groups, a few big waves then a
+/// lull, every seven waves, never quite the same twice (a slower group of
+/// eleven across it); the groups ride with the crests and vary slowly along
+/// them, so a set wave breaks first somewhere and peels along the beach.
+/// (One swell of one height broke on the same line every period, as a
+/// metronome.) Along the crests they lie along the swell's rays: its ray
+/// label, `p`'s distance across the open sea's way `way` plus the sea
+/// grid's offset `along` where the rays turn to a shore or round an island
+/// (`SwellPoint::along`), so they follow the refracted crests. (By the
+/// distance from the home across the swell's local way, kilometres away a
+/// few degrees of its turn round a rock or over a shoal moved them by whole
+/// groups within metres; a storm's swell stood up and folded in jagged
+/// sheets there: the human, 2026-12-14 and 16.) On the `seam` where the
+/// two arms cross in an island's lee the label jumps: they fade out there.
+pub fn wave_set(way: Vec2, p: Vec2, along: f32, seam: f32, theta: f32) -> f32 {
     let dir = way / way.length().max(1e-4);
-    let along = p.dot(Vec2::new(-dir.y, dir.x)) * (TAU / 190.0);
-    1.0 + 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
+    let along = (p.dot(Vec2::new(-dir.y, dir.x)) + along) * (TAU / 190.0);
+    1.0 + (1.0 - seam.clamp(0.0, 1.0)) * 0.35 * (0.62 * (theta / 7.0 + along).sin() + 0.38 * (theta / 11.0 + 0.6 * along + 2.1).sin())
 }
 
 /// A height `z` (m over the still water) kept under `top`, softly over its
@@ -831,6 +831,12 @@ pub struct SwellPoint {
     /// how much of the wave is left; 0 and 1 else.
     pub turn: f32,
     pub fade: f32,
+    /// The swell's ray label's offset from the open sea's plane across its
+    /// way (m, the sea grid's: its sets lie along it, `wave_set`), and the
+    /// seam where its two arms cross in an island's lee (0 to 1); 0 and 0
+    /// in open water.
+    pub along: f32,
+    pub seam: f32,
 }
 
 /// Two wave trains as one while a new sea grid replaces the old (same as
@@ -1697,7 +1703,7 @@ mod tests {
         let way = Vec2::X;
         // over many waves at one point: as high as the swell on average,
         // a few big waves then a lull
-        let at = |theta: f32, y: f32| wave_set(way, Vec2::new(0.0, y), theta);
+        let at = |theta: f32, y: f32| wave_set(way, Vec2::new(0.0, y), 0.0, 0.0, theta);
         let sets: Vec<f32> = (0..2000).map(|i| at(i as f32 * 0.5, 0.0)).collect();
         let mean = sets.iter().sum::<f32>() / sets.len() as f32;
         assert!((mean - 1.0).abs() < 0.05, "{mean}");
@@ -1729,6 +1735,8 @@ mod tests {
             lake: 0.0,
             turn: 0.0,
             fade: 1.0,
+            along: 0.0,
+            seam: 0.0,
         };
         let (a, b) = (Vec2::new(10.0, 20.0), Vec2::new(11.0, 21.0));
         for time in [0.0, 7.0, 31.0, 90.0] {
@@ -1737,11 +1745,33 @@ mod tests {
             assert!((one - other).abs() < 0.02, "{time}: {one} {other}");
         }
         // (by the local way, as before: an eighth of the swell's height apart)
-        let local = |xy: Vec2, turn: f32| wave_set(Vec2::from_angle(turn), sea.at_home(xy), 0.0);
+        let local = |xy: Vec2, turn: f32| wave_set(Vec2::from_angle(turn), sea.at_home(xy), 0.0, 0.0, 0.0);
         assert!((local(a, 0.0) - local(b, 0.08)).abs() > 0.1, "{} {}", local(a, 0.0), local(b, 0.08));
+        // along a ray (its label the same) the set is the same, 40 m across
+        // the open sea's way from where the grid bent it back; on the seam
+        // of an island's lee, none
+        let on = |xy: Vec2, along: f32, seam: f32| {
+            sea.sets(
+                xy,
+                xy,
+                7.0,
+                &at,
+                &SwellPoint {
+                    along,
+                    seam,
+                    ..point(xy, 0.3)
+                },
+            )[0]
+        };
+        let ray = on(Vec2::new(10.0, 20.0), 0.0, 0.0);
+        assert!((on(Vec2::new(10.0, 60.0), -40.0, 0.0) - ray).abs() < 1e-4);
+        assert!((on(Vec2::new(10.0, 60.0), 0.0, 0.0) - ray).abs() > 0.01);
+        assert_eq!(on(Vec2::new(10.0, 60.0), -13.0, 1.0), 1.0);
         let shader = crate::water_spectrum_wgsl();
         assert!(
-            shader.contains("let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);"),
+            shader.contains("let dir=sea.trains[0].xy/max(length(sea.trains[0].xy),1e-4);")
+                && shader.contains("+at.along)*(6.2831853/190.0);")
+                && shader.contains("1.0+(1.0-clamp(at.seam,0.0,1.0))*0.35*"),
             "the shader's sets"
         );
     }
@@ -1815,6 +1845,8 @@ mod tests {
                 lake: lake_share(0.0),
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }),
             ..SeaPoint::open(depth)
         };
@@ -1889,6 +1921,8 @@ mod tests {
                 lake: 1.0,
                 turn: 0.0,
                 fade: 1.0,
+                along: 0.0,
+                seam: 0.0,
             }),
             slope: -dir * 0.06,
             ..SeaPoint::open(0.4)
@@ -1970,6 +2004,8 @@ mod tests {
             lake: 0.0,
             turn: 0.0,
             fade: 1.0,
+            along: 0.0,
+            seam: 0.0,
         };
         let a = sea.surface(xy, 3.0, 4, 20.0, &SeaPoint::open(OPEN_DEPTH));
         let b = sea.surface(
