@@ -23,5 +23,7 @@ struct Vertex {
     color += textureSample(source, linear, v.uv - d * 1.3846153846) * 0.3162162162;
     color += textureSample(source, linear, v.uv + d * 3.2307692308) * 0.0702702703;
     color += textureSample(source, linear, v.uv - d * 3.2307692308) * 0.0702702703;
-    return color;
+    // (z: the source's alpha is the cover of what was drawn over the
+    // world's image, ui_blur.rs `set_cover`; the backdrop is opaque then)
+    return vec4<f32>(color.rgb, mix(color.a, 1.0, direction.z));
 }

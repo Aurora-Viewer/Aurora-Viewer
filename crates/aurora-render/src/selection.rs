@@ -42,6 +42,20 @@ pub(crate) fn selection_viewport(pass: &mut wgpu::RenderPass<'_>, size: [u32; 2]
     pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, min_depth, 1.0);
 }
 
+/// How an overlay goes over the finished image: its colour, and when
+/// `covers` its cover into the image's alpha too, composed as the colour is.
+/// A frame that takes the light of HDR screen output asks for it (edr.rs):
+/// the cover hides the highlight under the overlay, also where the overlay
+/// has the highlight's own colour. No other frame does: a cut-out photo's
+/// alpha is its subject's.
+pub(crate) fn over_image(format: wgpu::TextureFormat, covers: bool) -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        write_mask: if covers { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::COLOR },
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
@@ -58,7 +72,8 @@ pub(crate) struct Overlay {
     groups: [wgpu::BindGroup; 2],
     buffer: wgpu::Buffer,
     spread: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
+    /// Over the image as it is, and leaving its cover there ([`over_image`]).
+    composite: [wgpu::RenderPipeline; 2],
     pub size: [u32; 2],
     output_srgb: bool,
     /// Parts resolve their nearest coverage in private depth; selection
@@ -171,7 +186,7 @@ impl Overlay {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = |label, entry, format, blend| {
+        let pipeline = |label, entry, target| {
             device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&pipeline_layout),
@@ -185,11 +200,7 @@ impl Overlay {
                     module: &module,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: wgpu::ColorWrites::COLOR,
-                    })],
+                    targets: &[Some(target)],
                 }),
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -198,13 +209,16 @@ impl Overlay {
                 cache: None,
             })
         };
-        let spread = pipeline("selection halo horizontal", "fs_spread", wgpu::TextureFormat::R8Unorm, None);
-        let composite = pipeline(
-            "selection halo composite",
-            composite_entry,
-            format,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
+        let spread = pipeline(
+            "selection halo horizontal",
+            "fs_spread",
+            wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::R8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::COLOR,
+            },
         );
+        let composite = [false, true].map(|covers| pipeline("selection halo composite", composite_entry, over_image(format, covers)));
         Self {
             mask,
             horizontal,
@@ -262,9 +276,10 @@ impl Overlay {
         &self,
         encoder: &mut wgpu::CommandEncoder,
         target: &wgpu::TextureView,
+        covers: bool,
         mut timestamps: Option<wgpu::RenderPassTimestampWrites<'_>>,
     ) {
-        for (i, (view, pipeline)) in [(&self.horizontal, &self.spread), (target, &self.composite)]
+        for (i, (view, pipeline)) in [(&self.horizontal, &self.spread), (target, &self.composite[usize::from(covers)])]
             .into_iter()
             .enumerate()
         {

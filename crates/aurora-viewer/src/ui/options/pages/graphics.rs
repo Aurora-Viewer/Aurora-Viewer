@@ -1898,6 +1898,26 @@ fn image(cx: &mut Cx) {
                 r.inner
             },
         );
+        // HDR screen output (aurora_render edr.rs), an Aurora addition,
+        // experimental and off by default: only on a Mac whose screen can
+        // show more than the interface's white, and greyed like the tone
+        // mapping while nothing is tone mapped ("HDR and Emissive" off, a
+        // classic sky), which leaves it no light to show. Named after what
+        // it does, so that it is not taken for "HDR and Emissive"
+        let edr_screen = cx.st.edr_screen;
+        cx.conditional(edr_screen, |cx| {
+            let p = cx.p;
+            cx.experimental().keywords("HDR EDR XDR screen display brightness").row(
+                tr!("ui-options-edr-output"),
+                tr!("ui-options-edr-output-help"),
+                &field!(edr_output),
+                |ui, s| {
+                    let r = ui.add_enabled_ui(mapped, |ui| toggle(ui, &p, &mut s.edr_output));
+                    r.response.on_disabled_hover_text(why);
+                    r.inner
+                },
+            );
+        });
         cx.row(
             tr!("ui-options-sharpness"),
             tr!("ui-options-enhances-fine-details-amd-cas-0-4-as-in"),

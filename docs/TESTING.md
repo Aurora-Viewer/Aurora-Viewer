@@ -15681,6 +15681,8 @@ What the inventory must show with these scenarios:
 | `AURORA_THERMAL_STATE=nominal`, `fair`, `serious` or `critical` | The computer's thermal state for this launch, whatever the system says: the frame rate limit of power saving |
 | `AURORA_HEAT_LIMIT=0` or `1` | The "Limit when the computer runs hot" switch (Graphics › Smoothness, off by default) counts as off or on for this launch; the setting is not changed |
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
+| `AURORA_EDR=<1/0>` | macOS: HDR screen output ("Brighter highlights on HDR screens") for this launch, or not, whatever the experimental setting (see Details) |
+| `AURORA_EDR_HEADROOM=<number>` | HDR screen output drawn as for a screen with this headroom (1 or more, in whites), whatever the screen says (see Details) |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
@@ -16727,6 +16729,46 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
   (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
   with the experimental mark.
+- **`AURORA_EDR`, `AURORA_EDR_HEADROOM`**: HDR screen output
+  (Preferences › Graphics › Image › Color and sharpness › "Brighter
+  highlights on HDR screens", experimental, off by default, shown only on
+  a Mac whose screen has extended range; `aurora-render/src/edr.rs`) for
+  this launch, without changing the setting. `AURORA_EDR=1` turns it on,
+  `0` off (`on`, `off`, `true`, `false` too). On, and on a screen that
+  offers the range, the log gives `HDR screen output: on, the window's
+  images in Rgba16Float (ExtendedSrgbLinear), the frame drawn in
+  Bgra8Unorm as before`, then `HDR screen output: highlights up to 1.20
+  times white (the screen offers 1.20 now, 10.15 at most)` each time the
+  headroom drawn with moves by a tenth (the numbers of an external HDR
+  monitor, the only kind of screen run so far; a built-in XDR screen has
+  not been tried). The screen's value is `NSScreen`'s: per Apple's
+  documentation ("Displaying HDR content in a Metal layer"), it moves
+  with the display's brightness setting (lowered, the range usually
+  increases). On that monitor it was 1.20 in most runs and 4.76 at the
+  end of one.
+  `AURORA_EDR_HEADROOM=4` draws as for a screen that offers 4 whites now
+  and at most (capped at 32), on any Mac screen: it tests the pass on a
+  screen without the range (which cuts what it cannot show) and makes
+  Preferences show the switch there. It forces nothing on: add
+  `AURORA_EDR=1`. What to look for on the screen itself, since no saved
+  picture can show it (`AURORA_CAPTURE` and the photos read the frame as a
+  standard screen shows it, and must be the same picture with the option
+  on or off): the sun, its glints on water, glowing faces and the bloom
+  brighter than the white of a window of the interface; the interface,
+  the name tags and the rest of the image unchanged when the option is
+  switched; no highlight showing through a window, a menu or a name tag
+  drawn over it. The light is left out, the frame shown as on a standard
+  screen, under a classic sky or with "HDR and Emissive" off (nothing is
+  tone mapped), with a photo filter, behind a modal's blur, on a cut-out
+  view, under RLVa's reduced scene or vision spheres, and in the debug
+  views. The output itself stays standard while `AURORA_FG_PROTO=present`
+  shows its frames (that test mode draws the window's images itself, in
+  the frame's 8-bit format). `AURORA_DEMO_OPTIONS=graphics:edr`, with
+  `AURORA_EDR_HEADROOM=4` on a screen without the range, opens Preferences
+  on the switch, with the experimental mark. The GPU test
+  `edr::tests::gpu_the_frame_is_laid_as_it_is_and_the_light_only_over_the_worlds_image`
+  (`cargo test --workspace gpu_the_frame_is_laid -- --ignored`) draws the
+  pass and reads its floats back.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,

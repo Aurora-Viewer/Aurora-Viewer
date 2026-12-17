@@ -2152,6 +2152,16 @@ pub struct Settings {
     /// mapping nor sharpening, no emissive on opaque PBR faces and 8-bit
     /// reflection probes (`RenderSettings::hdr`).
     pub hdr_emissive: bool,
+    /// HDR screen output, an Aurora addition, experimental and off by
+    /// default: on a Mac whose screen has extended dynamic range, the
+    /// highlights are shown above the interface's white
+    /// (`RenderSettings::edr_output`, aurora-render edr.rs). Not
+    /// `hdr_emissive`, which it needs. This computer's, not a graphics
+    /// preset's: it depends on the screen. Left out of the file while off:
+    /// the settings are shared by every viewer of the computer, and one
+    /// with this option then writes the file as one without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edr_output: bool,
     /// Optional frame rate cap (on by default at 60 images per second).
     pub fps_cap: bool,
     pub fps_limit: u32,
@@ -3397,6 +3407,7 @@ impl Default for Settings {
             tonemapper: 1,
             tonemap_mix: TONEMAP_MIX,
             hdr_emissive: true,
+            edr_output: false,
             fps_cap: true,
             fps_limit: 60,
             graphics_saved: Default::default(),
@@ -4940,6 +4951,7 @@ impl Settings {
                 Tonemapper::KhronosNeutral
             },
             hdr: self.hdr_emissive,
+            edr_output: self.edr_output,
             shadow_resolution: self.shadow_params().0,
             // (with the weather on: off, nothing of the snow is drawn, and
             // the shadows' atlas, kept for the shelter map alone, was 16
@@ -8072,6 +8084,28 @@ mod tests {
         assert_eq!(again.chat_style, ChatStyle::Legacy);
         assert_eq!(again.draw_distance, 128.0);
         assert!(newer.is_some());
+    }
+
+    /// HDR screen output is saved only while on: turned off over a newer
+    /// build's file, it must not come back from that file.
+    #[test]
+    fn hdr_screen_output_turned_off_over_a_newer_builds_file_stays_off() {
+        let path = scratch_settings_file();
+        let mut file = file_from_a_newer_build();
+        file["edr_output"] = serde_json::json!(true);
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let mut s = s.finished(newer);
+        assert!(s.edr_output);
+        s.save_to(&path);
+        assert_eq!(read_back(&path)["edr_output"], true, "left on: still saved");
+        s.edr_output = false;
+        s.save_to(&path);
+        let written = read_back(&path);
+        assert_eq!(written.get("edr_output"), None);
+        assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
+        let (again, _) = Settings::read_document(written, &path).expect("readable settings");
+        assert!(!again.edr_output);
     }
 
     #[test]

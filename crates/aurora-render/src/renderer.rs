@@ -402,7 +402,9 @@ struct PostU {
     /// Written on the GPU by `Exposure::encode`; 1 until then.
     auto_exposure: f32,
     /// A cut-out photo (cutout.rs): 1 the snapshot, 2 the live view over
-    /// its checkerboard, 3 the live view over `cutout_key`.
+    /// its checkerboard, 3 the live view over `cutout_key`. -1: no cut-out,
+    /// and the frame's alpha left at 0 for the cover of what is drawn over
+    /// the world's image (HDR screen output, [`POST_NO_COVER`]).
     cutout: f32,
     /// One step of a color channel of the target ([`dither_step`]).
     dither: f32,
@@ -427,6 +429,12 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
+/// Where `PostU::cutout` sits in the post uniforms.
+const POST_CUTOUT_OFFSET: u64 = std::mem::offset_of!(PostU, cutout) as u64;
+/// `PostU::cutout` of a frame HDR screen output adds its light to: the tone
+/// mapping leaves the frame's alpha at 0, and the interface's passes blend
+/// their cover into it (shaders/post.wgsl `fs_edr`).
+const POST_NO_COVER: f32 = -1.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -2857,6 +2865,14 @@ pub(crate) struct Backend {
     /// (ui_textures.rs); moved with `egui`.
     ui_textures: crate::ui_textures::UiTextures,
     ui_blur: Option<crate::ui_blur::Blur>,
+    /// The window's surface can take a screen's extended range (edr.rs
+    /// `surface_capable`; never a renderer without a window of its own).
+    edr_capable: bool,
+    /// HDR screen output, while it shows: its pass, the frame's own image
+    /// and the world's (edr.rs).
+    edr: Option<crate::edr::Edr>,
+    /// Its pass while a worker makes it (`edr::Maker`).
+    edr_maker: crate::edr::Maker<crate::edr::Edr>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
     oom: crate::gpu_alloc::Refusals,
@@ -3801,6 +3817,23 @@ fn object_highlight_desc(base: PipeDesc<'_>, kind: ObjectHighlight) -> PipeDesc<
             ..Default::default()
         },
         ..base
+    }
+}
+
+/// A mark drawn over the finished HUD image, in the frame itself (the
+/// selection's wire, a selected face's pattern): blended as the HUD's own
+/// faces are, its cover into the frame's alpha with theirs. HDR screen output
+/// reads that cover to hide a highlight under what is drawn over the world's
+/// image (edr.rs): a mark on a see-through HUD face would otherwise hide it
+/// by its colour alone.
+fn over_hud(desc: PipeDesc<'_>) -> PipeDesc<'_> {
+    PipeDesc {
+        blend: desc.blend.map(|blend| wgpu::BlendState {
+            alpha: wgpu::BlendState::ALPHA_BLENDING.alpha,
+            ..blend
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+        ..desc
     }
 }
 
@@ -5323,6 +5356,89 @@ fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGrou
     }
 }
 
+/// Group 0 of the post pass (post.wgsl): the scene image, its sampler, the
+/// pass's parameters and the blurred glow.
+pub(crate) fn post_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("post"),
+        entries: &[
+            float_tex(0),
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+            uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
+            float_tex(3),
+        ],
+    })
+}
+
+/// The post pass's group 0 over a scene image one pixel high, `scene` its
+/// pixels (RGBA, 16-bit floats): exposure 1, Khronos PBR Neutral unmixed,
+/// no glow, bloom nor anti-aliasing, for the tests of the passes that read
+/// the scene through it.
+#[cfg(test)]
+pub(crate) fn post_group_for_tests(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    scene: &[[u16; 4]],
+) -> wgpu::BindGroup {
+    let size = wgpu::Extent3d {
+        width: scene.len() as u32,
+        height: 1,
+        depth_or_array_layers: 1,
+    };
+    let usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+    let (image, view) = make_view(device, "test scene", size.width, 1, HDR_FORMAT, 1, usage);
+    queue.write_texture(
+        image.as_image_copy(),
+        bytemuck::cast_slice(scene),
+        wgpu::TexelCopyBufferLayout::default(),
+        size,
+    );
+    let glow = make_view(device, "test glow", 1, 1, wgpu::TextureFormat::Rgba8Unorm, 1, usage).1;
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+    let params = PostU {
+        exposure: 1.0,
+        tonemap_mix: 1.0,
+        auto_exposure: 1.0,
+        photo_part: [0.0, 0.0, 1.0, 1.0],
+        ..Zeroable::zeroed()
+    };
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("test post"),
+        size: std::mem::size_of::<PostU>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&params));
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("test post"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&glow),
+            },
+        ],
+    })
+}
+
 /// Shadows do not bind the scene frame group. Their paintmap sampler lives
 /// with the light's parameters, so alpha terrain can use the same mixer.
 pub(crate) fn shadow_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
@@ -6428,6 +6544,7 @@ impl Backend {
             })
             .ok_or_else(|| RenderError::Surface("no surface formats".into()))?;
         let surface_srgb = format.is_srgb();
+        let edr_capable = !external && crate::edr::surface_capable(&caps);
         // one rule for the creation and for later vsync switches (present.rs)
         let present_modes = caps.present_modes.clone();
         let present_mode = crate::present::choose(&present_modes, vsync, crate::present::forced());
@@ -6471,6 +6588,11 @@ impl Backend {
             alpha_mode: caps.alpha_modes.first().copied().unwrap_or(wgpu::CompositeAlphaMode::Auto),
             view_formats: vec![],
         };
+        if !external {
+            // (HDR screen output starts with its first frame, `sync_edr`: a
+            // renderer made after a lost device takes nothing over)
+            crate::present::set_main_edr(false);
+        }
         // A surface whose first configuration wgpu refused must never be
         // drawn: wgpu would panic at the first frame's `get_current_texture`
         // (present.rs `try_configure`, #5341). The start stops with the
@@ -6928,20 +7050,7 @@ impl Backend {
             entries: &records_entries,
         });
         let shadow_layout = shadow_layout(&device);
-        let post_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post"),
-            entries: &[
-                float_tex(0),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                uniform_entry(2, wgpu::ShaderStages::FRAGMENT),
-                float_tex(3),
-            ],
-        });
+        let post_layout = post_layout(&device);
         // the G-buffer, and the traced reflections ssr.wgsl's `fs_ssr_rt`
         // reads: the mirror ray's, the glossy ones and the metals' base
         // colour (black textures without them)
@@ -7390,6 +7499,9 @@ impl Backend {
             egui,
             ui_textures: Default::default(),
             ui_blur: None,
+            edr_capable,
+            edr: None,
+            edr_maker: Default::default(),
             oom,
             seed: None,
             remake: false,
@@ -8856,7 +8968,7 @@ impl Backend {
                 true,
             )
         });
-        let selection_wire = |format, samples| {
+        let selection_wire = |format, samples, hud: bool| {
             [
                 (line_mode, ObjectHighlight::Wire, "fs_debug_flat"),
                 (barycentric_wire, ObjectHighlight::BarycentricWire, "fs_selection_wire"),
@@ -8874,7 +8986,7 @@ impl Backend {
                         ),
                     ]
                     .map(|(label, constants)| {
-                        pipe(object_highlight_desc(
+                        let desc = object_highlight_desc(
                             PipeDesc {
                                 format: Some(format),
                                 samples,
@@ -8883,13 +8995,14 @@ impl Backend {
                                 ..base(label, "vs_main", fragment)
                             },
                             kind,
-                        ))
+                        );
+                        pipe(if hud { over_hud(desc) } else { desc })
                     })
                 })
             })
         };
-        let select_wire = selection_wire(HDR_FORMAT, samples);
-        let hud_select_wire = selection_wire(surface_format, 1);
+        let select_wire = selection_wire(HDR_FORMAT, samples, false);
+        let hud_select_wire = selection_wire(surface_format, 1, true);
         // Coverage of the selected material faces, including closed and
         // disconnected surfaces, drawn with the same posed vertices as depth.
         let selection_mask = pipe(PipeDesc {
@@ -8963,7 +9076,7 @@ impl Backend {
         // The HUDs' pattern: blended over the finished HUD image in the
         // surface format (LL draws the HUDs after renderFinalize), with the
         // coverage pass's depth state.
-        let selection_pattern = pipe(PipeDesc {
+        let selection_pattern = pipe(over_hud(PipeDesc {
             cull: None,
             samples: 1,
             format: Some(surface_format),
@@ -8976,7 +9089,7 @@ impl Backend {
             },
             constants: &hud_constants,
             ..base("selected HUD face pattern", "vs_main", "fs_selection_pattern")
-        });
+        }));
         // The poser's hovered part: the subject's skinned faces kept where
         // their weights are the part's joints (`vs_part_mask`)
         let part_mask = pipe(overlay_depth_desc(
@@ -11186,6 +11299,83 @@ impl Backend {
 
     pub fn can_capture(&self) -> bool {
         self.config.usage.contains(wgpu::TextureUsages::COPY_SRC)
+    }
+
+    /// The window's surface can take a screen's extended range (edr.rs).
+    pub fn edr_capable(&self) -> bool {
+        self.edr_capable
+    }
+
+    /// HDR screen output (edr.rs) follows its setting and the screen under
+    /// the window, before the frame's window image is acquired: the
+    /// window's images made in the extended range's format, or in the
+    /// frame's own again. The frame's own image and the world's are made
+    /// first, under the video memory's check: refused, the window stays
+    /// standard until the extras are tried again. Off, its pass and images
+    /// are let go. Without "HDR and Emissive" nothing is tone mapped, so
+    /// there is no light to show: off as well, at no cost. A pass the
+    /// device refuses is not tried again: the window stays standard. Off
+    /// too while frame generation's test mode presents (`AURORA_FG_PROTO=
+    /// present`): its pacing thread draws the window's images itself, with
+    /// a pipeline made for the frame's 8-bit format.
+    fn sync_edr(&mut self, screen: Option<crate::edr::ScreenHeadroom>) {
+        let mut on = self.edr_capable
+            && crate::edr::wanted(self.settings.edr_output)
+            && self.settings.hdr
+            && crate::edr::screen_capable(screen)
+            && !self.vr.state().engaged()
+            && !crate::frame_gen::presents();
+        if !on {
+            self.edr_maker.cancel();
+        } else if self.edr.is_none() {
+            // (made on a worker: the driver compiles its pipelines, and
+            // the window stays standard for the frames that takes)
+            let (device, layouts) = (self.device.clone(), [self.post_layout.clone(), self.bloom.post_layout.clone()]);
+            match self
+                .edr_maker
+                .poll(move || crate::edr::Edr::checked(&device, [&layouts[0], &layouts[1]]))
+            {
+                None => on = false,
+                Some(Ok(edr)) => self.edr = Some(edr),
+                Some(Err(error)) => {
+                    log::warn!("HDR screen output: the GPU refused its pass, the window stays standard: {error}");
+                    self.edr_capable = false;
+                    on = false;
+                }
+            }
+        }
+        if let (true, Some(edr)) = (on, self.edr.as_mut()) {
+            let size = (self.config.width, self.config.height);
+            let format = self.config.format;
+            if !edr.has_targets(size, format) {
+                let refused = if self.oom.extras_ready(Instant::now()) {
+                    let device = &self.device;
+                    let (_, refused) = crate::gpu_alloc::scoped(device, || edr.ensure_targets(device, size, format));
+                    first_use(&mut self.oom, "HDR screen output", false, refused && !self.lost.get())
+                } else {
+                    true
+                };
+                if refused {
+                    edr.release();
+                    on = false;
+                }
+            }
+        } else {
+            self.edr = None;
+        }
+        if crate::present::set_main_edr(on) {
+            if on {
+                log::info!(
+                    "HDR screen output: on, the window's images in {:?} ({:?}), the frame drawn in {:?} as before",
+                    crate::edr::FORMAT,
+                    crate::edr::COLOR_SPACE,
+                    self.config.format
+                );
+            } else {
+                log::info!("HDR screen output: off, the window's images in {:?} again", self.config.format);
+            }
+            self.configure_window();
+        }
     }
     /// Follow the window: size and vsync wanted for the frame being drawn.
     fn apply_surface(&mut self, s: SurfaceState) {
@@ -13468,6 +13658,7 @@ impl Backend {
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
+            edr_capable: self.edr_capable,
             spent,
         }
     }
@@ -13779,6 +13970,7 @@ impl Backend {
             ui: None,
             outside: Default::default(),
             surface: packet.surface,
+            screen: None,
             settings: packet.settings,
             hover: None,
             picks: Vec::new(),
@@ -14267,6 +14459,7 @@ impl Backend {
             // (taken by `render` before the frame)
             outside: _,
             surface,
+            screen,
             settings,
             hover,
             picks,
@@ -14579,6 +14772,9 @@ impl Backend {
                 }
             }
             self.set_presentation(self.vsync, cfg!(target_os = "linux") && self.fg_on());
+            if !self.external {
+                self.sync_edr(screen);
+            }
             // Windows' frame generation, or Reflex alone: the frame's token
             // and its first markers, before the acquire (Reflex's sleep is
             // the main thread's, before it reads the next frame's input:
@@ -14791,6 +14987,37 @@ impl Backend {
                 }
             }
         }
+        // HDR screen output: the window's image is in the extended range's
+        // format, which no pass of the frame draws in. The frame goes into
+        // its own image, in the usual format, and is laid into the window's
+        // at its end (edr.rs)
+        let (surface_tex, edr_held) = match surface_tex {
+            Some(FrameTarget::Surface(t)) if t.texture.format() != self.config.format => {
+                let frame = self
+                    .edr
+                    .as_ref()
+                    .and_then(|edr| edr.frame())
+                    .filter(|frame| frame.size() == t.texture.size());
+                match frame {
+                    Some(frame) => (Some(FrameTarget::Offscreen(frame.clone())), Some(t)),
+                    None => {
+                        // (no image for the frame at this size: this frame
+                        // is skipped, the window's standard again for the next)
+                        drop(t);
+                        if crate::present::set_main_edr(false) {
+                            log::warn!("HDR screen output: no image for the frame, the window's images standard again");
+                        }
+                        self.configure_window();
+                        (None, None)
+                    }
+                }
+            }
+            other => (other, None),
+        };
+        let edr_headroom = match (&edr_held, &mut self.edr) {
+            (Some(_), Some(edr)) => edr.headroom(screen, Instant::now()),
+            _ => 1.0,
+        };
         // (before the skip: a frame without a surface image, as in a resize,
         // must not take the notice away)
         stats.video_memory_full = self.oom.targets;
@@ -14813,6 +15040,10 @@ impl Backend {
             }
             let ui = egui_frame.map(EguiFrame::tessellate);
             let mut cmds = self.interface_alone(surface_tex.texture(), ui);
+            // (HDR screen output: the frame as it is, into the window's image)
+            if let (Some(held), Some(edr)) = (&edr_held, &self.edr) {
+                cmds.extend(edr.encode(&self.device, &self.queue, &held.texture, None, edr_headroom));
+            }
             // (a capture gets what the window shows)
             let mut encoder = self.device.create_command_encoder(&Default::default());
             let capture = (wanted == Some(Capture::Full))
@@ -14828,7 +15059,10 @@ impl Backend {
             if fg_presented {
                 stats.presented = self.fg_hand_over(false);
             }
-            if let FrameTarget::Surface(t) = surface_tex {
+            if let Some(held) = edr_held {
+                self.queue.present(held);
+                stats.presented = true;
+            } else if let FrameTarget::Surface(t) = surface_tex {
                 // (Windows' frame generation: off for a present with no
                 // scene, and the frame's markers to its end)
                 #[cfg(windows)]
@@ -16276,6 +16510,9 @@ impl Backend {
             cutout_key: f.cutout_key.map_or([0.0; 4], |[r, g, b]| [r, g, b, 1.0]),
         };
         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
+        // (HDR screen output shows the light a tone mapper squeezed under
+        // white: a classic sky, or "HDR and Emissive" off, has none)
+        let edr_mapped = post.tonemapper < 1.5;
         if let (true, Some(t)) = (self.contact_now, &self.targets.contact) {
             // the light through the projection the depth prepass was drawn
             // with (jittered under TAA)
@@ -20794,6 +21031,10 @@ impl Backend {
         let draws_prim_outlines = draws_solid_outlines || draws_transparent_outlines;
         let draws_part = rg.part_faces.1 > 0 && self.part_lit && self.part.is_some() && self.part_depth.is_some();
         let draws_fit = self.fit_lit && rg.fit_garment.1 > 0 && rg.fit_body.1 > 0 && self.fit_clip.is_some();
+        let mut edr_cmd = None;
+        // whether the frame's alpha holds the cover of what is drawn over
+        // the world's image (HDR screen output adding its light)
+        let mut edr_cover = false;
         // ---- post (tonemap) to the swapchain
         {
             let ts = match (&self.timer, timer_slot) {
@@ -20835,6 +21076,38 @@ impl Backend {
             }
             if let Some(st) = &self.smaa_targets {
                 self.smaa.encode(&mut encoder, st, post_target, smaa_ts);
+            }
+            // HDR screen output (edr.rs): the frame laid into the window's
+            // image, its commands submitted after the frame's. The light
+            // over white is added when the tone mapping and the
+            // anti-aliasing drew the world's image straight into the frame
+            // (no photo look, no RLVa reduced scene or spheres, no modal's
+            // blur, which all redraw it), kept here as it is now: what is
+            // drawn over it from here on hides the highlight under it, by
+            // the cover it leaves in the frame's alpha: the selection's
+            // outlines, halo and tints and the Fit lab's map (`edr_cover`,
+            // selection.rs `over_image`), the interface, the name tags, the
+            // HUD attachments and the marks on them (`over_hud`). The
+            // colour it changes is the second sign, for a developer's view
+            // that leaves no cover (rt_lights_debug.rs). Not on a cut-out
+            // view (no world behind) nor a debug view.
+            if let (Some(held), Some(edr)) = (&edr_held, &self.edr) {
+                let direct = looks.is_none() && self.rlva_scaled.is_none() && f.rlva_spheres.is_empty() && self.ui_blur.is_none();
+                let light = (direct && edr_mapped && !debug_view && !f.cutout).then(|| {
+                    // (decided here, once the frame's passes are known: the
+                    // uniforms are written again before the frame's commands
+                    // run, the cut-out's value alone)
+                    self.queue
+                        .write_buffer(&self.post_buffer, POST_CUTOUT_OFFSET, bytemuck::bytes_of(&POST_NO_COVER));
+                    edr_cover = true;
+                    edr.keep_world(&mut encoder);
+                    crate::edr::Light {
+                        post: post_bg,
+                        bloom: self.bloom.post_bg(),
+                        soft: self.smaa_targets.is_some() || self.settings.aa == AntiAliasing::Fxaa,
+                    }
+                });
+                edr_cmd = edr.encode(&self.device, &self.queue, &held.texture, light, edr_headroom);
             }
             if let Some(thumbs) = &mut self.look_thumbs {
                 if let (Some(rect), Some((_, input))) = (capture, looks) {
@@ -20908,7 +21181,7 @@ impl Backend {
             draw(&mut pass, &self.pipelines.prim_outline_child, child);
             drop(pass);
             let timestamps = final_timestamp(last);
-            outlines.encode(&self.queue, encoder, target, f.selection_scale, timestamps);
+            outlines.encode(&self.queue, encoder, target, edr_cover, f.selection_scale, timestamps);
             calls.set(calls.get() + 1);
         };
         let draw_transparent_outlines = |encoder: &mut wgpu::CommandEncoder,
@@ -20939,6 +21212,7 @@ impl Backend {
                 outlines.composite(
                     encoder,
                     target,
+                    edr_cover,
                     final_timestamp(last && chunks.peek().is_none()),
                     [left, top, right - left, bottom - top],
                 );
@@ -20989,7 +21263,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            selection.encode(&mut encoder, scene_target, timestamps);
+            selection.encode(&mut encoder, scene_target, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
 
@@ -21058,7 +21332,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            part.encode(&mut encoder, scene_target, timestamps);
+            part.encode(&mut encoder, scene_target, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
 
@@ -21080,7 +21354,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            fit.encode(&self.device, &mut encoder, scene_target, post_depth, timestamps);
+            fit.encode(&self.device, &mut encoder, scene_target, edr_cover, post_depth, timestamps);
             calls.set(calls.get() + 3);
         }
 
@@ -21275,6 +21549,10 @@ impl Backend {
             match &self.ui_glass {
                 Some(glass) if window_glass => glass.resolve(rest, scale, glass.texture),
                 _ => crate::ui_glass::skip(rest),
+            }
+            if let Some(glass) = &self.ui_glass {
+                // (the frame's alpha is not the image's own on such a frame)
+                glass.set_cover(&self.queue, edr_cover);
             }
             if self.label_depth.enabled() {
                 // the labels leave egui-wgpu's hands: drawn below behind
@@ -21564,7 +21842,7 @@ impl Backend {
                 }),
                 _ => None,
             };
-            selection.encode(&mut encoder, &surface_view, timestamps);
+            selection.encode(&mut encoder, &surface_view, edr_cover, timestamps);
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
@@ -21856,6 +22134,7 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                extra_cmds.extend(edr_cmd);
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
                     && span_begin.is_some()
@@ -22023,6 +22302,11 @@ impl Backend {
             } else if let Some(fg) = &mut self.fg {
                 fg.presented_real += 1;
             }
+            stats.presented = true;
+            stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
+        } else if let Some(held) = edr_held {
+            // HDR screen output: the window's image the frame was laid into
+            self.queue.present(held);
             stats.presented = true;
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0);
         } else if let FrameTarget::Surface(t) = surface_tex {
@@ -23886,6 +24170,58 @@ mod tests {
         assert_eq!(BlendAo::from_env(Some("alt")).now(at(10)), BlendAo::None);
         assert_eq!(BlendAo::from_env(Some("alt")).now(at(11)), BlendAo::New);
         assert_eq!(BlendAo::Old.now(at(10)), BlendAo::Old);
+    }
+
+    #[test]
+    fn a_mark_over_the_hud_leaves_its_cover_as_the_huds_faces_do() {
+        // the selection wire's description: the scene's, which keeps the
+        // alpha of what it is drawn into
+        let wire = PipeDesc {
+            label: "wire",
+            vs: "vs_main",
+            fs: Some("fs_debug_flat"),
+            vb: Vb::None,
+            cull: None,
+            blend: Some(wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::SrcAlpha,
+                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent::REPLACE,
+            }),
+            write_mask: wgpu::ColorWrites::COLOR,
+            depth_write: false,
+            depth_compare: wgpu::CompareFunction::GreaterEqual,
+            a2c: false,
+            samples: 1,
+            format: Some(wgpu::TextureFormat::Bgra8Unorm),
+            gbuf: None,
+            albedo: false,
+            range: None,
+            depth_format: Some(DEPTH_FORMAT),
+            depth_bias: Default::default(),
+            constants: &[],
+            polygon_line: false,
+            unclipped_depth: false,
+        };
+        let over = over_hud(wire);
+        // the colour as before, the cover composed over what is there
+        assert_eq!(over.write_mask, wgpu::ColorWrites::ALL);
+        let blend = over.blend.expect("blended");
+        assert_eq!(Some(blend.color), wire.blend.map(|b| b.color));
+        assert_eq!(
+            blend.alpha,
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            }
+        );
+        assert_eq!(
+            (over.label, over.format, over.depth_compare),
+            (wire.label, wire.format, wire.depth_compare)
+        );
     }
 
     #[test]

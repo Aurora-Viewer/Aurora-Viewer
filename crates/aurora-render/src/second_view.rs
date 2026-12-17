@@ -284,6 +284,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             // minimised (and never 0 x 0 here, `second_view_packet`)
             minimised: false,
         },
+        screen: None,
         settings: picture_settings(main.settings),
         hover: None,
         picks: Vec::new(),

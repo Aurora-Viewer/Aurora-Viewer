@@ -477,6 +477,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(dlss, "dlss", None);
     word(metalfx, "metalfx", None);
     word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
+    word(s.edr_output, "edr", None);
     word(s.allow_overlays, "overlays", None);
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
@@ -945,6 +946,7 @@ mod tests {
             antialiasing: 7,
             dlss: true,
             metalfx_reactive: true,
+            edr_output: true,
             allow_overlays: true,
             render_scale_auto: true,
             vsync: true,

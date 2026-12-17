@@ -80,7 +80,9 @@ struct PostParams {
     // a cut-out photo (FrameParams::cutout): the scene's alpha holds what
     // shows through each pixel; 1: the photo, straight color and coverage,
     // 2: the live view, over a checkerboard, 3: the live view, over the
-    // key color
+    // key color; -1: no cut-out, and the frame's alpha left at 0 for the
+    // passes drawn over the world's image to leave their cover in (HDR
+    // screen output, `fs_edr`)
     cutout: f32,
     // one step of a color channel of the target (1 / 255 for 8 bits), 0
     // where it has none to hide (`dithered`)
@@ -435,7 +437,8 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
         m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
     }
-    var alpha = 1.0;
+    // (-1: no cover yet, what is drawn over the world's image adds its own)
+    var alpha = select(1.0, 0.0, post.cutout < -0.5);
     if (post.cutout > 2.5) {
         // the live view against a key color (a green screen to film
         // against): what is left empty shows that color, flat
@@ -545,4 +548,139 @@ fn fs_shafts_composite(in: Out) -> @location(0) vec4<f32> {
     let q = clamp(vec2<i32>(in.uv * dims), vec2<i32>(0), vec2<i32>(dims) - 1);
     let over = select(1.0, shafts.reach.y, textureLoad(shafts_depth, q, 0) > 0.0);
     return vec4<f32>(px.rgb + s * (shafts.sun.z * near * near * over / max(exposure(), 1e-6)), px.a);
+}
+
+// ---- HDR screen output (edr.rs): the frame, drawn as on a standard screen,
+// laid into the window's extended-range image (linear, 1 = the interface's
+// white), with the light the tone mapping squeezed under white shown over
+// it as far as the screen's headroom goes.
+struct EdrParams {
+    // the headroom the highlights are mapped into, in whites
+    headroom: f32,
+    // 1: the light added is filtered over the pixel's four neighbours (the
+    // scene image is not anti-aliased before the tone mapping)
+    soft: f32,
+    // the steps of the frame's 8 bits a pixel may differ from the world's
+    // image before its highlight is hidden (edr.rs `kept`)
+    ramp: f32,
+    // 1: the frame holds encoded colours, decoded here
+    encoded: f32,
+};
+// The frame, and the world's image as the tone mapping and the
+// anti-aliasing left it.
+@group(3) @binding(0) var edr_frame: texture_2d<f32>;
+@group(3) @binding(1) var edr_world: texture_2d<f32>;
+@group(3) @binding(2) var<uniform> edr: EdrParams;
+
+// Where the tone mapping's shoulder begins (neutral's `start`).
+const EDR_KNEE: f32 = 0.8 - 0.04;
+
+// neutral() with its shoulder ending at `h` instead of at white (edr.rs
+// `shoulder`): the same below the knee, the same at a headroom of 1.
+fn neutral_edr(color_in: vec3<f32>, h: f32) -> vec3<f32> {
+    let desat = 0.15;
+    let x = min(color_in.r, min(color_in.g, color_in.b));
+    let offset = select(0.04, x - 6.25 * x * x, x < 0.08);
+    var color = color_in - vec3<f32>(offset);
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < EDR_KNEE) {
+        return color;
+    }
+    let d = h - EDR_KNEE;
+    let new_peak = h - d * d / (peak + d - EDR_KNEE);
+    color = color * (new_peak / peak);
+    let g = 1.0 - 1.0 / (desat * (peak - new_peak) + 1.0);
+    return mix(color, vec3<f32>(new_peak), g);
+}
+
+// A tone mapped color (0 to 1) whose shoulder is stretched to end at `h`
+// (edr.rs `stretch`): for ACES, which has no headroom of its own. Its hue
+// is kept: the channels follow the peak.
+fn stretch_edr(t: vec3<f32>, h: f32) -> vec3<f32> {
+    let peak = max(t.r, max(t.g, t.b));
+    if (peak <= EDR_KNEE) {
+        return t;
+    }
+    let over = peak - EDR_KNEE;
+    let light = over / max(1.0 - over / (1.0 - EDR_KNEE), 1e-4);
+    let new_peak = EDR_KNEE + light / (1.0 + light / (h - EDR_KNEE));
+    return t * (new_peak / peak);
+}
+
+// tonemap() into the headroom `h`: the same mix with the exposed linear
+// color, held at the headroom as tonemap() holds it at white.
+fn tonemap_edr(c: vec3<f32>, h: f32) -> vec3<f32> {
+    let e = max(c * exposure(), vec3<f32>(0.0));
+    var t: vec3<f32>;
+    if (post.tonemapper > 0.5) {
+        t = stretch_edr(aces(e), h);
+    } else {
+        t = neutral_edr(e, h);
+    }
+    return clamp(mix(e, t, post.tonemap_mix), vec3<f32>(0.0), vec3<f32>(h));
+}
+
+// The light the screen can show at `uv` over what the frame holds there
+// (linear): the scene's color through the longer shoulder, less the same
+// through tonemap(); the glow added to both as fs_post adds it, what it
+// pushes past white kept instead of cut.
+fn edr_over(uv: vec2<f32>) -> vec3<f32> {
+    let c = scene(uv);
+    var sdr = tonemap(c);
+    var hdr = tonemap_edr(c, edr.headroom);
+    if (post.glow > 0.5) {
+        let g = textureSampleLevel(glow_tex, hdr_sampler, post.photo_part.xy + uv * post.photo_part.zw, 0.0).rgb;
+        sdr = srgb_to_linear_post(min(linear_to_srgb(sdr) + g, vec3<f32>(1.0)));
+        hdr = min(srgb_to_linear_post(linear_to_srgb(hdr) + g), vec3<f32>(edr.headroom));
+    }
+    let over = max(hdr - sdr, vec3<f32>(0.0));
+    // (a pixel that is not a number adds nothing: the frame's 8 bits hold
+    // none, this image's floats would)
+    return select(over, vec3<f32>(0.0), over != over);
+}
+
+// The frame's color at a pixel, linear.
+fn edr_shown(shown: vec3<f32>) -> vec3<f32> {
+    if (edr.encoded > 0.5) {
+        return srgb_to_linear_post(shown);
+    }
+    return shown;
+}
+
+// The frame as it is: no light to add (no headroom now, or a frame whose
+// world image is not the tone mapping's own).
+@fragment
+fn fs_edr_plain(in: Out) -> @location(0) vec4<f32> {
+    return vec4<f32>(edr_shown(textureLoad(edr_frame, vec2<i32>(in.clip.xy), 0).rgb), 1.0);
+}
+
+// The frame, and over each pixel that still holds the world's image the
+// light the screen can show above it.
+@fragment
+fn fs_edr(in: Out) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(in.clip.xy);
+    let frame = textureLoad(edr_frame, px, 0);
+    let shown = frame.rgb;
+    let d = abs(shown - textureLoad(edr_world, px, 0).rgb);
+    // whatever was drawn over the world's image hides the highlight under
+    // it: a window, a name tag, an outline, a HUD attachment. Two signs of
+    // it, the stronger one taken: the frame's alpha, 0 where the tone
+    // mapping drew (`PostParams::cutout` -1) and the cover of what was
+    // blended over it since (the selection's marks, the interface, the
+    // HUDs), which hides a highlight under a pixel of its own colour too;
+    // and the colour's change, for a pass that leaves no cover (a
+    // developer's view)
+    let same = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);
+    let keep = min(1.0 - frame.a, same);
+    var over = vec3<f32>(0.0);
+    if (keep > 0.0) {
+        over = edr_over(in.uv);
+        if (edr.soft > 0.5) {
+            let texel = 1.0 / vec2<f32>(textureDimensions(hdr));
+            over = 0.5 * over + 0.125 * (
+                edr_over(in.uv + vec2<f32>(texel.x, 0.0)) + edr_over(in.uv - vec2<f32>(texel.x, 0.0))
+                + edr_over(in.uv + vec2<f32>(0.0, texel.y)) + edr_over(in.uv - vec2<f32>(0.0, texel.y)));
+        }
+    }
+    return vec4<f32>(edr_shown(shown) + over * keep, 1.0);
 }

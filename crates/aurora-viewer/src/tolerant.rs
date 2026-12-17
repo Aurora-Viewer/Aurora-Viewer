@@ -155,11 +155,18 @@ fn file_name(path: &Path) -> String {
 /// build saves) laid over `theirs` (the file as read), so that keys this
 /// build does not know survive, objects merging key by key. A top-level key
 /// in `kept` keeps their value as long as ours still equals what was loaded
-/// in its place (`loaded`), i.e. the user did not change it.
+/// in its place (`loaded`), i.e. the user did not change it. A top-level
+/// key `loaded` has and ours leaves out is one saved only while it differs
+/// from its default, put back to it here: a plain value leaves their file
+/// too. An object or a list stays: this build leaves one out once it is
+/// empty, and theirs can hold what only that build knows.
 pub fn merge_over_newer(theirs: &Value, ours: Value, loaded: &Value, kept: &[String]) -> Value {
     let Value::Object(theirs) = theirs else { return ours };
     let Value::Object(ours) = ours else { return ours };
     let mut out = theirs.clone();
+    if let Value::Object(loaded) = loaded {
+        out.retain(|key, theirs| ours.contains_key(key) || !loaded.contains_key(key) || theirs.is_object() || theirs.is_array());
+    }
     for (key, value) in ours {
         let untouched = kept.contains(&key) && loaded.get(&key) == Some(&value);
         if untouched && out.contains_key(&key) {
@@ -276,6 +283,43 @@ mod tests {
         let ours = json!({ "kind": "B", "version": 1 });
         let merged = merge_over_newer(&theirs, ours, &loaded, &kept);
         assert_eq!(merged["kind"], "B");
+    }
+
+    /// A value saved only while it differs from its default: put back to
+    /// it here, its key is left out of ours and must leave their file too,
+    /// or the newer file's value would come back at the next start.
+    #[test]
+    fn a_key_written_at_load_and_left_out_now_leaves_the_newer_file() {
+        let theirs = json!({ "option": true, "future_top": 1, "absent_here": "x", "inner": { "flag": true } });
+        let loaded = json!({ "option": true, "inner": { "flag": true } });
+        let merged = merge_over_newer(&theirs, json!({ "inner": {} }), &loaded, &[]);
+        assert_eq!(merged.get("option"), None, "turned off here");
+        assert_eq!(merged["future_top"], 1, "unknown here: stays");
+        assert_eq!(merged["absent_here"], "x", "never written here: stays");
+        // (inside an object their keys stay: this build cannot tell one it
+        // left out from one it does not know)
+        assert_eq!(merged["inner"], json!({ "flag": true }));
+        // still on: written as before
+        let merged = merge_over_newer(&theirs, json!({ "option": true, "inner": {} }), &loaded, &[]);
+        assert_eq!(merged["option"], true);
+    }
+
+    /// An object or a list this build leaves out once it is empty (the
+    /// earlier accounts' bars after a login) stays in the newer file: it
+    /// can hold what only that build knows, and the rule above is for a
+    /// value put back to its default.
+    #[test]
+    fn an_object_or_a_list_left_out_now_stays_in_the_newer_file() {
+        let theirs = json!({
+            "toolbar": { "first": { "bars": 1, "future": true }, "second": { "bars": 2 } },
+            "list": [1, 2],
+            "option": true,
+        });
+        let loaded = json!({ "toolbar": { "first": { "bars": 1 }, "second": { "bars": 2 } }, "list": [1, 2], "option": true });
+        let merged = merge_over_newer(&theirs, json!({}), &loaded, &[]);
+        assert_eq!(merged["toolbar"], theirs["toolbar"]);
+        assert_eq!(merged["list"], theirs["list"]);
+        assert_eq!(merged.get("option"), None, "a plain value put back to its default still leaves");
     }
 
     /// The copy's write is refused (a folder stands where the copy goes):

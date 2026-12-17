@@ -134,6 +134,9 @@ pub(crate) struct FramePacket {
     /// opened, closed, and those to draw after this frame.
     pub outside: crate::outside::Packet,
     pub surface: SurfaceState,
+    /// What the screen under the window offers above white, as the host
+    /// read it for this frame (HDR screen output, edr.rs).
+    pub screen: Option<crate::edr::ScreenHeadroom>,
     pub settings: RenderSettings,
     /// Pixel whose depth to read back (hover; answered a few frames later).
     pub hover: Option<(u32, u32)>,
@@ -220,6 +223,9 @@ pub(crate) struct FrameResult {
     /// (no staging buffer for them, write_staging.rs): their textures are
     /// to be sent again.
     pub lost_textures: Vec<u32>,
+    /// The window can still take a screen's extended range: no longer once
+    /// the device refused HDR screen output's pass (`Backend::sync_edr`).
+    pub edr_capable: bool,
     pub spent: Spent,
 }
 

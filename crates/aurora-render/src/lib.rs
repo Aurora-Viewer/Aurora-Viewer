@@ -110,6 +110,19 @@ pub use device_lost::{
 };
 mod dof;
 mod drawn_pick;
+mod edr;
+pub use edr::ScreenHeadroom;
+/// The screen under the window as HDR screen output takes it: the host's
+/// reading, or `AURORA_EDR_HEADROOM` in its place for this launch (edr.rs).
+pub fn edr_screen(read: Option<ScreenHeadroom>) -> Option<ScreenHeadroom> {
+    edr::screen(read)
+}
+/// Whether that screen can show more than the interface's white: where
+/// Preferences shows the switch of HDR screen output
+/// (with [`Renderer::edr_supported`]).
+pub fn edr_screen_capable(screen: Option<ScreenHeadroom>) -> bool {
+    edr::screen_capable(screen)
+}
 mod equirect;
 mod exposure;
 pub mod far_objects;

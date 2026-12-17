@@ -16031,6 +16031,12 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
+        // HDR screen output: what the screen under the window offers above
+        // white now (it moves with the display's brightness setting, and the
+        // window between screens), and whether Preferences shows its switch
+        let screen = aurora_render::edr_screen(crate::screen_headroom::read(&gfx.window));
+        gfx.renderer.set_screen_headroom(screen);
+        self.options_ui.edr_screen = gfx.renderer.edr_supported() && aurora_render::edr_screen_capable(screen);
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.render_world_texture_capture(fp, lists)
         } else {
