@@ -594,12 +594,13 @@ pub struct InventoryWindow {
 }
 
 /// A selection waiting for its row to be drawn (`InventoryUi::
-/// show_copied_folder`): LLFolderView::setSelectionByID keeps it
-/// (mSelectThisID) until the item passes the filter, so a hidden row never
-/// becomes what Delete acts on. Any change since then of the selection (a
-/// click, even on the row already selected, Ctrl+A, the keys) or of the
-/// view (tab, search, filters, the explorer's folder filter: the sidebar
-/// going elsewhere) cancels it, with its reveal.
+/// show_copied_folder`): LLFolderView::setSelectionByID (Firestorm,
+/// indra/llui/llfolderview.cpp) keeps it (mSelectThisID) until the item
+/// passes the filter, so a hidden row never becomes what Delete acts on.
+/// Any change since then of the selection (a click, even on the row
+/// already selected, Ctrl+A, the keys) or of the
+/// view (tab, search, "Search in", filters, the explorer's folder filter:
+/// the sidebar going elsewhere) cancels it, with its reveal.
 struct PendingSelect {
     id: Uuid,
     selected: Option<Uuid>,
@@ -607,6 +608,9 @@ struct PendingSelect {
     view: (usize, String, view::Filters),
     /// The text the explorer's folder filter applies (`aurora::filter`).
     folder_filter: String,
+    /// `InventoryUi::search_field_changes` then: "Search in" lives in the
+    /// preferences, which the snapshot does not see.
+    search_field_changes: u64,
 }
 
 impl PendingSelect {
@@ -618,6 +622,7 @@ impl PendingSelect {
             selection: st.selection.clone(),
             view: (st.tab, st.search.clone(), st.filters.clone()),
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
+            search_field_changes: st.search_field_changes,
         }
     }
 
@@ -629,6 +634,7 @@ impl PendingSelect {
             || self.view.1 != st.search
             || self.view.2 != st.filters
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
+            || self.search_field_changes != st.search_field_changes
     }
 }
 
@@ -1002,6 +1008,8 @@ pub struct InventoryUi {
     pending_select: Option<PendingSelect>,
     /// The copied folder kept in place while its items arrive (`CopiedPin`).
     copied_pin: Option<CopiedPin>,
+    /// How many times this window changed "Search in" (`search_field_changed`).
+    search_field_changes: u64,
     copied_row: Option<CopiedRow>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
@@ -1676,6 +1684,14 @@ impl InventoryUi {
             self.reveal = None;
             self.reveal_path.clear();
         }
+    }
+
+    /// The user picked another "Search in" field (the Aurora menu, the
+    /// Legacy combo box): what a search lists changes, which cancels a
+    /// copied folder still waiting as a change of the search does
+    /// (`PendingSelect`).
+    pub(super) fn search_field_changed(&mut self) {
+        self.search_field_changes = self.search_field_changes.wrapping_add(1);
     }
 
     /// The explorer emptied its folder filter itself, on going into the
@@ -4786,6 +4802,88 @@ mod tests {
             assert_eq!(st.selected, Some(row), "secondary {secondary}");
             assert_eq!(st.selection, HashSet::from([row]), "secondary {secondary}");
         }
+    }
+
+    /// Review of PR #5711: "Search in" changes what a search lists, but lives
+    /// in the preferences the snapshot does not see. Picking another field
+    /// cancels the waiting copied folder, and in the frame the folder is
+    /// selected in it gives the user's selection back, like a change of the
+    /// search itself.
+    #[test]
+    fn a_change_of_search_in_cancels_the_waiting_copied_folder() {
+        let mut inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, other) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: inv.root,
+            ..Default::default()
+        }]);
+        let prefs = InventoryPreferences::default();
+        let user = || InventoryUi {
+            search: "hat".into(),
+            selected: Some(other),
+            selection: HashSet::from([other]),
+            ..Default::default()
+        };
+        // while it waits
+        let mut st = user();
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.take_visible();
+        st.search_field_changed();
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(other), "the folder is not selected over the user's row");
+        assert!(st.pending_select.is_none());
+        assert_eq!(st.reveal, None);
+        // in the frame it is selected, before the list
+        let mut st = user();
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder));
+        st.search_field_changed();
+        st.drop_stale_pending();
+        assert!(st.copied_pin.is_none());
+        assert_eq!(st.selected, Some(other), "the user's selection is back");
+        assert_eq!(st.selection, HashSet::from([other]));
+        // nothing changed: it still waits and is selected
+        let mut st = user();
+        st.show_copied_folder(&inv, &prefs, folder);
+        st.take_visible();
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: Ctrl+A (and the menu's Select all) is the user's
+    /// choice even when every row is already selected and nothing changes:
+    /// the waiting copied folder does not take its place.
+    #[test]
+    fn select_all_on_a_full_selection_cancels_the_waiting_copied_folder() {
+        let inv = Inventory {
+            root: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        let (folder, row) = (Uuid::from_u128(3), Uuid::from_u128(9));
+        let prefs = InventoryPreferences::default();
+        let mut st = InventoryUi {
+            selected: Some(row),
+            selection: HashSet::from([row]),
+            ..Default::default()
+        };
+        st.plain.order = vec![row];
+        st.show_copied_folder(&inv, &prefs, folder);
+        select_keys::select_all(&mut st);
+        assert_eq!(st.selection, HashSet::from([row]), "the same selection");
+        assert!(st.pending_select.is_none());
+        assert_eq!(st.reveal, None);
+        st.visible.push(folder);
+        st.take_visible();
+        assert_eq!(st.selected, Some(row));
+        assert_eq!(st.selection, HashSet::from([row]));
     }
 
     /// The waiting selection is made at the start of a frame, from the rows

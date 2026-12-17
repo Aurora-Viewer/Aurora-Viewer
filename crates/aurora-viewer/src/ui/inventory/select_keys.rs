@@ -146,6 +146,9 @@ fn row_name(inv: &Inventory, id: Uuid) -> String {
 
 /// Selects every row the list shows (Ctrl+A, and the menu's Select all).
 pub(super) fn select_all(st: &mut InventoryUi) {
+    // the user's own choice, even when every row is already selected: a
+    // copied folder still waiting is not selected over it (`PendingSelect`)
+    st.drop_copied();
     let order = keyboard::shown_order(st).to_vec();
     st.selection.extend(order.iter().copied());
     if st.selected.is_none() {
