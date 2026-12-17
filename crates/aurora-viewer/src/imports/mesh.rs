@@ -261,6 +261,12 @@ pub struct Draft {
     /// The land impact before the last one-press fix, from a fresh answer:
     /// what the fix saved, once the new figures come.
     pub fix_baseline: Option<f64>,
+    /// Calculate price pressed by hand since the last one-press fix: its
+    /// answer covers more than the fixes, so the Land impact card's Undo
+    /// history ends with it. Undoing a fix of the checks card does not set
+    /// it (it clears `fix_baseline` only), so the other card's fixes stay
+    /// undoable.
+    pub priced_by_hand: bool,
     /// Why the last fee could not be asked (the shape could not be built,
     /// or Second Life refused): the Land impact card says it beside a
     /// fix's Undo. Cleared with the quote.
@@ -389,6 +395,7 @@ impl Draft {
             discarded_quotes: Vec::new(),
             auto_quote: false,
             fix_baseline: None,
+            priced_by_hand: false,
             quote_error: None,
             pending: None,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -418,6 +425,7 @@ impl Draft {
     /// A fix pressed after another keeps the first one's: the saving shown
     /// is that of every fix still on.
     pub fn one_press_fix(&mut self) {
+        self.priced_by_hand = false;
         if self.fix_baseline.is_none() {
             self.fix_baseline = self
                 .quote

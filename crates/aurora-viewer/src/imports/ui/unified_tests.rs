@@ -657,6 +657,19 @@ fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
     let output = f.settle();
     let saved = aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(2.31 - 0.62, 2));
     text_position(&output, &saved);
+    // a fix of the checks card undone meanwhile (it clears the baseline and
+    // asks again): this card's fix is still on, and keeps its Undo once
+    // the new figures come
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.one_press_undo();
+        draft.auto_quote = false;
+        draft.quote = Some(quote_with(0.4));
+    }
+    let output = f.settle();
+    text_position(&output, aurora_i18n::tr!("import-check-undo"));
     // Undo stays beside the new figures, and asks again
     let mut actions = press(&mut f, &output, aurora_i18n::tr!("import-check-undo"));
     {
@@ -671,6 +684,95 @@ fn a_one_press_fix_asks_for_the_new_price_itself_and_says_what_it_saved() {
         actions.extend(f.frame(Vec::new()).1);
     }
     assert_eq!(quotes(&actions), 1, "the undone shape's price is asked too");
+}
+
+/// Calculate price pressed by hand answers for more than the fixes: the
+/// Land impact card's Undo ends with its answer; a fix pressed after it
+/// starts a history of its own.
+#[test]
+fn calculate_price_by_hand_ends_the_land_impact_undo_and_a_new_fix_starts_again() {
+    let mut f = Fixture::new();
+    // signed in: the window can ask Second Life
+    f.imports.demo_started = true;
+    let id = f.imports.entries[0].id;
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        draft.options.physics_source = 3;
+        draft.options.decompose = true;
+        draft.quote = Some(quote_with(2.31));
+    }
+    f.settle();
+    f.click_row(id);
+    let output = f.settle();
+    let press = |f: &mut Fixture, output: &egui::FullOutput, label: &str| -> Vec<Action> {
+        let pos = text_position(output, label) + Vec2::new(5.0, 5.0);
+        let mut actions = Vec::new();
+        for pressed in [true, false] {
+            actions.extend(
+                f.frame(vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ])
+                .1,
+            );
+        }
+        actions
+    };
+    let quotes = |actions: &[Action]| actions.iter().filter(|a| matches!(a, Action::Quote(e) if *e == id)).count();
+    let mut actions = press(&mut f, &output, aurora_i18n::tr!("import-li-fix-physics-action"));
+    // the shape is rebuilt first: nothing is asked while it is
+    for _ in 0..3 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert_eq!(quotes(&actions), 0, "no request while the preview rebuilds");
+    let output = f.frame(Vec::new()).0;
+    // the shape is rebuilt first: the card says what comes next, "Checked
+    // for you" spins for the shape
+    text_position(&output, aurora_i18n::tr!("import-li-asking-after-shape"));
+    f.imports.entries[0].preview_not_before = None;
+    let mut actions = Vec::new();
+    for _ in 0..4 {
+        actions.extend(f.frame(Vec::new()).1);
+    }
+    assert_eq!(quotes(&actions), 1, "one request, once the shape is ready");
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        assert!(!draft.auto_quote, "asked once");
+        assert!(
+            draft.fix_baseline.is_some_and(|before| before > 2.0),
+            "the land impact before the fix"
+        );
+        // Second Life answers: the collision weighs less now
+        draft.quote = Some(quote_with(0.4));
+    }
+    let output = f.settle();
+    let saved = aurora_i18n::tr!("import-li-fix-less", delta = aurora_i18n::number(2.31 - 0.62, 2));
+    text_position(&output, &saved);
+    {
+        let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+            panic!("mesh fixture");
+        };
+        // as Calculate price pressed by hand leaves it
+        draft.priced_by_hand = true;
+        draft.fix_baseline = None;
+        draft.quote = Some(quote_with(0.4));
+    }
+    let output = f.settle();
+    assert!(!has_text(&output, aurora_i18n::tr!("import-check-undo")), "the history ended");
+    let Some(Source::Mesh(draft)) = &mut f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    draft.one_press_fix();
+    assert!(!draft.priced_by_hand, "a new fix starts a history of its own");
 }
 
 /// A quote answer whose download weight comes from a heavy Lowest level.
@@ -1794,6 +1896,10 @@ fn calculate_price_with_a_fix_s_request_asks_once() {
     let actions = f.frame(press(false)).1;
     let quotes = actions.iter().filter(|a| matches!(a, Action::Quote(e) if *e == id)).count();
     assert_eq!(quotes, 1, "one request for the mesh");
+    let Some(Source::Mesh(draft)) = &f.imports.entries[0].source else {
+        panic!("mesh fixture");
+    };
+    assert!(draft.priced_by_hand, "priced by hand: the Land impact history ends with the answer");
 }
 
 /// The footer's spinner is for work under way: a mesh off screen whose

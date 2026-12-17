@@ -75,11 +75,12 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::D
     let mut applied: Vec<Applied> = ui.ctx().data(|data| data.get_temp(memory)).unwrap_or_default();
     let fresh = draft.quote.as_ref().map(|quote| &quote.data);
     // the fix stays undoable beside the figures it brought; Calculate price
-    // pressed by hand since (it clears the baseline) answers for more than
-    // the fix: nothing left to undo then
+    // pressed by hand since answers for more than the fix: nothing left to
+    // undo then (its own signal: an Undo on the checks card clears the
+    // baseline too, and leaves this card's fixes on)
     // and a change by hand to what a fix set is not undone over: the
     // history ends there (another level, an option, a failed price keep it)
-    if !applied.is_empty() && (fresh.is_some() && draft.fix_baseline.is_none() || !still_left(draft, &applied)) {
+    if !applied.is_empty() && (fresh.is_some() && draft.priced_by_hand || !still_left(draft, &applied)) {
         applied.clear();
         ui.ctx().data_mut(|data| data.remove::<Vec<Applied>>(memory));
     }

@@ -2724,6 +2724,7 @@ fn footer_bar(
                     for entry in imports.entries.iter_mut().filter(|e| unquoted.contains(&e.id)) {
                         if let Some(Source::Mesh(draft)) = &mut entry.source {
                             draft.fix_baseline = None;
+                            draft.priced_by_hand = true;
                             draft.auto_quote = false;
                         }
                     }

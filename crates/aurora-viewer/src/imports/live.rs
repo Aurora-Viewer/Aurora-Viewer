@@ -220,6 +220,7 @@ pub(super) fn follow(row: &mut Entry, mut updated: Entry, digest: u64, discarded
     new.previous_quote = old.previous_quote.take();
     new.auto_quote = old.auto_quote;
     new.fix_baseline = old.fix_baseline;
+    new.priced_by_hand = old.priced_by_hand;
     new.preview_lod = old.preview_lod;
     new.preview_physics = old.preview_physics;
     new.show_textures = old.show_textures;
