@@ -118,7 +118,7 @@ mod platform {
             // recovery claimed it first (its window then shows it, files
             // intact).
             if super::super::claim_quiet_end(dir) {
-                let _ = std::fs::remove_dir_all(dir);
+                super::super::remove_quiet_end(dir);
             }
         } else if report
             && !super::super::ended_by_update(dir, code, || {

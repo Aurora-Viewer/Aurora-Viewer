@@ -814,6 +814,26 @@ fn claim_quiet_end(dir: &Path) -> bool {
         .is_ok()
 }
 
+/// Removes a session [`claim_quiet_end`] claimed, so that no recovery can
+/// take it while it goes: first moved aside under another name in the crash
+/// root, so a recovery that read it before the claim finds nothing left at
+/// the path it holds (no marker to create, no note or window to write);
+/// then its record (`session.json`) goes, before the claim it holds is
+/// removed with the rest, so a recovery reading the root meanwhile never
+/// loads it. A session that cannot be moved is removed in place, in the same
+/// order.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remove_quiet_end(dir: &Path) {
+    let aside = dir.with_extension("removing");
+    let dir = if std::fs::rename(dir, &aside).is_ok() {
+        aside
+    } else {
+        dir.to_owned()
+    };
+    let _ = std::fs::remove_file(dir.join("session.json"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What a GPU loss leaves in the session, from its first moment on, even
 /// empty: the first loss's overlay snapshot (`overlay-hooks-loss.txt`)
 /// and the state that began a run of losses ([`STATE_AT_LOSS`]), both written
@@ -848,14 +868,22 @@ fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 /// viewer that never showed a window is a startup hang, not a test's end),
 /// it never stopped answering for 5 s or more, even if it answered again
 /// (`answered_at`: the freeze's stacks are gone, the report still tells it),
-/// no freeze or GPU stall was ever seen ([`TROUBLE_SEEN`]), not even one
+/// no failure was being recorded (`failure.txt`, which [`failure`] writes
+/// before `failed`), no freeze or GPU stall was ever seen ([`TROUBLE_SEEN`]),
+/// not even one
 /// whose stacks were still being read when it ended,
 /// and its GPU was never lost ([`GPU_LOSS_SIGNS`]), recovered from or not,
 /// including a loss whose recovery the harness ended halfway. A missing or
 /// unreadable `alive.txt` is no proof of health: the session is reported.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn healthy_until_ended(dir: &Path) -> bool {
-    if own_record(dir) || dir.join(TROUBLE_SEEN).exists() || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists()) {
+    // `failure.txt` without `failed` yet: killed between the two writes
+    // of `failure`
+    if own_record(dir)
+        || dir.join("failure.txt").exists()
+        || dir.join(TROUBLE_SEEN).exists()
+        || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists())
+    {
         return false;
     }
     let Ok(alive) = read_limited(&dir.join("alive.txt"), MAX_TRACE) else {
@@ -1698,6 +1726,26 @@ mod tests {
         assert_eq!(shown, std::slice::from_ref(&recovered));
         assert!(!claim_quiet_end(&recovered));
         assert!(recovered.join("session.json").exists());
+        // A claimed session goes whole, also from the name it was moved to,
+        // and a recovery holding its old path can write nothing there.
+        let quiet = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        assert!(claim_quiet_end(&quiet));
+        remove_quiet_end(&quiet);
+        assert!(!quiet.exists() && !quiet.with_extension("removing").exists());
+        assert!(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(quiet.join("recovery-attempted"))
+                .is_err()
+        );
+        // Halfway through, its record gone before its claim: never loaded.
+        let halfway = test_session(&root, std::process::id(), 1, &["failed", AUTOMATION]);
+        std::fs::remove_file(halfway.join("session.json")).unwrap();
+        shown.clear();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        assert!(shown.is_empty(), "{shown:?}");
+        assert!(!halfway.join("recovery-attempted").exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -1957,6 +2005,10 @@ mod tests {
         assert!(!dir.join(TROUBLE_SEEN).exists() && !dir.join(AUTOMATION).exists());
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "trouble marker not written");
         std::fs::write(dir.join(AUTOMATION), []).unwrap();
+        // a failure being recorded: `failure.txt` before `failed`
+        std::fs::write(dir.join("failure.txt"), "The render thread terminated unexpectedly.").unwrap();
+        assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "failure.txt");
+        std::fs::remove_file(dir.join("failure.txt")).unwrap();
         // a GPU loss, from its first moment (killed while it recovers),
         // lost for good or recovered from: each sign alone, even empty
         for name in GPU_LOSS_SIGNS {
