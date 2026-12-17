@@ -788,9 +788,18 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
         Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.past_hidden(piece.start + piece.len),
-        // the word under the drawn caret, then the characters it hides
+        // the word under the drawn caret, then the characters it hides; at
+        // the drawn end of a piece that hides some, the character after the
+        // caret is hidden: the last one drawn is looked at instead
         Shape::Galley { .. } => {
-            let word = word_range(&row.text, piece.drawn_at(pos))?;
+            let caret = piece.drawn_at(pos);
+            let end = piece.start + piece.len;
+            let caret = if piece.hidden > 0 && caret == end {
+                caret.saturating_sub(1).max(piece.start)
+            } else {
+                caret
+            };
+            let word = word_range(&row.text, caret)?;
             word.start..piece.past_hidden(word.end)
         }
     };

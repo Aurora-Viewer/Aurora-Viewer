@@ -1176,16 +1176,19 @@ mod tests {
         assert_eq!(selection.copy_text([1], |_| (String::new(), String::new())), "\u{25B6}\u{FE0E}");
     }
 
-    /// A double click on a word drawn as text selects it with the selector
-    /// after it, from either half of its letters.
+    /// A double click on a word or a symbol drawn as text selects it with
+    /// the selector after it, from either half of its characters, never the
+    /// selector alone.
     #[test]
     fn a_double_click_selects_a_word_with_its_selector() {
         use crate::ui::chat::select;
-        let rows = [drawn("hello\u{FE0E}", false).0];
-        let r = rows[0].rect;
-        for x in [r.left() + 1.0, r.right() - 0.5] {
-            let (_, range, _) = select::word_at(&rows, egui::pos2(x, r.center().y)).expect("the word");
-            assert_eq!(range, 0..6, "the word and its selector, at {x}");
+        for (text, whole) in [("hello\u{FE0E}", 0..6), ("\u{25BA}\u{FE0F}", 0..2)] {
+            let rows = [drawn(text, false).0];
+            let r = rows[0].rect;
+            for x in [r.left() + 1.0, r.right() - 0.5] {
+                let (_, range, _) = select::word_at(&rows, egui::pos2(x, r.center().y)).expect("the word");
+                assert_eq!(range, whole, "{text:?} and its selector, at {x}");
+            }
         }
     }
 
