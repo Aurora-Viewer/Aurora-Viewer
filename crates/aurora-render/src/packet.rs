@@ -124,6 +124,9 @@ pub(crate) struct FramePacket {
     pub output: Option<wgpu::Texture>,
     /// Frames handed over before this one.
     pub index: u64,
+    /// The renderer generation this packet belongs to (a recreated
+    /// renderer restarts `index` at 0 under a new generation).
+    pub generation: u64,
     pub writes: GpuWrites,
     pub uploads: FrameUploads,
     pub scene: SceneGpu,
@@ -180,6 +183,8 @@ pub(crate) struct FramePacket {
 
 pub(crate) struct FrameResult {
     pub index: u64,
+    /// The generation `index` belongs to (the packet's own).
+    pub generation: u64,
     /// The renderer's side of the statistics (the scene's stores add theirs).
     pub stats: RenderStats,
     /// Last hover answer: world position under the requested pixel.

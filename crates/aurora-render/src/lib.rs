@@ -286,7 +286,7 @@ pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
 pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_line_at};
-pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
+pub use main_thread::{GpuInfo, ReadyPacket, Renderer, VulkanLimits, drain_ready_packets, ready_dropped};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction
 /// (`RenderSettings::dlss_rr`) to clean up: Preferences says so when it is

@@ -61,6 +61,8 @@ struct MainFrame {
 }
 
 struct RenderSample {
+    /// Renderer generation and packet index within it.
+    generation: u64,
     index: u64,
     start_us: u64,
     /// (phase, ms, ms spent off the processor), in frame order.
@@ -74,29 +76,21 @@ struct RenderSample {
     shadow_draws: u32,
     triangles: u64,
     particles: u32,
-    /// Thread scalars of the packet (ms): main-side handoff, the render
-    /// thread's frame and its idle, pacing, and input delay.
-    packet_ms: f32,
-    wait_render_ms: f32,
+    /// The render thread's frame and its idle (ms), and the input
+    /// delay (ms). The main-side scalars (packet, wait, pace, the
+    /// video-memory bytes) live in `Recorder::scalars`, keyed by
+    /// (generation, index): they are measured building a packet but
+    /// surface on the previous packet's result.
     thread_ms: f32,
     thread_idle_ms: f32,
-    pace_ms: f32,
     input_ms: f32,
-    /// Video-memory work of the packet (bytes): staged, moved between
-    /// pages, in new pages, freed back.
-    staged_bytes: u64,
-    moved_bytes: u64,
-    pages_new_bytes: u64,
-    pages_freed_bytes: u64,
 }
 
-/// Main-side packet measurements: building the packet, waiting for
-/// the render thread, pacing, and its video-memory work. In threaded
-/// mode they are measured while building packet N but surface on
-/// packet N-1's result, so the recorder holds them one sample and
-/// attaches them to the packet they measure. (The input delay is not
-/// among them: the renderer sets it on the presented packet's own
-/// stats, so it arrives with that packet and is read directly.)
+/// Main-side measurements of one submitted packet, by its explicit
+/// (generation, index) key: building the packet, waiting for the
+/// render thread, pacing, and its video-memory work. Recorded from
+/// the merged stats of the submission itself, joined to the packet's
+/// render sample whenever that arrives (before or after).
 #[derive(Clone, Copy, Default)]
 struct PacketScalars {
     packet_ms: f32,
@@ -109,6 +103,8 @@ struct PacketScalars {
 }
 
 struct GpuSample {
+    /// Renderer generation and packet index within it.
+    generation: u64,
     index: u64,
     /// When the sample arrived (µs), for the ring's pruning.
     at_us: u64,
@@ -146,11 +142,13 @@ pub struct Recorder {
     compiles: VecDeque<(Instant, String, f32, u32)>,
     /// Marks for the next recorded frame, set by `record_extras`.
     next_extras: Vec<(u64, String, f32)>,
-    last_render: Option<u64>,
-    last_gpu: Option<u64>,
-    /// Threaded mode's main-side scalars of the packet being built
-    /// when the last result surfaced; they belong to the next sample.
-    pending_scalars: Option<PacketScalars>,
+    /// Packets already recorded (render and GPU lanes), by
+    /// (generation, index): a result delivered twice is kept once.
+    seen_renders: std::collections::HashSet<(u64, u64)>,
+    seen_gpus: std::collections::HashSet<(u64, u64)>,
+    /// Main-side scalars by (generation, index) with their recorded
+    /// time (µs, for pruning): joined to the render sample at export.
+    scalars: std::collections::HashMap<(u64, u64), (u64, PacketScalars)>,
     /// Page-fault counter at the previous probe sample (the rate is
     /// the difference over the interval).
     last_page_faults: Option<u32>,
@@ -368,15 +366,15 @@ impl Recorder {
         self.prune(start_us);
     }
 
-    /// The render thread's phases of one packet, by packet index.
+    /// The render thread's phases of one packet, by its
+    /// (generation, index) key.
     pub fn record_render(&mut self, stats: &RenderStats) {
         let (Some(started), index) = (stats.render_started, stats.frame_index) else {
             return;
         };
-        if self.last_render == Some(index) {
+        if !self.seen_renders.insert((stats.generation, index)) {
             return;
         }
-        self.last_render = Some(index);
         let mut phases = Vec::new();
         let mut submit_us = None;
         let mut cursor = 0.0f32;
@@ -393,27 +391,8 @@ impl Recorder {
         if phases.is_empty() {
             return;
         }
-        // threaded mode: these main-side values were measured building
-        // the NEXT packet (its hand-over returned this packet's
-        // result), so they ride one sample later; inline, the result
-        // is this packet's own and they stay
-        let measured = PacketScalars {
-            packet_ms: stats.packet_ms,
-            wait_render_ms: stats.wait_render_ms,
-            pace_ms: stats.pace_ms,
-            staged_bytes: stats.memory_work.staged_bytes,
-            moved_bytes: stats.memory_work.moved_bytes,
-            pages_new_bytes: stats.memory_work.pages_new_bytes,
-            pages_freed_bytes: stats.memory_work.pages_freed_bytes,
-        };
-        let scalars = if stats.render_thread {
-            let held = self.pending_scalars.take().unwrap_or_default();
-            self.pending_scalars = Some(measured);
-            held
-        } else {
-            measured
-        };
         self.renders.push_back(RenderSample {
+            generation: stats.generation,
             index,
             start_us: self.at(started),
             phases,
@@ -422,29 +401,41 @@ impl Recorder {
             shadow_draws: stats.shadow_draws,
             triangles: stats.triangles,
             particles: stats.particles,
-            packet_ms: scalars.packet_ms,
-            wait_render_ms: scalars.wait_render_ms,
             thread_ms: stats.thread_ms,
             thread_idle_ms: stats.thread_idle_ms,
-            pace_ms: scalars.pace_ms,
-            // the presented packet's own input delay, not held
+            // the presented packet's own input delay, not a main-side
+            // scalar: the renderer sets it on that packet's stats
             input_ms: stats.input_ms.unwrap_or(0.0),
-            staged_bytes: scalars.staged_bytes,
-            moved_bytes: scalars.moved_bytes,
-            pages_new_bytes: scalars.pages_new_bytes,
-            pages_freed_bytes: scalars.pages_freed_bytes,
         });
     }
 
-    /// One GPU timestamp readback, by the packet index it measures.
+    /// The main-side scalars of the packet the merged stats describe
+    /// building (`packet_generation`/`packet_index`, stamped by the
+    /// renderer at submission): joined to that packet's render sample
+    /// at export, whenever it arrives.
+    pub fn record_scalars(&mut self, stats: &RenderStats, at: Instant) {
+        let scalars = PacketScalars {
+            packet_ms: stats.packet_ms,
+            wait_render_ms: stats.wait_render_ms,
+            pace_ms: stats.pace_ms,
+            staged_bytes: stats.memory_work.staged_bytes,
+            moved_bytes: stats.memory_work.moved_bytes,
+            pages_new_bytes: stats.memory_work.pages_new_bytes,
+            pages_freed_bytes: stats.memory_work.pages_freed_bytes,
+        };
+        self.scalars
+            .insert((stats.packet_generation, stats.packet_index), (self.at(at), scalars));
+    }
+
+    /// One GPU timestamp readback, by the (generation, index) of the
+    /// packet it measures.
     pub fn record_gpu(&mut self, stats: &RenderStats, at: Instant) {
         let (Some(index), Some(spans)) = (stats.gpu_frame_index, stats.gpu_spans) else {
             return;
         };
-        if self.last_gpu == Some(index) {
+        if !self.seen_gpus.insert((stats.generation, index)) {
             return;
         }
-        self.last_gpu = Some(index);
         // the producer emits spans grouped by element, not in time
         // order; the exporter queues the GPU lane in list order, so
         // lay them chronologically first
@@ -455,6 +446,7 @@ impl Recorder {
             .collect();
         spans.sort_by(|a, b| a.1.total_cmp(&b.1));
         self.gpus.push_back(GpuSample {
+            generation: stats.generation,
             index,
             at_us: self.at(at),
             spans,
@@ -500,6 +492,17 @@ impl Recorder {
                 .map_or(0, |d| d.as_micros() as u64)
                 >= cutoff
         });
+        self.scalars.retain(|_, &mut (at_us, _)| at_us >= cutoff);
+        // dedupe keys older than the retained front of each lane go
+        if let Some(front) = self.renders.front() {
+            let (generation, index) = (front.generation, front.index);
+            self.seen_renders
+                .retain(|&(g, i)| g > generation || (g == generation && i >= index));
+        }
+        if let Some(front) = self.gpus.front() {
+            let (generation, index) = (front.generation, front.index);
+            self.seen_gpus.retain(|&(g, i)| g > generation || (g == generation && i >= index));
+        }
     }
 
     /// Per-item marks for the next recorded frame (`AURORA_PROFILE_EXTRA`):
@@ -836,13 +839,23 @@ impl Recorder {
                 );
             }
         }
-        let gpu_totals: HashMap<u64, f32> = self.gpus.iter().map(|g| (g.index, g.spans.iter().map(|s| s.2).sum())).collect();
+        let gpu_totals: HashMap<(u64, u64), f32> = self
+            .gpus
+            .iter()
+            .map(|g| ((g.generation, g.index), g.spans.iter().map(|s| s.2).sum()))
+            .collect();
         // pace_ms counts only the wait of the GPU frame pacing (and a
         // Linux DLSS present pace): on a plain run it never moves, and
         // a flat zero track says nothing pacing_ms does not
-        let pace_live = self.renders.iter().any(|r| r.pace_ms > 0.0);
+        let pace_live = self.scalars.values().any(|&(_, s)| s.pace_ms > 0.0);
         let mut render_end = 0u64;
         for sample in &self.renders {
+            // this packet's main-side scalars, by its explicit key
+            let scalars = self
+                .scalars
+                .get(&(sample.generation, sample.index))
+                .map(|&(_, s)| s)
+                .unwrap_or_default();
             // the packet's counts ride on its last phase (poll, when it
             // was measured this packet)
             let counts_on = if sample.phases.iter().any(|&(n, _, _)| n == "poll") {
@@ -864,11 +877,11 @@ impl Recorder {
                             sample.shadow_draws,
                             sample.triangles,
                             sample.particles,
-                            sample.packet_ms.max(0.0),
-                            sample.wait_render_ms.max(0.0),
+                            scalars.packet_ms.max(0.0),
+                            scalars.wait_render_ms.max(0.0),
                             sample.thread_ms.max(0.0),
                             sample.thread_idle_ms.max(0.0),
-                            sample.pace_ms.max(0.0),
+                            scalars.pace_ms.max(0.0),
                             sample.input_ms.max(0.0)
                         );
                     }
@@ -887,7 +900,7 @@ impl Recorder {
                 sample.start_us,
                 &format!("{:.3}", render_total.max(0.0)),
             );
-            if let Some(&gpu_total) = gpu_totals.get(&sample.index) {
+            if let Some(&gpu_total) = gpu_totals.get(&(sample.generation, sample.index)) {
                 let at = if sample.submit_us == u64::MAX {
                     sample.start_us
                 } else {
@@ -905,10 +918,10 @@ impl Recorder {
                     counter(&mut out, &mut first, name, sample.start_us, &value.to_string());
                 }
                 for (name, bytes) in [
-                    ("vram staged", sample.staged_bytes),
-                    ("vram moved", sample.moved_bytes),
-                    ("vram new", sample.pages_new_bytes),
-                    ("vram freed", sample.pages_freed_bytes),
+                    ("vram staged", scalars.staged_bytes),
+                    ("vram moved", scalars.moved_bytes),
+                    ("vram new", scalars.pages_new_bytes),
+                    ("vram freed", scalars.pages_freed_bytes),
                 ] {
                     counter(
                         &mut out,
@@ -922,11 +935,11 @@ impl Recorder {
                 // also ride its last phase's arguments, which Perfetto
                 // searches badly)
                 for (name, value) in [
-                    ("packet_ms", sample.packet_ms),
-                    ("wait_render_ms", sample.wait_render_ms),
+                    ("packet_ms", scalars.packet_ms),
+                    ("wait_render_ms", scalars.wait_render_ms),
                     ("thread_ms", sample.thread_ms),
                     ("thread_idle_ms", sample.thread_idle_ms),
-                    ("pace_ms", sample.pace_ms),
+                    ("pace_ms", scalars.pace_ms),
                     ("input_ms", sample.input_ms),
                 ] {
                     if name == "pace_ms" && !pace_live {
@@ -936,15 +949,15 @@ impl Recorder {
                 }
             }
         }
-        let submit_at: HashMap<u64, u64> = self
+        let submit_at: HashMap<(u64, u64), u64> = self
             .renders
             .iter()
             .filter(|r| r.submit_us != u64::MAX)
-            .map(|r| (r.index, r.start_us + r.submit_us))
+            .map(|r| ((r.generation, r.index), r.start_us + r.submit_us))
             .collect();
         let mut gpu_end = 0u64;
         for sample in &self.gpus {
-            let Some(&base) = submit_at.get(&sample.index) else {
+            let Some(&base) = submit_at.get(&(sample.generation, sample.index)) else {
                 continue;
             };
             for &(el, start_ms, dur_ms) in &sample.spans {
@@ -1503,12 +1516,14 @@ mod tests {
             for index in [4, 5] {
                 let stats = RenderStats {
                     frame_index: index,
+                    packet_index: index,
                     render_started: Some(t0 + Duration::from_millis(index)),
                     cpu_phases: phases,
                     pace_ms,
                     ..Default::default()
                 };
                 rec.record_render(&stats);
+                rec.record_scalars(&stats, t0);
             }
         };
         let mut rec = Recorder::default();
@@ -1591,6 +1606,7 @@ mod tests {
         phases[acquire] = 1.0;
         let stats = RenderStats {
             frame_index: 8,
+            packet_index: 8,
             render_started: Some(t0 + Duration::from_millis(1)),
             cpu_phases: phases,
             draws: 702,
@@ -1604,6 +1620,7 @@ mod tests {
         };
         rec.set_header("Test GPU", true);
         rec.record_render(&stats);
+        rec.record_scalars(&stats, t0);
         let json = rec.to_json();
         // frame 4's objects as a counter (its strip form has a comma after)
         assert!(json.contains("\"objects\":13}"), "{json}");
@@ -1670,26 +1687,38 @@ mod tests {
 
     #[test]
     fn threaded_scalars_ride_the_packet_they_measure() {
-        // threaded mode: the scalars measured building packet 2
-        // surface on packet 1's result; the recorder holds them one
-        // sample so packet 2 carries them and packet 1 does not
+        // the merged stats of a submission name the packet they
+        // measure building (packet_generation/packet_index): their
+        // scalars join that packet's sample by key, in any arrival
+        // order, and never a neighbour's
         let t0 = Instant::now();
         let mut rec = Recorder::default();
         let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
         let mut phases = [0.0; RENDER_PHASES.len()];
         phases[acquire] = 1.0;
-        let packet = |index: u64, packet_ms: f32| RenderStats {
+        let backend = |index: u64| RenderStats {
             frame_index: index,
+            generation: 1,
             render_started: Some(t0 + Duration::from_millis(index)),
             cpu_phases: phases,
             render_thread: true,
+            ..Default::default()
+        };
+        let built = |index: u64, packet_ms: f32| RenderStats {
+            packet_generation: 1,
+            packet_index: index,
             packet_ms,
             ..Default::default()
         };
-        rec.record_render(&packet(1, 3.0));
-        rec.record_render(&packet(2, 4.0));
+        // packet 1's sample arrives before any scalars were recorded
+        // (recording started mid-session); packet 2's scalars are
+        // recorded before its sample
+        rec.record_render(&backend(1));
+        rec.record_scalars(&built(2, 3.0), t0);
+        rec.record_scalars(&built(3, 4.0), t0);
+        rec.record_render(&backend(2));
         let json = rec.to_json();
-        assert!(json.contains("\"packet_ms\":0.000"), "packet 1 has no held scalars: {json}");
+        assert!(json.contains("\"packet_ms\":0.000"), "packet 1 has no scalars: {json}");
         assert_eq!(
             json.matches("\"packet_ms\":3.000").count(),
             1,
@@ -1697,8 +1726,31 @@ mod tests {
         );
         assert!(
             !json.contains("\"packet_ms\":4.000"),
-            "packet 3's scalars are not in this export: {json}"
+            "packet 3's scalars have no sample here: {json}"
         );
+    }
+
+    #[test]
+    fn generations_keep_same_index_packets_apart() {
+        // a recreated renderer restarts its index at 0: packets of
+        // both generations are kept and laid out, not deduped away
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for generation in [1u64, 2] {
+            rec.record_render(&RenderStats {
+                frame_index: 5,
+                generation,
+                render_started: Some(t0 + Duration::from_millis(u64::from(generation == 2))),
+                cpu_phases: phases,
+                render_thread: true,
+                ..Default::default()
+            });
+        }
+        let json = rec.to_json();
+        assert_eq!(json.matches("\"name\":\"acquire\"").count(), 2, "{json}");
     }
 
     #[test]
