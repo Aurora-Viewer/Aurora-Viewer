@@ -1065,6 +1065,9 @@ pub struct App {
     sea_saved: crate::weather::sea::SeaSettings,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
+    /// The sand snakes' wind frame, turned with the weather's wind about
+    /// the camera once a frame for every view (`RainLook::wind_frame`).
+    sand_frame: aurora_render::WindFrame,
     /// What lies on the ground is the sand's (blown sand gathered there,
     /// no snow fallen since): it keeps the sand's colour after the storm,
     /// until snow falls or nothing lies any more.
@@ -2257,6 +2260,8 @@ impl App {
             settings.audio.mute_when_minimized = mode != "off";
         }
         crate::language_file::select(&settings.language, settings.custom_language);
+        // Preferences' link table, read by their first opening
+        crate::ui::options::prepare_setting_links();
         if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_KEYBOARD").is_some() {
             // Exercise a first launch without changing the user's bindings.
             settings.keybinds = Default::default();
@@ -2282,7 +2287,8 @@ impl App {
         net.set_agent_language(aurora_i18n::grid_language(), settings.language_is_public);
         // the capabilities' client, its requests on the network runtime:
         // a voice session's own runtime ends with it (VoiceHttp)
-        let voice_http = aurora_voice::VoiceHttp::shared(net.caps_http(), net.runtime().clone());
+        let voice_http =
+            aurora_voice::VoiceHttp::shared(net.caps_http(), net.runtime().clone()).with_connectivity(net.stats.connectivity.subscribe());
         let login_info = ui::news::LoginInfo::start(net.runtime());
         let updater = crate::updater::Updater::new(net.runtime(), settings.update_channel);
         let plugin_pack = crate::media::pack::PluginPack::new(crate::settings::media_plugins_dir(), settings.media.pack_consent);
@@ -2638,6 +2644,7 @@ impl App {
             weather_saved: Default::default(),
             sea_saved: Default::default(),
             weather_wind: Default::default(),
+            sand_frame: Default::default(),
             lying_sand: false,
             fog_drift: Default::default(),
             weather_now: Default::default(),
@@ -7772,6 +7779,21 @@ impl App {
         rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
     }
 
+    /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
+    /// its height is taken over my avatar or the ground under it, the
+    /// terrain or the water there (that region's water, as the water is
+    /// drawn; past every loaded region the void water's, the far terrain's
+    /// sea level or the main region's), the higher.
+    fn fall_seen_at(&self, eye: Vec3) -> f32 {
+        let water = self
+            .world
+            .water_height_at(eye)
+            .or_else(|| self.scene.void_water_height())
+            .unwrap_or_else(|| self.world.main_water_height());
+        let ground = self.world.ground_height(eye).map_or(water, |g| g.max(water));
+        crate::weather::fall_seen(eye, self.trail_centre(), ground)
+    }
+
     /// Where the footprints' map is centred: my avatar (zooming the camera
     /// out keeps them), the camera when I have none.
     fn trail_centre(&self) -> Vec3 {
@@ -7819,8 +7841,11 @@ impl App {
     }
 
     /// audio_update_wind: the wind at our avatar, heard while flying above
-    /// the water.
-    fn update_wind_sound(&mut self, dt: f32) {
+    /// the water. The weather's wind and the fog step to `at`, the world's
+    /// instant: a photo in several parts (the faces of a 360° capture) and
+    /// the frozen world hold them, so that the sand snakes, the drops and
+    /// the fog do not move between faces and leave seams.
+    fn update_wind_sound(&mut self, dt: f32, at: std::time::Instant) {
         let agent = &self.world.agent;
         let mut region_wind = self
             .world
@@ -7830,8 +7855,7 @@ impl App {
         // outdoors (walking too, not only flying), faint under cover
         let range = self.weather_now.wind_range();
         let heading = self.weather_now.wind_heading();
-        self.weather_wind
-            .advance(std::time::Instant::now(), range, heading, region_wind.truncate());
+        self.weather_wind.advance(at, range, heading, region_wind.truncate());
         let weather_wind = range.1 > 0.0;
         // the fog drifts with the weather's wind, or the region's without it
         let fog_wind = if weather_wind {
@@ -7839,8 +7863,7 @@ impl App {
         } else {
             region_wind.truncate()
         };
-        self.fog_drift
-            .advance(std::time::Instant::now(), fog_wind, self.weather_now.fog_drift);
+        self.fog_drift.advance(at, fog_wind, self.weather_now.fog_drift);
         self.scene.weather_wind = None;
         if weather_wind {
             let open = self.scene.sound_reverb.sky.map_or(1.0, |s| s.exposure.clamp(0.0, 1.0));
@@ -12541,6 +12564,10 @@ impl App {
             crate::demo::rigged_prop::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::coplanar_layers::tick(&mut self.world, &mut self.scene, self.frame_count);
             crate::demo::alpha_sort::tick(&mut self.world, &mut self.scene, self.frame_count);
+            crate::demo::deck::tick(&mut self.world, self.frame_count);
+            if let Some((eye, at)) = crate::demo::deck::view(self.frame_count).or_else(|| crate::demo::dome::view(self.frame_count)) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::snow_roof::tick(&mut self.world, self.frame_count);
             if let Some((eye, at)) = crate::demo::snow_roof::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
@@ -12954,7 +12981,7 @@ impl App {
             self.env_ui.weather_clean = true;
         }
         self.update_audio();
-        self.update_wind_sound(dt);
+        self.update_wind_sound(dt, world_now());
         self.update_thunder();
         let mut late_camera_frame = None;
         let mut late_camera_settings = None;
@@ -14789,6 +14816,7 @@ impl App {
             photo_scale,
             photo_context,
             photo_job,
+            film_job: self.director_film_job(),
             camera_pos: render_eye,
             near: if studio_view.is_some() {
                 crate::avatar_studio::NEAR
@@ -14919,10 +14947,18 @@ impl App {
                 fill: weather_fill,
                 ..{
                     let mut look = self.weather_now.rain_look(&self.weather_wind);
+                    // the sand snakes turn with the wind about the camera,
+                    // the same for every view (the VR eyes too)
+                    look.wind_frame = self
+                        .sand_frame
+                        .step(self.camera.position.truncate(), glam::Vec2::from_angle(look.heading_angle()));
                     // what lies is sand: drawn in its colour
                     if self.lying_sand {
                         look.tint.snow = crate::weather::tint::SAND_LINEAR;
                     }
+                    // what falls fades as the camera leaves my avatar's
+                    // weather
+                    look.fall_seen = self.fall_seen_at(render_eye);
                     look
                 }
             },
@@ -15436,6 +15472,8 @@ impl App {
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
         });
+        // the layers of tooltips and popups no longer shown, a capture's too
+        self.layout_autosave.prune_layers(&ctx);
         // a capture leaves the user's layout as it is (as at exit)
         if self.capture.is_none() {
             self.layout_autosave.after_pass(&ctx, Instant::now());
@@ -15759,6 +15797,8 @@ impl App {
         self.demo_gains_tick(Instant::now());
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
+            // a new language: its Preferences link table built ahead
+            crate::ui::options::prepare_setting_links();
             crate::crash::update(&self.skin.theme, &self.settings);
             self.net
                 .set_agent_language(aurora_i18n::grid_language(), self.settings.language_is_public);
@@ -21185,6 +21225,7 @@ impl App {
                     )
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
+                crate::frame_profile::font_atlas(&ctx);
                 ui::contact_markers::draw(
                     &ctx,
                     &p,

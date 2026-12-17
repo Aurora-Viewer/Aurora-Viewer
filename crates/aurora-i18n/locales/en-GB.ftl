@@ -713,6 +713,7 @@ set-editor-colour-custom = Custom colour
 build-ui-floaters-limit-select-distance = Limit select distance (metres)
 
 build-ui-floaters-limit-drag-distance = Limit drag distance (metres)
+ui-options-scripts-colors-note = The editor’s colours are chosen in its own settings, beside their preview.
 
 build-layout-organize = Organise options…
 

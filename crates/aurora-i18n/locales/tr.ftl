@@ -15136,7 +15136,6 @@ debug-settings-warning-ignore = Bu uyarıyı bir daha gösterme
 debug-settings-type-color = Renk
 ui-options-trees = Ağaçlar
 ui-options-trees-hint = Uzaktaki Linden ağaçlarının ayrıntısı (varsayılan 0,5). 0'da ağaçlar ve çimen çizilmez.
-ui-options-about-build = Oluştur aracıyla yapılan bir primin başlangıç hali.
 ui-options-build-new-objects = Yeni nesneler
 ui-options-build-new-objects-note = Oluştur aracıyla yapılan bir prim, belirdiğinde bu ayarları alır.
 ui-options-build-size-hint = Metre cinsinden genişlik, derinlik ve yükseklik (0,01 ile 10 arası)
