@@ -55,24 +55,41 @@ struct Backup {
     weather_quality: Option<crate::weather::WeatherQuality>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     saved_profile: Option<String>,
+    /// The saved profile's entry then: profiles have no id but their name,
+    /// so the same name holding the same entry is how Restore knows it is
+    /// still that profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_profile_entry: Option<crate::graphics_presets::saved::Saved>,
 }
 
 impl Backup {
     fn read(s: &crate::settings::Settings) -> Backup {
+        let saved_profile = s.graphics_saved_active.clone();
         Backup {
             values: Values::read(s),
             weather_quality: Some(s.weather.quality),
-            saved_profile: s.graphics_saved_active.clone(),
+            saved_profile_entry: saved_profile.as_ref().and_then(|name| s.graphics_saved.get(name)).cloned(),
+            saved_profile,
         }
     }
 
     fn write(self, s: &mut crate::settings::Settings) {
-        self.values.write(s);
-        if let Some(quality) = self.weather_quality {
+        let Backup {
+            values,
+            weather_quality,
+            saved_profile,
+            saved_profile_entry,
+        } = self;
+        values.write(s);
+        if let Some(quality) = weather_quality {
             s.weather.quality = quality;
         }
-        // a profile deleted since is not selected again
-        s.graphics_saved_active = self.saved_profile.filter(|name| s.graphics_saved.contains_key(name));
+        // the profile selected then, only if it is still that one: a
+        // profile deleted since, another saved under its name, or the same
+        // saved over since, is not selected (Preferences would show it
+        // changed and save over it); the values come back all the same
+        s.graphics_saved_active = saved_profile
+            .filter(|name| saved_profile_entry.is_some() && s.graphics_saved.get(name) == saved_profile_entry.as_ref());
     }
 }
 
@@ -535,6 +552,23 @@ mod tests {
         settings.graphics_saved.clear();
         read_backup(&path).expect("kept values").write(&mut settings);
         assert_eq!(settings.graphics_saved_active, None);
+        // nor another one saved under its name since: the values come back,
+        // the new profile is not selected
+        Preset::Potato.apply(&mut settings);
+        let other = crate::graphics_presets::saved::Saved::capture(&settings);
+        settings.graphics_saved.insert("Jane Doe's quality".into(), other);
+        read_backup(&path).expect("kept values").write(&mut settings);
+        assert_eq!(Values::read(&settings), before.values);
+        assert_eq!(settings.graphics_saved_active, None);
+        // a backup that names the profile without its entry selects none
+        let mut unnamed = before.clone();
+        unnamed.saved_profile_entry = None;
+        Preset::Potato.apply(&mut settings);
+        settings
+            .graphics_saved
+            .insert("Jane Doe's quality".into(), before.saved_profile_entry.clone().expect("entry"));
+        unnamed.write(&mut settings);
+        assert_eq!(settings.graphics_saved_active, None);
         // a file a later version cannot read restores nothing
         std::fs::write(&path, b"{\"draw_distance\": \"far\"}").unwrap();
         assert_eq!(read_backup(&path), None);
@@ -553,6 +587,7 @@ mod tests {
         let backup: Backup = serde_json::from_slice(&serde_json::to_vec(&values).unwrap()).expect("values alone");
         assert_eq!(backup.values, values);
         assert_eq!((backup.weather_quality, backup.saved_profile.as_deref()), (None, None));
+        assert_eq!(backup.saved_profile_entry, None);
         Preset::Potato.apply(&mut settings);
         backup.write(&mut settings);
         assert_eq!(Preset::matching(&settings), Some(Preset::High));
