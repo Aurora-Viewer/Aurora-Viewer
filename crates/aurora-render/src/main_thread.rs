@@ -2490,6 +2490,7 @@ impl Renderer {
                 gpu_soft: self.last_stats.gpu_soft,
                 gpu_bloom: self.last_stats.gpu_bloom,
                 gpu_fg: self.last_stats.gpu_fg,
+                fg_timed: self.last_stats.fg_timed,
                 gpu_effects: self.last_stats.gpu_effects,
                 gpu_weather: self.last_stats.gpu_weather,
                 occluded: self.last_stats.occluded,

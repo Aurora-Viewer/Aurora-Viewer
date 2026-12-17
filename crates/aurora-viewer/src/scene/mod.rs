@@ -4789,21 +4789,27 @@ impl Scene {
             // (the clock is read once for a few objects: a first sync that
             // only asks for a geometry takes a fraction of a microsecond)
             let started = Instant::now();
+            // (the same boundary as the listed and backlog syncs: from
+            // the sync to after its follow-up; the cost is captured
+            // here but ranked after the batch charge below, so the
+            // profiler's formatting never spends the arrival budget)
+            let mut timed: Vec<(usize, Instant, f32)> = Vec::new();
             for _ in 0..ARRIVALS_PER_CLOCK {
                 let Some(idx) = self.sets.arrivals.pop() else {
                     break;
                 };
-                let timed = crate::frame_profile::objects_active().then(Instant::now);
+                let item = crate::frame_profile::objects_active().then(Instant::now);
                 self.sync_object(renderer, world, idx, now, view, None);
                 self.after_full_sync(world, idx, mat_gen);
-                // (the same boundary as the listed and backlog syncs:
-                // from the sync to after its follow-up)
-                if let Some(started) = timed {
-                    self.note_slow_object(world, idx, started);
+                if let Some(started) = item {
+                    timed.push((idx, started, started.elapsed().as_secs_f32() * 1000.0));
                 }
                 synced.push(idx);
             }
             budget.spend(started.elapsed());
+            for (idx, started, ms) in timed {
+                self.note_slow_object_ms(world, idx, started, ms);
+            }
         }
     }
 
@@ -4866,6 +4872,14 @@ impl Scene {
     fn note_slow_object(&mut self, world: &World, idx: usize, started: Instant) {
         let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
         crate::frame_profile::note_slow(&mut self.slow_syncs, format!("sync_obj {local}"), started);
+    }
+
+    /// [`Self::note_slow_object`] with the cost already measured:
+    /// the arrivals rank their samples only after the batch has
+    /// been charged to the budget (see `sync_arrivals`).
+    fn note_slow_object_ms(&mut self, world: &World, idx: usize, started: Instant, ms: f32) {
+        let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
+        crate::frame_profile::note_slow_ms(&mut self.slow_syncs, format!("sync_obj {local}"), started, ms);
     }
 
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
@@ -6465,6 +6479,11 @@ impl Scene {
         let t0 = Instant::now();
         let mut t_stage = t0;
         self.lists.clear();
+        // the trace's list counters describe this build: reset at
+        // its start (set again below), so a build that stops early
+        // cannot leave the last frame's counts standing
+        self.stats.list_candidates = 0;
+        self.stats.list_draws = 0;
         self.lists.selection_occlusion = self.selection_occlusion;
         self.lists.portal_clipping = !self.portals.planes.is_empty();
         self.last_cull = Some(*view);
@@ -7444,7 +7463,7 @@ impl Scene {
             self.stats.visible_objects = result.visible;
         }
 
-        self.parts.lap(Part::ListsMerge, t_stage);
+        let t_stage = self.parts.lap(Part::ListsMerge, t_stage);
         self.stats.list_draws = self.lists.opaque.len()
             + self.lists.opaque_two_sided.len()
             + self.lists.mask.len()
@@ -7483,6 +7502,7 @@ impl Scene {
             }
             self.textures.recompute_wants();
         }
+        self.parts.lap(Part::ListsUsage, t_stage);
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 

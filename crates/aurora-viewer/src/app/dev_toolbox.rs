@@ -381,7 +381,12 @@ impl App {
                     // shown here, and switching off again retries.
                     match self.frame_profile.dump_trace_async(true) {
                         Ok(_) => self.frame_profile.set_trace(false),
-                        Err(e) => self.world.system_message(tr!("dev-toolbox-p7-failed", error = e)),
+                        Err(e) => {
+                            self.world.system_message(tr!("dev-toolbox-p7-failed", error = e));
+                            // recording stays on: the shared log line
+                            // below must not say P7 went off
+                            return;
+                        }
                     }
                 }
             }

@@ -22677,14 +22677,15 @@ impl Backend {
         stats.far_terrain = self.far_terrain.as_ref().map_or((0, 0, 0), |far| far.stats());
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
-        // only a packet whose own FG work was timed records one:
-        // `last_fg` is the last harvested packet's, and copying it
-        // unconditionally would credit frame generation to packets
-        // that ran none, until an untimed readback cleared it
-        stats.gpu_fg = fg_timer_slot
-            .is_some()
-            .then(|| self.timer.as_ref().and_then(|t| t.last_fg))
-            .flatten();
+        // The harvested FG duration and this packet's own FG state
+        // travel apart: `last_fg` is the last harvested packet's
+        // measured duration, taken once here so a delayed readback
+        // still counts even when this packet ran no FG (frame
+        // generation switched off since), while `fg_timed` says
+        // whether this packet's own FG work was timestamped, so an
+        // FG-off packet cannot inherit a stale FG-on flag.
+        stats.gpu_fg = self.timer.as_mut().and_then(|t| t.last_fg.take());
+        stats.fg_timed = fg_timer_slot.is_some();
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
