@@ -16806,7 +16806,8 @@ What the inventory must show with these scenarios:
     behind a card or a blended face is mirrored as with frame
     interpolation off. Ray tracing needs `AURORA_RT_SHADOWS=1` beside
     `AURORA_RT_REFLECTIONS=1` (the log then says `ray tracing on:`).
-  - `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
+  - In demo mode (`AURORA_DEMO=1`, which both switches below need),
+    `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
     viewer runs (without `AURORA_METALFX_FG`, which holds it either way):
     off, the pacing thread ends and wgpu presents again;
     `AURORA_DEMO_WINDOW_SIZE_SWITCH` makes a new interpolator and a new
