@@ -1138,10 +1138,14 @@ mod tests {
         pointer_gesture(&mut gesture, false, false, true, later);
         assert_eq!(gesture, Some(t0), "not refreshed by another press's release");
         assert!(!take_gesture(&mut gesture, later), "too old to open a window");
-        // a spent press stays spent, even on its own release
+        // a spent press stays spent, even on its own release: a popup on the
+        // press takes it, and a second popup after the release gets nothing
         let mut gesture = None;
-        pointer_gesture(&mut gesture, true, false, true, later);
+        pointer_gesture(&mut gesture, false, true, false, t0);
+        assert!(take_gesture(&mut gesture, t0));
+        pointer_gesture(&mut gesture, true, false, true, t0);
         assert_eq!(gesture, None);
+        assert!(!take_gesture(&mut gesture, t0));
     }
 
     /// Review of PR #5705: a click that leads to another origin does not

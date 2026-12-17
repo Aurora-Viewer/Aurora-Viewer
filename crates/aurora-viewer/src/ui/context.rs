@@ -2100,7 +2100,7 @@ enum LinkLine {
 }
 
 impl LinkLine {
-    fn text(self) -> String {
+    fn text(self) -> &'static str {
         match self {
             LinkLine::Danger => aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks"),
             LinkLine::Launch => aurora_i18n::tr!("ui-context-a-web-page-wants-to-open-this-address-in-your"),
