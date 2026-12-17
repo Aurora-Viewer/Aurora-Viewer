@@ -698,6 +698,7 @@ fn explorer_list(
     // a copied folder still waiting (`show_copied_folder`) gives up its
     // reveal before it would take the explorer back to its folder, when the
     // sidebar or the chips just went elsewhere this frame
+    st.sees_search_field(prefs);
     st.drop_stale_pending();
     let list_id = ui.scope_id().with("aurora_inventory_list");
     let Some(mut frame) = st.aurora else { return };

@@ -403,9 +403,12 @@ fn pane(
     let width = (ui.available_width() - ui.spacing().scroll.allocated_width()).max(1.0);
     let grid = Grid::for_style(style, width, side(&prefs.explorer), name_height(ui));
     let navigated = keys(ui, st, grid, count, more);
-    if own {
-        // the deletion's reconciling and the shown order, as a list's
-        keyboard::navigate(ui, inv, st, false);
+    // the deletion's reconciling and the shown order, as a list's
+    let own_navigated = own && keyboard::navigate(ui, inv, st, false);
+    // the keys chose a tile: a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll
+    if navigated || own_navigated {
+        st.drop_stale_pending();
     }
     // where the tiles were scrolled last, and how much of them showed
     let place = egui::Id::unique(("inventory_tiles_place", st.ui_id, own));

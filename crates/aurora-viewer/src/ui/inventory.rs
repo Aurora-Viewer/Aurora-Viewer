@@ -615,6 +615,9 @@ struct PendingSelect {
     /// The explorer's folder, moved by the user only: the explorer's own
     /// moves follow it (`browse_moved_itself`).
     browse: Uuid,
+    /// "Search in", shared by every inventory window: a change made in
+    /// another window changes what this one lists (`sees_search_field`).
+    search_field: view::SearchField,
 }
 
 impl PendingSelect {
@@ -628,6 +631,7 @@ impl PendingSelect {
             folder_filter: st.folder_filter.clone().unwrap_or_default(),
             view_changes: st.view_changes,
             browse: st.browse,
+            search_field: st.search_field,
         }
     }
 
@@ -641,6 +645,7 @@ impl PendingSelect {
             || self.folder_filter != st.folder_filter.as_deref().unwrap_or_default()
             || self.view_changes != st.view_changes
             || self.browse != st.browse
+            || self.search_field != st.search_field
     }
 }
 
@@ -1017,6 +1022,8 @@ pub struct InventoryUi {
     /// How many changes of the view the user made that `PendingSelect`
     /// does not see in its snapshot (`view_changed`).
     view_changes: u64,
+    /// The "Search in" field this window lists with (`sees_search_field`).
+    search_field: view::SearchField,
     copied_row: Option<CopiedRow>,
     reveal_path: HashSet<Uuid>,
     /// Where the plain list was last scrolled, and that place to go back to
@@ -1559,6 +1566,7 @@ impl InventoryUi {
     /// in, not a change of it.
     pub fn show_copied_folder(&mut self, inv: &Inventory, prefs: &InventoryPreferences, id: Uuid) {
         controls::init_filters(self, prefs);
+        self.sees_search_field(prefs);
         self.pending_select = Some(PendingSelect::of(self, id));
         self.copied_pin = None;
         self.copied_row = None;
@@ -1702,6 +1710,13 @@ impl InventoryUi {
     /// folder's parent).
     pub(super) fn view_changed(&mut self) {
         self.view_changes = self.view_changes.wrapping_add(1);
+    }
+
+    /// The "Search in" field the lists use now, read before a list checks
+    /// the waiting copied folder: the field is shared by every inventory
+    /// window, so another window's change cancels it here too.
+    fn sees_search_field(&mut self, prefs: &InventoryPreferences) {
+        self.search_field = prefs.search_field;
     }
 
     /// The explorer went to another folder by itself: its reveal going into
@@ -3495,6 +3510,7 @@ fn list(
     show_root: bool,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
     let _timed = crate::frame_profile::Scope::new("inv_list");
+    st.sees_search_field(prefs);
     st.drop_stale_pending();
     let key = ListKey {
         tab: st.tab,
@@ -4889,6 +4905,16 @@ mod tests {
         assert!(st.copied_pin.is_none());
         assert_eq!(st.selected, Some(other), "the user's selection is back");
         assert_eq!(st.selection, HashSet::from([other]));
+        // changed in another inventory window: the shared field, read before
+        // this window's list
+        let mut st = user();
+        st.show_copied_folder(&inv, &prefs, folder);
+        let mut elsewhere = InventoryPreferences::default();
+        elsewhere.search_field = view::SearchField::Description;
+        st.sees_search_field(&elsewhere);
+        st.drop_stale_pending();
+        assert!(st.pending_select.is_none(), "another window's change cancels it");
+        assert_eq!(st.reveal, None);
         // nothing changed: it still waits and is selected
         let mut st = user();
         st.show_copied_folder(&inv, &prefs, folder);
