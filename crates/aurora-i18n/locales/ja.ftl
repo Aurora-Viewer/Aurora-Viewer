@@ -9419,6 +9419,7 @@ ui-worldmap-globe-hint = どのズームでも地図を地球儀で表示しま�
 ui-worldmap-sectors = セクター
 ui-worldmap-sectors-hint = Veyrn Ashrynthalのコミュニティ地図帳による、グリッドの名前付きエリアを表示します
 ui-worldmap-sectors-agni-only = セクターはSecond Lifeのメイングリッドでのみ表示されます。
+ui-worldmap-scale-km = { $d }{ "ｋｍ" }
 ui-worldmap-sector-tip = セクター：{ $name }
 ui-worldmap-region-borders = リージョンの境界
 ui-worldmap-double-click-teleport = ダブルクリックでテレポートします

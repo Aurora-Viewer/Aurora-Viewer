@@ -9547,6 +9547,7 @@ ui-worldmap-globe-hint = Afficher la carte en globe à tous les zooms
 ui-worldmap-sectors = Secteurs
 ui-worldmap-sectors-hint = Afficher les zones nommées de la grille, d’après l’atlas communautaire de Veyrn Ashrynthal
 ui-worldmap-sectors-agni-only = Les secteurs ne sont cartographiés que sur la grille principale de Second Life.
+ui-worldmap-scale-km = { $d }{ " km" }
 ui-worldmap-sector-tip = Secteur : { $name }
 ui-worldmap-region-borders = Frontières des régions
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter

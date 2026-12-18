@@ -595,7 +595,11 @@ impl WorldMapUi {
         if resp.drag_stopped() && !still {
             let v = ui.input(|i| i.pointer.velocity());
             let speed = v.length();
-            self.fling = if speed >= FLING_MIN { v * (FLING_MAX / speed).min(1.0) } else { Vec2::ZERO };
+            self.fling = if speed >= FLING_MIN {
+                v * (FLING_MAX / speed).min(1.0)
+            } else {
+                Vec2::ZERO
+            };
         }
 
         // --- zoom (wheel around the pointer, animated) and pan ---
@@ -2432,7 +2436,8 @@ mod size_tests {
 
     #[test]
     fn the_full_frame_layout_keeps_its_size() {
-        assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("common-copy-slurl"));
+        // the place card's bottom line: Copy SLurl is an icon there
+        assert_steady(WorldMapStyle::Aurora, aurora_i18n::tr!("region-tracker-track-region"));
     }
 
     /// With no place selected, both layouts still offer the SLURL of our own
@@ -2458,20 +2463,29 @@ mod size_tests {
                 size_y: 256,
             }]);
             let mut frames = Frames::new();
+            // the full-frame layout's button is an icon: found by its name
+            frames.ctx.enable_accesskit();
             let theme = crate::theme::Theme::default();
             theme.apply(&frames.ctx, 1.0);
             crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
             let p = theme.palette();
-            let mut texts = Vec::new();
+            let mut platform = egui::PlatformOutput::default();
             for _ in 0..3 {
-                texts = frames.run(vec![], |ui| map.show(ui.ctx(), &p, style));
+                platform = frames.run_with_output(vec![], |ui| map.show(ui.ctx(), &p, style)).1;
             }
             let label = aurora_i18n::tr!("common-copy-slurl");
-            let button = texts
-                .iter()
-                .find(|t| t.source == label)
-                .unwrap_or_else(|| panic!("{style:?}: {label:?} is drawn"));
-            let pos = button.rect.center();
+            let pos = platform
+                .accesskit_update
+                .as_ref()
+                .and_then(|update| {
+                    update.nodes.iter().find_map(|(_, n)| {
+                        let b = n
+                            .bounds()
+                            .filter(|_| n.role() == egui::accesskit::Role::Button && n.label() == Some(label))?;
+                        Some(pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+                    })
+                })
+                .unwrap_or_else(|| panic!("{style:?}: {label:?} is shown"));
             let press = |pressed| egui::Event::PointerButton {
                 pos,
                 button: egui::PointerButton::Primary,

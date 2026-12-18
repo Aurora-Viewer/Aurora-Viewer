@@ -9536,6 +9536,7 @@ ui-worldmap-globe-hint = Show the map as a globe at every zoom
 ui-worldmap-sectors = Sectors
 ui-worldmap-sectors-hint = Show the named areas of the grid, from Veyrn Ashrynthal’s community atlas
 ui-worldmap-sectors-agni-only = The sectors are mapped on Second Life’s main grid only.
+ui-worldmap-scale-km = { $d }{ " km" }
 ui-worldmap-sector-tip = Sector: { $name }
 ui-worldmap-region-borders = Region borders
 ui-worldmap-double-click-teleport = Double-click to teleport
