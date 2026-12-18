@@ -116,7 +116,8 @@ pub struct GpuInfo {
     /// frame timer reads: `GpuTimer::marks`/`pass_marks`).
     pub timestamp_granularity: &'static str,
     /// The Metal device's working set (bytes): the recommended size and
-    /// this process's allocated size; None off macOS.
+    /// this process's allocated size, sampled when the renderer was
+    /// constructed (this info snapshot is taken once); None off macOS.
     pub metal_working_set: Option<(u64, u64)>,
     /// Elements a shader can bind in the array of texture pages: the pages
     /// the texture table can hold (its textures: `TextureTable::capacity`).
@@ -534,6 +535,13 @@ pub struct Renderer {
     /// (the take in the renderer already spent it there, so
     /// nothing else carries it).
     fg_pending: Option<(f32, u32)>,
+    /// Harvested GPU samples of the results applied since the last
+    /// returned statistics, oldest first: a call returning two
+    /// results must not lose the first one's samples when the
+    /// second overwrote `last_stats` (the same reason as
+    /// `fg_pending`). At most three ride one returned snapshot;
+    /// the rest wait here for the next call.
+    gpu_pending: Vec<(u64, crate::types::GpuSpans)>,
     /// Frame pacing (pacing.rs, on unless AURORA_FRAME_PACING=0): what the
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
@@ -1239,6 +1247,7 @@ impl Renderer {
             last_stats: RenderStats::default(),
             fresh: false,
             fg_pending: None,
+            gpu_pending: Vec::new(),
             gpu_frames,
             gpu_waited: Duration::ZERO,
             recent_work: std::collections::VecDeque::with_capacity(4),
@@ -1983,6 +1992,13 @@ impl Renderer {
             let (sum, count) = self.fg_pending.unwrap_or((0.0, 0));
             self.fg_pending = Some((sum + ms, count + r.stats.gpu_fg_samples.max(1)));
         }
+        // this result's harvested GPU samples travel apart (taken
+        // out here, so the stored stats below do not report them a
+        // second time): the next result overwrites `last_stats`
+        // whole, samples included
+        let harvested = r.stats.gpu_samples_len as usize;
+        self.gpu_pending.extend_from_slice(&r.stats.gpu_samples[..harvested]);
+        r.stats.gpu_samples_len = 0;
         self.last_stats = r.stats;
         self.rt_made = r.rt;
         self.fresh = true;
@@ -2538,6 +2554,15 @@ impl Renderer {
                 stats.gpu_fg_samples = 0;
             }
         }
+        // the harvested GPU samples of the results this call
+        // applied (and any past the three one snapshot carries,
+        // left over from an earlier one): the copies above can
+        // carry none of them, for the same reason as the FG
+        // durations just above
+        let n = stats.gpu_samples.len().min(self.gpu_pending.len());
+        stats.gpu_samples[..n].copy_from_slice(&self.gpu_pending[..n]);
+        stats.gpu_samples_len = n as u8;
+        self.gpu_pending.drain(..n);
         stats.records_uploaded = main.records_uploaded;
         stats.palettes_uploaded = main.palettes_uploaded;
         stats.cull_uploaded = main.cull_uploaded;

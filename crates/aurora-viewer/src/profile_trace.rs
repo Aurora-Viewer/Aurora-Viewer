@@ -23,7 +23,7 @@
 
 use crate::frame_profile::{Lap, Part, Parts};
 use crate::sys_probe::{GroupTime, ProcessMemory};
-use aurora_render::{GpuElement, RENDER_PHASES, RenderStats, thread_cpu};
+use aurora_render::{GpuElement, GpuSpans, RENDER_PHASES, RenderStats, thread_cpu};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -267,7 +267,8 @@ impl Drop for Recorder {
 
 /// Track id of the lane carrying duration totals that are not
 /// chronological slices (a bake worker's elapsed time, the sync
-/// plan loop's interleaved move and full-sync totals): on the main
+/// plan loop's interleaved move and full-sync totals, the network
+/// pump's and results queue's interleaved batches): on the main
 /// lane such a total could span past its frame and partially
 /// overlap the next frame's work.
 const AGGREGATED_TID: u32 = 18;
@@ -675,18 +676,20 @@ impl Recorder {
         {
             return;
         }
+        // a packet with no render start presented nothing: note
+        // its presentation (the marker is rate-limited inside, so
+        // repeated polls of it stay cheap), but retain no dedup
+        // key for it — during a long presentation gap every
+        // skipped packet would leave one, unbounded, and pruning
+        // has no render sample of theirs to age the keys out by
+        let Some(started) = stats.render_started else {
+            self.note_presentation(Instant::now(), stats.presented, index, stats.draws);
+            return;
+        };
         if !self.seen_renders.insert((stats.generation, index)) {
             return;
         }
-        self.note_presentation(
-            stats.render_started.unwrap_or_else(Instant::now),
-            stats.presented,
-            index,
-            stats.draws,
-        );
-        let Some(started) = stats.render_started else {
-            return;
-        };
+        self.note_presentation(started, stats.presented, index, stats.draws);
         let mut phases = Vec::new();
         let mut submit_us = None;
         let mut cursor = 0.0f32;
@@ -764,13 +767,27 @@ impl Recorder {
         }
     }
 
-    /// One GPU timestamp readback, by the (generation, index) of the
-    /// packet it measures.
+    /// GPU timestamp readbacks, by the (generation, index) of each
+    /// packet they measure. Every harvested sample counts: one
+    /// harvest can ready two readback slots, and only the latest
+    /// reaches `gpu_spans`, so the queued samples ride first and
+    /// the latest-value pair is the fallback for a snapshot that
+    /// carries none (tests, other producers).
     pub fn record_gpu(&mut self, stats: &RenderStats, at: Instant) {
+        if stats.gpu_samples_len > 0 {
+            for &(index, spans) in &stats.gpu_samples[..stats.gpu_samples_len as usize] {
+                self.record_gpu_one(stats.generation, index, &spans, at);
+            }
+            return;
+        }
         let (Some(index), Some(spans)) = (stats.gpu_frame_index, stats.gpu_spans) else {
             return;
         };
-        if !self.seen_gpus.insert((stats.generation, index)) {
+        self.record_gpu_one(stats.generation, index, &spans, at);
+    }
+
+    fn record_gpu_one(&mut self, generation: u64, index: u64, spans: &GpuSpans, at: Instant) {
+        if !self.seen_gpus.insert((generation, index)) {
             return;
         }
         // the producer emits spans grouped by element, not in time
@@ -783,7 +800,7 @@ impl Recorder {
             .collect();
         spans.sort_by(|a, b| a.1.total_cmp(&b.1));
         let sample = GpuSample {
-            generation: stats.generation,
+            generation,
             index,
             at_us: self.at(at),
             spans,
@@ -1866,6 +1883,41 @@ mod tests {
     }
 
     #[test]
+    fn interleaved_totals_ride_the_aggregated_lane() {
+        // the results queue's fetched, geometry and decoded batches
+        // and the network pump's per-event drain, apply and
+        // inventory totals interleave in their loops: shown as
+        // chronological main-lane slices they would sit in an order
+        // the frame never had, so they export as aggregated totals
+        // (still consuming their laps, like the sync totals)
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        laps[Lap::Results as usize] = 10.0;
+        laps[Lap::Events as usize] = 10.0;
+        let mut parts = Parts::default();
+        parts.add(Part::Fetched, 2.0);
+        parts.add(Part::Geometry, 3.0);
+        parts.add(Part::Decoded, 1.0);
+        parts.add(Part::EventsDrain, 2.0);
+        parts.add(Part::EventsApply, 3.0);
+        parts.add(Part::EventsInventory, 1.0);
+        let cycles = vec![0; Lap::ALL.len()];
+        rec.record_main(t0, &laps, &cycles, &parts, FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        for name in ["s_fetched", "s_geometry", "s_decoded", "n_drain", "n_apply", "n_inventory"] {
+            assert!(
+                json.contains(&format!("\"name\":\"{name}\",\"cat\":\"aggregated\"")),
+                "{name} is an aggregated total: {json}"
+            );
+            assert!(
+                !json.contains(&format!("\"name\":\"{name}\",\"cat\":\"main\"")),
+                "{name} is no chronological slice: {json}"
+            );
+        }
+    }
+
+    #[test]
     fn render_parts_amend_the_frame_that_built_the_packet() {
         // the statistics a render call returns are that call's own
         // (the packet it just submitted): its build and wait amend
@@ -2424,6 +2476,52 @@ mod tests {
     }
 
     #[test]
+    fn every_harvested_gpu_sample_is_recorded() {
+        // one harvest can ready two readback slots: `gpu_spans`
+        // keeps only the latest, so both queued samples must reach
+        // the GPU lane, not just the last packet's
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let phase = |n: &str| RENDER_PHASES.iter().position(|p| *p == n).expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[phase("acquire")] = 1.0;
+        phases[phase("submit")] = 1.0;
+        let span = |start_ms: f32| {
+            let mut spans = GpuSpans::default();
+            spans.spans[0] = GpuSpan {
+                element: 0,
+                start_ms,
+                dur_ms: 1.0,
+            };
+            spans.len = 1;
+            spans
+        };
+        for index in [3u64, 4] {
+            let stats = RenderStats {
+                frame_index: index,
+                render_started: Some(t0 + Duration::from_millis(1)),
+                cpu_phases: phases,
+                ..Default::default()
+            };
+            rec.record_render(&stats);
+        }
+        let stats = RenderStats {
+            gpu_frame_index: Some(4),
+            gpu_spans: Some(span(0.0)),
+            gpu_samples: [(3, span(0.0)), (4, span(0.0)), (0, GpuSpans::default())],
+            gpu_samples_len: 2,
+            ..Default::default()
+        };
+        rec.record_gpu(&stats, t0 + Duration::from_millis(5));
+        // a second poll of the same snapshot records nothing twice
+        rec.record_gpu(&stats, t0 + Duration::from_millis(6));
+        assert_eq!(rec.gpus.len(), 2, "both packets, once each");
+        let json = rec.to_json();
+        let lane = format!("\"name\":\"{}\",\"cat\":\"gpu\"", GpuElement::ALL[0].key());
+        assert_eq!(json.matches(&lane).count(), 2, "{json}");
+    }
+
+    #[test]
     fn an_idle_worker_group_emits_zero() {
         let t0 = Instant::now();
         let mut rec = Recorder::default();
@@ -2644,6 +2742,24 @@ mod tests {
         assert_eq!(json.matches("\"name\":\"not presenting\"").count(), 2, "{json}");
         assert!(json.contains("\"detail\":\"frame 9, draws 0\""), "{json}");
         assert!(json.contains("\"detail\":\"frame 12, draws 0\""), "{json}");
+    }
+
+    #[test]
+    fn skipped_packets_leave_no_dedup_keys() {
+        // a presentation gap (occluded window, sleeping display)
+        // skips packet after packet with no render start: each
+        // used to leave a `seen_renders` key that no pruning cutoff
+        // could ever reach (no render sample ages out), growing
+        // for as long as the gap lasted. The marks still record.
+        let mut rec = Recorder::default();
+        for index in 0..1000u64 {
+            rec.record_render(&RenderStats {
+                frame_index: index,
+                ..Default::default()
+            });
+        }
+        assert!(rec.seen_renders.is_empty(), "no key retained per skipped packet");
+        assert_eq!(rec.marks.len(), 1, "the stretch's first packet still marks");
     }
 
     #[test]
