@@ -574,9 +574,6 @@ impl Jobs {
         let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
-        // with this pool's idle threads: each thread tells it where the pool
-        // counts its jobs)
         let closing = Arc::new(AtomicBool::new(false));
         let mesh_pool = MeshPool {
             in_flight: in_flight.clone(),
@@ -592,7 +589,6 @@ impl Jobs {
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
                 background_pool_thread();
-                aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
                 MESH_POOL.set(Some(mesh_pool.clone()));
             })
             .panic_handler(job_stopped)
