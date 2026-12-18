@@ -19860,7 +19860,14 @@ lasts. Teleports (the destination
 in the detail), settings changes, a region change (the new region's
 name: the teleport's arrival, or a walk across the boundary) and a
 window resize (its new size, repeated sizes once) are instant marks
-on the main lane, and the header carries the region at dump time. A
+on the main lane, and the header carries the region at dump time.
+Before sharing a trace beyond support, note what it carries besides
+timings and counters: the header names that region, the teleport
+and region-change marks name their places, and the optional
+per-item marks below (only when `AURORA_PROFILE_EXTRA` was on) carry
+partial avatar and local object ids. Leave the variable off, or
+take those marks out, when that session context should stay out of
+the file. A
 frame whose network queue crosses 1,000 events waiting (a burst
 arriving faster than the pump drains it) also gets a
 `net queue spike` marker with the queue depth, the events applied
