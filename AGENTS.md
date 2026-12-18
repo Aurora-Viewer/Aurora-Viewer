@@ -694,7 +694,7 @@ answers.
 | Column | Meaning |
 |---|---|
 | Backlog | to do, not sorted yet |
-| Todo | next to take: has a priority |
+| Todo | next to take: its GitHub issue is Todo or In progress on the board, or it is Urgent or High itself |
 | In Progress | being worked on now, by its assignee |
 | Grid check | done, not yet verified on the grid (was 🟡), and the QA steps of a task |
 | Done | done, and verified on the grid when it depends on it (was ✅) |
@@ -743,8 +743,11 @@ answers.
   Otherwise leave it empty: the project manager sets priorities, not
   agents.
 - **Todo** holds what is next: an AV issue whose GitHub issue is Todo or In
-  progress on the board, and Urgent or High work. Nothing enters Todo
-  without a priority.
+  progress on the board, and one that is Urgent or High itself (its own
+  GitHub issue's Priority, or one the project manager set on it). A
+  priority it only takes from the task it belongs to does not count: the
+  leftovers and checks of a High task wait in Backlog until they are
+  sorted. Nothing else enters Todo.
 - **Initiatives** follow the GitHub epics: an AV issue whose GitHub issue
   sits under an epic goes in that epic's initiative.
 - **Labels**: the area of the work (the repository's area labels, section
