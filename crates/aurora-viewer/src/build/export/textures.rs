@@ -27,7 +27,7 @@
 use super::{ImageFormat, TextureFiles};
 use crate::scene::Scene;
 use crossbeam_channel::Receiver;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -43,15 +43,21 @@ const FULL_SIZE_PX: f32 = 16384.0;
 
 struct Job {
     id: Uuid,
+    permit: TexturePermit,
     path: PathBuf,
     since: Instant,
     writing: Option<Receiver<Result<(), String>>>,
 }
 
+pub enum TexturePermit {
+    Inventory,
+    Upload(Arc<Vec<u8>>),
+}
+
 /// The texture files of one export, written over the next frames.
 pub struct TextureSaver {
     format: ImageFormat,
-    queue: VecDeque<(Uuid, PathBuf)>,
+    queue: VecDeque<(Uuid, PathBuf, TexturePermit)>,
     active: Vec<Job>,
     pub total: usize,
     pub written: usize,
@@ -63,12 +69,12 @@ pub struct TextureSaver {
 
 impl TextureSaver {
     /// The textures of `files`, beside `model` (their folder).
-    pub fn new(files: &TextureFiles, model: &Path, format: ImageFormat) -> Self {
+    pub fn new(files: &TextureFiles, model: &Path, format: ImageFormat, mut permits: HashMap<Uuid, TexturePermit>) -> Self {
         let folder = model.parent().map(Path::to_path_buf).unwrap_or_default();
-        let mut queue: Vec<(Uuid, PathBuf)> = files
+        let mut queue: Vec<_> = files
             .names
             .iter()
-            .map(|(id, name)| (*id, folder.join(format!("{name}.{}", files.extension))))
+            .filter_map(|(id, name)| Some((*id, folder.join(format!("{name}.{}", files.extension)), permits.remove(id)?)))
             .collect();
         queue.sort_by(|a, b| a.1.cmp(&b.1));
         Self {
@@ -89,10 +95,11 @@ impl TextureSaver {
     /// One frame of work: start, watch and finish the textures.
     pub fn poll(&mut self, ctx: &egui::Context, scene: &mut Scene, now: Instant) {
         while self.active.len() < PARALLEL
-            && let Some((id, path)) = self.queue.pop_front()
+            && let Some((id, path, permit)) = self.queue.pop_front()
         {
             self.active.push(Job {
                 id,
+                permit,
                 path,
                 since: now,
                 writing: None,
@@ -102,8 +109,10 @@ impl TextureSaver {
         let mut finished = Vec::new();
         for (n, job) in self.active.iter_mut().enumerate() {
             if let Some(rx) = &job.writing {
-                if let Ok(result) = rx.try_recv() {
-                    finished.push((n, result));
+                match rx.try_recv() {
+                    Ok(result) => finished.push((n, result)),
+                    Err(crossbeam_channel::TryRecvError::Disconnected) => finished.push((n, Err("texture worker stopped".into()))),
+                    Err(crossbeam_channel::TryRecvError::Empty) => {}
                 }
                 continue;
             }
@@ -112,14 +121,17 @@ impl TextureSaver {
                 finished.push((n, Err("timed out".into())));
                 continue;
             }
-            self.wanted_images.insert(job.id);
-            scene.textures.note_usage_fixed(&job.id, FULL_SIZE_PX);
-            let source = scene.textures.preview_source(&job.id);
-            // the original's pixels (discard 0), never a smaller level
-            let complete = source.local.is_some() || source.procedural || source.decoded == Some(0);
-            if !complete {
-                continue;
-            }
+            let source = if let TexturePermit::Upload(bytes) = &job.permit {
+                Source::Upload(bytes.clone())
+            } else {
+                self.wanted_images.insert(job.id);
+                scene.textures.note_usage_fixed(&job.id, FULL_SIZE_PX);
+                let source = scene.textures.preview_source(&job.id);
+                if source.local.is_none() && !source.procedural && source.decoded != Some(0) {
+                    continue;
+                }
+                Source::Inventory(source)
+            };
             let (tx, rx) = crossbeam_channel::bounded(1);
             job.writing = Some(rx);
             let (id, path, wake) = (job.id, job.path.clone(), ctx.clone());
@@ -142,33 +154,78 @@ impl TextureSaver {
     }
 }
 
-/// CacheReadResponder::completed: JPEG2000 as received, else decoded and
-/// encoded in the format.
-fn write(id: Uuid, source: crate::scene::textures::PreviewSource, path: &Path, format: ImageFormat) -> Result<(), String> {
-    let bytes = match format {
-        ImageFormat::J2c => {
+enum Source {
+    /// Only an independently qualifying item permits the usual preview
+    /// lookups (including local and procedural pixels).
+    Inventory(crate::scene::textures::PreviewSource),
+    Upload(Arc<Vec<u8>>),
+}
+
+/// CacheReadResponder::completed. A comment grants access only to the
+/// bytes it came from. Never resolve a second source by UUID or path.
+fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(), String> {
+    let image = match source {
+        Source::Upload(data) => {
+            if format == ImageFormat::J2c {
+                return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
+            }
+            let pixels = aurora_assets::decode_j2k(&data, 0).map_err(|e| e.to_string())?;
+            Arc::new(aurora_render::preview::Image {
+                size: [pixels.width, pixels.height],
+                rgba: crate::scene::jobs::to_rgba(pixels.components, &pixels.data, (pixels.width * pixels.height) as usize).into(),
+            })
+        }
+        Source::Inventory(source) if format == ImageFormat::J2c => {
             if source.decoded != Some(0) {
                 return Err("no JPEG2000 data".into());
             }
             let data = if source.bytes.is_empty() {
                 Arc::new(crate::cache::read(&source.jpeg).map_err(|e| e.to_string())?)
             } else {
-                source.bytes.clone()
+                source.bytes
             };
-            data.to_vec()
+            return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
         }
-        ImageFormat::Png | ImageFormat::Tga => {
-            let image = source.inspector_image(id).ok_or("not decoded")?;
-            let mut out = std::io::Cursor::new(Vec::new());
-            let kind = if format == ImageFormat::Png {
-                image::ImageFormat::Png
-            } else {
-                image::ImageFormat::Tga
-            };
-            image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
-                .map_err(|e| e.to_string())?;
-            out.into_inner()
-        }
+        Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
     };
-    crate::atomic_file::write(path, &bytes).map_err(|e| e.to_string())
+    let mut out = std::io::Cursor::new(Vec::new());
+    let kind = if format == ImageFormat::Png {
+        image::ImageFormat::Png
+    } else {
+        image::ImageFormat::Tga
+    };
+    image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
+        .map_err(|e| e.to_string())?;
+    crate::atomic_file::write(path, out.get_ref()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let id = Uuid::new_v4();
+    let dir = std::env::temp_dir().join(format!("aurora-export-textures-{id}"));
+    std::fs::create_dir(&dir).unwrap();
+    let mut scene = Scene::new(dir.clone(), Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let encode = |value| aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[value; 16 * 16 * 3], true).unwrap();
+    let checked = Arc::new(encode(42));
+    scene.textures.test_used(id, 1, Some(0));
+    scene.textures.demo_attach_data(&id, encode(99));
+
+    let ctx = egui::Context::default();
+    let now = Instant::now();
+    for format in ImageFormat::ALL {
+        let files = TextureFiles::new([(id, "wood".into())], format);
+        let permits = HashMap::from([(id, TexturePermit::Upload(checked.clone()))]);
+        let mut saver = TextureSaver::new(&files, &dir.join("model.obj"), format, permits);
+        saver.poll(&ctx, &mut scene, now);
+        saver.poll(&ctx, &mut scene, now);
+        assert!(saver.done() && saver.written == 1 && saver.wanted_images.is_empty(), "{format:?}");
+        let path = dir.join("wood").with_extension(format.extension());
+        if format == ImageFormat::J2c {
+            assert_eq!(std::fs::read(path).unwrap(), *checked);
+        } else {
+            assert_eq!(image::open(path).unwrap().to_rgba8().into_raw(), [42, 42, 42, 255].repeat(16 * 16));
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

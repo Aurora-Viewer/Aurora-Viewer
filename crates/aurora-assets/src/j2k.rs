@@ -128,7 +128,7 @@ pub struct DecodedImage {
 
 /// Locate the raw J2K codestream: either the data itself (SL textures) or the
 /// contents of the `jp2c` box of a JP2 file.
-fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
+pub fn locate_codestream(data: &[u8]) -> Option<&[u8]> {
     if data.starts_with(&[0xFF, 0x4F]) {
         return Some(data);
     }

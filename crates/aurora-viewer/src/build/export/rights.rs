@@ -118,6 +118,16 @@ impl<'a> Context<'a> {
     fn some_item_allows(&self, asset: Uuid) -> bool {
         !asset.is_nil() && self.items_of(asset).iter().any(|i| asset_export_allowed(i, self.agent, self.grid))
     }
+
+    /// Only look for an upload if it could change the decision. A face
+    /// always needs an item for its file name, a sculpt map does not.
+    pub fn needs_comment(&self, id: Uuid, sculpt: bool) -> bool {
+        self.grid == ExportGrid::SecondLife
+            && !self.agent.is_nil()
+            && !id.is_nil()
+            && (sculpt || (id != aurora_prim::te::BLANK_TEXTURE && !self.items_of(id).is_empty()))
+            && !self.some_item_allows(id)
+    }
 }
 
 /// Whether the prim may be exported (canExportNode with `dae`: a mesh may
@@ -160,7 +170,7 @@ pub fn texture(cx: &Context, id: Uuid, uploader: Option<Uuid>) -> Option<String>
     let items = cx.items_of(id);
     let first = items.first()?;
     let comment = cx.grid == ExportGrid::SecondLife && uploader == Some(cx.agent);
-    let allowed = comment || items.iter().any(|i| asset_export_allowed(i, cx.agent, cx.grid));
+    let allowed = comment || cx.some_item_allows(id);
     allowed.then(|| file_stem(&first.name))
 }
 
@@ -293,6 +303,22 @@ mod tests {
             prim(&cx(OS_EXPORT, &inv), &facts(ME, ME, Shape::Mesh { creator: None })),
             "OpenSim: no mesh check"
         );
+    }
+
+    #[test]
+    fn only_read_the_uploader_when_it_can_change_the_export_decision() {
+        let sculpt = |uploader| facts(ME, ME, Shape::Sculpt { map: MAP, uploader });
+        for creator in [None, Some(ME), Some(OTHER)] {
+            let items = creator.into_iter().map(|id| item(1, "Map", MAP, ME, id, FULL, 0, false));
+            let inv = inventory(items.collect());
+            for grid in [SL, OS_DENIED, OS_EXPORT] {
+                let c = cx(grid, &inv);
+                let face_changes = texture(&c, MAP, None) != texture(&c, MAP, Some(ME));
+                let sculpt_changes = prim(&c, &sculpt(None)) != prim(&c, &sculpt(Some(ME)));
+                assert_eq!(c.needs_comment(MAP, false), face_changes, "face {grid:?} {creator:?}");
+                assert_eq!(c.needs_comment(MAP, true), sculpt_changes, "sculpt {grid:?} {creator:?}");
+            }
+        }
     }
 
     #[test]

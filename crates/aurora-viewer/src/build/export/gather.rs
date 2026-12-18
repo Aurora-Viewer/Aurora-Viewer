@@ -23,7 +23,7 @@
 //! then generated on a worker (`generate`).
 
 use super::model::{SourceFace, SourcePrim};
-use super::rights::{PrimFacts, Shape};
+use super::rights::{Context, PrimFacts, Shape};
 use crate::build::BuildTool;
 use crate::scene::Scene;
 use crate::scene::jobs::SculptMap;
@@ -34,7 +34,6 @@ use aurora_net::build::ObjectProps;
 use aurora_prim::params::VolumeParams;
 use aurora_prim::te::TextureFace;
 use glam::{Quat, Vec3};
-use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
@@ -84,7 +83,8 @@ pub fn facts(
     scene: &Scene,
     key: ObjKey,
     props: &dyn Fn(Uuid) -> Option<ObjectProps>,
-    comments: &HashMap<Uuid, Option<Uuid>>,
+    cx: &Context<'_>,
+    comment: impl Fn(Uuid) -> Option<Option<Uuid>>,
 ) -> Option<Result<PrimFacts, Waiting>> {
     let o = world.objects.get(world.objects.index_of(&key)?)?;
     if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || o.is_tree() {
@@ -98,13 +98,15 @@ pub fn facts(
             creator: scene.meshes.view(&s.texture).map(|v| v.header.creator),
         },
         Some(s) => {
-            let Some(uploader) = comments.get(&s.texture) else {
-                return Some(Err(Waiting::Sculpt));
+            let uploader = if cx.needs_comment(s.texture, true) {
+                let Some(uploader) = comment(s.texture) else {
+                    return Some(Err(Waiting::Sculpt));
+                };
+                uploader
+            } else {
+                None
             };
-            Shape::Sculpt {
-                map: s.texture,
-                uploader: *uploader,
-            }
+            Shape::Sculpt { map: s.texture, uploader }
         }
         None => Shape::Prim,
     };
@@ -134,13 +136,26 @@ pub struct PrimInput {
     pub geometry: Geometry,
 }
 
+/// Object keys can be reused and the sculpt reference can change while
+/// another shape loads. Bind the input to the object and shape we checked.
+#[derive(Clone)]
+pub struct Selection {
+    pub key: ObjKey,
+    pub object: Uuid,
+    pub sculpt: Option<aurora_prim::params::SculptParams>,
+    pub uploaded: Option<Arc<SculptMap>>,
+}
+
 /// The highest detail of a prim's geometry, copied from the scene, or what
 /// it waits for (and asked for: the mesh's highest level of detail, the
 /// sculpt map's pixels). The position and rotation are the drawn ones
 /// (getRenderPosition, getRenderRotation), the scale the network's.
-pub fn input(world: &World, scene: &mut Scene, key: ObjKey, now: Instant) -> Result<PrimInput, Waiting> {
-    let idx = world.objects.index_of(&key).ok_or(Waiting::Properties)?;
+pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instant) -> Result<PrimInput, Waiting> {
+    let idx = world.objects.index_of(&selected.key).ok_or(Waiting::Properties)?;
     let o = world.objects.get(idx).ok_or(Waiting::Properties)?;
+    if o.full_id != selected.object || o.volume.sculpt != selected.sculpt {
+        return Err(Waiting::Properties);
+    }
     let (position, rotation, _) = Scene::object_transform(world, idx, now, 0).ok_or(Waiting::Properties)?;
     let volume = o.volume;
     let geometry = match volume.sculpt {
@@ -154,8 +169,11 @@ pub fn input(world: &World, scene: &mut Scene, key: ObjKey, now: Instant) -> Res
             Geometry::Mesh(view)
         }
         Some(s) => {
-            scene.textures.want_sculpt(&s.texture);
-            Geometry::Sculpt(volume, scene.textures.sculpt_map(&s.texture).ok_or(Waiting::Sculpt)?)
+            let map = selected.uploaded.clone().or_else(|| {
+                scene.textures.want_sculpt(&s.texture);
+                scene.textures.sculpt_map(&s.texture)
+            });
+            Geometry::Sculpt(volume, map.ok_or(Waiting::Sculpt)?)
         }
         None => Geometry::Volume(volume),
     };
@@ -223,4 +241,60 @@ fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace
             te: te(i),
         })
         .collect()
+}
+
+#[test]
+fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
+    use crate::demo::object_export as lamp;
+    use crate::scene::{avatar::AvatarLibrary, jobs::AlphaKind, textures::texture_result};
+    use aurora_prim::params::{LL_SCULPT_TYPE_PLANE, SculptParams};
+
+    let mut world = World::new(Arc::new(AvatarLibrary::load()));
+    world.main_region = Some(crate::demo::HANDLE);
+    for event in lamp::events(Vec3::ZERO) {
+        world.apply(event);
+    }
+    let mut scene = Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+    let idx = world.objects.index_of_uuid(&lamp::id(lamp::ROOT)).unwrap();
+    let prim = world.objects.get_mut(idx).unwrap();
+    let map = SculptParams {
+        texture: Uuid::from_u128(17),
+        sculpt_type: LL_SCULPT_TYPE_PLANE,
+    };
+    prim.volume.sculpt = Some(map);
+    let pixels = |value| {
+        Arc::new(SculptMap {
+            width: 2,
+            height: 2,
+            components: 3,
+            pixels: vec![value; 12],
+        })
+    };
+    let checked = pixels(42);
+    let selected = Selection {
+        key: prim.key,
+        object: prim.full_id,
+        sculpt: prim.volume.sculpt,
+        uploaded: Some(checked.clone()),
+    };
+
+    // The renderer holds different pixels for the same asset.
+    scene.textures.test_used(map.texture, 1, Some(0));
+    scene.textures.on_job(texture_result(
+        map.texture,
+        0,
+        Vec::new(),
+        (AlphaKind::Opaque, false),
+        Some(pixels(99)),
+        None,
+    ));
+    let now = Instant::now();
+    let gathered = input(&world, &mut scene, &selected, now).unwrap();
+    assert!(matches!(gathered.geometry, Geometry::Sculpt(_, pixels) if Arc::ptr_eq(&pixels, &checked)));
+
+    world.objects.get_mut(idx).unwrap().volume.sculpt = Some(SculptParams {
+        texture: Uuid::from_u128(18),
+        ..map
+    });
+    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Properties)));
 }

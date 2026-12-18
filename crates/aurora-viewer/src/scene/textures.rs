@@ -50,12 +50,68 @@ use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::{MipLevel, Renderer, StagedTexture, StagingPool, TexelFormat, build_mips};
 use std::collections::{BinaryHeap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 pub const FETCH_KIND_TEXTURE: u64 = 1 << 60;
+
+pub(crate) const FETCH_KIND_EXPORT: u64 = 8 << 60;
+
+/// Object Export shares the paced asset queue but must never append an
+/// original to a resident prefix or change the displayed texture on failure.
+#[derive(Default)]
+pub(crate) struct ExportOriginals {
+    pending: HashMap<u64, crossbeam_channel::Sender<Vec<u8>>>,
+}
+
+impl ExportOriginals {
+    pub(crate) fn request(&mut self, base: &str, id: Uuid) -> Option<(FetchRequest, crossbeam_channel::Receiver<Vec<u8>>)> {
+        if self.pending.len() >= 3 {
+            return None;
+        }
+        // A late reply can outlive the scene that issued the request.
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let key = FETCH_KIND_EXPORT | NEXT.fetch_add(1, AtomicOrdering::Relaxed);
+        let (tx, rx) = crossbeam_channel::bounded(1);
+        self.pending.insert(key, tx);
+        let request = FetchRequest {
+            key,
+            url: asset_url(base, "texture_id", &id),
+            range: Some(next_range(0, usize::MAX)),
+            priority: fetch_priority::texture(0.0, true),
+            lane: Lane::Bulk,
+            accept: "image/x-j2c",
+        };
+        Some((request, rx))
+    }
+
+    /// Dropped preview reads must not occupy all the slots at Save. A
+    /// transfer already on the wire may still finish under its old key.
+    pub(crate) fn cancel_unused(&mut self, needed: impl Fn(u64) -> bool, mut cancel: impl FnMut(u64)) {
+        self.pending.retain(|&key, _| {
+            let keep = needed(key);
+            if !keep {
+                cancel(key);
+            }
+            keep
+        });
+    }
+
+    pub(super) fn on_fetch(&mut self, r: FetchResult) {
+        if let Some(tx) = self.pending.remove(&r.key)
+            && r.complete
+            && r.offset == 0
+            && matches!(r.status, 200 | 206)
+            && !r.cancelled
+            && let Ok(data) = r.data
+            && !data.is_empty()
+        {
+            let _ = tx.try_send(data);
+        }
+    }
+}
 
 /// ViewerAsset URL as built by LL: `cap + "/?<kind>=<uuid>"`.
 pub fn asset_url(base: &str, kind: &str, id: &Uuid) -> String {
@@ -2208,6 +2264,13 @@ impl TextureStreamer {
             .0
             .filter(|e| !e.data.is_empty() || (e.decoded.is_some() && (e.failures < 2 || e.info.is_some())))
             .map(|e| e.epoch)
+    }
+
+    /// Only Object Export needs the original even when the GPU already
+    /// has discard zero from BC7. A partial download can supply a comment
+    /// for the window, but never the file or a sculpt's geometry.
+    pub(crate) fn export_complete(&self, id: &Uuid) -> bool {
+        self.preview_entry(id).0.is_some_and(|e| e.complete && !e.data.is_empty())
     }
 
     /// [`Self::preview_source`] without its files, for a background job to
@@ -8778,6 +8841,71 @@ mod tests {
         // either budget spent stops the frame's uploads
         assert!(!b.allows(1, 1000, Duration::ZERO));
         assert!(!b.allows(1, 10, Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn abandoned_preview_requests_release_the_slots_for_save() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (stale, _) = originals.request(base, id).unwrap();
+        let (live, rx) = originals.request(base, id).unwrap();
+        let (more, _) = originals.request(base, id).unwrap();
+        let mut cancelled = HashSet::new();
+        originals.cancel_unused(
+            |key| key == live.key,
+            |key| {
+                cancelled.insert(key);
+            },
+        );
+        assert_eq!(cancelled, HashSet::from([stale.key, more.key]));
+        let (save, result) = originals.request(base, id).unwrap();
+        assert_ne!(save.key, stale.key);
+        originals.on_fetch(FetchResult {
+            key: stale.key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![1]),
+            cancelled: false,
+        });
+        assert!(rx.is_empty() && result.is_empty());
+        assert_eq!(originals.pending.len(), 2);
+    }
+
+    #[test]
+    fn export_originals_are_bounded_complete_and_routed_to_their_own_request() {
+        let id = Uuid::new_v4();
+        let base = "https://example.invalid/";
+        for (status, offset, complete) in [(206, 12, true), (206, 0, false), (416, 0, true)] {
+            let mut originals = ExportOriginals::default();
+            let (request, rx) = originals.request(base, id).unwrap();
+            assert_eq!(request.range, Some(ByteRange { start: 0, end: None }));
+            assert_eq!(request.accept, "image/x-j2c");
+            let answer = FetchResult {
+                key: request.key,
+                status,
+                offset,
+                complete,
+                data: Ok(vec![1]),
+                cancelled: false,
+            };
+            let (_, other) = originals.request(base, id).unwrap();
+            let (fresh, ready) = originals.request(base, id).unwrap();
+            assert!(originals.request(base, id).is_none());
+            originals.on_fetch(answer);
+            assert!(rx.try_recv().is_err());
+            originals.on_fetch(FetchResult {
+                key: fresh.key,
+                status: 200,
+                offset: 0,
+                complete: true,
+                data: Ok(vec![2]),
+                cancelled: false,
+            });
+            assert_eq!(ready.try_recv().unwrap(), vec![2]);
+            assert!(other.is_empty());
+        }
     }
 
     #[test]
