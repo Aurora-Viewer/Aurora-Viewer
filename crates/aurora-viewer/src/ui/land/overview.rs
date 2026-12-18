@@ -1,11 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llfloaterbuyland.cpp, newview/llfloaterbuyland.h,
-//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
-//   llinventory/llparcel.cpp, llinventory/llparcel.h,
-//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//   newview/llfloaterland.cpp, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, teleport to landing
+//     point)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
