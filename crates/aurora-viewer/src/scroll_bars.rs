@@ -140,7 +140,78 @@ pub fn style(bars: &ScrollBars, palette: Option<&Palette>) -> egui::style::Scrol
         line_size: LINE,
         handle_visuals: palette.filter(|_| bars.high_visibility).map(|p| look(p, width)),
         middle_click_autoscroll: bars.middle_click_autoscroll,
+        glyph_painter: Some(egui::style::ScrollGlyphPainter(paint_glyph)),
         ..egui::style::ScrollStyle::solid()
+    }
+}
+
+/// The filled Tabler caret pointing `towards` (the solid triangle the
+/// scroll bars of other viewers show).
+fn caret(towards: egui::Vec2) -> &'static str {
+    if towards.y < 0.0 {
+        "caret-up-filled"
+    } else if towards.y > 0.0 {
+        "caret-down-filled"
+    } else if towards.x < 0.0 {
+        "caret-left-filled"
+    } else {
+        "caret-right-filled"
+    }
+}
+
+/// A caret icon pointing `towards`, its triangle centred on `at` and
+/// `width` wide: the triangle is about 0.6 of its icon's width, and sits a
+/// twenty-fourth of the icon off its centre, towards the tip.
+fn paint_caret(painter: &egui::Painter, towards: egui::Vec2, at: egui::Pos2, width: f32, color: egui::Color32) {
+    let Some(texture) = crate::ui::icons::global(caret(towards)) else {
+        return;
+    };
+    let side = width / 0.6;
+    let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+    let centre = at - towards * (side / 24.0);
+    painter.image(
+        texture.id(),
+        egui::Rect::from_center_size(centre, egui::Vec2::splat(side)),
+        uv,
+        color,
+    );
+}
+
+/// Paints the arrows and the auto-scroll mark of every scroll area with
+/// Tabler carets, as AGENTS.md wants of every glyph (`glyph_painter`): an
+/// arrow button's caret as wide as egui's triangle was (0.6 of the
+/// button's side, 4 to 12 points); the mark a disc with an outline (a
+/// shape, round by the human's choice, 2026-12-18) and a caret for each
+/// way the list can move.
+fn paint_glyph(painter: &egui::Painter, glyph: egui::style::ScrollGlyph, rect: egui::Rect, foreground: egui::Color32, face: egui::Color32) {
+    use egui::style::ScrollGlyph;
+    let c = rect.center();
+    match glyph {
+        ScrollGlyph::Autoscroll { horizontal, vertical } => {
+            let radius = rect.width() * 0.5;
+            painter.circle(c, radius, face, egui::Stroke::new(1.0, foreground));
+            let (width, off) = (radius * 0.6, radius * 0.45);
+            let mut ways = Vec::new();
+            if vertical {
+                ways.extend([egui::vec2(0.0, -1.0), egui::vec2(0.0, 1.0)]);
+            }
+            if horizontal {
+                ways.extend([egui::vec2(-1.0, 0.0), egui::vec2(1.0, 0.0)]);
+            }
+            for towards in ways {
+                paint_caret(painter, towards, c + towards * off, width, foreground);
+            }
+        }
+        arrow => {
+            let towards = match arrow {
+                ScrollGlyph::ArrowUp => egui::vec2(0.0, -1.0),
+                ScrollGlyph::ArrowDown => egui::vec2(0.0, 1.0),
+                ScrollGlyph::ArrowLeft => egui::vec2(-1.0, 0.0),
+                _ => egui::vec2(1.0, 0.0),
+            };
+            let width = (rect.size().min_elem() * 0.6).clamp(4.0, 12.0);
+            paint_caret(painter, towards, c, width, foreground);
+        }
     }
 }
 
@@ -236,7 +307,10 @@ mod tests {
     #[test]
     fn every_width_has_a_strip_of_its_own() {
         for width in [Width::Standard, Width::Wide, Width::ExtraWide] {
-            let bars = ScrollBars { width, ..ScrollBars::DEFAULT };
+            let bars = ScrollBars {
+                width,
+                ..ScrollBars::DEFAULT
+            };
             let style = style(&bars, None);
             assert_eq!(style.bar_width, width.points());
             assert!(style.allocated_width() >= width.points() + style.bar_inner_margin);
@@ -332,5 +406,305 @@ mod tests {
         let bars: ScrollBars = serde_json::from_str(r#"{"width":"Wide"}"#).expect("width only");
         assert_eq!(bars.width, Width::Wide);
         assert!(bars.track_click_pages);
+    }
+}
+
+/// A real egui scroll area under these styles, driven by pointer events:
+/// what the user does on the bar and with the middle button.
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+
+    const ROWS_TALL: f32 = 20.0;
+    const VIEW: f32 = 300.0;
+
+    /// A list of `rows` rows of 20 points in a 300-point area at (0, 0),
+    /// and optionally a window in front of it over (100, 100)–(180, 180).
+    struct Bench {
+        ctx: egui::Context,
+        time: f64,
+        rows: usize,
+        front: bool,
+        modifiers: egui::Modifiers,
+        pointer: egui::Pos2,
+        /// The scroll area's inner rect and offset after the last frame.
+        inner: egui::Rect,
+        offset: f32,
+        /// Rows that act on a middle click by stopping the auto-scroll.
+        middle_click_rows: bool,
+    }
+
+    impl Bench {
+        fn new(bars: ScrollBars, rows: usize) -> Self {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            ctx.all_styles_mut(|s| {
+                s.spacing.scroll = style(&bars, Some(&p));
+                s.scroll_animation = egui::style::ScrollAnimation::none();
+            });
+            let mut bench = Self {
+                ctx,
+                time: 0.0,
+                rows,
+                front: false,
+                modifiers: egui::Modifiers::NONE,
+                pointer: egui::pos2(500.0, 500.0),
+                inner: egui::Rect::NOTHING,
+                offset: 0.0,
+                middle_click_rows: false,
+            };
+            // (the bar takes its strip from the frame after the one that
+            // measures the content)
+            for _ in 0..6 {
+                bench.frame(Vec::new());
+            }
+            bench
+        }
+
+        fn frame(&mut self, mut events: Vec<egui::Event>) {
+            self.time += 1.0 / 60.0;
+            events.insert(0, egui::Event::PointerMoved(self.pointer));
+            events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+                time: Some(self.time),
+                predicted_dt: 1.0 / 60.0,
+                events,
+                ..Default::default()
+            };
+            let (rows, front, middle_click_rows) = (self.rows, self.front, self.middle_click_rows);
+            let mut seen = (egui::Rect::NOTHING, 0.0);
+            crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                egui::Area::new(egui::Id::new("bench list"))
+                    .fixed_pos(egui::Pos2::ZERO)
+                    .show(&ctx, |ui| {
+                        ui.set_width(200.0);
+                        let out = egui::ScrollArea::vertical()
+                            .id_salt("list")
+                            .max_height(VIEW)
+                            .auto_shrink(false)
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                                for _ in 0..rows {
+                                    let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                                    if middle_click_rows && r.middle_clicked() {
+                                        egui::scroll_area::stop_autoscroll(ui.ctx());
+                                    }
+                                }
+                            });
+                        seen = (out.inner_rect, out.state.offset().y);
+                    });
+                if front {
+                    egui::Area::new(egui::Id::new("bench front"))
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(egui::pos2(100.0, 100.0))
+                        .show(&ctx, |ui| {
+                            ui.allocate_exact_size(egui::vec2(80.0, 80.0), egui::Sense::click());
+                        });
+                }
+            }));
+            (self.inner, self.offset) = seen;
+        }
+
+        fn button(&mut self, button: egui::PointerButton, pressed: bool) {
+            let event = egui::Event::PointerButton {
+                pos: self.pointer,
+                button,
+                pressed,
+                modifiers: self.modifiers,
+            };
+            self.frame(vec![event]);
+        }
+
+        fn move_to(&mut self, to: egui::Pos2, steps: usize) {
+            let from = self.pointer;
+            for i in 1..=steps {
+                self.pointer = from + (to - from) * (i as f32 / steps as f32);
+                self.frame(Vec::new());
+            }
+        }
+
+        /// The middle of the bar's strip, beside the content.
+        fn bar_x(&self) -> f32 {
+            let s = self.ctx.global_style().spacing.scroll;
+            self.inner.right() + s.bar_inner_margin + s.bar_width * 0.5
+        }
+
+        /// Grabs the handle at the top of the bar and drags it `by` points
+        /// down; the offset the drag gave.
+        fn drag_handle(&mut self, by: f32) -> f32 {
+            let start = egui::pos2(self.bar_x(), self.inner.top() + 4.0);
+            self.pointer = start;
+            self.frame(Vec::new());
+            self.button(egui::PointerButton::Primary, true);
+            self.move_to(start + egui::vec2(0.0, by), 20);
+            let offset = self.offset;
+            self.button(egui::PointerButton::Primary, false);
+            offset
+        }
+    }
+
+    fn wide() -> ScrollBars {
+        ScrollBars {
+            width: Width::Wide,
+            ..ScrollBars::DEFAULT
+        }
+    }
+
+    /// Shift makes a drag slower than a plain one on a short list as on a
+    /// long one: on a short list, one line per point (the first rule) was
+    /// faster than the plain drag.
+    #[test]
+    fn shift_drags_slower_than_a_plain_drag_on_short_and_long_lists() {
+        for rows in [30, 2000] {
+            let plain = Bench::new(wide(), rows).drag_handle(40.0);
+            let mut fine = Bench::new(wide(), rows);
+            fine.modifiers = egui::Modifiers::SHIFT;
+            let fine = fine.drag_handle(40.0);
+            assert!(plain > 0.0, "{rows} rows: the plain drag scrolls");
+            assert!(fine > 0.0, "{rows} rows: the fine drag scrolls");
+            assert!(fine < plain * 0.5, "{rows} rows: Shift {fine} against plain {plain}");
+            assert!(fine <= 40.0 * LINE + 1.0, "{rows} rows: at most a line per point");
+        }
+    }
+
+    /// Without Shift, the plain drag is the drag of before: the handle
+    /// follows the pointer.
+    #[test]
+    fn without_fine_control_shift_changes_nothing() {
+        let bars = ScrollBars {
+            fine_drag: false,
+            ..wide()
+        };
+        let plain = Bench::new(bars, 30).drag_handle(40.0);
+        let mut shifted = Bench::new(bars, 30);
+        shifted.modifiers = egui::Modifiers::SHIFT;
+        assert_eq!(shifted.drag_handle(40.0), plain);
+    }
+
+    /// A press on the track below the handle moves one page (the view less
+    /// a line), not the handle under the pointer; off, it jumps there.
+    #[test]
+    fn a_press_on_the_track_moves_a_page() {
+        let mut b = Bench::new(wide(), 100);
+        b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Primary, true);
+        assert_eq!(b.offset, VIEW - LINE, "one page, the view less a line");
+        b.button(egui::PointerButton::Primary, false);
+
+        let jump = ScrollBars {
+            track_click_pages: false,
+            ..wide()
+        };
+        let mut b = Bench::new(jump, 100);
+        b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Primary, true);
+        b.frame(Vec::new());
+        assert!(b.offset > VIEW, "the handle jumps under the pointer: {}", b.offset);
+    }
+
+    /// A list that grows while its handle is held does not slide under the
+    /// pointer: the scroll range stays the one the drag started with.
+    #[test]
+    fn a_list_that_grows_during_a_drag_stays_under_the_pointer() {
+        let mut b = Bench::new(wide(), 60);
+        let start = egui::pos2(b.bar_x(), b.inner.top() + 4.0);
+        b.pointer = start;
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Primary, true);
+        b.move_to(start + egui::vec2(0.0, 60.0), 20);
+        let held = b.offset;
+        assert!(held > 0.0);
+        b.rows = 120;
+        for _ in 0..3 {
+            b.frame(Vec::new());
+        }
+        assert_eq!(b.offset, held, "the rows doubled under a still pointer");
+    }
+
+    fn autoscroll() -> ScrollBars {
+        ScrollBars {
+            middle_click_autoscroll: true,
+            ..ScrollBars::DEFAULT
+        }
+    }
+
+    /// A middle click in place keeps the list scrolling towards the pointer
+    /// until the next press; it starts only with the setting on.
+    #[test]
+    fn a_middle_click_scrolls_towards_the_pointer_until_the_next_press() {
+        for (bars, on) in [(autoscroll(), true), (ScrollBars::DEFAULT, false)] {
+            let mut b = Bench::new(bars, 200);
+            b.pointer = egui::pos2(60.0, 60.0);
+            b.frame(Vec::new());
+            b.button(egui::PointerButton::Middle, true);
+            b.button(egui::PointerButton::Middle, false);
+            b.move_to(egui::pos2(60.0, 160.0), 10);
+            for _ in 0..10 {
+                b.frame(Vec::new());
+            }
+            if !on {
+                assert_eq!(b.offset, 0.0, "off by default");
+                continue;
+            }
+            assert!(b.offset > 0.0, "scrolls down towards the pointer");
+            b.button(egui::PointerButton::Primary, true);
+            let stopped = b.offset;
+            for _ in 0..10 {
+                b.frame(Vec::new());
+            }
+            assert_eq!(b.offset, stopped, "the next press stops it");
+        }
+    }
+
+    /// A middle click on a window in front of the list does not scroll the
+    /// list behind it, and a clicked auto-scroll stops when the pointer goes
+    /// over that window.
+    #[test]
+    fn the_auto_scroll_stays_on_its_own_window() {
+        let mut b = Bench::new(autoscroll(), 200);
+        b.front = true;
+        b.pointer = egui::pos2(140.0, 140.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Middle, true);
+        b.button(egui::PointerButton::Middle, false);
+        b.move_to(egui::pos2(140.0, 175.0), 5);
+        for _ in 0..10 {
+            b.frame(Vec::new());
+        }
+        assert_eq!(b.offset, 0.0, "the list behind the front window");
+
+        b.pointer = egui::pos2(40.0, 40.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Middle, true);
+        b.button(egui::PointerButton::Middle, false);
+        b.move_to(egui::pos2(40.0, 250.0), 10);
+        assert!(b.offset > 0.0, "the list itself scrolls");
+        b.move_to(egui::pos2(140.0, 140.0), 3);
+        let left = b.offset;
+        for _ in 0..10 {
+            b.frame(Vec::new());
+        }
+        assert_eq!(b.offset, left, "over the front window it stops");
+    }
+
+    /// A row that gives the middle click its own meaning (the inventory
+    /// explorer's tab behind) wins: no auto-scroll after it.
+    #[test]
+    fn a_row_that_takes_the_middle_click_stops_the_auto_scroll() {
+        let mut b = Bench::new(autoscroll(), 200);
+        b.middle_click_rows = true;
+        b.pointer = egui::pos2(60.0, 60.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Middle, true);
+        b.button(egui::PointerButton::Middle, false);
+        b.move_to(egui::pos2(60.0, 250.0), 10);
+        for _ in 0..10 {
+            b.frame(Vec::new());
+        }
+        assert_eq!(b.offset, 0.0);
     }
 }
