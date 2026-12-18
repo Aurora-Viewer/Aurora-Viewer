@@ -89,12 +89,14 @@ impl<H: Hold> KeepAwake<H> {
     }
 }
 
-/// Whether the main window counts as in front: `App::focused` starts `true`
-/// before any focus event (the first focus at the start is not a return),
-/// and Windows sends no `Focused(false)` to a window that opens behind
-/// another, so only a focus the window was told of counts.
-pub(crate) fn main_in_front(focus_heard: bool, focused: bool) -> bool {
-    focus_heard && focused
+/// Whether the display is to be kept awake: a viewer window in front (the
+/// main one or one taken out of it), and none hidden by Quit for the
+/// logout and shutdown waits. `App::focused` starts `true` before any focus
+/// event (the first focus at the start is not a return), and Windows sends
+/// no `Focused(false)` to a window that opens behind another, so the main
+/// window counts only with a focus it was told of (`focus_heard`).
+pub(crate) fn wanted(quit_hidden: bool, focus_heard: bool, focused: bool, outside_focused: bool) -> bool {
+    !quit_hidden && ((focus_heard && focused) || outside_focused)
 }
 
 /// What to ask the system: `Some(true)` to keep the display awake,
@@ -460,9 +462,17 @@ mod tests {
 
     #[test]
     fn the_main_window_is_in_front_only_once_its_focus_was_heard() {
-        assert!(!main_in_front(false, true), "the start's presumed focus does not count");
-        assert!(main_in_front(true, true));
-        assert!(!main_in_front(true, false));
-        assert!(!main_in_front(false, false));
+        // (quit_hidden, focus_heard, focused, outside_focused)
+        assert!(!wanted(false, false, true, false), "the start's presumed focus does not count");
+        assert!(wanted(false, true, true, false));
+        assert!(!wanted(false, true, false, false));
+        assert!(!wanted(false, false, false, false));
+        assert!(wanted(false, false, true, true), "a window taken out has its own focus");
+    }
+
+    #[test]
+    fn windows_hidden_by_quit_let_the_display_sleep() {
+        assert!(!wanted(true, true, true, false));
+        assert!(!wanted(true, true, true, true));
     }
 }

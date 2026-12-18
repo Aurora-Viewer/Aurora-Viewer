@@ -29641,6 +29641,11 @@ impl ApplicationHandler for App {
             self.resumed(event_loop);
             return;
         }
+        // (before the return below: Quit's hidden windows let go of it)
+        self.keep_awake.update(
+            crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
+            Instant::now(),
+        );
         if self.exit_windows_hidden {
             // A hidden window need not receive redraws. Finish the last scene
             // capture if requested, then only pump LogoutReply and the quit timer.
@@ -29675,9 +29680,6 @@ impl ApplicationHandler for App {
         }
         self.record_window_geometry(event_loop);
         self.attention_window();
-        let main_in_front = crate::keep_awake::main_in_front(self.focus_heard, self.focused);
-        self.keep_awake
-            .update(crate::outside::in_front(main_in_front, self.outside.focused()), Instant::now());
         self.external_links();
         self.game_control_dispatch(event_loop);
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {
