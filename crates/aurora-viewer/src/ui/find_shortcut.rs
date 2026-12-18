@@ -26,8 +26,16 @@
 //! ([`take`]), and by the app before it runs the viewer's shortcut bound to
 //! these keys ([`window_takes_it`]). `scripts/focus.rs` tracks script
 //! activation and dispatches the key after all editor commands have run.
+//!
+//! Each window of the viewer (its own, and each one outside it,
+//! `outside.rs`) has its keyboard, its pointer and its layers: egui keeps
+//! the focus per window, and draws a window outside on its own background
+//! layer, the same layer id as the world's background in the viewer's
+//! window. The rule is asked within one window, with the find windows drawn
+//! in it only: a conversation outside never takes Ctrl+F pressed over the
+//! world (#6494, #5571: the key then did nothing in the viewer's window).
 
-use egui::{Id, LayerId};
+use egui::{Id, LayerId, ViewportId};
 
 /// Where the keyboard is when Ctrl+F is pressed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,10 +75,15 @@ pub fn owner(keyboard: Keyboard, pointer: Option<LayerId>) -> Owner {
 /// A window with a find bar, as it said on the last frame it was drawn.
 #[derive(Clone)]
 struct Claim {
+    /// The window (egui's viewport) it is drawn in.
+    viewport: ViewportId,
     layer: LayerId,
     /// Its fields: the keyboard in one of them is the keyboard in the window.
     fields: Vec<Id>,
     frame: u64,
+    /// The rule gave it Ctrl+F on that frame, in its window: what a key
+    /// its window outside hands on to the viewer is asked against.
+    takes: bool,
 }
 
 fn claims_id() -> Id {
@@ -88,20 +101,39 @@ fn claims(ctx: &egui::Context) -> Vec<Claim> {
 
 fn claim(ctx: &egui::Context, layer: LayerId, fields: &[Id]) {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let viewport = ctx.viewport_id();
     ctx.data_mut(|d| {
         let claims = d.get_temp_mut_or_default::<Vec<Claim>>(claims_id());
-        claims.retain(|claim| claim.layer != layer && claim.frame + 1 >= frame);
+        claims.retain(|claim| (claim.viewport, claim.layer) != (viewport, layer) && claim.frame + 1 >= frame);
         claims.push(Claim {
+            viewport,
             layer,
             fields: fields.to_vec(),
             frame,
+            takes: false,
         });
     });
 }
 
-/// Who gets Ctrl+F now: the rule on where the keyboard and the pointer are.
+/// Note whether the rule gave Ctrl+F to the find window of `layer`, in the
+/// window of the pass under way.
+fn note_takes(ctx: &egui::Context, layer: LayerId, takes: bool) {
+    let viewport = ctx.viewport_id();
+    ctx.data_mut(|d| {
+        let claims = d.get_temp_mut_or_default::<Vec<Claim>>(claims_id());
+        if let Some(claim) = claims.iter_mut().find(|claim| (claim.viewport, claim.layer) == (viewport, layer)) {
+            claim.takes = takes;
+        }
+    });
+}
+
+/// Who gets Ctrl+F now: the rule on where the keyboard and the pointer are,
+/// in the window of the pass under way (the viewer's own between passes),
+/// with the find windows drawn in that window only.
 pub fn current_owner(ctx: &egui::Context) -> Owner {
-    let claims = claims(ctx);
+    let viewport = ctx.viewport_id();
+    let mut claims = claims(ctx);
+    claims.retain(|claim| claim.viewport == viewport);
     let keyboard = if super::scripts::editor_focused(ctx) {
         Keyboard::ScriptEditor
     } else {
@@ -127,7 +159,9 @@ pub fn current_owner(ctx: &egui::Context) -> Owner {
 pub fn take(ui: &egui::Ui, own: &[Id]) -> bool {
     let ctx = ui.ctx();
     claim(ctx, ui.layer_id(), own);
-    current_owner(ctx) == Owner::FindWindow(ui.layer_id()) && consume_find(ctx)
+    let takes = current_owner(ctx) == Owner::FindWindow(ui.layer_id());
+    note_takes(ctx, ui.layer_id(), takes);
+    takes && consume_find(ctx)
 }
 
 /// Consume a Ctrl/Cmd+F press, that exact chord: Ctrl+Shift+F is the viewer's
@@ -147,9 +181,17 @@ pub fn consume_find(ctx: &egui::Context) -> bool {
 }
 
 /// A window keeps Ctrl+F for its own find: the viewer's shortcut on these
-/// keys does not run.
-pub fn window_takes_it(ctx: &egui::Context) -> bool {
-    current_owner(ctx) != Owner::Search
+/// keys does not run. `outside`: the key was pressed in that window outside
+/// the viewer's, which handed it on (a key none of its fields reads):
+/// asked as that window's last pass answered, where its own keyboard and
+/// pointer were. `None`: pressed in the viewer's own window.
+pub fn window_takes_it(ctx: &egui::Context, outside: Option<ViewportId>) -> bool {
+    match outside {
+        Some(viewport) if viewport != ViewportId::ROOT => {
+            super::scripts::editor_focused(ctx) || claims(ctx).iter().any(|claim| claim.viewport == viewport && claim.takes)
+        }
+        _ => current_owner(ctx) != Owner::Search,
+    }
 }
 
 #[cfg(test)]
@@ -217,7 +259,7 @@ mod tests {
         frame(&mut frames, vec![egui::Event::PointerMoved(pointer)]);
         frame(&mut frames, Vec::new());
         // the key arrives between two frames: the app asks first
-        let yields = window_takes_it(&frames.ctx);
+        let yields = window_takes_it(&frames.ctx, None);
         let key = egui::Event::Key {
             key: egui::Key::F,
             physical_key: None,
@@ -282,8 +324,113 @@ mod tests {
         };
         frame(&mut frames, true);
         frame(&mut frames, true);
-        assert!(window_takes_it(&frames.ctx));
+        assert!(window_takes_it(&frames.ctx, None));
         frame(&mut frames, false);
-        assert!(!window_takes_it(&frames.ctx));
+        assert!(!window_takes_it(&frames.ctx, None));
+    }
+
+    /// A conversation in a window outside the viewer's (an egui viewport of
+    /// its own, drawn on that window's background layer, the layer id of the
+    /// world's background in the viewer's window), the keyboard left in its
+    /// chat field, then a click on the world (#6494, #5571): Ctrl+F pressed
+    /// over the world is the viewer's Search, and the window outside does
+    /// not take it. A Ctrl+F its window hands on (the pointer over it, the
+    /// keyboard nowhere in it) is its own, not the Search too.
+    #[test]
+    fn a_find_window_outside_takes_ctrl_f_in_its_own_window_only() {
+        use std::cell::{Cell, RefCell};
+        use std::rc::Rc;
+        const FIELD: &str = "find_shortcut_outside_field";
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let outside = ViewportId::from_hash_of("find_shortcut_outside");
+        let pending: Rc<RefCell<Vec<egui::Event>>> = Rc::default();
+        let for_pass = pending.clone();
+        egui::Context::set_immediate_viewport_renderer(move |ctx, viewport| {
+            let egui::ImmediateViewport {
+                ids, mut viewport_ui_cb, ..
+            } = viewport;
+            let info = egui::ViewportInfo {
+                parent: Some(ids.parent),
+                ..Default::default()
+            };
+            let input = egui::RawInput {
+                viewport_id: ids.this,
+                viewports: std::iter::once((ids.this, info)).collect(),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))),
+                events: std::mem::take(&mut *for_pass.borrow_mut()),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| viewport_ui_cb(ui));
+            out.textures_delta.clear();
+        });
+        let taken = Rc::new(Cell::new(false));
+        let focus_outside = Rc::new(Cell::new(false));
+        let frame = |root: Vec<egui::Event>, inside: Vec<egui::Event>| {
+            *pending.borrow_mut() = inside;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 800.0))),
+                events: root,
+                ..Default::default()
+            };
+            let (taken, focus_outside) = (taken.clone(), focus_outside.clone());
+            let mut out = ctx.run_ui(input, |ui| {
+                // the world, on the background of the viewer's window
+                ui.interact(ui.max_rect(), Id::unique("find_shortcut_world"), egui::Sense::click());
+                ui.ctx()
+                    .show_viewport_immediate(outside, egui::ViewportBuilder::default(), |ui, _| {
+                        let mut text = String::new();
+                        ui.add(egui::TextEdit::singleline(&mut text).id(Id::unique(FIELD)));
+                        if focus_outside.take() {
+                            ui.ctx().memory_mut(|m| m.request_focus(Id::unique(FIELD)));
+                        }
+                        taken.set(take(ui, &[Id::unique(FIELD)]));
+                    });
+            });
+            out.textures_delta.clear();
+        };
+        let ctrl_f = || egui::Event::Key {
+            key: egui::Key::F,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        // the keyboard in the window outside, then the pointer over the world
+        focus_outside.set(true);
+        frame(Vec::new(), vec![egui::Event::PointerMoved(egui::pos2(100.0, 100.0))]);
+        frame(vec![egui::Event::PointerMoved(ON_WORLD)], vec![egui::Event::PointerGone]);
+        frame(Vec::new(), Vec::new());
+        // the same layer id on both sides: what the rule mixed up
+        assert_eq!(ctx.layer_id_at(ON_WORLD), Some(LayerId::background()));
+        assert!(!window_takes_it(&ctx, None), "Ctrl+F over the world is the Search");
+        frame(vec![ctrl_f()], Vec::new());
+        assert!(!taken.get(), "nor does the window outside take it");
+        // the keyboard nowhere in the window outside, the pointer over it:
+        // a Ctrl+F it hands on is its own, and only its own
+        frame(
+            Vec::new(),
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(390.0, 290.0),
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(
+            Vec::new(),
+            vec![egui::Event::PointerButton {
+                pos: egui::pos2(390.0, 290.0),
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        frame(Vec::new(), vec![egui::Event::PointerMoved(egui::pos2(200.0, 150.0))]);
+        frame(Vec::new(), Vec::new());
+        assert!(window_takes_it(&ctx, Some(outside)), "handed on by its window");
+        assert!(!window_takes_it(&ctx, None), "the viewer's window keeps its own rule");
+        frame(Vec::new(), vec![ctrl_f()]);
+        assert!(taken.get());
     }
 }
