@@ -47,6 +47,9 @@ pub(super) enum Operation {
     LeftToRight,
     RightToLeft,
     ResetJoint,
+    /// The open tab's joints: the body, the face, the hands… (Aurora's own,
+    /// after Anamnesis's Reset Body / Reset Expression).
+    ResetGroup,
     ResetAll,
     TPose,
     WorldLock,
@@ -57,7 +60,14 @@ impl Editor {
         // the joint actions go to every selected joint, as the Legacy
         // Viewer's loop over FSFloaterPoser::getUiSelectedPoserJoints
         let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
-        let reset = self.reset_joints();
+        let reset = match operation {
+            Operation::ResetGroup => self.group_joints(rig),
+            _ => self.reset_joints(),
+        };
+        // a tab with nothing to reset is no step: redo stays
+        if matches!(operation, Operation::ResetGroup) && !self.reset_available(rig, operation) {
+            return;
+        }
         let release = self.poser.export_on_screen();
         let mut held: Vec<usize> = Vec::new();
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
@@ -110,7 +120,7 @@ impl Editor {
             // in Mirror the counterpart is reset too, as the Legacy Viewer's
             // mirror style does (FSPoserAnimator::resetJoint,
             // indra/newview/fsposeranimator.cpp)
-            Operation::ResetJoint => {
+            Operation::ResetJoint | Operation::ResetGroup => {
                 for &b in &reset {
                     pose.rotations[b] = session.base.rotations[b];
                     pose.origin[b] = session.base.origin[b];
@@ -122,7 +132,8 @@ impl Editor {
             }
             Operation::ResetAll => *pose = (*session.base).clone(),
             Operation::TPose => {
-                *pose = (*session.base).clone();
+                // from the capture: a T-pose keeps no starting point's moves
+                *pose = (*session.capture).clone();
                 pose.rotations.clone_from(&rig.local_rot);
                 // from here on the whole pose is the user's: it exports in
                 // full (FSPoserAnimator::setAllAvatarStartingRotationsToZero)
@@ -410,18 +421,47 @@ impl Editor {
             }
         })
     }
+    /// The joints `ResetGroup` resets: every joint of the open tab, shown or
+    /// not (an Other bone no mesh uses).
+    pub(super) fn group_joints(&self, rig: &Rig) -> Vec<usize> {
+        (0..rig.len())
+            .filter(|&b| group(&rig.canonical_names[b]) == self.poser.group)
+            .collect()
+    }
+    /// The reset a click on a reset button makes: the selected joint, with
+    /// Ctrl the open tab's joints, with Shift the whole pose.
+    pub(super) fn reset_clicked(ui: &egui::Ui) -> Operation {
+        let modifiers = ui.input(|i| i.modifiers);
+        if modifiers.shift {
+            return Operation::ResetAll;
+        }
+        if modifiers.ctrl {
+            return Operation::ResetGroup;
+        }
+        Operation::ResetJoint
+    }
+    /// "Reset the face" and the like: the open tab's reset.
+    pub(super) fn reset_group_label(&self) -> &'static str {
+        aurora_i18n::text(match self.poser.group {
+            0 => "poser-reset-body",
+            1 => "poser-reset-face",
+            2 => "poser-reset-hands",
+            OTHER_GROUP => "poser-reset-misc",
+            _ => "poser-reset-physics",
+        })
+    }
     /// The joint's reset: a click resets the selected joint (both sides in
-    /// Mirror), Shift + click the whole pose, as Whole pose › Reset all
-    /// (Aurora's shortcut; Ctrl+Z undoes either).
+    /// Mirror), Ctrl + click the open tab's joints, Shift + click the whole
+    /// pose, as Whole pose › Reset all (Aurora's shortcuts; Ctrl+Z undoes
+    /// any).
     pub(super) fn reset_button(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig, frame: &Frame) {
         let tip = format!(
             "{}\n{}",
             aurora_i18n::text("poser-tip-reset"),
-            aurora_i18n::text("poser-tip-reset-detail")
+            aurora_i18n::text("poser-tip-reset-parts-detail")
         );
         if widgets::icon_button(ui, p, "restore", &tip, true) {
-            let whole = ui.input(|i| i.modifiers.shift);
-            self.pose_operation(rig, frame, if whole { Operation::ResetAll } else { Operation::ResetJoint });
+            self.pose_operation(rig, frame, Self::reset_clicked(ui));
         }
     }
     pub(super) fn joint_controls(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig, frame: &Frame) {
@@ -609,6 +649,9 @@ impl Editor {
         ui.add_space(14.0);
         bones::caption(ui, p, aurora_i18n::text("poser-whole-pose"));
         ui.horizontal_wrapped(|ui| {
+            if ui.button(self.reset_group_label()).clicked() {
+                self.pose_operation(rig, frame, Operation::ResetGroup);
+            }
             for (operation, key) in [
                 (Operation::Flip, "poser-flip"),
                 (Operation::LeftToRight, "poser-symmetry-lr"),
@@ -620,7 +663,35 @@ impl Editor {
                     self.pose_operation(rig, frame, operation);
                 }
             }
+            let edited = self.starting_point_movable(rig);
+            let button = ui
+                .add_enabled(edited, egui::Button::new(aurora_i18n::text("poser-starting-point")))
+                .on_hover_text(aurora_i18n::text("poser-starting-point-tip"))
+                .on_disabled_hover_text(aurora_i18n::text("poser-starting-point-tip"));
+            if button.clicked() {
+                self.set_starting_point(rig, frame);
+            }
         });
+    }
+    /// Whether Set as starting point would change anything: posing, with
+    /// a joint edited.
+    fn starting_point_movable(&self, rig: &Rig) -> bool {
+        self.poser
+            .sessions
+            .get(&self.poser.subject)
+            .filter(|s| s.enabled)
+            .is_some_and(|s| (0..rig.len()).any(|b| s.edited(b)))
+    }
+    /// The subject's pose becomes the starting point of its resets.
+    pub(super) fn set_starting_point(&mut self, rig: &Rig, frame: &Frame) {
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return;
+        };
+        if !session.enabled {
+            return;
+        }
+        session.set_starting_point(rig, frame.model);
+        self.refresh = true;
     }
 }
 /// The Rotation value (`Editor::joint_value`'s frame) a drag of the ball by

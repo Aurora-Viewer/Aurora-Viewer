@@ -13501,7 +13501,6 @@ poser-tip-sliders-show-detail = Her eksen için bir kaydırıcı gösterir.
 poser-tip-sliders-hide = İnce ayar
 poser-tip-sliders-hide-detail = Kaydırıcıları gizler.
 poser-tip-reset = Eklemi sıfırla
-poser-tip-reset-detail = Shift+tıklama tüm pozu sıfırlar. Ctrl+Z ikisini de geri alır.
 poser-tip-reset-joint = Sıfırla: { $joint }
 poser-tip-reset-pose = Tüm pozu sıfırla
 poser-tip-reset-pose-detail = Her eklem başladığı yere döner. Ctrl+Z bunu geri alır.

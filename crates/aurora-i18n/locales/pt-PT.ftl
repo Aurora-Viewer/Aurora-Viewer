@@ -13544,7 +13544,6 @@ poser-tip-sliders-show-detail = Mostrar um cursor para cada eixo.
 poser-tip-sliders-hide = Ajuste fino
 poser-tip-sliders-hide-detail = Ocultar os cursores.
 poser-tip-reset = Repor a articulação
-poser-tip-reset-detail = Shift+clique repõe a pose inteira. Ctrl+Z anula qualquer um deles.
 poser-tip-reset-joint = Repor { $joint }
 poser-tip-reset-pose = Repor a pose inteira
 poser-tip-reset-pose-detail = Todas as articulações voltam ao ponto de partida. Ctrl+Z anula.

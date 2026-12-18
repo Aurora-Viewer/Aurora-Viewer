@@ -326,6 +326,12 @@ pub(super) struct Session {
     /// Editor-only creation paths bind to Scene's authoritative rest on the
     /// next animation tick, before rendering the pose.
     pub rest_initialized: bool,
+    /// The pose captured when posing started: saves, exports and loads
+    /// measure translations and scales from it, the subject's shape.
+    pub capture: Arc<Pose>,
+    /// The starting point: what resets go back to and edits are counted
+    /// from. The capture at first; Set as starting point moves it to the
+    /// pose (`set_starting_point`).
     pub base: Arc<Pose>,
     pub pose: Arc<Pose>,
     pub enabled: bool,
@@ -342,6 +348,7 @@ impl Session {
         Self {
             rest,
             rest_initialized: false,
+            capture: pose.clone(),
             base: pose.clone(),
             pose,
             enabled: true,
@@ -363,7 +370,7 @@ impl Session {
             return;
         }
         let old = &self.rest;
-        for pose in [&mut self.base, &mut self.pose]
+        for pose in [&mut self.capture, &mut self.base, &mut self.pose]
             .into_iter()
             .chain(self.undo.iter_mut())
             .chain(self.redo.iter_mut())
@@ -390,10 +397,46 @@ impl Session {
         to.push(std::mem::replace(&mut self.pose, pose));
         true
     }
+    /// The pose as it is becomes the starting point (Aurora's own, after
+    /// Anamnesis's Update baseline, Anamnesis/Actor/Pages/PosePage.xaml.cs):
+    /// resets come back to it and no joint counts as edited. Saves keep
+    /// every change since the capture. Not an undo step: the pose is the
+    /// same. It holds no pin: a reset takes pins off, whichever it is. So
+    /// it keeps the channels the pins show (`resolved`), which a slider's
+    /// edit leaves unsolved, and the pose takes them too: the same on
+    /// screen, and no joint edited. Each pin then holds its joint where
+    /// those channels put it: pins on one arm can stop short of their
+    /// targets, and solving the kept channels for the old targets again
+    /// would move the joints once more.
+    pub fn set_starting_point(&mut self, rig: &Rig, model: Mat4) {
+        let shown = self.pose.resolved(rig, model);
+        let pose = Arc::make_mut(&mut self.pose);
+        pose.rotations = shown.rotations;
+        pose.positions = shown.positions;
+
+        let joints = rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &pose.scales);
+        for (bone, target) in &mut pose.locks {
+            *target = model * joints[*bone];
+        }
+
+        let mut base = pose.clone();
+        base.locks.clear();
+        self.base = Arc::new(base);
+    }
     pub fn edited(&self, bone: usize) -> bool {
-        self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
-            || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
-            || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
+        moved(&self.pose, &self.base, bone)
+    }
+    /// Whether the joint differs from the capture: what closing loses and a
+    /// save keeps, wherever the starting point is.
+    pub fn posed(&self, bone: usize) -> bool {
+        moved(&self.pose, &self.capture, bone)
+    }
+    /// Whether a reset would change the joint: `edited`, or what only an
+    /// export shows (its origin, whether its rotation is held).
+    pub fn resettable(&self, bone: usize) -> bool {
+        self.edited(bone)
+            || self.pose.origin[bone].dot(self.base.origin[bone]).abs() < SAME_TURN
+            || self.pose.hold_rotation[bone] != self.base.hold_rotation[bone]
     }
     /// The pose an export writes: the user's changes on the rest skeleton,
     /// without what the captured pose brought (FSPoserAnimator::
@@ -405,7 +448,7 @@ impl Session {
         let pose = Pose {
             rotations: (0..rig.len()).map(|b| resolved.authored_rotation(rig, b)).collect(),
             positions: (0..rig.len())
-                .map(|b| rig.local_pos[b] + resolved.positions[b] - self.base.positions[b])
+                .map(|b| rig.local_pos[b] + resolved.positions[b] - self.capture.positions[b])
                 .collect(),
             scales: rig.scale.clone(),
             locks: HashMap::new(),
@@ -442,4 +485,16 @@ fn rebase_pose(pose: &mut Pose, old: &SkeletonBase, new: &SkeletonBase) {
 pub(super) fn mirrored(rig: &Rig, q: Quat, from: usize, to: usize) -> Quat {
     let relative = rig.local_rot[from].inverse() * q;
     (rig.local_rot[to] * Quat::from_xyzw(-relative.x, relative.y, -relative.z, relative.w)).normalize()
+}
+/// Two rotations at least this close (the dot of their quaternions) are the
+/// same turn.
+const SAME_TURN: f32 = 0.9999999;
+/// Two positions or scales at most this far apart (squared) are the same.
+const SAME_PLACE: f32 = 1e-10;
+
+/// Whether `bone` is turned, moved or sized differently in the two poses.
+fn moved(pose: &Pose, other: &Pose, bone: usize) -> bool {
+    pose.rotations[bone].dot(other.rotations[bone]).abs() < SAME_TURN
+        || pose.positions[bone].distance_squared(other.positions[bone]) > SAME_PLACE
+        || pose.scales[bone].distance_squared(other.scales[bone]) > SAME_PLACE
 }

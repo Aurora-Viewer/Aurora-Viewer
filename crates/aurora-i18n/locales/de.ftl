@@ -13635,7 +13635,6 @@ poser-tip-sliders-show-detail = Für jede Achse einen Schieberegler anzeigen.
 poser-tip-sliders-hide = Feinabstimmung
 poser-tip-sliders-hide-detail = Schieberegler ausblenden.
 poser-tip-reset = Gelenk zurücksetzen
-poser-tip-reset-detail = Umschalt+Klick setzt die gesamte Pose zurück. Strg+Z macht beides rückgängig.
 poser-tip-reset-joint = { $joint } zurücksetzen
 poser-tip-reset-pose = Gesamte Pose zurücksetzen
 poser-tip-reset-pose-detail = Jedes Gelenk kehrt an seinen Ausgangspunkt zurück. Strg+Z macht es rückgängig.

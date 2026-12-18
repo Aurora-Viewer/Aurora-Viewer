@@ -13486,7 +13486,6 @@ poser-tip-sliders-show-detail = Vis en glidebryter for hver akse.
 poser-tip-sliders-hide = Finjuster
 poser-tip-sliders-hide-detail = Skjul glidebryterne.
 poser-tip-reset = Tilbakestill ledd
-poser-tip-reset-detail = Shift+klikk tilbakestiller hele posituren. Ctrl+Z angrer begge.
 poser-tip-reset-joint = Tilbakestill { $joint }
 poser-tip-reset-pose = Tilbakestill hele posituren
 poser-tip-reset-pose-detail = Alle ledd går tilbake til der de startet. Ctrl+Z angrer det.

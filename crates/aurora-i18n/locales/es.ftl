@@ -13560,7 +13560,6 @@ poser-tip-sliders-show-detail = Mostrar un control deslizante para cada eje.
 poser-tip-sliders-hide = Ajuste fino
 poser-tip-sliders-hide-detail = Ocultar los controles deslizantes.
 poser-tip-reset = Restablecer la articulación
-poser-tip-reset-detail = Mayús+clic restablece toda la pose. Ctrl+Z deshace cualquiera de los dos.
 poser-tip-reset-joint = Restablecer { $joint }
 poser-tip-reset-pose = Restablecer toda la pose
 poser-tip-reset-pose-detail = Cada articulación vuelve a su posición inicial. Ctrl+Z lo deshace.

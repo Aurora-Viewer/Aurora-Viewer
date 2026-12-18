@@ -3710,24 +3710,33 @@ fn compact_reset_greys_out_when_it_would_change_nothing() {
     let frame = Frame::new(&world).unwrap();
     editor.select(left, &rig, &frame);
     editor.poser.side = Side::Left;
-    assert!(!editor.reset_available(false), "an untouched joint has nothing to reset");
-    assert!(!editor.reset_available(true), "nor an untouched pose");
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "an untouched joint has nothing to reset"
+    );
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetAll),
+        "nor an untouched pose"
+    );
     // only the counterpart bent: one side has nothing, Mirror resets it too
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     Arc::make_mut(&mut session.pose).rotations[right] = Quat::from_rotation_z(0.6) * session.base.rotations[right];
-    assert!(!editor.reset_available(false));
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetJoint));
     editor.poser.side = Side::Mirror;
     assert!(
-        editor.reset_available(false),
+        editor.reset_available(&rig, controls::Operation::ResetJoint),
         "Mirror resets both sides (FSPoserAnimator::resetJoint)"
     );
-    assert!(editor.reset_available(true), "Shift: the whole pose has an edit");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetAll),
+        "Shift: the whole pose has an edit"
+    );
     // a lock alone is something the reset removes
     editor.poser.side = Side::Left;
     editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
-    assert!(!editor.reset_available(true));
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetAll));
     editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
-    assert!(editor.reset_available(false) && editor.reset_available(true));
+    assert!(editor.reset_available(&rig, controls::Operation::ResetJoint) && editor.reset_available(&rig, controls::Operation::ResetAll));
 }
 
 #[test]
@@ -3884,10 +3893,13 @@ fn the_reset_greys_out_once_posing_is_stopped() {
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     session.enabled = true;
     Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::from_rotation_z(0.6) * session.base.rotations[elbow];
-    assert!(editor.reset_available(false) && editor.reset_available(true), "posing, edited: lit");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetJoint) && editor.reset_available(&rig, controls::Operation::ResetAll),
+        "posing, edited: lit"
+    );
     editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
     assert!(
-        !editor.reset_available(false) && !editor.reset_available(true),
+        !editor.reset_available(&rig, controls::Operation::ResetJoint) && !editor.reset_available(&rig, controls::Operation::ResetAll),
         "stopped: the reset would change nothing (pose_operation leaves a stopped pose)"
     );
 }
@@ -4152,6 +4164,267 @@ fn the_body_outline_stops_at_the_neck_and_leaves_the_head_to_the_face() {
 }
 
 #[test]
+fn a_group_reset_restores_the_open_tab_and_keeps_the_rest() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (jaw, elbow) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"]);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    for bone in [jaw, elbow] {
+        Arc::make_mut(&mut session.pose).rotations[bone] = Quat::from_rotation_z(0.5) * session.base.rotations[bone];
+    }
+
+    // the Face tab: its reset leaves the bent elbow alone
+    editor.poser.group = 1;
+    assert!(editor.group_joints(&rig).contains(&jaw) && !editor.group_joints(&rig).contains(&elbow));
+    assert!(editor.reset_available(&rig, controls::Operation::ResetGroup));
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetGroup);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.edited(jaw) && session.edited(elbow));
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetGroup),
+        "nothing left to reset"
+    );
+
+    // the Body tab's reset takes the elbow back; undo brings it again
+    editor.poser.group = 0;
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetGroup);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    assert!(!session.edited(elbow));
+    session.history(false);
+    assert!(session.edited(elbow));
+}
+#[test]
+fn the_starting_point_moves_resets_but_not_saves() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (elbow, wrist) = (rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+    let bend = Quat::from_rotation_z(0.5);
+    let shift = Vec3::new(0.0, 0.0, 0.02);
+
+    // stopped: nothing to keep
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
+    editor.set_starting_point(&rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(Arc::ptr_eq(&session.base, &session.capture));
+
+    // a bent elbow and a moved wrist become the starting point
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[elbow] = bend * pose.rotations[elbow];
+    pose.positions[wrist] += shift;
+    let set = session.pose.clone();
+    editor.set_starting_point(&rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.edited(elbow) && !session.edited(wrist), "nothing edited from there");
+
+    // a reset comes back to it, not to the capture
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::IDENTITY;
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.rotations[elbow].angle_between(set.rotations[elbow]) < 1e-5);
+
+    // a save still holds the wrist's move since the capture
+    let document = document::Document::capture(&rig, session, "Kept".into(), 4);
+    let json = serde_json::to_value(&document).unwrap();
+    let joint = json["joints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["name"] == "mWristLeft")
+        .unwrap();
+    let saved: [f32; 3] = serde_json::from_value(joint["translation"].clone()).unwrap();
+    assert!(Vec3::from_array(saved).distance(shift) < 1e-6);
+
+    // a T-pose starts from the capture: the wrist's move goes
+    editor.pose_operation(&rig, &frame, controls::Operation::TPose);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.positions[wrist].distance(session.capture.positions[wrist]) < 1e-6);
+}
+#[test]
+fn a_starting_point_holds_no_lock() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (elbow, wrist) = (rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[elbow] = Quat::from_rotation_z(0.5) * pose.rotations[elbow];
+    pose.locks.insert(wrist, Mat4::IDENTITY);
+    editor.set_starting_point(&rig, &frame);
+
+    // the pin is still there to take off: Reset pose does, as the joint's
+    // and the tab's resets do
+    assert!(editor.reset_available(&rig, controls::Operation::ResetAll));
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.locks.is_empty(), "the reset brought no pin back");
+    assert!(!session.edited(elbow), "the elbow stays where the starting point has it");
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetAll),
+        "nothing left to reset"
+    );
+}
+#[test]
+fn a_starting_point_is_the_pose_a_pin_shows() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (shoulder, wrist) = (rig.names["mShoulderLeft"], rig.names["mWristLeft"]);
+    let place = |pose: &SubjectPose| pose.matrices(&rig, frame.model)[wrist].w_axis.truncate();
+
+    // the wrist pinned where it is, then the shoulder turned as a slider
+    // does: the stored channels are not the solved ones
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.locks.insert(wrist, pose.matrices(&rig, frame.model)[wrist]);
+    pose.rotations[shoulder] = Quat::from_rotation_z(0.4) * pose.rotations[shoulder];
+    let shown = place(&session.pose);
+
+    // the click changes nothing on screen and leaves no joint edited
+    editor.set_starting_point(&rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(place(&session.pose).distance(shown) < 1e-4);
+    assert!((0..rig.len()).all(|b| !session.edited(b)), "nothing edited from there");
+
+    // Reset pose takes the pin off and the wrist stays where it was shown
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.locks.is_empty());
+    let moved = place(&session.pose).distance(shown);
+    assert!(moved < 1e-3, "the wrist moved {moved} m");
+}
+/// Pins on the same arm can leave their solve short of a fixed point: the
+/// starting point keeps every joint where it is shown, at the click and
+/// after a reset, with the pins or without any.
+#[test]
+fn a_starting_point_moves_no_joint_under_overlapping_pins() {
+    for pinned in [true, false] {
+        let (world, mut editor) = fixture();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = Frame::new(&world).unwrap();
+        let (shoulder, elbow, wrist) = (rig.names["mShoulderLeft"], rig.names["mElbowLeft"], rig.names["mWristLeft"]);
+        let apart = |a: &[Mat4], b: &[Mat4]| {
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (*a - *b).to_cols_array().iter().fold(0.0_f32, |most, x| most.max(x.abs())))
+                .fold(0.0_f32, f32::max)
+        };
+
+        let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+        session.enabled = true;
+        let pose = Arc::make_mut(&mut session.pose);
+        if pinned {
+            let at = pose.matrices(&rig, frame.model);
+            pose.locks.insert(elbow, at[elbow]);
+            pose.locks.insert(wrist, at[wrist]);
+        }
+        pose.rotations[shoulder] = Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.3) * pose.rotations[shoulder];
+        let shown = session.pose.matrices(&rig, frame.model);
+
+        editor.set_starting_point(&rig, &frame);
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert_eq!(session.pose.locks.len(), if pinned { 2 } else { 0 }, "the pins stay");
+        let moved = apart(&session.pose.matrices(&rig, frame.model), &shown);
+        assert!(moved < 1e-4, "pinned {pinned}: the click moved a joint by {moved}");
+
+        editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+        let session = &editor.poser.sessions[&world.agent_id];
+        let moved = apart(&session.pose.matrices(&rig, frame.model), &shown);
+        assert!(moved < 1e-4, "pinned {pinned}: the reset moved a joint by {moved}");
+    }
+}
+#[test]
+fn a_reset_is_offered_for_what_only_an_export_shows() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let elbow = rig.names["mElbowLeft"];
+    editor.poser.group = 0;
+    editor.select(elbow, &rig, &frame);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let resets = [
+        controls::Operation::ResetJoint,
+        controls::Operation::ResetGroup,
+        controls::Operation::ResetAll,
+    ];
+    for reset in resets {
+        assert!(!editor.reset_available(&rig, reset), "nothing changed yet");
+    }
+
+    // the same rotation, counted from another origin: an export differs
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.origin[elbow] = Quat::from_rotation_z(0.3) * pose.origin[elbow];
+    for reset in resets {
+        assert!(editor.reset_available(&rig, reset), "the origin moved");
+    }
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
+
+    // and a joint the export holds or not
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.hold_rotation[elbow] = !pose.hold_rotation[elbow];
+    for reset in resets {
+        assert!(editor.reset_available(&rig, reset), "the hold changed");
+    }
+}
+#[test]
+fn a_group_reset_with_nothing_to_reset_keeps_redo() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let jaw = rig.names["mFaceJaw"];
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    session.checkpoint();
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[jaw] = Quat::from_rotation_z(0.5) * pose.rotations[jaw];
+    assert!(session.history(false));
+    assert_eq!((session.undo.len(), session.redo.len()), (0, 1));
+
+    // the Body tab has nothing to reset: the face's edit can still be redone
+    editor.poser.group = 0;
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetGroup);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    assert_eq!((session.undo.len(), session.redo.len()), (0, 1));
+    assert!(session.history(true));
+    assert!(session.edited(jaw));
+}
+#[test]
+fn a_starting_point_keeps_the_pose_counted_and_its_other_bones_listed() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (elbow, wing) = (rig.names["mElbowLeft"], rig.names["mWing1Left"]);
+    assert_eq!(editor.posed_total(&rig), 0);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let pose = Arc::make_mut(&mut session.pose);
+    for bone in [elbow, wing] {
+        pose.rotations[bone] = Quat::from_rotation_z(0.5) * pose.rotations[bone];
+    }
+    assert_eq!(editor.posed_total(&rig), 2);
+    editor.set_starting_point(&rig, &frame);
+
+    // no joint is edited, yet closing would still lose two
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.edited(elbow) && !session.edited(wing));
+    assert_eq!(editor.posed_total(&rig), 2, "the close warning still counts them");
+
+    // and the bent wing stays in the Other list
+    editor.poser.group = OTHER_GROUP;
+    editor.refresh_other_bones(&rig);
+    assert!(editor.poser_bone_visible("mWing1Left"));
+}
+#[test]
 fn compact_reset_counts_the_joints_selected_together() {
     let (world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
@@ -4162,13 +4435,19 @@ fn compact_reset_counts_the_joints_selected_together() {
     editor.click_pose_bone(right, &rig, &frame, true);
     editor.poser.side = Side::Left;
     assert_eq!(editor.reset_joints(), vec![left, right]);
-    assert!(!editor.reset_available(false), "nothing edited yet");
+    assert!(!editor.reset_available(&rig, controls::Operation::ResetJoint), "nothing edited yet");
     // only the follower turned: Reset joint resets it with the lead
     let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
     Arc::make_mut(&mut session.pose).rotations[right] = Quat::from_rotation_z(0.4) * session.base.rotations[right];
-    assert!(editor.reset_available(false), "a follower's edit is the reset's");
+    assert!(
+        editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "a follower's edit is the reset's"
+    );
     editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
-    assert!(!editor.reset_available(false), "both reset in one step");
+    assert!(
+        !editor.reset_available(&rig, controls::Operation::ResetJoint),
+        "both reset in one step"
+    );
 }
 
 #[test]
