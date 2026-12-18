@@ -1074,6 +1074,7 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
         match target.as_str() {
             "bar_fps" => graphics_menu(ui, p, panels, st, island, action),
             "bar_clock" => clock_menu(ui, p, st, action),
+            "bar_weather" => weather_check(ui, p, st, action),
             _ => {}
         }
         if readout_target(&target) {
@@ -1193,6 +1194,15 @@ fn graphics_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &Statu
     });
 }
 
+/// The weather readout shown or hidden (it is off by default: the clock's
+/// menu, the island's and its own carry the switch).
+fn weather_check(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
+    let s = st.system_island;
+    if menu::check(ui, p, "umbrella-filled", aurora_i18n::tr!("ui-bars-show-weather"), s.weather, true) {
+        *action = BarAction::SystemIsland(crate::settings::SystemIsland { weather: !s.weather, ..s });
+    }
+}
+
 fn clock_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarAction) {
     use crate::settings::ClockFormat;
     let s = st.system_island;
@@ -1220,6 +1230,8 @@ fn clock_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &mut BarA
             }
         }
     });
+    // the weather beside the clock
+    weather_check(ui, p, st, action);
 }
 
 /// Width of the system island's detailed tooltip (the mockup's).

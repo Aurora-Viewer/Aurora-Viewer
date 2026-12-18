@@ -86,7 +86,7 @@ pub fn distribute(sizes: &mut [f32], stretch: &[bool], room: f32, gap: f32) {
 }
 
 /// Includes the two old aggregate IDs so saved layouts can still be read.
-pub const BLOCKS: [&str; 15] = [
+pub const BLOCKS: [&str; 16] = [
     "bar_navigation",
     "bar_account",
     "bar_system",
@@ -102,6 +102,8 @@ pub const BLOCKS: [&str; 15] = [
     "bar_music",
     "bar_volume",
     "bar_chat",
+    // Aurora Weather's glance (off by default: `SystemIsland::weather`)
+    "bar_weather",
 ];
 
 pub fn is_separator(command: &str) -> bool {
@@ -308,6 +310,8 @@ pub fn top_buttons(existing: &[ToolButton]) -> Vec<ToolButton> {
             "bar_status",
             "bar_balance",
             "bar_clock",
+            // (hidden until the clock's menu shows it: `SystemIsland::weather`)
+            "bar_weather",
             "bar_ping",
             "bar_fps",
             "bar_network",

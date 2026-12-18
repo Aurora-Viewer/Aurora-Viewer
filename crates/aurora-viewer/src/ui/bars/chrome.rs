@@ -112,6 +112,7 @@ fn index(command: &str) -> Option<usize> {
 fn system_item(command: &str) -> Option<islands::Item> {
     Some(match command {
         "bar_clock" => islands::Item::Clock,
+        "bar_weather" => islands::Item::Weather,
         "bar_ping" => islands::Item::Ping,
         "bar_fps" => islands::Item::Fps,
         "bar_network" => islands::Item::Net,
@@ -152,6 +153,7 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
         islands::system_part_width(ui, st, islands::Item::Music),
         islands::system_part_width(ui, st, islands::Item::Volume),
         super::dock::default_chat_width(crate::ui::bar_scale::screen(ui.ctx())),
+        islands::system_part_width(ui, st, islands::Item::Weather),
     ];
     let conversations_vertical = settings
         .left
@@ -219,7 +221,7 @@ pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
     let i = index(command)?;
     Some(ctx.data(|data| data.get_temp::<Metrics>(metrics_id())).map_or(
         [
-            220.0, 112.0, 360.0, 28.0, 0.0, 42.0, 80.0, 110.0, 70.0, 50.0, 80.0, 36.0, 36.0, 36.0, 380.0,
+            220.0, 112.0, 360.0, 28.0, 0.0, 42.0, 80.0, 110.0, 70.0, 50.0, 80.0, 36.0, 36.0, 36.0, 380.0, 0.0,
         ][i],
         |metrics| {
             if metrics.editing && metrics.widths[i] == 0.0 {
@@ -676,7 +678,8 @@ pub fn show(
                     islands::AccountPart::Balance
                 },
             ),
-            "bar_system" | "bar_clock" | "bar_ping" | "bar_fps" | "bar_network" | "bar_media" | "bar_music" | "bar_volume" => {
+            "bar_system" | "bar_clock" | "bar_weather" | "bar_ping" | "bar_fps" | "bar_network" | "bar_media" | "bar_music"
+            | "bar_volume" => {
                 let item = system_item(&slot.button.command);
                 volume_shown |= item == Some(islands::Item::Volume) || (item.is_none() && st.system_island.media);
                 let (next, hovered) = islands::system_parts(

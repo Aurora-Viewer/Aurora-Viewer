@@ -19399,6 +19399,14 @@ impl App {
                 self.settings.save();
             }
             BarAction::SystemIsland(shown) => {
+                if shown.weather
+                    && !self.settings.system_island.weather
+                    && let Some(toolbar) = self.settings.toolbar.as_mut()
+                {
+                    // a layout made before the weather readout had none:
+                    // beside the clock, as a new one has it
+                    toolbar.place_beside("bar_weather", "bar_clock");
+                }
                 self.settings.system_island = shown;
                 self.settings.save();
             }

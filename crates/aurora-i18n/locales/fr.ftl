@@ -17034,6 +17034,7 @@ toolbar-block-system = Heure, indicateurs et son
 toolbar-block-status = Statut de présence
 toolbar-block-balance = Argent (solde)
 toolbar-block-clock = Heure
+toolbar-block-weather = Météo
 toolbar-block-ping = Latence de la région
 toolbar-block-fps = Images par seconde (FPS)
 toolbar-block-network = Trafic réseau
