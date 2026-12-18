@@ -561,7 +561,7 @@ pub(super) fn show(
     // Keep show_rows' virtual pitch identical to the rows laid out below.
     let spacing = ui.spacing().item_spacing.y;
     ui.spacing_mut().item_spacing.y = 0.0;
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_side_folders")
         .max_height(height)
         .auto_shrink([false, false]);

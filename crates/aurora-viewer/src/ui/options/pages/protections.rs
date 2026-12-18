@@ -214,7 +214,7 @@ fn session(ui: &mut egui::Ui, p: &Palette, global: bool, blocks: &[(Queue, Uuid,
             result.reset_anti_spam = true;
         }
         if !blocks.is_empty() {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("anti-spam-blocks")
                 .max_height(160.0)
                 .show_rows(ui, ui.spacing().interact_size.y, blocks.len(), |ui, rows| {

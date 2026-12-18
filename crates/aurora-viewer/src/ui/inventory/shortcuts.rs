@@ -358,7 +358,7 @@ pub(crate) fn mouse(ui: &egui::Ui, wanted: impl Fn(Command) -> bool) -> Vec<Comm
             .collect()
     });
     if !taken.is_empty() && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Middle)) {
-        egui::scroll_area::stop_autoscroll(ui.ctx());
+        crate::ui::scroll_area::stop_autoscroll(ui.ctx());
     }
     taken
 }

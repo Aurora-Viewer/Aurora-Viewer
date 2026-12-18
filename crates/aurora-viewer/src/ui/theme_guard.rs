@@ -460,8 +460,7 @@ fn the_theme_reserves_the_scroll_bars_strip() {
     for theme in [egui::Theme::Dark, egui::Theme::Light] {
         let scroll = ctx.style_of(theme).spacing.scroll;
         assert!(!scroll.floating, "{theme:?}: the scroll bars float over the content");
-        let palette = crate::theme::Theme::default().palette();
-        assert_eq!(scroll, super::widgets::reserved_scroll_style_for(&palette), "{theme:?}");
+        assert_eq!(scroll, super::widgets::reserved_scroll_style(), "{theme:?}");
         assert!(scroll.allocated_width() >= scroll.bar_width, "{theme:?}: no strip for the bar");
     }
     // and a window cannot set another style without an exception

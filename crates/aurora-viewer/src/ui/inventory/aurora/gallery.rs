@@ -429,7 +429,7 @@ fn pane(
         zoom(ui, &mut prefs.explorer, height);
     }
     // a drag between the tiles is no scroll: the tiles are dragged themselves
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_tiles")
         .auto_shrink([false, false])
         .scroll_source(egui::scroll_area::ScrollSource {
@@ -864,7 +864,7 @@ fn tile(
                 st.selection.clear();
                 st.selected = None;
             } else if r.middle_clicked() {
-                egui::scroll_area::stop_autoscroll(ui.ctx());
+                crate::ui::scroll_area::stop_autoscroll(ui.ctx());
                 super::tabs::open(st, prefs, id, false);
             }
         }

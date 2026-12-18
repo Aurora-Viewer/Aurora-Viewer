@@ -1,0 +1,552 @@
+//! Aurora's scroll area driven by pointer events on a real egui context:
+//! what the user does on the bar and with the middle button.
+
+use super::*;
+use crate::scroll_bars::{LINE, ScrollBars, Width};
+
+const ROWS_TALL: f32 = 20.0;
+const VIEW: f32 = 300.0;
+
+/// Where the list is drawn.
+#[derive(Clone, Copy, PartialEq)]
+enum Host {
+    /// A fixed area of its own.
+    Area,
+    /// A movable window without a title bar, as `widgets::Floater` makes
+    /// them: dragging its body moves it.
+    Window,
+    /// The background layer (panels, windows moved outside the viewer).
+    Background,
+}
+
+/// A list of `rows` rows of 20 points in a `view`-point area near (0, 0),
+/// optionally inside a 400-point outer scroll area with more below it,
+/// and optionally a window in front of it over (100, 100)–(180, 180).
+struct Bench {
+    ctx: egui::Context,
+    time: f64,
+    rows: usize,
+    view: f32,
+    host: Host,
+    stick_to_bottom: bool,
+    nested: bool,
+    front: bool,
+    modifiers: egui::Modifiers,
+    pointer: egui::Pos2,
+    /// The scroll area's inner rect and offset after the last frame,
+    /// and the outer area's offset when nested.
+    inner: egui::Rect,
+    offset: f32,
+    outer_offset: f32,
+    /// Rows that act on a middle click by stopping the auto-scroll.
+    middle_click_rows: bool,
+    /// Primary clicks the rows received.
+    clicks: usize,
+    /// The list's layer drawn at this scale (a scaled panel), in a
+    /// fixed area only.
+    scale: f32,
+    /// What the last frame drew.
+    shapes: Vec<egui::epaint::ClippedShape>,
+}
+
+/// The list: its inner rect and offset.
+fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
+    let out = ScrollArea::vertical()
+        .id_salt("list")
+        .max_height(b.view)
+        .auto_shrink(false)
+        .stick_to_bottom(b.stick_to_bottom)
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            for _ in 0..b.rows {
+                let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                if b.middle_click_rows && r.middle_clicked() {
+                    stop_autoscroll(ui.ctx());
+                }
+                if r.clicked() {
+                    *clicks += 1;
+                }
+            }
+        });
+    (out.inner_rect, out.state.clamped_offset().y)
+}
+
+/// The list, nested in an outer scroll area when asked: (inner rect,
+/// offset, outer offset).
+fn body(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32, f32) {
+    ui.set_width(200.0);
+    if !b.nested {
+        let (inner, offset) = list(ui, b, clicks);
+        return (inner, offset, 0.0);
+    }
+    let mut seen = (egui::Rect::NOTHING, 0.0);
+    let out = ScrollArea::vertical()
+        .id_salt("outer")
+        .max_height(400.0)
+        .auto_shrink(false)
+        .show(ui, |ui| {
+            seen = list(ui, b, clicks);
+            ui.allocate_space(egui::vec2(180.0, 600.0));
+        });
+    (seen.0, seen.1, out.state.clamped_offset().y)
+}
+
+impl Bench {
+    fn new(bars: ScrollBars, rows: usize) -> Self {
+        Self::build(bars, rows, |_| {})
+    }
+
+    /// A bench set up by `setup` before its first frames; scroll
+    /// animations off unless `setup` asks for them.
+    fn build(bars: ScrollBars, rows: usize, setup: impl FnOnce(&mut Self)) -> Self {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        ctx.all_styles_mut(|s| {
+            s.spacing.scroll = crate::scroll_bars::style(&bars);
+            s.scroll_animation = egui::style::ScrollAnimation::none();
+        });
+        install(&ctx, crate::scroll_bars::config(&bars, &p));
+        let mut bench = Self {
+            ctx,
+            time: 0.0,
+            rows,
+            view: VIEW,
+            host: Host::Area,
+            stick_to_bottom: false,
+            nested: false,
+            front: false,
+            modifiers: egui::Modifiers::NONE,
+            pointer: egui::pos2(500.0, 500.0),
+            inner: egui::Rect::NOTHING,
+            offset: 0.0,
+            outer_offset: 0.0,
+            middle_click_rows: false,
+            clicks: 0,
+            scale: 1.0,
+            shapes: Vec::new(),
+        };
+        setup(&mut bench);
+        // (the bar takes its strip from the frame after the one that
+        // measures the content)
+        for _ in 0..6 {
+            bench.frame(Vec::new());
+        }
+        bench
+    }
+
+    fn animated(&self) {
+        self.ctx
+            .all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::default());
+    }
+
+    fn frame(&mut self, mut events: Vec<egui::Event>) {
+        self.time += 1.0 / 60.0;
+        events.insert(0, egui::Event::PointerMoved(self.pointer));
+        events.insert(0, egui::Event::ModifiersChanged(self.modifiers));
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))),
+            time: Some(self.time),
+            predicted_dt: 1.0 / 60.0,
+            events,
+            ..Default::default()
+        };
+        let mut seen = (egui::Rect::NOTHING, 0.0, 0.0);
+        let mut clicks = 0;
+        let output = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            match self.host {
+                Host::Area => {
+                    let area = egui::Area::new(egui::Id::unique("bench list"))
+                        .fixed_pos(egui::Pos2::ZERO)
+                        .show(&ctx, |ui| seen = body(ui, self, &mut clicks));
+                    if self.scale != 1.0 {
+                        ctx.set_transform_layer(area.response.layer_id, egui::emath::TSTransform::from_scaling(self.scale));
+                    }
+                }
+                Host::Window => {
+                    egui::Window::new("bench window")
+                        .title_bar(false)
+                        .resizable(false)
+                        .default_pos(egui::Pos2::ZERO)
+                        .show(&ctx, |ui| seen = body(ui, self, &mut clicks));
+                }
+                Host::Background => {
+                    let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 600.0));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| seen = body(ui, self, &mut clicks));
+                }
+            }
+            if self.front {
+                egui::Area::new(egui::Id::unique("bench front"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(100.0, 100.0))
+                    .show(&ctx, |ui| {
+                        ui.allocate_exact_size(egui::vec2(80.0, 80.0), egui::Sense::click());
+                    });
+            }
+        }));
+        self.shapes = output.shapes;
+        (self.inner, self.offset, self.outer_offset) = seen;
+        self.clicks += clicks;
+    }
+
+    /// A middle click in place at `at`.
+    fn middle_click(&mut self, at: egui::Pos2) {
+        self.pointer = at;
+        self.frame(Vec::new());
+        self.button(egui::PointerButton::Middle, true);
+        self.button(egui::PointerButton::Middle, false);
+    }
+
+    fn idle(&mut self, frames: usize) {
+        for _ in 0..frames {
+            self.frame(Vec::new());
+        }
+    }
+
+    fn button(&mut self, button: egui::PointerButton, pressed: bool) {
+        let event = egui::Event::PointerButton {
+            pos: self.pointer,
+            button,
+            pressed,
+            modifiers: self.modifiers,
+        };
+        self.frame(vec![event]);
+    }
+
+    fn move_to(&mut self, to: egui::Pos2, steps: usize) {
+        let from = self.pointer;
+        for i in 1..=steps {
+            self.pointer = from + (to - from) * (i as f32 / steps as f32);
+            self.frame(Vec::new());
+        }
+    }
+
+    /// The middle of the bar's strip, beside the content.
+    fn bar_x(&self) -> f32 {
+        let s = self.ctx.global_style().spacing.scroll;
+        self.inner.right() + s.bar_inner_margin + s.bar_width * 0.5
+    }
+
+    /// Grabs the handle at the top of the bar and drags it `by` points
+    /// down; the offset the drag gave.
+    fn drag_handle(&mut self, by: f32) -> f32 {
+        let start = egui::pos2(self.bar_x(), self.inner.top() + 4.0) * self.scale;
+        self.pointer = start;
+        self.frame(Vec::new());
+        self.button(egui::PointerButton::Primary, true);
+        self.move_to(start + egui::vec2(0.0, by), 20);
+        let offset = self.offset;
+        self.button(egui::PointerButton::Primary, false);
+        offset
+    }
+}
+
+fn wide() -> ScrollBars {
+    ScrollBars {
+        width: Width::Wide,
+        ..ScrollBars::DEFAULT
+    }
+}
+
+/// Shift makes a drag slower than a plain one on a short list as on a
+/// long one: on a short list, one line per point (the first rule) was
+/// faster than the plain drag.
+#[test]
+fn shift_drags_slower_than_a_plain_drag_on_short_and_long_lists() {
+    for rows in [30, 2000] {
+        let plain = Bench::new(wide(), rows).drag_handle(40.0);
+        let mut fine = Bench::new(wide(), rows);
+        fine.modifiers = egui::Modifiers::SHIFT;
+        let fine = fine.drag_handle(40.0);
+        assert!(plain > 0.0, "{rows} rows: the plain drag scrolls");
+        assert!(fine > 0.0, "{rows} rows: the fine drag scrolls");
+        assert!(fine < plain * 0.5, "{rows} rows: Shift {fine} against plain {plain}");
+        assert!(fine <= 40.0 * LINE + 1.0, "{rows} rows: at most a line per point");
+    }
+}
+
+/// Without Shift, the plain drag is the drag of before: the handle
+/// follows the pointer.
+#[test]
+fn without_fine_control_shift_changes_nothing() {
+    let bars = ScrollBars {
+        fine_drag: false,
+        ..wide()
+    };
+    let plain = Bench::new(bars, 30).drag_handle(40.0);
+    let mut shifted = Bench::new(bars, 30);
+    shifted.modifiers = egui::Modifiers::SHIFT;
+    assert_eq!(shifted.drag_handle(40.0), plain);
+}
+
+/// A press on the track below the handle moves one page (the view less
+/// a line), not the handle under the pointer; off, it jumps there.
+#[test]
+fn a_press_on_the_track_moves_a_page() {
+    let mut b = Bench::new(wide(), 100);
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    assert_eq!(b.offset, VIEW - LINE, "one page, the view less a line");
+    b.button(egui::PointerButton::Primary, false);
+
+    let jump = ScrollBars {
+        track_click_pages: false,
+        ..wide()
+    };
+    let mut b = Bench::new(jump, 100);
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.frame(Vec::new());
+    assert!(b.offset > VIEW, "the handle jumps under the pointer: {}", b.offset);
+}
+
+/// A list that grows while its handle is held does not slide under the
+/// pointer: the scroll range stays the one the drag started with.
+#[test]
+fn a_list_that_grows_during_a_drag_stays_under_the_pointer() {
+    let mut b = Bench::new(wide(), 60);
+    let start = egui::pos2(b.bar_x(), b.inner.top() + 4.0);
+    b.pointer = start;
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.move_to(start + egui::vec2(0.0, 60.0), 20);
+    let held = b.offset;
+    assert!(held > 0.0);
+    b.rows = 120;
+    for _ in 0..3 {
+        b.frame(Vec::new());
+    }
+    assert_eq!(b.offset, held, "the rows doubled under a still pointer");
+}
+
+fn autoscroll() -> ScrollBars {
+    ScrollBars {
+        middle_click_autoscroll: true,
+        ..ScrollBars::DEFAULT
+    }
+}
+
+/// A middle click in place keeps the list scrolling towards the pointer
+/// until the next press; it starts only with the setting on.
+#[test]
+fn a_middle_click_scrolls_towards_the_pointer_until_the_next_press() {
+    for (bars, on) in [(autoscroll(), true), (ScrollBars::DEFAULT, false)] {
+        let mut b = Bench::new(bars, 200);
+        b.pointer = egui::pos2(60.0, 60.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Middle, true);
+        b.button(egui::PointerButton::Middle, false);
+        b.move_to(egui::pos2(60.0, 160.0), 10);
+        for _ in 0..10 {
+            b.frame(Vec::new());
+        }
+        if !on {
+            assert_eq!(b.offset, 0.0, "off by default");
+            continue;
+        }
+        assert!(b.offset > 0.0, "scrolls down towards the pointer");
+        b.button(egui::PointerButton::Primary, true);
+        let stopped = b.offset;
+        for _ in 0..10 {
+            b.frame(Vec::new());
+        }
+        assert_eq!(b.offset, stopped, "the next press stops it");
+    }
+}
+
+/// A middle click on a window in front of the list does not scroll the
+/// list behind it, and a clicked auto-scroll stops when the pointer goes
+/// over that window.
+#[test]
+fn the_auto_scroll_stays_on_its_own_window() {
+    let mut b = Bench::new(autoscroll(), 200);
+    b.front = true;
+    b.pointer = egui::pos2(140.0, 140.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Middle, true);
+    b.button(egui::PointerButton::Middle, false);
+    b.move_to(egui::pos2(140.0, 175.0), 5);
+    for _ in 0..10 {
+        b.frame(Vec::new());
+    }
+    assert_eq!(b.offset, 0.0, "the list behind the front window");
+
+    b.pointer = egui::pos2(40.0, 40.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Middle, true);
+    b.button(egui::PointerButton::Middle, false);
+    b.move_to(egui::pos2(40.0, 250.0), 10);
+    assert!(b.offset > 0.0, "the list itself scrolls");
+    b.move_to(egui::pos2(140.0, 140.0), 3);
+    let left = b.offset;
+    for _ in 0..10 {
+        b.frame(Vec::new());
+    }
+    assert_eq!(b.offset, left, "over the front window it stops");
+}
+
+/// A row that gives the middle click its own meaning (the inventory
+/// explorer's tab behind) wins: no auto-scroll after it.
+#[test]
+fn a_row_that_takes_the_middle_click_stops_the_auto_scroll() {
+    let mut b = Bench::new(autoscroll(), 200);
+    b.middle_click_rows = true;
+    b.pointer = egui::pos2(60.0, 60.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Middle, true);
+    b.button(egui::PointerButton::Middle, false);
+    b.move_to(egui::pos2(60.0, 250.0), 10);
+    for _ in 0..10 {
+        b.frame(Vec::new());
+    }
+    assert_eq!(b.offset, 0.0);
+}
+
+/// Auto-scroll works in a movable window (the viewer's windows: their
+/// body drags them) and on the background layer (panels, windows moved
+/// outside the viewer), not only in a fixed area.
+#[test]
+fn auto_scroll_works_in_movable_windows_and_on_the_background() {
+    for host in [Host::Window, Host::Background] {
+        let mut b = Bench::build(autoscroll(), 200, |b| b.host = host);
+        let at = b.inner.left_top() + egui::vec2(60.0, 60.0);
+        b.middle_click(at);
+        b.move_to(at + egui::vec2(0.0, 150.0), 10);
+        b.idle(10);
+        assert!(b.offset > 0.0, "the list scrolls");
+    }
+}
+
+/// The press that ends a clicked auto-scroll does nothing else, as in
+/// web browsers: the row under it gets no click.
+#[test]
+fn the_click_that_stops_the_auto_scroll_clicks_nothing() {
+    let mut b = Bench::new(autoscroll(), 200);
+    b.middle_click(egui::pos2(60.0, 60.0));
+    b.move_to(egui::pos2(60.0, 200.0), 5);
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    assert_eq!(b.clicks, 0, "the stopping click reaches no row");
+    b.idle(2);
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    assert_eq!(b.clicks, 1, "the next click does");
+}
+
+/// In a list inside another scroll area, the middle click that stops the
+/// inner list's auto-scroll does not start the outer one's.
+#[test]
+fn stopping_a_nested_list_does_not_start_the_outer_one() {
+    let mut b = Bench::build(autoscroll(), 200, |b| b.nested = true);
+    let at = b.inner.left_top() + egui::vec2(60.0, 60.0);
+    b.middle_click(at);
+    b.move_to(at + egui::vec2(0.0, 120.0), 5);
+    b.idle(5);
+    assert!(b.offset > 0.0, "the inner list scrolls");
+    b.middle_click(at + egui::vec2(0.0, 120.0));
+    b.move_to(at + egui::vec2(0.0, 200.0), 5);
+    b.idle(10);
+    assert_eq!(b.outer_offset, 0.0, "the outer area stays");
+}
+
+/// A list that sticks to its bottom (chat) pages up with the animation
+/// on, from the bottom.
+#[test]
+fn a_list_stuck_to_its_bottom_pages_up_with_the_glide() {
+    let mut b = Bench::build(wide(), 100, |b| b.stick_to_bottom = true);
+    b.animated();
+    b.idle(3);
+    let bottom = b.offset;
+    assert!(bottom > 0.0, "starts at the bottom");
+    b.pointer = egui::pos2(b.bar_x(), b.inner.top() + 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    b.idle(40);
+    assert_eq!(b.offset, bottom - (VIEW - LINE), "one page up");
+}
+
+/// A high-visibility handle (40 points at least) on a bar shortened by
+/// its arrow buttons stays within its track: dragging it down scrolls
+/// down, and a press just beside it in jump mode does not panic.
+#[test]
+fn a_long_handle_on_a_short_bar_still_drags_the_right_way() {
+    let bars = ScrollBars {
+        high_visibility: true,
+        arrow_buttons: true,
+        track_click_pages: false,
+        ..wide()
+    };
+    let mut b = Bench::build(bars, 200, |b| b.view = 70.0);
+    let top = b.inner.top() + 20.0;
+    b.pointer = egui::pos2(b.bar_x(), top);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.move_to(egui::pos2(b.bar_x(), top + 10.0), 10);
+    b.button(egui::PointerButton::Primary, false);
+    assert!(b.offset > 0.0, "down is down: {}", b.offset);
+}
+
+/// With Shift held, moving onto the handle and pressing in the same
+/// frame scrolls nothing: only the drag after the press counts.
+#[test]
+fn the_move_before_a_fine_press_is_no_drag() {
+    let mut b = Bench::new(wide(), 2000);
+    b.modifiers = egui::Modifiers::SHIFT;
+    b.pointer = egui::pos2(b.bar_x() - 80.0, b.inner.top() + 2.0);
+    b.frame(Vec::new());
+    b.pointer = egui::pos2(b.bar_x(), b.inner.top() + 8.0);
+    b.button(egui::PointerButton::Primary, true);
+    b.frame(Vec::new());
+    assert_eq!(b.offset, 0.0);
+}
+
+/// In a panel drawn at twice its size, a fine drag moves the list as
+/// far as the same drag in the panel's own points does unscaled; and
+/// auto-scroll starts and scrolls there.
+#[test]
+fn a_scaled_panel_drags_and_auto_scrolls_in_its_own_points() {
+    let mut fine = Bench::new(wide(), 2000);
+    fine.modifiers = egui::Modifiers::SHIFT;
+    let unscaled = fine.drag_handle(20.0);
+    let mut scaled = Bench::build(wide(), 2000, |b| b.scale = 2.0);
+    scaled.modifiers = egui::Modifiers::SHIFT;
+    let doubled = scaled.drag_handle(40.0);
+    assert!(unscaled > 0.0);
+    assert!((doubled - unscaled).abs() <= LINE, "scaled {doubled} against {unscaled}");
+
+    let bars = ScrollBars {
+        middle_click_autoscroll: true,
+        ..wide()
+    };
+    let mut b = Bench::build(bars, 200, |b| b.scale = 2.0);
+    let at = egui::pos2(60.0, 60.0) * 2.0;
+    b.middle_click(at);
+    b.move_to(at + egui::vec2(0.0, 200.0), 10);
+    b.idle(10);
+    assert!(b.offset > 0.0, "auto-scroll in the scaled panel");
+}
+
+/// The filled rectangles with some colour drawn within `rect`.
+fn painted_in(shapes: &[egui::epaint::ClippedShape], rect: egui::Rect) -> usize {
+    fn count(shape: &egui::Shape, rect: egui::Rect) -> usize {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().map(|s| count(s, rect)).sum(),
+            egui::Shape::Rect(r) => usize::from(r.fill.a() > 0 && rect.contains_rect(r.rect)),
+            _ => 0,
+        }
+    }
+    shapes.iter().map(|c| count(&c.shape, rect)).sum()
+}
+
+/// egui's own bar is not drawn under Aurora's: on the bar's strip only
+/// Aurora's track and handle have colour.
+#[test]
+fn only_aurora_paints_the_bar() {
+    let mut b = Bench::new(wide(), 100);
+    b.idle(1);
+    let strip = egui::Rect::from_x_y_ranges(b.inner.right()..=b.inner.right() + 40.0, b.inner.y_range());
+    assert_eq!(painted_in(&b.shapes, strip), 2, "a track and a handle");
+}

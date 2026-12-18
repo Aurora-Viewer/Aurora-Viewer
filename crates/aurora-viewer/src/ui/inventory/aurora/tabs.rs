@@ -493,7 +493,7 @@ pub(crate) fn strip(
             .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_folder_tab", st.ui_id, index)), cell));
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, shown, &name));
         if response.middle_clicked() && count > 1 {
-            egui::scroll_area::stop_autoscroll(ui.ctx());
+            crate::ui::scroll_area::stop_autoscroll(ui.ctx());
             closing = Some(index);
         } else if response.clicked() {
             wanted = Some(index);

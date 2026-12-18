@@ -392,7 +392,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -416,7 +416,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {

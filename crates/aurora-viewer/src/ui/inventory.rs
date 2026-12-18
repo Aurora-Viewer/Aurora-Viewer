@@ -5374,7 +5374,7 @@ mod tests {
                 ..Default::default()
             };
             crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-                offset = egui::ScrollArea::vertical()
+                offset = crate::ui::scroll_area::ScrollArea::vertical()
                     .max_height(100.0)
                     .show(ui, |ui| {
                         for row in 0..100u128 {
@@ -7661,7 +7661,7 @@ mod tests {
                 },
                 |ui| {
                     tree_spacing(ui);
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .max_height(180.0)
                         .vertical_scroll_offset(offset)
                         .show_rows(ui, 20.0, st.result_tree.rows.len(), |ui, range| {

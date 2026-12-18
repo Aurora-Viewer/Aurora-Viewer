@@ -340,7 +340,7 @@ impl Theme {
         style.spacing.interact_size.y = 26.0;
         style.spacing.text_edit_width = 280.0;
         // never egui's floating bar, drawn over the content's right edge
-        style.spacing.scroll = crate::ui::widgets::reserved_scroll_style_for(&p);
+        style.spacing.scroll = crate::ui::widgets::reserved_scroll_style();
         // egui makes every label selectable by default; like Firestorm's
         // LLTextBox, UI text (window titles, captions) is not. Text meant to be
         // copied (chat and IM messages, notification bodies, profile texts,
@@ -356,6 +356,7 @@ impl Theme {
         // every interface context goes through here
         crate::ui::click_away_focus::install(ctx);
         crate::ui::keyboard_focus::install(ctx, &p);
+        crate::ui::scroll_area::install(ctx, crate::scroll_bars::config(&crate::scroll_bars::current(), &p));
     }
 }
 

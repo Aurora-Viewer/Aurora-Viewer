@@ -301,7 +301,7 @@ fn web_place_details(ui: &mut egui::Ui, c: &mut Ctx, key: Key, actions: &mut Vec
             actions.push(SearchAction::WebPlaceMap(key));
         }
     });
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("web-place-details", key))
         .auto_shrink([false, false])
         .show(ui, |ui| {
@@ -1144,7 +1144,7 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
     let footer_h = 30.0;
     let rows_h = (ui.available_height() - footer_h).max(60.0);
     let rows = list.sorted();
-    let out = egui::ScrollArea::vertical()
+    let out = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("search-rows", tab.index()))
         .auto_shrink([false, false])
         .max_height(rows_h)
