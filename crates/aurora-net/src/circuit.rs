@@ -419,14 +419,10 @@ impl Circuit {
     /// not reset, and then the fresh ack goes out too): the main loop stops
     /// on `forceQuit`, and neither
     /// `end_messaging_system` nor ~LLCircuitData sends anything. True when
-    /// a PacketAck went out.
+    /// acks were due and the socket took every PacketAck.
     pub fn flush_collected_acks(&mut self, now: Instant, sock: &impl DatagramOut, stats: &NetStats) -> bool {
         let waited = self.acks_since.is_some_and(|since| now.duration_since(since) > ACK_FLUSH_INTERVAL);
-        if waited && !self.pending_acks.is_empty() {
-            self.flush_acks(sock, stats);
-            return true;
-        }
-        false
+        waited && !self.pending_acks.is_empty() && self.flush_acks(sock, stats)
     }
 
     /// When the first ack still waiting was collected (tests).
@@ -435,9 +431,13 @@ impl Circuit {
         self.acks_since = Some(since);
     }
 
-    pub fn flush_acks(&mut self, sock: &impl DatagramOut, stats: &NetStats) {
+    /// Sends every pending ack in PacketAck batches and forgets them, each
+    /// batch tried even when the socket refused an earlier one, as
+    /// LLCircuit::sendAcks does. True when the socket took every batch.
+    pub fn flush_acks(&mut self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
         self.last_ack_flush = Instant::now();
         self.acks_since = None;
+        let mut sent = true;
         while !self.pending_acks.is_empty() {
             let n = self.pending_acks.len().min(250);
             let ids: Vec<u32> = self.pending_acks.drain(..n).collect();
@@ -453,8 +453,9 @@ impl Circuit {
             build_raw(&w.buf, false, seq, false, false, &[], &mut buf);
             crate::probe::message_out(&w.buf, buf.len());
             self.buf = buf;
-            self.raw_send(sock, stats);
+            sent &= self.raw_send(sock, stats);
         }
+        sent
     }
 
     /// Start a ping; returns the ping id and the oldest unacked sequence.
@@ -939,5 +940,61 @@ mod tests {
         assert!(!c.is_unacked(seq), "given up after the third resend's wait");
         assert_eq!(c.take_dropped(), vec![seq]);
         assert_eq!(stats.resent.load(Ordering::Relaxed), 3);
+    }
+
+    /// A socket that refuses the first `refused` datagrams and counts the
+    /// writes tried.
+    struct Refusing {
+        refused: usize,
+        tried: std::cell::Cell<usize>,
+    }
+
+    impl Refusing {
+        fn new(refused: usize) -> Self {
+            Self {
+                refused,
+                tried: Default::default(),
+            }
+        }
+    }
+
+    impl DatagramOut for Refusing {
+        fn try_send_to(&self, buf: &[u8], _: SocketAddr) -> std::io::Result<usize> {
+            let n = self.tried.get();
+            self.tried.set(n + 1);
+            if n < self.refused {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(buf.len())
+            }
+        }
+    }
+
+    /// The last ack pass says whether the socket took every PacketAck: a
+    /// refused batch makes it false, and the later batches are still tried
+    /// (LLCircuit::sendAcks sends each one), the acks forgotten either way.
+    #[test]
+    fn the_last_ack_pass_reports_a_refused_packet_ack() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(1)).expect("uptime");
+        for (refused, expected) in [(0, true), (1, false), (2, false)] {
+            let stats = NetStats::default();
+            let mut c = circuit();
+            (0..300).for_each(|seq| c.collect_ack(seq));
+            c.date_acks(long_ago);
+            let sock = Refusing::new(refused);
+            assert_eq!(c.flush_collected_acks(now, &sock, &stats), expected, "{refused} refused");
+            assert_eq!(sock.tried.get(), 2, "both batches tried");
+            assert_eq!(stats.send_errors.load(Ordering::Relaxed), refused as u64);
+            assert_eq!(c.pending_ack_count(), 0);
+        }
+        // acks collected within the collection time wait for the circuit
+        let stats = NetStats::default();
+        let mut c = circuit();
+        c.collect_ack(1);
+        c.date_acks(now);
+        let sock = Refusing::new(0);
+        assert!(!c.flush_collected_acks(now, &sock, &stats));
+        assert_eq!((sock.tried.get(), c.pending_ack_count()), (0, 1));
     }
 }
