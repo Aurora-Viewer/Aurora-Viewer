@@ -14939,17 +14939,17 @@ impl App {
             rlva_spheres: self.world.rlva_sphere_frames(self.camera.position, Instant::now()),
             // the poser's hovered part, drawn from the subject's meshes
             // none in a photo: the part is the poser's interface, not the
-            // scene (a photo without the interface must not carry it)
+            // scene (a photo, an item's picture included, must not carry it)
             part_joints: self
                 .ik_editor
                 .poser_part_overlay()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map_or([0; 8], |(_, mask)| mask),
             part_classes: self.ik_editor.poser_pick_classes(&self.world.avatar_lib.rig),
             part_pick: self
                 .ik_editor
                 .poser_pick_subject()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
             // softer than a selection: the alpha scales the halo, its dark
@@ -14964,7 +14964,7 @@ impl App {
                 .scene
                 .fit_clip
                 .as_ref()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map(|_| {
                     let [r, g, b, _] = egui::Rgba::from(self.palette.danger).to_array();
                     let [tr, tg, tb, _] = egui::Rgba::from(self.palette.warn).to_array();
