@@ -304,7 +304,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     {
         rows.push(("Driver fault report", fault.text_at_known_loss()));
         // the pass the GPU stopped in, where the markers were on
-        // (AURORA_GPU_MARKERS=1): a word of a fixed list
+        // (AURORA_GPU_MARKERS=1): a word of a fixed list; at the first
+        // loss of the session, as the driver's report (the GPU work row's
+        // can be a later one)
         if let Some(pass) = fault.pass_text_at_known_loss() {
             rows.push(("GPU pass at the loss", pass));
         }

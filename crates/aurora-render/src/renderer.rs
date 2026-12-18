@@ -17413,11 +17413,12 @@ impl Backend {
         let marks_written = std::cell::Cell::new(0b11u64);
         // the GPU pass markers at the marks that end a pass, timer or not
         // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
-        // the second camera and the headset's eyes sharing the device
-        let pass_markers = if self.external {
-            None
-        } else {
+        // not photos, the second camera or the headset's eyes, which share
+        // the device
+        let pass_markers = if window_frame {
             self.lost.gpu_markers().and_then(|r| r.frame())
+        } else {
+            None
         };
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {

@@ -249,9 +249,33 @@ impl Offers {
 }
 
 /// How long a loss wgpu reported waits for Vulkan's own word
-/// ([`Native::vulkan_lost`]), on the reader thread, and how often it asks.
+/// ([`vulkan_lost`]), on the reader thread, and how often it asks.
 const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Vulkan itself has lost the device of `probe`. On a lost device one call
+/// of vkGetFenceStatus may still return any status, repeated calls
+/// returning SUCCESS or ERROR_DEVICE_LOST in the end (the Vulkan
+/// specification, `vkGetFenceStatus`): the probe, never submitted, says
+/// NOT_READY while the device lives, so anything else is a loss, and a
+/// NOT_READY is asked again for at most [`LOSS_PROBE_WAIT`].
+///
+/// # Safety
+///
+/// `probe` is a live fence of `raw`, never submitted.
+unsafe fn vulkan_lost(raw: &ash::Device, probe: vk::Fence) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        // SAFETY: the caller's: a live fence of this device, never submitted.
+        match unsafe { raw.get_fence_status(probe) } {
+            Ok(false) if start.elapsed() < LOSS_PROBE_WAIT => std::thread::sleep(LOSS_PROBE_STEP),
+            Ok(false) => return false,
+            Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST) => return true,
+            // (out of memory: not a word on the loss)
+            Err(_) => return false,
+        }
+    }
+}
 
 /// What reads the fault report after a loss: a clone of the device, which
 /// keeps it (and its instance) alive until the read is done, and a fence
@@ -300,24 +324,10 @@ impl Native {
         })
     }
 
-    /// Vulkan itself has lost the device. On a lost device one call of
-    /// vkGetFenceStatus may still return any status, repeated calls
-    /// returning SUCCESS or ERROR_DEVICE_LOST in the end (the Vulkan
-    /// specification, `vkGetFenceStatus`): the probe, never submitted,
-    /// says NOT_READY while the device lives, so anything else is a loss,
-    /// and a NOT_READY is asked again for at most [`LOSS_PROBE_WAIT`].
+    /// Vulkan itself has lost the device ([`vulkan_lost`]).
     fn vulkan_lost(&self) -> bool {
-        let start = std::time::Instant::now();
-        loop {
-            // SAFETY: a live fence of this device, never submitted.
-            match unsafe { self.raw.get_fence_status(self.loss_probe) } {
-                Ok(false) if start.elapsed() < LOSS_PROBE_WAIT => std::thread::sleep(LOSS_PROBE_STEP),
-                Ok(false) => return false,
-                Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST) => return true,
-                // (out of memory: not a word on the loss)
-                Err(_) => return false,
-            }
-        }
+        // SAFETY: a live fence of this device, never submitted.
+        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
     }
 
     /// Reads the driver's fault report into `report`, its addresses and
@@ -528,11 +538,11 @@ impl Markers {
         }
     }
 
-    /// Vulkan lost the device (wgpu also calls a device lost for errors of
-    /// its own, the GPU still running then).
+    /// Vulkan lost the device ([`vulkan_lost`]; wgpu also calls a device
+    /// lost for errors of its own, the GPU still running then).
     pub(super) fn device_lost(&self) -> bool {
         // SAFETY: a live fence of this device, never submitted.
-        unsafe { self.raw.get_fence_status(self.loss_probe) == Err(vk::Result::ERROR_DEVICE_LOST) }
+        unsafe { vulkan_lost(&self.raw, self.loss_probe) }
     }
 
     /// The words as the GPU left them. After a loss only: Vulkan leaves

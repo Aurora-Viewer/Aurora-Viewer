@@ -203,12 +203,8 @@ fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 
 fn read(job: Job) {
     let mut report = job.report;
-    let mut private = Vec::new();
-    if job.confirmed
-        && let Some(native) = &job.recorder.native
-    {
-        native.collect(&mut report, &mut private);
-    }
+    // the markers first, and saved before the driver's report is asked
+    // for: a driver stuck in that call leaves only its own row pending
     if job.confirmed
         && let Some(markers) = &job.recorder.markers
     {
@@ -219,22 +215,37 @@ fn read(job: Job) {
         } else {
             report.markers = MarkerStatus::Unconfirmed;
         }
+        if let Some(pass) = report.pass_text() {
+            log::info!("GPU pass at the loss: {pass}");
+        }
+        if job.recorder.native.is_some() {
+            publish(&report, &[]);
+        }
+    }
+    let mut private = Vec::new();
+    if job.confirmed
+        && let Some(native) = &job.recorder.native
+    {
+        native.collect(&mut report, &mut private);
     }
     log::info!("Driver fault report after the loss: {}", report.text());
-    if let Some(pass) = report.pass_text() {
-        log::info!("GPU pass at the loss: {pass}");
-    }
+    publish(&report, &private);
+    // the lost device's last holder may be this job, once the renderer
+    // is gone: dropped as a lost backend is (device_lost.rs, #3915)
+    let recorder = job.recorder;
+    let read = job.confirmed && (recorder.native.is_some() || recorder.markers.is_some());
+    crate::device_lost::drop_guarded(read, move || drop(recorder));
+}
+
+/// Keeps `report` as the first loss's and hands it, with the driver's
+/// addresses and texts (`private`), to the crash report.
+fn publish(report: &Report, private: &[u8]) {
     if let Some(first) = FIRST_LOSS.get()
         && let Ok(mut first) = first.lock()
     {
         *first = report.clone();
     }
     if let Some(sink) = SINK.get() {
-        sink(&report, &private);
+        sink(report, private);
     }
-    // the lost device's last holder may be this job, once the renderer
-    // is gone: dropped as a lost backend is (device_lost.rs, #3915)
-    let recorder = job.recorder;
-    let read = job.confirmed && (recorder.native.is_some() || recorder.markers.is_some());
-    crate::device_lost::drop_guarded(read, move || drop(recorder));
 }

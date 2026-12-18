@@ -217,8 +217,9 @@ What each part tells the one who fixes it:
   keeping that the loss happened.
 - **GPU pass at the loss**: only when the viewer ran with
   `AURORA_GPU_MARKERS=1` (testers chasing a loss; off by default, as the
-  markers cost a little every frame). The render pass the card stopped in,
-  from a fixed list (`the ray-traced passes [ray-traced]`), or `after the
+  markers cost a little every frame). The render pass the card stopped in
+  at the first loss of the session, as for the driver's report (the GPU
+  work row's loss can be a later one, after a recovery), from a fixed list (`the ray-traced passes [ray-traced]`), or `after the
   frame's last pass` for work outside the frame's passes, or why there is
   none (the driver does not offer the markers, the loss simulated or not
   confirmed by Vulkan, no pass finished, values no frame sent). Shown when
