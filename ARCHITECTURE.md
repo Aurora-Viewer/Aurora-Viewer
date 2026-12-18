@@ -4976,6 +4976,9 @@ of packed tangents, seam splits and draw order. Positions, UVs and skin
 weights always come from the current job. Large faces store one packed
 byte per original triangle corner in sealed `.tg` files in the mesh
 store through the byte-limited background writer from `cache.rs`.
+When the level itself goes to disk, its normals are quantized. The
+tangent file for a generated level uses the restored normals and is
+therefore written on the first read of that level.
 All of this runs on workers. Picking takes the original index vector
 after staging when possible. A deferred upload or a GPU renumbering
 still needs a separate vector. A late failure cannot evict live geometry.
@@ -4984,7 +4987,10 @@ During the two-second wait for generated levels, `LodHold` can start
 up to four requested static levels after 250 ms idle. The blocks must
 already be in memory. At least half the pool stays free and a single
 worker runs no early batch. `MeshEntry::early` keeps the uploaded level
-available for display until its replacement arrives.
+available for display until its replacement arrives. Overlapping static
+high variants in one batch share the decoded source through a weak
+reference. Each variant keeps its own simplification and error budget.
+Queued jobs do not keep the decoded block alive.
 
 Each texture in use holds a slot of the renderer's table (262,144 of them,
 `aurora-render/src/textures.rs`); one that found it full is drawn white

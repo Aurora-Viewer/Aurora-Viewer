@@ -1167,7 +1167,7 @@ fn serial_faces(
     faces: &[aurora_assets::MeshFace],
     xform: Option<glam::Mat4>,
     joint_map: Option<&[u8]>,
-    cache: Option<&super::tangent_cache::Store>,
+    cache: Option<&super::tangent_cache::ForLevel>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
@@ -1229,7 +1229,7 @@ fn finish_face(
     mut verts: Vec<Vertex>,
     xform: Option<glam::Mat4>,
     joint_map: Option<&[u8]>,
-    cache: Option<&super::tangent_cache::Store>,
+    cache: Option<&super::tangent_cache::ForLevel>,
 ) -> FaceGeom {
     let welded = match cache {
         Some(store) => store.weld(f, &mut verts, xform),
@@ -1344,11 +1344,11 @@ pub(super) fn mesh_job_faces(
     faces: Vec<aurora_assets::MeshFace>,
     xform: Option<glam::Mat4>,
     joint_map: Option<Vec<u8>>,
-    cache: Option<Arc<super::tangent_cache::Store>>,
+    cache: Option<super::tangent_cache::ForLevel>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
     let helpers = if xform.is_some() { mesh_helpers(&faces) } else { 0 };
     if helpers == 0 {
-        return serial_faces(&faces, xform, joint_map.as_deref(), cache.as_deref());
+        return serial_faces(&faces, xform, joint_map.as_deref(), cache.as_ref());
     }
 
     let mut min = Vec3::splat(f32::MAX);
@@ -1374,7 +1374,7 @@ pub(super) fn mesh_job_faces(
     drop((submit, send));
     let run = move || {
         for (i, f, v, reply) in &tasks {
-            let face = std::panic::catch_unwind(|| finish_face(&f, v, xform, joint_map.as_deref(), cache.as_deref()));
+            let face = std::panic::catch_unwind(|| finish_face(&f, v, xform, joint_map.as_deref(), cache.as_ref()));
             let _ = reply.send((i, face));
         }
     };
@@ -1715,8 +1715,12 @@ mod tests {
         let (b, min, max) = pool.install(|| {
             assert_eq!(mesh_helpers(&faces), 1);
             let store = Arc::new(super::super::tangent_cache::Store::memory());
-            mesh_job_faces(faces.clone(), xform, Some(map.clone()), Some(store.clone()));
-            let replay = mesh_job_faces(faces, xform, Some(map), Some(store.clone()));
+            let access = super::super::tangent_cache::ForLevel {
+                store: store.clone(),
+                freshly_generated: false,
+            };
+            mesh_job_faces(faces.clone(), xform, Some(map.clone()), Some(access.clone()));
+            let replay = mesh_job_faces(faces, xform, Some(map), Some(access));
             assert_eq!(store.stats(), (2, 2, 0));
             replay
         });

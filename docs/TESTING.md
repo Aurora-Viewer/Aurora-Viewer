@@ -18025,8 +18025,10 @@ What the inventory must show with these scenarios:
   sealed mesh cache from 4,096 triangles when a disk cache is available.
   `memory` keeps eligible faces in the bounded session cache only.
   `disk` uses only the large-face disk path. `off` computes every face.
-  With the same `AURORA_DEMO_LOD_REPAIR=field` scene, compare the first
-  load in a fresh test installation to a second launch in that installation.
+  Run `AURORA_DEMO_LOD_REPAIR=field` three times in the same initially
+  empty test installation. The second launch can reuse the large uploaded
+  faces. Generated levels saved with quantized normals first cache their
+  large faces when read back, for reuse on the third launch.
   Check the cumulative `mesh tangents` lines for computations and actual
   replays from each cache. Compare triangle counts and the shading of
   seams at the same camera position. No entry stores vertices or weights.

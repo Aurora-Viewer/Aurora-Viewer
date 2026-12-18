@@ -101,10 +101,11 @@ use aurora_assets::{AssetError, MeshFace, MeshHeader, PbrMaterial, SkinInfo};
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::StagingPool;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -354,6 +355,7 @@ impl MeshEntry {
         };
         Level {
             tangents: tangents.clone(),
+            shared_high: None,
             lod,
             alt,
             max_error,
@@ -1638,6 +1640,15 @@ impl MeshStreamer {
             return;
         };
         let lods: Vec<u8> = e.wanted_lods.iter().copied().filter(|&lod| e.holds_level(lod)).collect();
+        let share = (lods.len() > 1
+            && jobs.workers() > 1
+            && e.skin.is_none()
+            && lods
+                .iter()
+                .filter(|&&c| c & 3 == 3 && c >> 2 > 0 && e.generates(c) && !e.building.contains(&c))
+                .nth(1)
+                .is_some())
+        .then(Arc::<SharedHigh>::default);
         for wanted in lods {
             e.wanted_lods.remove(&wanted);
             if !e.building.insert(wanted) {
@@ -1649,7 +1660,10 @@ impl MeshStreamer {
             } else {
                 *first_builds += 1;
             }
-            let level = e.level(&id, wanted, (&budgets, &worn_budgets), tangents);
+            let mut level = e.level(&id, wanted, (&budgets, &worn_budgets), tangents);
+            if lod == 3 && alt > 0 && level.max_error.is_some() {
+                level.shared_high = share.clone();
+            }
             let skin = e.skin.clone();
             let header = header.clone();
             let bytes = e.bytes.clone();
@@ -1912,9 +1926,28 @@ impl MeshStreamer {
     }
 }
 
+/// One dispatch of static high variants. Only overlapping jobs keep the
+/// decoded block alive. A late worker can decode again without pinning a
+/// large mesh in the queue. The lock covers just the CPU decode.
+#[derive(Default)]
+struct SharedHigh(Mutex<Weak<Vec<MeshFace>>>);
+
+impl SharedHigh {
+    fn decode(&self, section: &[u8]) -> Result<Arc<Vec<MeshFace>>, AssetError> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(faces) = slot.upgrade() {
+            return Ok(faces);
+        }
+        let faces = Arc::new(aurora_assets::decode_mesh_lod(section)?);
+        *slot = Arc::downgrade(&faces);
+        Ok(faces)
+    }
+}
+
 /// One geometry a job builds: level `lod` of a mesh, or another variant.
 struct Level {
     tangents: Arc<tangent_cache::Store>,
+    shared_high: Option<Arc<SharedHigh>>,
     lod: u8,
     alt: u8,
     /// Generated faces are tried, within this error.
@@ -2008,6 +2041,8 @@ fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, me
     (size.is_finite() && size > 0.0 && metres.is_finite()).then(|| (metres / size).clamp(WORN_FRACTIONS.0, WORN_FRACTIONS.1))
 }
 
+type Faces<'a> = Cow<'a, [MeshFace]>;
+
 /// The faces drawn for level `lod`, built from block `actual`: the uploaded
 /// ones, or generated ones when the level has one of the faults
 /// `aurora_assets::mesh_lod::repair` looks for and `max_error` allows it.
@@ -2017,16 +2052,17 @@ fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, me
 /// `count`: the first time this geometry is built, which `Repairs` counts,
 /// apart too for a mesh worn by an avatar (`worn`).
 #[allow(clippy::too_many_arguments)]
-fn repaired(
+fn repaired<'a>(
     id: Uuid,
     lod: u8,
     actual: usize,
     bytes: &MeshBytes,
     header: &MeshHeader,
-    faces: Vec<MeshFace>,
+    faces: impl Into<Faces<'a>>,
     max_error: f32,
     (count, worn): (bool, bool),
-) -> (Vec<MeshFace>, Option<Vec<MeshFace>>) {
+) -> (Faces<'a>, Option<Faces<'a>>) {
+    let faces = faces.into();
     let (plan, Some(high_block)) = planned(lod, actual, header) else {
         return (faces, None);
     };
@@ -2097,7 +2133,7 @@ fn repaired(
         level.error,
         start.elapsed().as_secs_f64() * 1e3
     );
-    (level.faces, Some(high_faces.unwrap_or(faces)))
+    (Cow::Owned(level.faces), Some(high_faces.map(Cow::Owned).unwrap_or(faces)))
 }
 
 fn build_mesh_lod(
@@ -2127,7 +2163,7 @@ fn build_mesh_lod(
     let Some(section) = bytes.section(range) else {
         return JobResult::GeometryFailed { key };
     };
-    let finish = |faces: Vec<MeshFace>| {
+    let finish = |faces: Vec<MeshFace>, freshly_generated| {
         // Rigged meshes are shown in bind pose: apply the bind shape matrix
         // (avatar skeleton space). Static meshes keep normalized object space.
         let xform = skin.as_ref().map(|s| s.bind_shape);
@@ -2137,17 +2173,23 @@ fn build_mesh_lod(
             .as_ref()
             .filter(|s| !s.joint_names.is_empty())
             .map(|s| (0..s.joint_names.len()).map(|i| i.min(255) as u8).collect());
-        JobResult::geometry(
-            key,
-            mesh_job_faces(faces, xform, map, Some(level.tangents.clone())),
-            (1.0, 0.0),
-            pool,
-        )
+        let cache = tangent_cache::ForLevel {
+            store: level.tangents.clone(),
+            freshly_generated,
+        };
+        JobResult::geometry(key, mesh_job_faces(faces, xform, map, Some(cache)), (1.0, 0.0), pool)
     };
-    match aurora_assets::decode_mesh_lod(section) {
+    let mut shared = None;
+    let decoded = match level.shared_high.as_ref().map(|high| high.decode(section)) {
+        Some(Ok(source)) => Ok(Cow::Borrowed(shared.insert(source).as_slice())),
+        Some(Err(e)) => Err(e),
+        None => aurora_assets::decode_mesh_lod(section).map(Cow::Owned),
+    };
+    match decoded {
         Ok(faces) => {
             let made = &level.made[made_slot(lod, alt)];
             let mut same = false;
+            let mut freshly_generated = false;
             let faces = match level.max_error {
                 Some(max_error) => {
                     let first = made.load(Ordering::Relaxed) == MADE_NONE;
@@ -2188,7 +2230,7 @@ fn build_mesh_lod(
                                 FROM_CACHE.fetch_add(1, Ordering::Relaxed);
                             }
                             match kept {
-                                Some(made) => (made, true),
+                                Some(made) => (Cow::Owned(made), true),
                                 None => (faces, false),
                             }
                         }
@@ -2198,12 +2240,13 @@ fn build_mesh_lod(
                             // shown as uploaded first: whether the repair
                             // would look at it, as below
                             made.store(if plan != Plan::Keep { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
-                            return finish(faces);
+                            return finish(faces.into_owned(), false);
                         }
                         None => {
                             let (made, from) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
                             if let Some(path) = stored {
-                                level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_slice(), from)));
+                                freshly_generated = from.is_some();
+                                level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_ref(), from)));
                             }
                             (made, from.is_some())
                         }
@@ -2241,7 +2284,11 @@ fn build_mesh_lod(
             if same {
                 return JobResult::GeometrySame { key };
             }
-            finish(faces)
+            // A shared high level either returned GeometrySame above
+            // or produced its own faces for this variant.
+            let faces = faces.into_owned();
+            drop(shared); // Release the source before welding and staging.
+            finish(faces, freshly_generated)
         }
         Err(e) => {
             invalid_lods.fetch_or(1 << actual, Ordering::Relaxed);
@@ -3028,6 +3075,7 @@ mod tests {
         let lighter = |worn_error: Option<f32>| {
             let level = Level {
                 tangents: Arc::default(),
+                shared_high: None,
                 lod: 3,
                 alt: 1,
                 max_error: Some(0.00053),
@@ -3505,6 +3553,22 @@ mod tests {
     }
 
     #[test]
+    fn high_variants_share_only_while_the_source_is_in_use() {
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (start, len) = header.lods[3].expect("high");
+        let section = &asset[start..start + len];
+        let shared = SharedHigh::default();
+        let a = shared.decode(section).expect("first band");
+        let b = shared.decode(section).expect("second band");
+        assert!(Arc::ptr_eq(&a, &b));
+        let weak = Arc::downgrade(&a);
+        drop((a, b));
+        assert!(weak.upgrade().is_none());
+        assert!(shared.decode(&[]).is_err());
+    }
+
+    #[test]
     fn local_work_counts_levels_and_never_asks_for_missing_blocks() {
         let (jobs, rx) = Jobs::new();
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
@@ -3666,7 +3730,8 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert_eq!(generated, Some(if collapsed { level(3) } else { uploaded.clone() }));
+            let expected = if collapsed { level(3) } else { uploaded.clone() };
+            assert_eq!(generated.as_deref(), Some(expected.as_slice()));
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             let (before, after) = (count(&uploaded), count(&drawn));
             if collapsed {
@@ -3679,7 +3744,7 @@ mod tests {
             // the high level: lightened from its own triangles, less than
             // a level drawn smaller
             let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, (false, false));
-            assert_eq!(generated, Some(level(3)));
+            assert_eq!(generated.as_deref(), Some(level(3).as_slice()));
             assert_eq!(top.len(), 2, "both materials keep their face");
             assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }
@@ -3770,6 +3835,7 @@ mod tests {
         // level 1 as uploaded
         let level = Level {
             tangents: Arc::default(),
+            shared_high: None,
             lod: 1,
             alt: 0,
             max_error: None,

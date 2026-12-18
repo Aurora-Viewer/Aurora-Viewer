@@ -129,6 +129,24 @@ impl Recent {
     }
 }
 
+/// A generated level is saved with octahedral normals. Wait until it is
+/// restored to cache its large faces on disk: the exact inputs used for
+/// shading then differ from those of the freshly generated geometry.
+#[derive(Clone)]
+pub(super) struct ForLevel {
+    pub(super) store: Arc<Store>,
+    pub(super) freshly_generated: bool,
+}
+
+impl ForLevel {
+    pub(super) fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
+        if self.freshly_generated && self.store.disk && face.indices.len() >= DISK_CORNERS {
+            return tangents::generate(face, vertices, bind).map(ordered);
+        }
+        self.store.weld(face, vertices, bind)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Store {
     pub(super) dir: PathBuf,
@@ -160,7 +178,7 @@ impl Store {
         )
     }
 
-    pub(super) fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
+    fn weld(&self, face: &MeshFace, vertices: &mut [Vertex], bind: Option<Mat4>) -> Option<Welded> {
         let n = face.indices.len();
         let disk = self.disk && n >= DISK_CORNERS;
         let memory = self.memory && !disk && n <= MEMORY_DATA && vertices.len() == face.positions.len();
@@ -427,6 +445,31 @@ mod tests {
         assert!(store.weld(&f, &mut vertices, None).is_none());
         assert!(store.weld(&f, &mut vertices, None).is_none());
         assert_eq!(store.stats(), (2, 0, 0));
+    }
+
+    #[test]
+    fn large_generated_levels_wait_for_their_restored_normals() {
+        let f = panels(DISK_CORNERS / 12);
+        let reference = prepare(&f, &Store::default());
+        let access = ForLevel {
+            store: Arc::new(Store {
+                disk: true,
+                memory: true,
+                dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+                ..Store::default()
+            }),
+            freshly_generated: true,
+        };
+        let mut v: Vec<_> = (0..f.positions.len())
+            .map(|i| Vertex::new(f.positions[i], f.normals[i], f.uvs[i]))
+            .collect();
+        same(&reference, &access.weld(&f, &mut v, None).unwrap());
+        assert_eq!(access.store.stats(), (0, 0, 0));
+        let small = panels(MIN_CORNERS / 12);
+        v.truncate(small.positions.len());
+        access.weld(&small, &mut v, None).unwrap();
+        access.weld(&small, &mut v, None).unwrap();
+        assert_eq!(access.store.stats(), (1, 1, 0));
     }
 
     #[test]
