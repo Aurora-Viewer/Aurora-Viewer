@@ -1223,8 +1223,16 @@ impl<'a> Floater<'a> {
         self
     }
 
-    /// Show the floater; `open` is cleared by the close button.
-    pub fn show<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    /// Show the floater; `open` is cleared by the close button. `None` when
+    /// the body was not drawn (closed, hidden, minimized).
+    pub fn show<R>(self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+        let mut out = None;
+        self.show_dyn(ctx, p, open, &mut dyn_body(body, &mut out));
+        out
+    }
+
+    /// `show` for every window: one copy, not one per body (`dyn_body`).
+    fn show_dyn(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: &mut dyn FnMut(&mut egui::Ui)) {
         let window_id = egui::Id::unique(self.id);
         super::layout::set_partial_outside(ctx, window_id, self.partial_outside);
         let role = if self.chat { HideKeep::Chat } else { HideKeep::None };
@@ -1251,14 +1259,14 @@ impl<'a> Floater<'a> {
             if !self.silent {
                 super::sound_cues::floater_shown(ctx, egui::Id::unique(self.id));
             }
-            return None;
+            return;
         }
         if !*open {
             crate::outside::clear_start_drag(ctx, window_id);
             if self.cascade.is_some() {
                 cascade::hidden(ctx, egui::Id::unique(self.id));
             }
-            return None;
+            return;
         }
         if outside {
             if !super::layout::reset_pending(ctx, window_id) {
@@ -1383,7 +1391,6 @@ impl<'a> Floater<'a> {
         let mut go_outside = false;
         let mut drag_outside = None;
         let mut reset_one = false;
-        let mut out = None;
         // a drag past the edge tears off only when the user asked for it
         // (Preferences): otherwise the window slides off the screen, as a
         // Firestorm floater does
@@ -1644,7 +1651,7 @@ impl<'a> Floater<'a> {
             }
             if self.headless {
                 // the body alone: the cross is in its box outside the window
-                out = Some(body(ui));
+                body(ui);
                 if let Some(rect) = held {
                     outer.advance_cursor_after_rect(rect);
                 }
@@ -1938,7 +1945,7 @@ impl<'a> Floater<'a> {
             if compact {
                 divider(ui, p);
                 ui.add_space(UNDER_DIVIDER);
-                out = Some(body(ui));
+                body(ui);
             } else if !minimized {
                 if flush {
                     ui.add_space(5.0);
@@ -1960,11 +1967,10 @@ impl<'a> Floater<'a> {
                         .id_salt("floater_body")
                         .max_height(room)
                         .min_scrolled_height(room)
-                        .show(ui, body);
+                        .show(ui, &mut *body);
                     still_too_tall = shown.content_size.y > room + 0.5;
-                    out = Some(shown.inner);
                 } else {
-                    out = Some(body(ui));
+                    body(ui);
                 }
             }
             if let Some(rect) = held {
@@ -2086,14 +2092,13 @@ impl<'a> Floater<'a> {
                 super::sound_cues::request(ctx, crate::ui_sound::UiSound::WindowClose);
             }
         }
-        out
     }
 
     /// The window in a window of the system, outside the viewer's
     /// (outside.rs): the same body on the palette's solid panel, under one
     /// row of the title bar's buttons. The system's title bar names it,
     /// moves it and closes it; the first button brings it back inside.
-    fn show_outside<R>(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: impl FnOnce(&mut egui::Ui) -> R) -> Option<R> {
+    fn show_outside(mut self, ctx: &egui::Context, p: &Palette, open: &mut bool, body: &mut dyn FnMut(&mut egui::Ui)) {
         let window_id = egui::Id::unique(self.id);
         if !self.silent {
             super::sound_cues::floater_shown(ctx, window_id);
@@ -2106,7 +2111,7 @@ impl<'a> Floater<'a> {
         if close_key || close_asked(ctx, self.id) {
             crate::outside::clear_start_drag(ctx, window_id);
             *open = false;
-            return None;
+            return;
         }
         // (no longer at its place among the windows inside)
         if self.cascade.is_some() {
@@ -2146,7 +2151,7 @@ impl<'a> Floater<'a> {
                     content_sized: !self.resizable,
                 },
             );
-            return None;
+            return;
         }
         crate::outside::seen(ctx, window_id);
         // An expand asked for (`expand_floater`: its toolbar button, a tab
@@ -2174,7 +2179,6 @@ impl<'a> Floater<'a> {
         // drawn the height of the window's head and the window's width
         let ratio = self.aspect.map(|(ratio, _)| ratio);
         let mut shape = None;
-        let mut body = Some(body);
         let mut back = false;
         let mut reset_one = false;
         // the click area of the right-click menu (`title_buttons::menu`)
@@ -2188,7 +2192,7 @@ impl<'a> Floater<'a> {
         let mut title_draft = title_draft_of(ctx, window_id, self.title_rename.as_ref());
         let mut title_finished: Option<bool> = None;
         let builder = egui::ViewportBuilder::default().with_title(self.title.clone());
-        let out = ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
+        ctx.show_viewport_immediate(crate::outside::viewport(window_id), builder, |ui, _| {
             super::close_key::pressed_outside(ui.ctx(), window_id);
             // the window's own width, and the room at its right for what
             // sits beside it inside (`side_outside`)
@@ -2415,18 +2419,18 @@ impl<'a> Floater<'a> {
                         shape = Some((room.top(), ui.ctx().content_rect().width()));
                         ui.allocate_rect(room, Sense::hover());
                         let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
-                        return ui
-                            .scope_builder(egui::UiBuilder::new().max_rect(picture), |ui| body.take().map(|body| body(ui)))
-                            .inner;
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(picture), &mut *body);
+                        return;
                     }
                     if !content_sized {
-                        return body.take().map(|body| body(ui));
+                        body(ui);
+                        return;
                     }
                     // its window takes the size of what it shows, and it
                     // scrolls where the screen is too small for that
                     // (`outside::fitting`), as inside a small viewer
                     let above = ui.cursor().top();
-                    let shown = sized_body(ui, |ui| body.take().map(|body| body(ui)));
+                    let shown = sized_body(ui, &mut *body);
                     let sides = f32::from(margin.left) + f32::from(margin.right);
                     content = Some(Vec2::new(
                         if auto_height {
@@ -2436,9 +2440,7 @@ impl<'a> Floater<'a> {
                         },
                         above + shown.content_size.y + f32::from(margin.bottom),
                     ));
-                    shown.inner
-                })
-                .inner
+                });
         });
         {
             match outside_pick {
@@ -2489,7 +2491,34 @@ impl<'a> Floater<'a> {
                 ctx.data_mut(|d| d.insert_temp(asked_id, (content, zoom)));
             }
         }
-        out
+    }
+}
+
+/// A generic helper's body as one `dyn` closure, so that the helper itself
+/// is compiled once instead of once per caller's closure. Every window,
+/// menu and row of the interface has a closure of its own: when
+/// `Floater::show` was generic over it, the compiler made one copy of its
+/// 1,300 lines (and of the egui code under it) per window, about 7 % of
+/// the viewer crate's code before optimisation (TASKS.md, task
+/// `compile-cost`). The helper keeps a small generic shell that hands this
+/// closure to its `dyn` body, which calls it at most once; `out` holds
+/// what the caller's closure returned, `None` when it was not called.
+pub(crate) fn dyn_body<'a, R>(body: impl FnOnce(&mut egui::Ui) -> R + 'a, out: &'a mut Option<R>) -> impl FnMut(&mut egui::Ui) + 'a {
+    let mut body = Some(body);
+    move |ui| {
+        if let Some(body) = body.take() {
+            *out = Some(body(ui));
+        }
+    }
+}
+
+/// [`dyn_body`] of a body that returns nothing (a menu's, a section's).
+pub(crate) fn dyn_once<'a>(body: impl FnOnce(&mut egui::Ui) + 'a) -> impl FnMut(&mut egui::Ui) + 'a {
+    let mut body = Some(body);
+    move |ui| {
+        if let Some(body) = body.take() {
+            body(ui);
+        }
     }
 }
 
