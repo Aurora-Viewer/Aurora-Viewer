@@ -11,6 +11,8 @@
 //   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner key steps) and minerjr
+//     (FS:minerjr, FIRE-36603, full tab label as tooltip)
 //   [Second Life viewer] llui/llfolderviewitem.cpp
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
