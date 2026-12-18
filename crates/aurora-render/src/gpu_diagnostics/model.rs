@@ -94,8 +94,9 @@ const MARKER_STATUSES: [MarkerStatus; 11] = [
 
 /// The passes of a frame, in the order the GPU runs them. A marker is
 /// written at the end of each (renderer.rs `gpu_pass_ending`), so the pass
-/// after the last one written is the one the GPU stopped in. The token is
-/// for grouping reports (crash triage): it never changes.
+/// after the last one written is the first the GPU had not finished: where
+/// it stopped, as far as the markers tell (later passes can overlap it).
+/// The token is for grouping reports (crash triage): it never changes.
 pub(crate) const PASSES: [(&str, &str); PASS_COUNT] = [
     ("frame-start", "the frame's start (uploads, motion vectors, GPU culling)"),
     ("shadows", "the shadow maps"),
@@ -152,7 +153,9 @@ pub(super) fn pass_at_loss(words: &[u32; PASS_COUNT], sent: u32) -> (MarkerStatu
         return (MarkerStatus::NoPass, 0);
     }
     // markers are written in order: the last of the newest frame is where
-    // it stopped
+    // it stopped. Its last pass written means the frame ended, or the next
+    // one died before its first marker (its frame number counts sends, not
+    // what the GPU started): the two read the same.
     let last = words.iter().rposition(|&w| w == newest).unwrap_or(0);
     match PASSES.get(last + 1) {
         Some(_) => (MarkerStatus::InPass, (last + 1) as u8),
@@ -250,7 +253,9 @@ impl Report {
             MarkerStatus::Unconfirmed => "not read: Vulkan did not confirm the loss".into(),
             MarkerStatus::NoPass => "none: no pass had finished".into(),
             MarkerStatus::InPass => format!("{} [{}]", pass.1, pass.0),
-            MarkerStatus::BetweenFrames => "after the frame's last pass (work outside the frame's passes)".into(),
+            MarkerStatus::BetweenFrames => {
+                "after the frame's last pass, or at the next frame's start (the markers cannot tell which)".into()
+            }
             MarkerStatus::Unreadable => "unreadable: values no frame sent".into(),
         })
     }

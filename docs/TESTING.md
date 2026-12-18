@@ -16425,8 +16425,10 @@ What the inventory must show with these scenarios:
 - **`AURORA_GPU_MARKERS=1`**: the window's frame writes a marker after
   each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and Mesa's
   RADV drivers among others), and after a real loss the crash report
-  gets a **GPU pass at the loss** row naming the pass the card stopped in
-  (`after the frame's last pass` for work between frames, as
+  gets a **GPU pass at the loss** row naming the pass the card stopped in,
+  as the markers infer it: the first of the frame not finished, later
+  passes possibly overlapping it (`after the frame's last pass, or at the
+  next frame's start` for work between frames, as
   `AURORA_DEMO_GPU_HANG`'s, which runs outside the frame). It costs a
   little every frame, hence opt-in; unset, the frame is recorded as
   before. The log says at each start `GPU pass markers: on; no loss`,

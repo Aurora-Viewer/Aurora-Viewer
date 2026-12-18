@@ -3944,7 +3944,9 @@ mod tests {
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
         assert!(
-            body.contains("| GPU pass at the loss | after the frame's last pass (work outside the frame's passes) |"),
+            body.contains(
+                "| GPU pass at the loss | after the frame's last pass, or at the next frame's start (the markers cannot tell which) |"
+            ),
             "{body}"
         );
         // off (the version before the markers too): no row, even at a loss
