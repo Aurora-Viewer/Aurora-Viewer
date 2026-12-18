@@ -94,6 +94,7 @@ impl App {
             }
         }
         self.controls_held = out.held;
+        self.controls_pad_yaw = out.pad_yaw;
         self.controls_free = (out.free_move, out.free_look);
         // the object view ends with the window (LLFloaterCamera::onClose)
         if !self.panels.camera_controls && !self.panels.movement_controls {
@@ -144,10 +145,7 @@ impl App {
             }
             ControlAction::Preset(preset) => self.switch_camera_view(preset),
             ControlAction::ResetOrbit => self.reset_camera_view(),
-            ControlAction::ResetCamera => {
-                self.reset_camera_all();
-                self.settings.save();
-            }
+            ControlAction::ResetCamera => self.reset_camera_to_rear_view(),
             ControlAction::RollBy(delta) => {
                 if self.in_world() && !self.camera.mouselook() && self.camera.free().is_none() && self.camera.flycam.is_none() {
                     self.camera.roll += delta;

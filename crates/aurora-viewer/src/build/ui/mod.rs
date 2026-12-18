@@ -17,6 +17,9 @@
 //   newview/lltoolmgr.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, Copy Keys, toolbox expander), Cinder
+//     Roxley (FS:CR, root or prim keys) after a patch by Sei Lisa, and
+//     PanteraPolnocy (FS:PP, linkset cycle buttons)
 //   newview/skins/default/xui/en/floater_tools.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml,
 //   newview/skins/default/xui/en/notifications.xml

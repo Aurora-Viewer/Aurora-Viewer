@@ -6,9 +6,11 @@
 //   newview/fscommon.cpp, newview/fscommon.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Alexie Birman (patch, rez under land group)
 //   newview/fsfavoritegroups.cpp, newview/fsfavoritegroups.h
 //     Copyright (C) 2025, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, pinned favorite groups)
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llagent.cpp,
 //   newview/llagent.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
 //   newview/llgrouplist.cpp, newview/llgrouplist.h,
@@ -20,6 +22,14 @@
 //   llui/lltrans.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group invitations, mute
+//     list wait, group chats spared; patch, mute all groups), PanteraPolnocy
+//     (FS:PP, ad-hoc chats ignored, notice text, group IM sound; keyword
+//     alerts after a patch by Manami Hokkigai), Beq Janus (FS:Beq, ad-hoc
+//     inviter named), Cinder Roxley (FS:CR, conversations on offline IMs),
+//     Kadah Coba (FS:KC, group notices to the IM log), Kitty Barnett
+//     (SL:KB, group chat snooze; RLVa:KB, IM checks) and Sei Lisa (patch
+//     provided, FIRE-16091 snooze timed from the button)
 //   newview/skins/default/xui/en/strings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -257,6 +267,22 @@ impl GroupChats {
             group,
             accept_notices: on,
             list_in_profile: g.list_in_profile,
+        });
+    }
+
+    /// List a group in our profile or not: LLGroupListItem::onVisibilityBtnClick
+    /// (indra/newview/llgrouplist.cpp, the eye button of the groups list),
+    /// which sends LLAgent::setUserGroupFlags with the notices flag as it
+    /// is. Our copy follows at once, the simulator does not answer.
+    pub fn set_list_in_profile(&mut self, group: Uuid, on: bool) {
+        let Some(g) = self.groups.iter_mut().find(|g| g.id == group) else {
+            return;
+        };
+        g.list_in_profile = on;
+        self.out.push(NetCommand::SetGroupFlags {
+            group,
+            accept_notices: g.accept_notices,
+            list_in_profile: on,
         });
     }
 

@@ -527,3 +527,34 @@ fn queued_animation_model_load_survives_row_removal_and_cannot_undo_a_newer_choi
     std::fs::remove_file(path).expect("remove fixture");
     std::fs::remove_dir(root).expect("remove fixture directory");
 }
+
+/// Add model with our own avatar shown: a cancelled dialog or a file that
+/// cannot load puts our avatar back; a model that loads keeps its place.
+#[test]
+fn a_cancelled_add_model_brings_our_avatar_back() {
+    let avatars = AvatarLibrary::load();
+    let mut imports = Imports {
+        entries: vec![entry()],
+        ..Default::default()
+    };
+    for (result, back) in [
+        (None, true),
+        (Some(Err("invalid model".into())), true),
+        (Some(Ok(model(&avatars))), false),
+    ] {
+        let selection = &mut imports.animation_model_selection;
+        selection.pending = true;
+        selection.own_before = true;
+        let generation = selection.generation;
+        imports.complete_animation_model(generation, result);
+        assert_eq!(std::mem::take(&mut imports.animation_model_selection.restore_own), back);
+    }
+    // a later choice (Standard) bumps the generation: the late answer
+    // changes nothing
+    imports.animation_model_selection.pending = true;
+    imports.animation_model_selection.own_before = true;
+    let stale = imports.animation_model_selection.generation;
+    imports.reset_animation_models(imports.entries[0].id);
+    imports.complete_animation_model(stale, None);
+    assert!(!imports.animation_model_selection.restore_own);
+}

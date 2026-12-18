@@ -14,6 +14,8 @@
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
+//     PanteraPolnocy (FS:PP, contact sets in profiles)
 //   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -824,11 +826,12 @@ impl ProfileUi {
     }
 
     /// The "Feed" page that has the keyboard, if any.
-    pub fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    pub fn focused_web(&mut self) -> Option<&mut WebView> {
         self.windows
             .iter_mut()
             .find(|w| w.open && w.tab == TAB_FEED && w.web.focused)
-            .and_then(|w| w.web.plugin_mut())
+            .map(|w| &mut w.web)
+            .filter(|web| web.running())
     }
 
     #[allow(clippy::too_many_arguments)]
