@@ -110,6 +110,8 @@ pub struct Cached {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Transcoded {
     Bc7(Cached),
+    /// Level skipped on a guarded retry. Only the header was read.
+    Resident(u8),
     /// BC7 would harm this texture: decode it and keep it RGBA8.
     KeepRgba,
 }
@@ -309,7 +311,7 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8, rejected: &[[u8; 32]], 
             // A retry can find a finer chain from a second viewer. Skip
             // an unchanged level before any mask, mip or LRU work.
             if resident.is_some_and(|level| cached.discard >= level) {
-                return None;
+                return Some(Transcoded::Resident(cached.discard));
             }
             if let Some((w, h, at, len)) = mask {
                 let mut bits = vec![0u8; len];
@@ -548,8 +550,8 @@ mod tests {
             panic!("missed upgrade")
         };
         assert_eq!(c.discard, 2);
-        assert!(read_guarded(&path, 1, &[other], Some(2)).is_none());
-        assert!(read_guarded(&path, 1, &[other], Some(1)).is_none());
+        assert_eq!(read_guarded(&path, 1, &[other], Some(2)), Some(Transcoded::Resident(2)));
+        assert_eq!(read_guarded(&path, 1, &[other], Some(1)), Some(Transcoded::Resident(2)));
         assert!(read_guarded(&path, 1, &[bad], Some(3)).is_none());
     }
 

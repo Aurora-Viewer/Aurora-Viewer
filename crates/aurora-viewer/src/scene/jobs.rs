@@ -335,6 +335,12 @@ pub enum JobResult {
         /// The transcoded cache says BC7 would harm this texture.
         keep_rgba: bool,
     },
+    /// The guarded read skipped a BC7 level already on the GPU and
+    /// found no JPEG. The renderer may have been reset in the meantime.
+    TextureCacheResident {
+        id: Uuid,
+        discard: u8,
+    },
     /// A texture read back from the transcoded disk cache
     /// (`texture_cache.rs`), staged as a decode job would have: `texture`
     /// is its `Texture` result, `info` the JPEG 2000 image it comes from and

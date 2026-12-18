@@ -4227,6 +4227,19 @@ impl TextureStreamer {
                 self.decodes += 1;
                 self.on_job(*texture);
             }
+            JobResult::TextureCacheResident { id, discard } => {
+                if let Some(e) = self.entries.get_mut(&id) {
+                    // A reset can drop the pixels while the read is in flight.
+                    // Reopen the chain with the current pool only if useful.
+                    if e.decoded.is_none_or(|level| level > discard) {
+                        e.cache_state = 0;
+                    } else {
+                        self.load.cache_misses += 1;
+                        e.cache_state = 2;
+                    }
+                    Self::settle(&mut self.todo, &mut self.counts, id, e);
+                }
+            }
             JobResult::TextureCache {
                 id,
                 data,
@@ -5479,6 +5492,31 @@ impl Invalidation {
         std::mem::take(&mut *self.rejections.lock().unwrap())
     }
 
+    /// An explicit refresh covers the versions present when removal
+    /// starts. A later publication still wins the locked check in retire.
+    fn refresh_markers(&self, id: &Uuid) {
+        // The frame can transfer ownership to another refresh. Never
+        // hold the shared map over disk I/O or reclaim a moved marker.
+        let markers = self.rejections.lock().unwrap().clone();
+        for (digest, marker) in markers {
+            let Ok((bytes, version)) = crate::cache::read_versioned(&marker.path) else {
+                continue;
+            };
+            if marker.version.get() == Some(&version) || bytes.len() != 48 || &bytes[..16] != id.as_bytes() || bytes[16..] != digest {
+                continue;
+            }
+            let mut records = self.rejections.lock().unwrap();
+            if let Some(current) = records.get_mut(&digest)
+                && Arc::ptr_eq(current, &marker)
+            {
+                *current = Arc::new(RejectionMarker {
+                    path: marker.path.clone(),
+                    version: version.into(),
+                });
+            }
+        }
+    }
+
     fn finish(&self, dir: &std::path::Path, removed: bool) {
         if removed {
             let mut records = self.take_records();
@@ -5501,7 +5539,10 @@ impl Invalidation {
 impl CacheChange {
     fn apply(self, dir: &std::path::Path, id: &Uuid) {
         match self {
-            Self::Forget(pending, writer) => pending.finish(dir, remove_cached(dir, id, writer.as_ref())),
+            Self::Forget(pending, writer) => {
+                pending.refresh_markers(id);
+                pending.finish(dir, remove_cached(dir, id, writer.as_ref()));
+            }
             Self::CheckReplacement(pending, change) => {
                 match change {
                     Some(RecordChange::Retry(digest, marker, result)) => {
@@ -5946,6 +5987,7 @@ fn read_job(
 ) -> JobResult {
     use sha2::{Digest, Sha256};
     let mut keep_rgba = false;
+    let mut skipped = None;
     // The three files share a keyed name. Compute it once even on a cold
     // miss, when we have to probe every extension.
     let mut path = TextureStreamer::cache_path(dir, &id, true);
@@ -5976,6 +6018,7 @@ fn read_job(
                     };
                 }
             }
+            Some(Transcoded::Resident(discard)) => skipped = Some(discard),
             Some(Transcoded::KeepRgba) => keep_rgba = true,
             None => {}
         }
@@ -5993,6 +6036,9 @@ fn read_job(
             };
         }
         path.set_extension("part");
+    }
+    if let Some(discard) = skipped {
+        return JobResult::TextureCacheResident { id, discard };
     }
     JobResult::TextureCache {
         id,
@@ -9298,6 +9344,41 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_adopts_only_the_marker_present_before_removal() {
+        for publish_during in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, _] = b.files(id);
+            crate::cache::write(&full, b"stale").unwrap();
+            let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            b.s.cache_writes.reject(id, first, None).apply(&b.dir, &id);
+            let second = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            let path = &second.marker.path;
+            if publish_during {
+                // Pause after the worker's snapshot. A concurrent publication
+                // must survive this removal but not the next explicit refresh.
+                let CacheChange::Forget(pending, _) = b.s.cache_writes.forget(id, None) else {
+                    unreachable!()
+                };
+                pending.refresh_markers(&id);
+                assert_eq!(
+                    pending.rejections.lock().unwrap()[&second.digest].version.get(),
+                    second.marker.version.get()
+                );
+                let newer = CacheWrites::record_rejection(&b.dir, id, b"stale");
+                pending.finish(&b.dir, remove_cached(&b.dir, &id, None));
+                assert_eq!(Some(&crate::cache::read_versioned(path).unwrap().1), newer.marker.version.get());
+                b.s.cache_writes.retire_invalidations();
+                assert!(b.s.preview_source(&id).cache_pending);
+            }
+            assert!(b.s.refresh(&id));
+            b.update();
+            b.s.cache_writes.retire_invalidations();
+            assert!(!path.exists() && !full.exists() && !b.s.preview_source(&id).cache_pending);
+        }
+    }
+
+    #[test]
     fn concurrent_rejections_and_legacy_duplicates_leave_one_canonical_record() {
         let mut b = RefreshBench::new();
         let id = Uuid::new_v4();
@@ -9365,6 +9446,57 @@ mod tests {
         assert!(queued.bake_image(id).is_none());
         b.s.entries.get_mut(&id).unwrap().refresh = true;
         assert!(!b.s.bake_source(&id).bake_ready(id));
+    }
+
+    #[test]
+    fn a_guarded_retry_reopens_a_skipped_bc7_level_only_if_the_gpu_lost_it() {
+        let meta = texture_cache::Meta {
+            info: file(16),
+            discard: 1,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let chain = texture_cache::encode(&meta, None, &[(8, 8, vec![0x40; 64])]).unwrap();
+        for reset in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, blocks] = b.files(id);
+            CacheWrites::record_rejection(&b.dir, id, b"stale");
+            crate::cache::write(&blocks, &chain).unwrap();
+            b.restart(id);
+            let guard = b.s.cache_writes.invalidating[&id].clone();
+            let mut e = entry(Some(1), 100.0);
+            e.cache_state = 1;
+            e.transcoded = Some(1);
+            e.last_error = Some("503".into());
+            let resident = CacheRead::new(id, 0, true, &e).retry_resident;
+            let read = || read_job(&b.dir, id, 0, true, None, Some(&guard), resident);
+            let result = read();
+            assert!(matches!(result, JobResult::TextureCacheResident { discard: 1, .. }));
+            b.s.entries.insert(id, e);
+            if reset {
+                b.s.gpu_reset_into(&mut Slots {
+                    left: vec![30],
+                    ..Default::default()
+                });
+            }
+            b.s.on_job(result);
+            let e = &b.s.entries[&id];
+            assert!(e.queued && b.s.todo.contains(&id));
+            assert_eq!(e.cache_state, if reset { 0 } else { 2 });
+            if reset {
+                let next = CacheRead::new(id, 0, true, e);
+                assert!(matches!(
+                    texture_cache::read_guarded(&blocks, next.want, &guard.recovered, next.retry_resident),
+                    Some(Transcoded::Bc7(_))
+                ));
+            }
+            crate::cache::write(&full, b"fresh").unwrap();
+            assert!(matches!(read(), JobResult::TextureCache { data: Some(_), .. }));
+            crate::cache::remove(&blocks).unwrap();
+            crate::cache::remove(&full).unwrap();
+            assert!(matches!(read(), JobResult::TextureCache { data: None, .. }));
+        }
     }
 
     #[test]
