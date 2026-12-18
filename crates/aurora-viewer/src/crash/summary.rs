@@ -38,6 +38,27 @@ const RESTART_WINDOW: u64 = 180;
 /// log line, so at least that long before the end.
 const LATE_FREEZE: u64 = 60;
 
+/// The Startup step row, from the watchdog's note of how far the start
+/// went (`start_step`, `start_pipelines`, `watchdog::start_lines`): fixed
+/// words only, a value of another shape tells nothing.
+fn start_step(step: Option<&str>, pipelines: Option<&str>) -> Option<String> {
+    let made = pipelines.and_then(|pipelines| {
+        let (made, expected) = pipelines.split_once('/')?;
+        Some((made.parse::<u32>().ok()?, expected.parse::<u32>().ok()?))
+    });
+    Some(match step? {
+        "starting" => "before the renderer".to_owned(),
+        "gpu-device" => "opening the graphics card".to_owned(),
+        "pipelines" => match made {
+            // the count expected is the last start's on this card
+            Some((made, expected)) => format!("making the render pipelines ({made} of about {expected})"),
+            None => "making the render pipelines".to_owned(),
+        },
+        "ready" => "renderer ready, no frame shown yet".to_owned(),
+        _ => return None,
+    })
+}
+
 /// A state row's value as the report shows it.
 fn shown(key: &str, value: String) -> String {
     if key == "loss_cause" && value == "other" {
@@ -53,6 +74,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let native = (!native_text.trim().is_empty()).then(|| Stack::parse(&native_text));
     let freeze = threads(&freeze_text);
     let stall = threads(&text("gpu-stall.txt"));
+    // a start that showed no window, given only when the window was never
+    // shown (the Window row)
+    let start = threads(&text(super::watchdog::START_STACKS));
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
@@ -87,7 +111,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         .and_then(|code| code.trim().strip_prefix("0x").and_then(hex32));
     // A failed allocation counts only when the process then failed fast (or
     // nobody saw how it ended): one that was handled leaves a note too.
-    let oom = out_of_memory(&text("oom.txt")).filter(|_| matches!(exit_code, None | Some(FAST_FAIL)));
+    // Nor does one before the window was given up, which ended the session.
+    let window_refused = super::ended_window_refused(dir);
+    let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
     } else if let Some((size, _)) = &oom {
@@ -101,6 +127,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         (format!("Native exception 0x{code:08X}"), format!("native exception 0x{code:08X}"))
     } else if let Some((number, name)) = native_text.lines().next().and_then(native_signal) {
         (format!("Native signal {name} ({number})"), format!("native signal {name}"))
+    } else if window_refused {
+        (
+            "Window refused by the graphics driver".to_owned(),
+            "window refused by the graphics driver".to_owned(),
+        )
     } else if dir.join("failure.txt").exists() {
         // Its text is an error chain with paths: the kind alone is public.
         (
@@ -158,7 +189,15 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("Session duration", format!("{duration} s{approximate}")));
     }
     if stopped.is_none() {
-        rows.push(("End of session", unseen_end(seen, boot_unix).to_owned()));
+        // The crashed session's system, as the System row names it.
+        let windows = if record.os.is_empty() {
+            cfg!(windows)
+        } else {
+            // `std::env::consts::OS` ("windows") when sysinfo names none.
+            record.os.get(..7).is_some_and(|os| os.eq_ignore_ascii_case("windows"))
+        };
+        let end = oom_kill_end(&text(super::os_events::OOM_KILL)).unwrap_or_else(|| unseen_end(seen, boot_unix, windows));
+        rows.push(("End of session", end.to_owned()));
     }
     // `freeze.txt` is the watchdog's word that the window was frozen at the
     // end; it answers for 5 s more than its last `responsive`, itself up to
@@ -171,6 +210,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
+    let mut never_shown = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -187,7 +227,12 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             },
             None => "never shown".to_owned(),
         };
+        never_shown = window == "never shown";
         rows.push(("Window", window));
+        // where a start that never showed its window stood (#3351, #5923)
+        if never_shown && let Some(step) = start_step(value("start_step"), value("start_pipelines")) {
+            rows.push(("Startup step", step));
+        }
     }
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
@@ -263,7 +308,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             // the same filter as the Last state rows: a value the watchdog
             // wrote is published only in a known shape
             loss_value("preset").and_then(state_value).as_deref(),
-            gpu.as_deref().and_then(driver_version),
+            gpu.as_deref().and_then(|gpu| driver_version(gpu, installed_driver_in(&head))),
             !text("overlay-hooks.txt").trim().is_empty(),
         );
         // right under the crash's kind, whichever rows come before it
@@ -366,18 +411,31 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // main thread's first: the one the triage reads).
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
     let oom = oom.map(|(_, stack)| stack);
+    let mut from_start = false;
     let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
         Some(stack) => vec![(None, stack)],
-        None => if stall.is_empty() { freeze } else { stall }
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-            .collect(),
+        None => if !stall.is_empty() {
+            stall
+        // (no freeze at the end, even one whose stacks could not be read)
+        } else if freeze_text.trim().is_empty() && never_shown {
+            // the start's, which ends where the window never showed
+            from_start = !start.is_empty();
+            start
+        } else {
+            freeze
+        }
+        .into_iter()
+        .enumerate()
+        .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+        .collect(),
     };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
             Some(name) => body.push_str(&format!("\n### Stack ({name} thread)\n\n```text\n")),
+            None if from_start => {
+                body.push_str("\n### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n")
+            }
             None => body.push_str("\n### Stack\n\n```text\n"),
         }
         for (index, frame) in stack.trimmed().iter().enumerate() {
@@ -578,7 +636,10 @@ fn vram_headroom(value: &str) -> Option<u8> {
     (budget > 0 && used <= budget).then(|| (((budget - used) * 100) / budget).min(100) as u8)
 }
 
-fn driver_version(gpu: &str) -> Option<String> {
+/// The GPU's vendor and driver version for the risk factors, from the GPU
+/// line; else Windows' version of the driver (`installed`, the driver
+/// check's line), which Intel's Vulkan driver gives instead of its own.
+fn driver_version(gpu: &str, installed: Option<&str>) -> Option<String> {
     let lower = gpu.to_ascii_lowercase();
     let vendor = if lower.contains("nvidia") {
         "NVIDIA"
@@ -589,16 +650,38 @@ fn driver_version(gpu: &str) -> Option<String> {
     } else {
         return None;
     };
-    let tail = gpu.split("driver ").nth(1)?;
+    // the driver field of the GPU line (`… (Vulkan, driver <name> <info>,
+    // memory …)`, aurora-render's main_thread.rs): after its first "driver ",
+    // which AMD's Windows name repeats ("AMD proprietary driver 26.3.1"),
+    // and before the memory field, whose "0 MB" read as Intel's version
+    // when its driver gives none ("Intel Corporation Intel driver")
+    let tail = gpu
+        .split_once("driver ")
+        .and_then(|(_, tail)| tail.split(',').next())
+        .unwrap_or_default();
     // the leading digits and points of the first token that starts with a
     // digit: `26.2.5` from Mesa's `26.2.5-arch3.1`, a distribution's suffix
-    let version = tail.split_whitespace().find_map(|token| {
-        let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
-        let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
-        let token = token[..end].trim_end_matches('.');
-        (!token.is_empty() && token.len() <= 24).then_some(token)
-    })?;
+    let version = tail
+        .split_whitespace()
+        .find_map(|token| {
+            let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
+            let token = token[..end].trim_end_matches('.');
+            (!token.is_empty() && token.len() <= 24).then_some(token)
+        })
+        .or(installed)?;
     Some(format!("{vendor} driver {version}"))
+}
+
+/// Windows' version of the graphics driver, from the driver check's line
+/// (`graphics driver: <driver>, installed 2024-03-12 as 31.0.101.5333: …`,
+/// app/driver_check.rs, Windows only), in the start of the session log.
+fn installed_driver_in(log: &str) -> Option<&str> {
+    let (_, line) = log.lines().find_map(|line| line.split_once("] graphics driver: "))?;
+    let (_, version) = line.split_once(", installed ")?.1.split_once(" as ")?;
+    let version = version.split(':').next()?.trim();
+    let digits = version.chars().all(|c| c.is_ascii_digit() || c == '.') && version.contains(|c: char| c.is_ascii_digit());
+    (digits && version.len() <= 24).then_some(version)
 }
 
 /// The GPU device losses the session recovered from (`gpu-recoveries.txt`:
@@ -672,6 +755,10 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("card_used_mb", "Card memory in use by all programs (MB)"),
     ("card_others_mb", "Card memory in use by other programs (MB)"),
     ("loading", "Still loading (textures in flight / awaiting upload / geometry)"),
+    (
+        "web_pages",
+        "Web page plugins running (count / seconds since the newest and the oldest started)",
+    ),
 ];
 
 /// Loader enumeration reports installed layers, not which layer was active
@@ -1052,13 +1139,30 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
     ok.then(|| value.to_owned())
 }
 
-/// What a missing watcher's word means.
-fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>) -> &'static str {
+/// What a missing watcher's word means. Only Windows gives a boot time
+/// (crash/native.rs). Off Windows no watcher outlives the viewer: the words
+/// the crash triage keys on stay ("stopped together"), the system is not
+/// named.
+fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>, windows: bool) -> &'static str {
     match (tick, boot_unix) {
         (Some(tick), Some(boot)) if boot > tick && boot - tick <= RESTART_WINDOW => {
             "not seen: Windows started again right after (system crash, power loss or forced restart)"
         }
-        _ => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ if windows => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ => "not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped)",
+    }
+}
+
+/// The end the kernel's out-of-memory kill line (crash/os_events.rs) tells:
+/// a fixed text, the line itself stays private.
+fn oom_kill_end(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    if line.is_empty() {
+        None
+    } else if line.contains("Memory cgroup out of memory") {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group)")
+    } else {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer")
     }
 }
 
@@ -1477,7 +1581,11 @@ fn gpu_work_row(text: &str) -> Option<String> {
         }
     };
     let verdict = aurora_render::GPU_WORK_VERDICTS.iter().find(|v| **v == verdict)?;
-    let detection_note = if verdict.starts_with("a hang") || verdict.starts_with("undecided") {
+    // a watchdog's latency, unmeasured; not after the stalled GPU's hang,
+    // which the viewer saw itself: its ending says the card finished
+    // nothing for 0.5 s or more before the loss
+    let stalled = *verdict == aurora_render::GPU_WORK_VERDICTS[4];
+    let detection_note = if (verdict.starts_with("a hang") && !stalled) || verdict.starts_with("undecided") {
         "; noticed after about 1 s (detection latency; actual hang duration unknown)"
     } else {
         ""
@@ -1808,6 +1916,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_window_has_its_own_title_and_other_failures_stay_private() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("failure.txt"), super::super::WINDOW_REFUSED).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(
+            summary.body.contains("| Crash | Window refused by the graphics driver |"),
+            "{}",
+            summary.body
+        );
+        // an allocation that failed earlier and was handled is not the cause
+        std::fs::write(dir.join("oom.txt"), OOM).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("Out of memory ("), "{}", summary.body);
+        std::fs::remove_file(dir.join("oom.txt")).unwrap();
+        // any other failure: the kind alone, never its text
+        std::fs::write(dir.join("failure.txt"), "Viewer startup / event loop error: PRIVATE_TEXT").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: startup or event loop failure (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("PRIVATE_TEXT"), "{}", summary.body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_device_lost_at_startup_has_its_own_title_and_says_why() {
         let (dir, record) = session();
         std::fs::write(dir.join("gpu-lost.txt"), super::super::GPU_LOST_AT_START).unwrap();
@@ -1898,6 +2031,17 @@ mod tests {
         );
     }
 
+    /// A GPU that finished nothing while the render thread went on
+    /// submitting (#3240): its hang ending names no frame, and is
+    /// published as it is, without the watchdog's latency note: the viewer
+    /// saw that hang itself, and its ending says so.
+    #[test]
+    fn a_stalled_gpu_s_hang_is_published() {
+        const STALL: &str = "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more)";
+        let own = format!("[t ERROR aurora_render::main_thread] GPU work at the loss: {STALL}\n");
+        assert_eq!(gpu_work_in(&own), Some((STALL.to_owned(), None)));
+    }
+
     /// The RX 9070 XT reports of 0.9.3 (#2238): a hang, then each
     /// recovery's new device lost before its first frame. The row is the
     /// hang; the recoveries' losses follow it. A loss more than five minutes
@@ -1967,6 +2111,45 @@ mod tests {
         for private in ["0x00007", "PRIVATE_LOG_PATH", "SECRET", "Alice", "Demo session"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// As crash/native.rs writes a call to an address where no code is:
+    /// the stack is unwound from the fault, so the address comes first,
+    /// then the caller, with none of the exception filter's frames. The
+    /// fault and its caller are written, raw and by module, before the
+    /// frames below them are unwound; those follow in a part of their own.
+    const NO_MODULE: &str = "Native exception 0xC0000005\nFault address: 0x000001F2A0B4C000\nNative stack (addresses):\n00: 0x000001F2A0B4C000\n01: 0x00007FF6A1B2C3D4\nFault: ?\nNative stack (modules):\n00: ?\n01: aurora_viewer+0x1b2c3d4\nModules:\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\n";
+    const NO_MODULE_BELOW: &str = "02: 0x00007FF6A1B00010\n03: 0x00007FFB12345678\nNative stack (modules):\n02: aurora_viewer+0x1b00010\n03: KERNEL32+0x5678\nModules:\nKERNEL32 id=0123456789ABCDEF0123456789ABCDEF1 code=6712ABCD3f0000\n";
+
+    #[test]
+    fn a_native_crash_in_no_module_publishes_the_code_that_called_it() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), format!("{NO_MODULE}{NO_MODULE_BELOW}")).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: native exception 0xC0000005 (0.7.1+3.gabcdef)");
+        let body = &summary.body;
+        assert!(
+            body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n02 aurora_viewer+0x1b00010\n03 KERNEL32+0x5678\n"),
+            "{body}"
+        );
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
+        assert!(body.contains("KERNEL32 id=0123456789ABCDEF0123456789ABCDEF1"), "{body}");
+        assert!(!body.contains("0x000001F2") && !body.contains("0x00007FF"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_crash_in_no_module_keeps_its_caller_when_the_walk_below_fails() {
+        // The unwind of the frames below faulted in the filter: the file
+        // ends after the fault and its caller.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), NO_MODULE).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n"), "{body}");
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2209,7 +2392,7 @@ mod tests {
         std::fs::write(dir.join("vulkan-layers.txt"), "VK_LAYER_OBS_HOOK,VK_LAYER_NV_optimus\n").unwrap();
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nlayers_note=/home/someone\n",
+            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nweb_pages=2/12/185\nlayers_note=/home/someone\n",
         )
         .unwrap();
         let summary = build_at(&record, &dir, Some(10));
@@ -2244,6 +2427,7 @@ mod tests {
             "| Other Aurora viewers on this card (count / in front) | 2/1 |",
             "| Card memory in use by all programs (MB) | 6100 |",
             "| Card memory in use by other programs (MB) | 3200 |",
+            "| Web page plugins running (count / seconds since the newest and the oldest started) | 2/12/185 |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
@@ -2253,6 +2437,66 @@ mod tests {
         for private in ["Private", "secret", "region_name", "someone", "layers_note", "OLD_NOTE"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_linux_session_end_names_no_windows_and_an_out_of_memory_kill() {
+        let (dir, mut record) = session();
+        record.os = "Linux (Pop!_OS 24.04) (7.2.15, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let end = |body: &str| {
+            body.lines()
+                .find(|line| line.starts_with("| End of session |"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        // Kept words the crash triage groups by, and no Windows.
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped) |"
+        );
+        // The kernel's kill line: a fixed text, never the line's name, user or sizes.
+        let line = "1765480000.123456 host kernel: Out of memory: Killed process 4242 (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0";
+        std::fs::write(dir.join(super::super::os_events::OOM_KILL), line).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |"
+        );
+        assert!(body.contains("| Session duration | 500 s (last sign of life) |"), "{body}");
+        for private in ["4242", "total-vm", "UID:1000", "host kernel"] {
+            assert!(!body.contains(private), "leaked {private}:\n{body}");
+        }
+        std::fs::write(
+            dir.join(super::super::os_events::OOM_KILL),
+            line.replace("Out of memory:", "Memory cgroup out of memory:"),
+        )
+        .unwrap();
+        assert_eq!(
+            end(&build_at(&record, &dir, None).body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |"
+        );
+        // A session that told its end keeps its own word.
+        std::fs::write(dir.join("stopped-unix.txt"), "1510").unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("End of session"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_windows_session_the_system_named_only_as_windows_keeps_its_windows_end() {
+        let (dir, mut record) = session();
+        // sysinfo named no version: `std::env::consts::OS`, in lower case.
+        record.os = "windows (26200, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains(
+                "| End of session | not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped) |"
+            ),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2337,6 +2581,68 @@ mod tests {
         // The watchdog's keys are no rows of their own.
         assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_never_showed_its_window_says_where_it_stood() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=pipelines\nstart_pipelines=37/140\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::START_STACKS),
+            FREEZE.replace("Freeze: no answer for 20 s", "Start: no window after 95 s"),
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown with its window never shown, as the
+        // triage groups it
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(
+            body.contains("| Window | never shown |\n| Startup step | making the render pipelines (37 of about 140) |"),
+            "{body}"
+        );
+        assert!(
+            body.contains("### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the watchdog's keys are no rows of their own
+        assert!(!body.contains("start_step") && !body.contains("start_pipelines"), "{body}");
+        // a window shown and frozen from its first frame: its freeze's
+        // stacks, even with none read, never the start's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Where the start stood"), "{body}");
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        // a window that was shown: no step and no start stacks, whatever
+        // file a stopped removal left
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nresponsive=1099\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Startup step") && !body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_startup_step_takes_only_the_watchdogs_words() {
+        assert_eq!(start_step(Some("starting"), Some("0/140")).as_deref(), Some("before the renderer"));
+        assert_eq!(start_step(Some("gpu-device"), None).as_deref(), Some("opening the graphics card"));
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/150")).as_deref(),
+            Some("making the render pipelines (12 of about 150)")
+        );
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/x")).as_deref(),
+            Some("making the render pipelines")
+        );
+        assert_eq!(
+            start_step(Some("ready"), Some("141/141")).as_deref(),
+            Some("renderer ready, no frame shown yet")
+        );
+        // a version without the note, or a value of another shape
+        assert_eq!(start_step(None, Some("1/2")), None);
+        assert_eq!(start_step(Some("C:\\Users\\someone"), None), None);
     }
 
     #[test]
@@ -2520,13 +2826,13 @@ mod tests {
         // the last state is the recovery's: the safe graphics after a second loss
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1098\nscreen=world\npreset=potato\neffects=scale100,draw64\nsession_s=900\nloss_cause=device-lost\n",
+            "tick=1098\nscreen=world\npreset=potato\neffects=scale100,draw64\nsession_s=900\nloss_cause=device-lost\nweb_pages=0\n",
         )
         .unwrap();
         // the loss that began the run, on the graphics the user chose
         std::fs::write(
             dir.join(super::super::STATE_AT_LOSS),
-            "screen=world\npreset=high\neffects=shadows3,contact-shadows,scale100,draw192\nsession_s=600\n",
+            "screen=world\npreset=high\neffects=shadows3,contact-shadows,scale100,draw192\nsession_s=600\nweb_pages=1/181/181\n",
         )
         .unwrap();
         let body = build_at(&record, &dir, None).body;
@@ -2537,6 +2843,10 @@ mod tests {
             at_loss.contains("| Effects on (graphics switches) | shadows3,contact-shadows,scale100,draw192 |"),
             "{body}"
         );
+        // the web page that had started 181 s before the loss, ended since
+        let web = "| Web page plugins running (count / seconds since the newest and the oldest started) |";
+        assert!(body.contains(&format!("{web} 0 |")), "{body}");
+        assert!(at_loss.contains(&format!("{web} 1/181/181 |")), "{body}");
         // only what differs: the screen was the same
         assert!(!at_loss.contains("| Screen |"), "{body}");
         let risk = body.lines().find(|l| l.starts_with("| Risk factors |")).expect("risk row");
@@ -2923,19 +3233,99 @@ mod tests {
     #[test]
     fn driver_risk_label_keeps_only_known_vendor_and_numeric_version() {
         assert_eq!(
-            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)"),
+            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)", None),
             Some("NVIDIA driver 581.57".into())
         );
         assert_eq!(
-            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))"),
+            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))", None),
             Some("AMD driver 25.2.0".into())
         );
         // a distribution's suffix (#2482's report)
         assert_eq!(
-            driver_version("AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)"),
+            driver_version(
+                "AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)",
+                None
+            ),
             Some("AMD driver 26.2.5".into())
         );
-        assert_eq!(driver_version("Unknown hardware"), None);
+        assert_eq!(driver_version("Unknown hardware", None), None);
+        // the GPU rows of real reports: AMD's Windows driver names itself a
+        // driver before its version (#5209, #6169)
+        assert_eq!(
+            driver_version(
+                "AMD Radeon(TM) Graphics (Vulkan, driver AMD proprietary driver 26.3.1 (AMD proprietary shader compiler), memory 0 MB dedicated + 1361 MB shared)",
+                None
+            ),
+            Some("AMD driver 26.3.1".into())
+        );
+        assert_eq!(
+            driver_version(
+                "AMD Radeon RX 7600S (Vulkan, driver AMD proprietary driver 24.10.36.04 (LLPC), memory 8176 MB dedicated)",
+                None
+            ),
+            Some("AMD driver 24.10.36.04".into())
+        );
+        // Intel's Windows driver gives no version: none, never the memory's 0 (#3240)
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                None
+            ),
+            None
+        );
+        // Intel on Linux: Mesa's version
+        assert_eq!(
+            driver_version(
+                "Intel(R) Iris(R) Xe Graphics (TGL GT2) (Vulkan, driver Intel open-source Mesa driver Mesa 25.2.4, memory 0 MB dedicated + 7820 MB shared)",
+                None
+            ),
+            Some("Intel driver 25.2.4".into())
+        );
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                None
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+        // Intel on Windows: the version the driver check read from the registry
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                Some("31.0.101.5333")
+            ),
+            Some("Intel driver 31.0.101.5333".into())
+        );
+        // the Vulkan driver's own version first
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                Some("32.0.15.8157")
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+    }
+
+    #[test]
+    fn the_installed_driver_version_from_the_driver_check() {
+        let log = "[t INFO  aurora_render::main_thread] GPU: Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)\n\
+                   [t INFO  aurora_viewer::app::driver_check] graphics driver: Intel Corporation Intel driver, installed 2024-03-12 as 31.0.101.5333: recent enough\n";
+        assert_eq!(installed_driver_in(log), Some("31.0.101.5333"));
+        let old = "[t WARN  aurora_viewer::app::driver_check] graphics driver: AMD proprietary driver 23.19.25.03 (AMD proprietary shader compiler), installed 2023-01-02 as 31.0.12029.1003: out of date, installed 47 months ago\n";
+        assert_eq!(installed_driver_in(old), Some("31.0.12029.1003"));
+        // Linux and macOS: no installed version
+        assert_eq!(
+            installed_driver_in("[t INFO  aurora_viewer::app::driver_check] graphics driver: radv Mesa 26.3.1-arch1.3: recent enough\n"),
+            None
+        );
+        assert_eq!(installed_driver_in(""), None);
+        // only digits and points are published, at most 24 of them
+        let line = |version: &str| {
+            format!("[t INFO  aurora_viewer::app::driver_check] graphics driver: x, installed 2024-03-12 as {version}: recent enough\n")
+        };
+        assert_eq!(installed_driver_in(&line("31.0.x")), None);
+        assert_eq!(installed_driver_in(&line("...")), None);
+        assert_eq!(installed_driver_in(&line(&"1.".repeat(13))), None);
     }
 
     #[test]

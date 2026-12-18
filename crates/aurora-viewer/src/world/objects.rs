@@ -8,6 +8,7 @@
 //   newview/pipeline.cpp, llmath/xform.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, accented objects on the map)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -69,6 +70,10 @@ pub struct RenderState {
     pub local_fit: Option<Vec3>,
     /// None applies to all faces, Some(face) overrides that face only.
     pub local_appearance: HashMap<Option<u8>, LocalAppearance>,
+    /// A local mesh preview's own look, per face (a local material each,
+    /// `Entry::local_mesh_materials`), under any local appearance dropped
+    /// on the prim.
+    pub local_mesh_materials: Option<std::sync::Arc<[Option<Uuid>]>>,
     /// Temporary material-inspector display mode, one bit per face (no
     /// simulator state changes). The Blinn-Phong tab hides only the faces it
     /// edits, so the PBR faces of the same prim keep rendering (#4467).
@@ -236,6 +241,23 @@ impl Object {
         face < u64::BITS as usize && self.render.blinn_phong_faces & (1u64 << face) != 0
     }
 
+    /// A local mesh preview's own material on `face`, under no local
+    /// appearance dropped on it.
+    fn local_mesh_material(&self, face: usize) -> Option<Uuid> {
+        self.render.local_volume.as_ref()?;
+        self.render
+            .local_mesh_materials
+            .as_ref()
+            .and_then(|m| m.get(face).copied().flatten())
+    }
+
+    /// Whether the simulator's material override of `face` is drawn: not
+    /// over a local look (a dropped surface, or a local mesh preview's own
+    /// material), which is ours alone.
+    pub fn takes_simulator_override(&self, face: usize) -> bool {
+        self.local_appearance(face).and_then(LocalAppearance::surface).is_none() && self.local_mesh_material(face).is_none()
+    }
+
     pub fn visual_material(&self, face: usize) -> Option<Uuid> {
         if self.is_blinn_phong_preview(face) {
             return None;
@@ -244,6 +266,7 @@ impl Object {
             Some(LocalAppearance::Texture(_)) => None,
             Some(LocalAppearance::Material(id)) => Some(id),
             Some(LocalAppearance::Channels(_)) => None,
+            None if let Some(id) = self.local_mesh_material(face) => Some(id),
             None => self
                 .extra
                 .render_materials
@@ -405,6 +428,7 @@ impl Object {
             self.render.local_volume = None;
             self.render.local_scale = None;
             self.render.local_fit = None;
+            self.render.local_mesh_materials = None;
             self.render.local_appearance.clear();
             self.render.blinn_phong_faces = 0;
             self.foot_plane = None;
@@ -799,27 +823,43 @@ pub const MAP_MIN_SIZE: f32 = 7.5;
 /// a floor, a table, not a door handle.
 const MAP_PART_MIN_SIZE: f32 = 1.5;
 
+/// A terse report can move a linkset, change its attachment point and
+/// replace its textures. Neither it nor the end of transform damping
+/// can change a skeleton's membership or skin.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    SameSkeleton,
+    General,
+}
+
 /// Object indices noted once each until taken: a change feed.
 #[derive(Default)]
 struct ChangeFeed {
     list: Vec<usize>,
-    mark: Vec<bool>,
+    mark: Vec<Option<Change>>,
 }
 
 impl ChangeFeed {
     fn note(&mut self, idx: usize) {
+        self.note_as(idx, Change::General);
+    }
+
+    fn note_as(&mut self, idx: usize, change: Change) {
         if self.mark.len() <= idx {
-            self.mark.resize(idx + 1, false);
+            self.mark.resize(idx + 1, None);
         }
-        if !self.mark[idx] {
-            self.mark[idx] = true;
+        if self.mark[idx].is_none() {
             self.list.push(idx);
+        }
+        // A later motion update must not hide an earlier full update.
+        if self.mark[idx] != Some(Change::General) {
+            self.mark[idx] = Some(change);
         }
     }
 
     fn take(&mut self, out: &mut Vec<usize>) {
         for &i in &self.list {
-            self.mark[i] = false;
+            self.mark[i] = None;
         }
         out.append(&mut self.list);
     }
@@ -1197,7 +1237,7 @@ impl ObjectStore {
             }
             if pose_ended || scale_ended {
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
             pose_active || scale_active
         });
@@ -1263,7 +1303,7 @@ impl ObjectStore {
                 o.correction = None;
                 o.scale_correction = None;
                 o.render.needs_records = true;
-                self.touched.note(idx);
+                self.touched.note_as(idx, Change::SameSkeleton);
             }
         }
     }
@@ -1393,7 +1433,8 @@ impl ObjectStore {
         };
         let sent = self.sent_edits.filter(key, reported, received.unwrap_or(now));
         let snap_hud = self.snap_hud_root_report(idx, t.state);
-        let Some(o) = self.get_mut(idx) else {
+        self.touch_as(idx, Change::SameSkeleton);
+        let Some(o) = self.get_mut_untracked(idx) else {
             return;
         };
         let drawn = (!snap_hud).then(|| o.predicted(now, visual_clock));
@@ -1536,10 +1577,14 @@ impl ObjectStore {
 
     /// Note an object as changed for the scene sync.
     pub fn touch(&mut self, idx: usize) {
+        self.touch_as(idx, Change::General);
+    }
+
+    fn touch_as(&mut self, idx: usize, change: Change) {
         if self.slots.get(idx).is_none_or(|o| o.is_none()) {
             return;
         }
-        self.touched.note(idx);
+        self.touched.note_as(idx, change);
         self.media_changes.note(idx);
         self.label_changes.note(idx);
         self.note_carried(idx);
@@ -1548,6 +1593,12 @@ impl ObjectStore {
     /// The objects changed since the scene sync last took them.
     pub fn touched(&self) -> &[usize] {
         &self.touched.list
+    }
+
+    /// Changes that can affect a skeleton's rest pose. Transform and
+    /// material synchronization still see the entire `touched` list.
+    pub fn skeleton_changes(&self) -> impl Iterator<Item = &usize> {
+        self.touched.list.iter().filter(|&&i| self.touched.mark[i] == Some(Change::General))
     }
 
     /// The objects changed since the last call (appended to `out`).
@@ -1607,7 +1658,7 @@ impl ObjectStore {
         let mut roots = std::mem::take(&mut self.map_roots);
         for i in 0..self.label_changes.list.len() {
             let idx = self.label_changes.list[i];
-            self.label_changes.mark[idx] = false;
+            self.label_changes.mark[idx] = None;
             let (avatar, texted) = match self.slots.get(idx).and_then(|o| o.as_ref()) {
                 Some(o) => (o.is_avatar(), !o.is_avatar() && !o.text.is_empty()),
                 None => (false, false),
@@ -2392,6 +2443,20 @@ mod tests {
                 })
             },
         );
+    }
+
+    /// A local mesh preview's own material, like a dropped local look, is
+    /// drawn without the simulator's override of the prim under it.
+    #[test]
+    fn a_local_mesh_material_is_drawn_without_the_simulator_override() {
+        let mut object = Object::from_update(1, update(5, PRIM, ""));
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(std::sync::Arc::from(vec![Some(look), None]));
+        assert!(object.takes_simulator_override(0), "no local mesh shown: the prim's own look");
+        object.render.local_volume = Some(Box::default());
+        assert_eq!(object.visual_material(0), Some(look));
+        assert!(!object.takes_simulator_override(0));
+        assert!(object.takes_simulator_override(1), "a face with no material of its own keeps it");
     }
 
     #[test]
@@ -3527,6 +3592,35 @@ mod tests {
             angular_velocity: Vec3::ZERO,
             texture_entry: None,
         }
+    }
+
+    #[test]
+    fn terse_reports_keep_sync_and_never_erase_a_skeleton_change() {
+        let mut objects = ObjectStore::default();
+        let i = objects.upsert(1, update(5, PRIM, ""));
+        let j = objects.upsert(1, update(6, PRIM, ""));
+        let mut packet = terse(5, Vec3::X, Vec3::Y);
+        packet.is_avatar = false;
+        packet.state = 0x31;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.take_media_changes(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.touched(), [i]);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        let mut media = Vec::new();
+        objects.take_media_changes(&mut media);
+        assert_eq!(media, [i]);
+        objects.touch(j);
+        objects.get_mut(i).unwrap().parent_id = 6;
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().copied().collect::<Vec<_>>(), [i, j]);
+        objects.take_touched(&mut Vec::new());
+        objects.apply_terse(i, &packet);
+        assert_eq!(objects.skeleton_changes().next(), None);
+        assert_eq!(objects.touched(), [i]);
     }
 
     fn near(a: Vec3, b: Vec3) {

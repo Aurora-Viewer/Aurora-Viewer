@@ -14,6 +14,8 @@
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
+//     PanteraPolnocy (FS:PP, contact sets in profiles)
 //   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -1468,7 +1470,7 @@ fn second_life_tab(
 ) {
     let (p, world, own, id) = (c.p, c.world, c.own, w.id);
     let profile = world.profiles.get(&id);
-    let friend = world.social.friends.iter().find(|f| f.id == id);
+    let friend = world.social.friends.get(&id);
     if profile.is_some_and(|pr| !pr.sl_image.is_nil()) {
         wanted_pics.insert(id);
     }

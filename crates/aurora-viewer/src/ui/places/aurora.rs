@@ -6,6 +6,7 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, place buttons under RLVa)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -820,7 +821,13 @@ impl PlacesUi {
                 Some(n),
                 self.aurora.source == Source::Folder(f.id),
                 f.depth,
-                branch.then_some(!collapsed),
+                // every folder keeps the caret's room, so that siblings
+                // line up whether they have sub-folders or not (#4769)
+                if branch {
+                    widgets::RailCaret::Branch { open: !collapsed }
+                } else {
+                    widgets::RailCaret::Leaf
+                },
             );
             if caret.is_some_and(|c| c.clicked()) {
                 if collapsed {

@@ -57,10 +57,16 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lost` is read by
-        // the renderer, which gets as far as a real device loss does
-        if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode != "lost") {
-            return Err(aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into()));
+        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // and `dozen-beside`: as if the card lacked a feature Aurora needs,
+        // with its own driver, only through Dozen, or through Dozen beside
+        // another driver; `lost` is read by the renderer, which gets as far
+        // as a real device loss does
+        if let Ok(mode) = std::env::var("AURORA_GPU_START_FAIL")
+            && mode != "lost"
+        {
+            return Err(super::graphics_start::demo_lacks(mode.trim())
+                .unwrap_or_else(|| aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into())));
         }
         // the VR runtime only when VR is wanted from the start: `--vr` (the
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
@@ -74,6 +80,8 @@ impl App {
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        // AURORA_DEMO_CRASH=start-hang: a start that never shows its window
+        crate::crash::demo_start_hang();
         let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
             self.first_graphics_level(info);
             self.photo_render_settings()
@@ -138,6 +146,7 @@ impl App {
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
+        self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -382,6 +391,9 @@ impl App {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
                 }
             }
+            // a start that panicked may have no loss on record, and a reopen
+            // without the VR runtime that then succeeds records no recovery
+            crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
             }
@@ -421,7 +433,14 @@ impl App {
         if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let Gfx { mut renderer, window, .. } = old;
+        // the layout watch is the connection's keyboard, not the window's:
+        // it carries over
+        let Gfx {
+            mut renderer,
+            window,
+            layout_watch,
+            ..
+        } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
         // (#2997: a scene paged out to the disk once took over 10 s here)
@@ -455,6 +474,7 @@ impl App {
             maximize_on_show: plan.maximized,
             fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
             unpresented: None,
+            layout_watch,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session

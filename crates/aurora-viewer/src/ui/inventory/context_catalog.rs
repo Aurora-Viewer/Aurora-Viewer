@@ -6,6 +6,7 @@
 //   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders)
 //   newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1432,7 +1433,7 @@ pub(super) fn execute(
             st.find_links(id);
         }
         Command::Replace(id) => st.begin_replace_links(id),
-        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected, &facts.worn)),
+        Command::Group(ids) => super::context::submit_named(st, actions, rules::group(inv, &ids, &prefs.protected)),
         Command::Ungroup(id) => st.dialog = Some(EditDialog::Ungroup(id)),
         Command::Favorite(ids, favorite) => submit(if ids.len() == 1 {
             rules::toggle_favorite(inv, ids[0])

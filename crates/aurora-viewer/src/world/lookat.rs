@@ -11,6 +11,13 @@
 //   newview/llstartup.cpp, newview/llviewercontrol.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Armin Weatherwax (AW, private look-at, from the Kokua
+//     viewer) imported by Tankmaster Finesmith, Arrehn Oberlander (FS:AO,
+//     private local look-at), Ansariel Hiller (FS:Ansariel, 1 m self stare;
+//     look-at lines from Ayamo Nozaki, Exodus Viewer), Kadah Coba (FS:KC,
+//     look-at options, static eyes), Liny Odell (FS:LO, look-at target
+//     limit) after a patch by Chaser Zaks, and Zi Ree (FS:Zi, Bento idle
+//     pose on arrival)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

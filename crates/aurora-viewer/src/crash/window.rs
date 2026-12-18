@@ -56,7 +56,7 @@ pub fn show(dir: &Path, record: super::Record, summary: super::summary::Summary)
             aurora_i18n::tr!("crash-reason-thread")
         } else if dir.join("panic.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-rust")
-        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) {
+        } else if dir.join("oom.txt").metadata().is_ok_and(|m| m.len() > 0) && !super::ended_window_refused(dir) {
             aurora_i18n::tr!("crash-reason-oom")
         } else if dir.join("native.txt").metadata().is_ok_and(|m| m.len() > 0) {
             aurora_i18n::tr!("crash-reason-native")
