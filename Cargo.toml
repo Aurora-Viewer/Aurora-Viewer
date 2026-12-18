@@ -152,10 +152,10 @@ wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca1
 # auto-scroll mark, which the viewer draws with its Tabler icons. Not
 # upstream. The whole family comes from it, so the crates keep sharing one
 # `egui`, `epaint` and `emath`. Carry the commits onto each egui upgrade.
-ecolor = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-egui = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-egui-wgpu = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-egui-winit = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-emath = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-epaint = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
-epaint_default_fonts = { git = "https://github.com/Aurora-Viewer/egui", rev = "3928411d2efcd838c914a3ef9112a94128723198" }
+ecolor = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+egui = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+egui-wgpu = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+egui-winit = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+emath = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+epaint = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }
+epaint_default_fonts = { git = "https://github.com/Aurora-Viewer/egui", rev = "04514e0d85b5057b59ffee7530c9238a1f29f021" }

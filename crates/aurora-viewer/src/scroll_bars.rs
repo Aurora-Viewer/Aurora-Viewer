@@ -476,7 +476,7 @@ mod drive_tests {
             let mut seen = (egui::Rect::NOTHING, 0.0);
             crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
-                egui::Area::new(egui::Id::new("bench list"))
+                egui::Area::new(egui::Id::unique("bench list"))
                     .fixed_pos(egui::Pos2::ZERO)
                     .show(&ctx, |ui| {
                         ui.set_width(200.0);
@@ -493,10 +493,10 @@ mod drive_tests {
                                     }
                                 }
                             });
-                        seen = (out.inner_rect, out.state.offset().y);
+                        seen = (out.inner_rect, out.state.clamped_offset().y);
                     });
                 if front {
-                    egui::Area::new(egui::Id::new("bench front"))
+                    egui::Area::new(egui::Id::unique("bench front"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(egui::pos2(100.0, 100.0))
                         .show(&ctx, |ui| {
