@@ -924,7 +924,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
     }
     s.object_cache.save();
     sh.stats.connectivity.observe(Instant::now(), None);
-    s.end();
+    s.end(Instant::now());
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -1022,9 +1022,9 @@ impl Session<'_> {
     /// drop the agent or its child presence at once where it would have
     /// timed them out (#5950). What it still sends is the last ack pass of
     /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
-    /// the acks that waited past the collection time, as PacketAck.
-    fn end(&mut self) {
-        let now = Instant::now();
+    /// the acks that waited past the collection time at `now`, as
+    /// PacketAck.
+    fn end(&mut self, now: Instant) {
         for (addr, sim) in &mut self.sims {
             let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
             log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
@@ -9444,7 +9444,9 @@ mod script_dialog_tests {
         session.on_datagram(&bytes, neighbour_addr);
         let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
         assert_eq!(neighbour_circuit.pending_ack_count(), 1);
-        neighbour_circuit.date_acks(Instant::now().checked_sub(Duration::from_secs(1)).expect("uptime"));
+        // one clock for the whole test: the end reads no time of its own
+        let now = Instant::now();
+        neighbour_circuit.date_acks(now.checked_sub(Duration::from_secs(1)).expect("uptime"));
 
         session.on_command(NetCommand::Logout);
         logout_request_from(&main).await;
@@ -9457,8 +9459,11 @@ mod script_dialog_tests {
         session.on_datagram(&bytes, main_addr);
         assert!(session.finished);
         assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
-        assert_eq!(session.sims[&main_addr].circuit.pending_ack_count(), 1, "the reply's ack waits");
-        session.end();
+        let main_circuit = &mut session.sims.get_mut(&main_addr).expect("main").circuit;
+        assert_eq!(main_circuit.pending_ack_count(), 1, "the reply's ack waits");
+        // collected as the session ends, whatever time the test took
+        main_circuit.date_acks(now);
+        session.end(now);
 
         let to_main = received_by(&main).await;
         let to_neighbour = received_by(&neighbour).await;
