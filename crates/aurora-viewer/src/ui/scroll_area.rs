@@ -929,32 +929,23 @@ fn autoscroll_key(viewport: egui::ViewportId) -> Id {
 }
 
 /// The middle press of this pass pastes the primary selection (X11,
-/// Wayland) into a text field under `at` (in the layer's points): the field
-/// takes the press, as egui's `TextEdit` does (it keeps its state under its
-/// widget's id).
-fn pastes_into_field(ui: &Ui, at: Pos2) -> bool {
-    if !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MiddleClickPaste { .. }))) {
-        return false;
-    }
-    let ctx = ui.ctx();
-    // (the ids first: the context's lock is not reentrant)
-    let under: Vec<Id> = ctx.viewport(|vp| {
-        vp.this_pass
-            .widgets
-            .get_layer(ui.layer_id())
-            .filter(|w| w.enabled && w.interact_rect.contains(at))
-            .map(|w| w.id)
-            .collect()
-    });
-    under.into_iter().any(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
+/// Wayland) into a text field: egui's `TextEdit` takes it when it is
+/// editable and the pointer presses it, and says so in
+/// `mutable_text_under_cursor` (a read-only field takes no paste).
+fn pastes_into_field(ui: &Ui) -> bool {
+    ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MiddleClickPaste { .. })))
+        && ui.ctx().output(|o| o.mutable_text_under_cursor)
 }
 
 /// A widget that gives the middle button a meaning of its own under it
 /// (opening a folder in a tab, closing a tab, panning a 3D view) takes the
 /// press before an auto-scroll starts: call it with its response every pass.
+/// Only a press that starts on it: a held auto-scroll that passes over it
+/// goes on.
 pub fn claim_middle(ui: &Ui, response: &egui::Response) {
     use egui::PointerButton::Middle;
-    if response.contains_pointer() && ui.input(|i| i.pointer.button_pressed(Middle) || i.pointer.button_down(Middle)) {
+    let (pressed, down) = ui.input(|i| (i.pointer.button_pressed(Middle), i.pointer.button_down(Middle)));
+    if (pressed && response.contains_pointer()) || (down && response.is_pointer_button_down_on()) {
         stop_autoscroll(ui.ctx());
     }
 }
@@ -1028,7 +1019,7 @@ fn autoscroll(ui: &Ui, id: Id, config: &Config, bar: &mut Bar, inner: Rect) {
             if enabled
                 && pressed
                 && !stopped
-                && !local.is_some_and(|p| pastes_into_field(ui, p))
+                && !pastes_into_field(ui)
                 && !held_elsewhere
                 && movable.iter().any(|m| *m)
                 && let (Some(p), Some(screen)) = (local, screen)

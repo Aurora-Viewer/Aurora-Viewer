@@ -50,10 +50,12 @@ struct Bench {
     /// The list hands back its offset every pass, as a table that keeps
     /// it itself.
     hands_back: bool,
-    /// The first row is a text field (`field_text` holds its text).
+    /// The first row is a text field (`field_text` holds its text),
+    /// read-only when `read_only`.
     field: bool,
-    /// Rows that take the middle press with `claim_middle`.
-    claiming_rows: bool,
+    read_only: bool,
+    /// Rows from this one on take the middle press with `claim_middle`.
+    claim_from: Option<usize>,
     /// The list is not shown.
     hidden: bool,
 }
@@ -78,12 +80,17 @@ fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
             if b.field {
                 let mut text = field_text(ui.ctx());
-                ui.add_sized(egui::vec2(180.0, ROWS_TALL), egui::TextEdit::singleline(&mut text));
+                if b.read_only {
+                    let mut shown = text.as_str();
+                    ui.add_sized(egui::vec2(180.0, ROWS_TALL), egui::TextEdit::singleline(&mut shown));
+                } else {
+                    ui.add_sized(egui::vec2(180.0, ROWS_TALL), egui::TextEdit::singleline(&mut text));
+                }
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bench field"), text));
             }
-            for _ in 0..b.rows {
+            for row in 0..b.rows {
                 let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
-                if b.claiming_rows {
+                if b.claim_from.is_some_and(|from| row >= from) {
                     claim_middle(ui, &r);
                 }
                 if b.middle_click_rows && r.middle_clicked() {
@@ -152,8 +159,9 @@ impl Bench {
             scale: 1.0,
             shapes: Vec::new(),
             hands_back: false,
+            read_only: false,
             field: false,
-            claiming_rows: false,
+            claim_from: None,
             hidden: false,
         };
         setup(&mut bench);
@@ -749,7 +757,7 @@ fn a_middle_press_that_pastes_starts_no_auto_scroll() {
 /// view) keeps the auto-scroll from starting while the button is held.
 #[test]
 fn a_widget_that_claims_the_middle_press_starts_no_auto_scroll() {
-    let mut b = Bench::build(autoscroll(), 200, |b| b.claiming_rows = true);
+    let mut b = Bench::build(autoscroll(), 200, |b| b.claim_from = Some(0));
     b.pointer = egui::pos2(60.0, 60.0);
     b.frame(Vec::new());
     b.button(egui::PointerButton::Middle, true);
@@ -779,4 +787,49 @@ fn a_click_after_the_auto_scroll_list_went_away_is_not_taken() {
     b.button(egui::PointerButton::Primary, true);
     b.button(egui::PointerButton::Primary, false);
     assert_eq!(b.clicks, 1, "the click reaches the window in front");
+}
+
+/// A read-only text field takes no paste: a middle press on it starts the
+/// auto-scroll as anywhere else.
+#[test]
+fn a_middle_press_on_a_read_only_field_starts_the_auto_scroll() {
+    let mut b = Bench::build(autoscroll(), 200, |b| {
+        b.field = true;
+        b.read_only = true;
+    });
+    let on_field = egui::pos2(60.0, ROWS_TALL * 0.5);
+    b.pointer = on_field;
+    b.frame(Vec::new());
+    let middle = |pressed| egui::Event::PointerButton {
+        pos: on_field,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    b.frame(vec![
+        middle(true),
+        egui::Event::MiddleClickPaste {
+            pos: on_field,
+            text: "pasted".to_owned(),
+        },
+    ]);
+    b.frame(vec![middle(false)]);
+    b.move_to(egui::pos2(60.0, 250.0), 5);
+    b.idle(5);
+    assert!(b.offset > 0.0, "the auto-scroll runs");
+}
+
+/// A held auto-scroll started away from a widget that claims the middle
+/// press goes on when the pointer passes over that widget.
+#[test]
+fn a_held_auto_scroll_goes_on_over_a_claiming_widget() {
+    let mut b = Bench::build(autoscroll(), 200, |b| b.claim_from = Some(5));
+    b.pointer = egui::pos2(60.0, 30.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Middle, true);
+    b.move_to(egui::pos2(60.0, 250.0), 10);
+    let over = b.offset;
+    b.idle(5);
+    assert!(b.offset > over, "it still scrolls over the claiming rows");
+    b.button(egui::PointerButton::Middle, false);
 }
