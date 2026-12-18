@@ -1716,9 +1716,14 @@ mod tests {
         assert_eq!(settings.joystick.flycam_button, -1);
         click(&mut frames, &mut settings, &mut state, &texts, tr!("joystick-button-assign"));
         assert!(state.joystick_capturing());
+        // a search would hide the waiting row and so end the assignment: a
+        // search link is refused meanwhile
+        assert!(!state.open_search("volume".into()));
+        assert!(state.joystick_capturing());
         state.open(Page::Camera, 0);
         assert!(!state.joystick_capturing());
         assert_eq!(settings.joystick.flycam_button, -1);
+        assert!(state.open_search("volume".into()));
     }
 
     #[test]
