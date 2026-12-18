@@ -7568,7 +7568,7 @@ both open states and the selection count. Capture at frame 620.
     (`demo arrival: all …`), when the animations arrived (`demo arrival:
     animations …`), when what the avatars wear showed (`demo arrival: worn
     …`, built and textured), then the requests and megabytes served (`demo arrival:
-    done`). The `texture load:` line gives the decodes and their CPU.
+    done`). The `texture load:` line gives the decodes and their cumulative elapsed times.
   - A run lasts about 20 s at 200 ms; to compare two builds, alternate
     their runs (see [Profiling](#profiling)).
 
@@ -15703,6 +15703,8 @@ What the inventory must show with these scenarios:
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
 | `AURORA_TEXTURE_BC7_CACHE=0` | BC7 without its disk cache |
+| `AURORA_TEXTURE_BC7_ORDER=arrival` or `initial` | Compare cached texture read order |
+| `AURORA_TEXTURE_FETCH_RANK=cycle` | Reprioritize downloads only on completed usage passes |
 | `AURORA_RENDER_THREAD=0` | Frames drawn on the main thread |
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
@@ -16571,9 +16573,12 @@ What the inventory must show with these scenarios:
   map is taken as n MB (`aurora-render/src/vram.rs`, `mappable_mb`). A
   discrete GPU with no Resizable BAR gives the CPU a window of about
   256 MB, shared by every program that draws; under 1024 MB the viewer
-  keeps its staging pool to 64 MB (2 × 32 MB instead of 8 × 32 MB; an
-  integrated GPU or a card under 4 GB keeps its 4 × 16 MB). 246 is the figure of an NVIDIA card without Resizable
-  BAR. The log line `staging pool: … MB in … MB chunks (mappable video memory: …)` says
+  keeps its staging pool to 64 MB. The 32 and 28 MB buffers each fit a
+  2048² RGBA mip chain. Two 2 MB buffers can take smaller uploads while
+  both large ones are in flight. Only the largest accepts a single region
+  over 28 MB. An integrated GPU or a card under 4 GB keeps its 4 × 16 MB.
+  246 is the figure of an NVIDIA card without Resizable BAR.
+  The log line `staging pool: … MB, largest chunk … MB (mappable video memory: …)` says
   which pool was made; on Linux with an NVIDIA card,
   `nvidia-smi -q` (`BAR1 Memory Usage`) shows what the viewer takes of
   the window, before and after.
@@ -18379,6 +18384,13 @@ What the inventory must show with these scenarios:
   decoding thread works too and waits on its own, never on the pool. The
   pixels are the same whatever the number; what changes is the decode time
   of a large texture that arrives alone (the `texture load:` line).
+- **`AURORA_TEXTURE_BC7_ORDER=arrival`** keeps cache reads in submission
+  order. `initial` sorts ordinary BC7 requests by visible demand once.
+  By default the streamer also revisits pending reads in large batches.
+  Compare a second run of `AURORA_DEMO_STREAM` with the same J2C files.
+- **`AURORA_TEXTURE_FETCH_RANK=cycle`** disables early promotion of
+  downloads for newly visible placeholders. Compare first pixels with
+  `AURORA_DEMO_STREAM` and its local server (`net=`).
 - **`AURORA_TEXTURE_BC7_CACHE=0`**: the textures compressed to BC7 are
   neither written to the disk cache (`cache\tex\<id>.bc7`) nor read back:
   each texture is decoded from its JPEG2000 as on a first visit, to measure
@@ -19689,10 +19701,13 @@ line gives:
   coarser level and those whose texture goes to BC7, and their number per
   reduction level (`discard 0..5`, 0 = full resolution); the megapixels
   decoded;
-- the CPU time of the decoding tasks, all threads added up, and its
-  breakdown: `codec` (OpenJPEG), `convert` (32-bit planes to 8-bit pixels),
-  `rgba` (conversion to RGBA and alpha class), `mips`, `bc7` (BC7 encoding
-  and quality check), `staging` (picking mask and copy to staging memory);
+- `decode jobs` sums elapsed time across workers, including waits.
+  `codec` and `convert` cover JPEG2000 and conversion to 8-bit pixels.
+  `rgba`, `mips` and `bc7` cover expansion, alpha classification, filtering,
+  encoding and quality checks. `staging` includes the picking mask, cache
+  serialization, waiting for mapped space and the write lock, and the CPU
+  copy. GPU commands execute later. Compare pixel work per decoded
+  megapixel and staging per job at similar byte counts and concurrency.
 - the bytes downloaded and the number of responses, the successful and
   missed reads of the disk cache (JPEG2000 data), and the textures read
   back from the transcoded cache (`read as BC7 without a decode`): sent to
