@@ -5278,6 +5278,16 @@ pub struct DialogButton<'a> {
 }
 
 /// The width `action_button` gives `label` with `icon` when it fits its content.
+/// A well cut into `surface` for the buttons it holds: about ten steps under
+/// it, toward the bar, so the buttons' face stands out. The near-black field
+/// was seventeen steps under the glass and too harsh, and frosted blocks
+/// lighter than the glass hid the buttons (human request, import window
+/// round 14 grid test, measured on captures: glass 41 44 54, field 24 27 35;
+/// LiveMesh grid test of 2026-12-18).
+pub fn recess(p: &Palette, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(p.bar, 0.45)
+}
+
 pub fn action_button_fit(ui: &egui::Ui, icon: &str, label: &str) -> f32 {
     let text = ui
         .painter()

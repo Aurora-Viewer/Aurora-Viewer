@@ -243,7 +243,7 @@ off on each viewer launch, and changing accounts stops it.
 Aurora's **Build → LiveMesh** window is compact, like the Inspect window: a
 summary card above three tabs. The card says which program is connected
 (**Blender 4.5 connected** with the Blender mark, **Maya 2025 connected**
-with a plug; a plug-in older than Blender 0.16.3 or Maya 0.5.2 does not name
+with a plug; a plug-in older than Blender 0.17.1 or Maya 0.5.2 does not name
 its program and shows **Plug-in connected**), the revision and the time since
 the last change, the objects, prims and triangles shown, and **Enable
 preview** or **Stop** (hover it: Stop also removes the preview). At the foot of the
@@ -1077,7 +1077,7 @@ another edit. Invalid content is retained as an error until edited or resent.
 
 Shape-capable clients explicitly negotiate with a framed
 `{"type":"features","features":["shape-transfer"]}` control. From Blender
-plug-in 0.16.3 and Maya plug-in 0.5.2 on, it also names the program the
+plug-in 0.17.1 and Maya plug-in 0.5.2 on, it also names the program the
 plug-in runs in, for the window's summary card:
 `"client":{"app":"blender","version":"4.5.2"}` (`app` is `blender` or
 `maya`; `version` is up to four numbers of one to four digits, of which the

@@ -4409,6 +4409,7 @@ To check with these scenarios:
 | `AURORA_DEMO_BLENDER_LIVE=1\|objects\|static\|static-hud\|static-attached\|static-detached\|static-linked\|static-linked-child\|static-linked-hud\|static-linked-attached\|static-linked-detached\|static-derez-closed\|static-repaint\|warnings\|static-linked-menu\|static-linked-hud-menu\|upload\|lods\|sleeves\|fit-lab\|fit-lab-walk\|fit-lab-sit\|fit-lab-sit-stand\|fit-lab-clip\|fit-lab-range\|fit-lab-pose-<name>\|shape\|shape-readonly\|shape-apply\|plugins\|installer-choose\|installer-check\|installer-install\|installer-done\|installer-error` | Local Blender bridge, static object placement, LOD import, shape transfer and installer feedback |
 | `AURORA_DEMO_BLENDER_LIVE_TAB=avatar\|setup\|quick-look\|sweep` | Opens the LiveMesh window of the Blender demo on that tab, the selected row opened, or a row's update sweep |
 | `AURORA_DEMO_BLENDER_LIVE_PROGRAM=blender\|maya\|unnamed` | The LiveMesh demo's plug-in connected, naming Blender 4.5 or Maya 2025, or an older plug-in that names nothing |
+| `AURORA_DEMO_BLENDER_LIVE_SIZE=<width>,<height>` | The LiveMesh window of the Blender demo at that size, for the captures of a narrow or short window |
 | `AURORA_DEMO_BLENDER_PORT=<1024..65535>` | Private loopback port for the Blender demo; use the same `--port` in the native bridge script to avoid already-open Blender clients |
 | `AURORA_DEMO_ANIMESH_TRIS=<n>` | Triangles added to the demo's rigged mesh |
 | `AURORA_DEMO_IK_EDIT=<mode>` | Local pose and animation editor (IK Edit, Poser, native animation creation) |
@@ -4454,9 +4455,16 @@ during a drag, so its row's update sweep keeps running.
 `AURORA_DEMO_BLENDER_LIVE_PROGRAM` marks the demo's preview as connected, as
 a plug-in's features control does: `blender` shows the Blender mark and
 "Blender 4.5 connected" on the summary card, `maya` the plug and "Maya 2025
-connected", `unnamed` the plug and "Plug-in connected", for a plug-in older
-than Blender 0.16.3 or Maya 0.5.2, which does not name its program. Without
+connected", `unnamed` the plug and "Plugin connected", for a plug-in older
+than Blender 0.17.1 or Maya 0.5.2, which does not name its program. Without
 it the demo's card says it waits for Blender or Maya.
+`AURORA_DEMO_BLENDER_LIVE_SIZE=360,760` opens the LiveMesh window at that size
+(no smaller than its 360 by 380 minimum), once, beside the Build window the
+`static` scenarios open: at 360 wide, with `static` and `quick-look`, the
+position, rotation and size labels stand above their fields, the values
+("X 133.789") show whole and Import stays in sight; on the Avatar tab the
+shape rows keep their text beside short Add and Apply buttons, and on the
+Setup tab the Maya row puts Save plugin under its text.
 `AURORA_DEMO_BLENDER_LIVE=fit-lab` sends the same sleeves and opens the Avatar
 tab with the Fit lab on: three mannequins (Slim, Curvy, Full figure) stand
 2.2 m in front of the avatar, facing it, each dressed as it is, sleeves

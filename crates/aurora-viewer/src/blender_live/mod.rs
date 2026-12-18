@@ -19,6 +19,7 @@ mod thumbnail;
 mod token;
 mod transport;
 mod ui;
+pub(crate) use ui::demo_size;
 
 pub use demo::fixture as demo_fixture;
 pub use demo::repaint_fixture as demo_repaint_fixture;

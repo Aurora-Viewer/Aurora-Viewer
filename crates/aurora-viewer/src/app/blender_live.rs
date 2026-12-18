@@ -357,6 +357,17 @@ impl App {
                 _ => {}
             }
             let quick_look = matches!(tab.as_str(), "quick-look" | "place" | "import");
+            // the window at a set size, for the captures of a narrow window
+            if let Ok(value) = std::env::var("AURORA_DEMO_BLENDER_LIVE_SIZE")
+                && let Some((width, height)) = value.split_once(',')
+                && let (Ok(width), Ok(height)) = (width.trim().parse::<f32>(), height.trim().parse::<f32>())
+                && width.is_finite()
+                && height.is_finite()
+                && width > 0.0
+                && height > 0.0
+            {
+                crate::blender_live::demo_size(&self.egui_ctx, egui::vec2(width, height));
+            }
             // the plug-in that connects names its program, or not (an older
             // plug-in)
             match std::env::var("AURORA_DEMO_BLENDER_LIVE_PROGRAM").unwrap_or_default().as_str() {

@@ -158,7 +158,7 @@ pub(super) fn section(fit: &mut FitLab, ui: &mut egui::Ui, p: &Palette, primary:
     }
     let standing = fit.wanted().len();
     egui::Frame::new()
-        .fill(p.raised.gamma_multiply(0.45))
+        .fill(widgets::recess(p, p.panel))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin {
             left: 10,

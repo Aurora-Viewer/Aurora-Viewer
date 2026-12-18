@@ -63,7 +63,7 @@ fn get_started(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
 fn step(ui: &mut egui::Ui, p: &Palette, number: &str, title: &str, detail: &str, button: Option<(&str, &str, bool)>) -> bool {
     let mut clicked = false;
     egui::Frame::new()
-        .fill(p.raised.gamma_multiply(0.45))
+        .fill(widgets::recess(p, p.panel))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(8)
         .show(ui, |ui| {
@@ -159,7 +159,7 @@ fn blender(live: &mut Live, ui: &mut egui::Ui, p: &Palette, first: bool) {
             for installation in &installer.installations {
                 ui.push_id(&installation.executable, |ui| {
                     egui::Frame::new()
-                        .fill(p.raised.gamma_multiply(0.45))
+                        .fill(widgets::recess(p, p.panel))
                         .corner_radius(ui.visuals().window_corner_radius)
                         .inner_margin(egui::Margin {
                             left: 10,

@@ -701,39 +701,47 @@ fn details(live: &mut Live, ui: &mut egui::Ui, p: &Palette, members: &[&links::R
         placement(live, ui, p, &source);
     }
     figures(ui, p, &row_figures(live, members));
-    ui.horizontal(|ui| {
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            // the window's one violet button while the preview runs
-            let kind = if live.running() {
-                widgets::ActionKind::Primary
-            } else {
-                widgets::ActionKind::Flat
-            };
-            let tip = if can_upload {
-                aurora_i18n::tr!("livemesh-import-tip")
-            } else {
-                aurora_i18n::tr!("livemesh-import-busy")
-            };
-            if action(
-                ui,
-                p,
-                "file-upload-filled",
-                aurora_i18n::tr!("blender-live-upload"),
-                kind,
-                can_upload,
-            )
+    // the window's one violet button while the preview runs
+    let kind = if live.running() {
+        widgets::ActionKind::Primary
+    } else {
+        widgets::ActionKind::Flat
+    };
+    let tip = if can_upload {
+        aurora_i18n::tr!("livemesh-import-tip")
+    } else {
+        aurora_i18n::tr!("livemesh-import-busy")
+    };
+    let label = aurora_i18n::tr!("blender-live-upload");
+    let import = |live: &mut Live, ui: &mut egui::Ui| {
+        if action(ui, p, "file-upload-filled", label, kind, can_upload)
             .on_hover_text(tip)
             .on_disabled_hover_text(tip)
             .clicked()
-            {
-                live.selected = Some(source.id);
-                live.upload_requested = Some(source.id);
-            }
-            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                note(ui, p, aurora_i18n::tr!("livemesh-import-note"));
+        {
+            live.selected = Some(source.id);
+            live.upload_requested = Some(source.id);
+        }
+    };
+    // the note keeps a readable width beside the button; a narrower window
+    // puts it above the button instead of squeezing it or pushing the button
+    // out of sight
+    let button = widgets::action_button_fit(ui, "file-upload-filled", label);
+    if ui.available_width() - button - ui.spacing().item_spacing.x < 150.0 {
+        note(ui, p, aurora_i18n::tr!("livemesh-import-note"));
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| import(live, ui));
+        });
+    } else {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                import(live, ui);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    note(ui, p, aurora_i18n::tr!("livemesh-import-note"));
+                });
             });
         });
-    });
+    }
 }
 
 /// The opened row's figures: triangles, joints or prims, materials, and the
@@ -848,8 +856,9 @@ fn placement(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol:
                 aurora_i18n::tr!("blender-object-attached", point = choice.2.as_str())
             }),
     };
+    // a well, so its buttons stand out from it (the opened row is frosted)
     egui::Frame::new()
-        .fill(p.raised.gamma_multiply(0.45))
+        .fill(widgets::recess(p, p.panel))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(8)
         .show(ui, |ui| {
@@ -943,7 +952,7 @@ fn transform(
         let mut rotation = [x, y, z].map(|r| if r.to_degrees().abs() < 5e-4 { 0.0 } else { r.to_degrees() });
         let mut size = (placement.size * placement.scale).to_array();
         let mut changed = false;
-        for (label, values, speed, range) in [
+        let rows = [
             (
                 aurora_i18n::tr!("build-ui-object-position-meters"),
                 &mut position,
@@ -957,10 +966,36 @@ fn transform(
                 -360.0..=360.0,
             ),
             (aurora_i18n::tr!("build-ui-object-size-meters"), &mut size, 0.01, 0.01..=64.0),
-        ] {
-            widgets::form_row(ui, p, label, |ui| {
+        ];
+        // the widest value a field shows ("X 202.216"), and the widest label:
+        // where a label and three such fields do not fit side by side, the
+        // labels go above their fields, which then share the whole width,
+        // instead of the fields pushing the row out of the window
+        let value_font = egui::TextStyle::Button.resolve(ui.style());
+        let field = rows
+            .iter()
+            .flat_map(|row| row.1.iter())
+            .map(|value| {
+                ui.painter()
+                    .layout_no_wrap(format!("X {value:.3}"), value_font.clone(), p.ink)
+                    .size()
+                    .x
+            })
+            .fold(0.0_f32, f32::max)
+            + ui.spacing().button_padding.x * 2.0
+            + 6.0;
+        let label_font = widgets::control_font(ui, 12.5);
+        let label = rows
+            .iter()
+            .map(|row| ui.painter().layout_no_wrap(row.0.to_owned(), label_font.clone(), p.ink).size().x)
+            .fold(widgets::FORM_LABEL_W, f32::max);
+        let gaps = 4.0 * 2.0;
+        let stacked = label + ui.spacing().item_spacing.x + 3.0 * field + gaps > ui.available_width();
+        for (label, values, speed, range) in rows {
+            let mut fields = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let width = ((ui.available_width() - 8.0) / 3.0).clamp(44.0, 90.0);
+                let width = ((ui.available_width() - gaps) / 3.0).max(field.min(ui.available_width() / 3.0));
+                let width = if stacked { width } else { width.min(field.max(90.0)) };
                 for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(values.iter_mut()) {
                     changed |= ui
                         .add_sized(
@@ -973,7 +1008,13 @@ fn transform(
                         )
                         .changed();
                 }
-            });
+            };
+            if stacked {
+                ui.label(RichText::new(label).font(label_font.clone()).color(p.ink));
+                ui.horizontal(|ui| fields(ui));
+            } else {
+                widgets::form_row(ui, p, label, |ui| fields(ui));
+            }
         }
         note(ui, p, aurora_i18n::tr!("blender-live-size-note"));
         if changed {

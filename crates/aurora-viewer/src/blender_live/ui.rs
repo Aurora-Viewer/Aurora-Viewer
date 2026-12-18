@@ -30,6 +30,19 @@ pub(super) use objects::{Show, row_ids, second_figure};
 
 const SIZE: Vec2 = Vec2::new(420.0, 760.0);
 const MIN_SIZE: Vec2 = Vec2::new(360.0, 380.0);
+
+/// The window placed at `size` (no smaller than its minimum), once, for the
+/// demo's captures of a narrow or short window (`AURORA_DEMO_BLENDER_LIVE_SIZE`).
+pub(crate) fn demo_size(ctx: &egui::Context, size: Vec2) {
+    let work = crate::ui::layout::work_area(ctx);
+    // beside the Build window the static scenarios open at the left
+    widgets::place_floater(
+        ctx,
+        "blender_live",
+        work.min + Vec2::new(460.0, 12.0),
+        size.max(MIN_SIZE).min(work.size()),
+    );
+}
 /// The body's height from which the summary card shows its counts.
 const ROOMY: f32 = 520.0;
 
@@ -384,44 +397,64 @@ pub(super) fn action_row(
     button: Option<RowButton<'_>>,
     tip: Option<&str>,
 ) -> bool {
+    /// The narrowest the title and its detail may get beside the button: a
+    /// narrower row puts the button under them instead of squeezing the text
+    /// into a column of a few letters.
+    const MIN_TEXT: f32 = 150.0;
+    const TILE: f32 = 30.0;
+    const GAP: f32 = 10.0;
     let mut clicked = false;
+    let text = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        ui.add(
+            egui::Label::new(
+                RichText::new(title)
+                    .size(12.5)
+                    .family(crate::ui::fonts::semibold(ui.ctx()))
+                    .color(p.ink),
+            )
+            .wrap(),
+        );
+        if !detail.is_empty() {
+            ui.add(egui::Label::new(RichText::new(detail).size(11.0).color(p.muted)).wrap());
+        }
+    };
+    let mut press = |ui: &mut egui::Ui| {
+        if let Some((icon, label, kind, enabled)) = button {
+            let response = action(ui, p, icon, label, kind, enabled);
+            let response = match tip {
+                Some(tip) => response.on_hover_text(tip).on_disabled_hover_text(tip),
+                None => response,
+            };
+            clicked = response.clicked();
+        }
+    };
     egui::Frame::new()
-        .fill(p.raised.gamma_multiply(0.45))
+        .fill(widgets::recess(p, p.panel))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(8)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            let button_width = button.map_or(0.0, |(icon, label, ..)| widgets::action_button_fit(ui, icon, label) + GAP);
+            let stacked = button.is_some() && ui.available_width() - TILE - GAP - button_width < MIN_TEXT;
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+                ui.spacing_mut().item_spacing.x = GAP;
+                let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::hover());
                 ui.painter()
                     .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
                 crate::ui::sheet::icon_at(ui, icon, tile.center(), 15.0, p.violet_light);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some((icon, label, kind, enabled)) = button {
-                        let response = action(ui, p, icon, label, kind, enabled);
-                        let response = match tip {
-                            Some(tip) => response.on_hover_text(tip).on_disabled_hover_text(tip),
-                            None => response,
-                        };
-                        clicked = response.clicked();
-                    }
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .size(12.5)
-                                    .family(crate::ui::fonts::semibold(ui.ctx()))
-                                    .color(p.ink),
-                            )
-                            .wrap(),
-                        );
-                        if !detail.is_empty() {
-                            ui.add(egui::Label::new(RichText::new(detail).size(11.0).color(p.muted)).wrap());
-                        }
+                if stacked {
+                    ui.vertical(|ui| {
+                        text(ui);
+                        ui.add_space(6.0);
+                        press(ui);
                     });
-                });
+                } else {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        press(ui);
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+                    });
+                }
             });
         });
     clicked
