@@ -91,7 +91,7 @@ pub enum LoadState {
 }
 
 /// MuteListLimit's default, the same in the Second Life viewer, Firestorm and
-/// Alchemy (app_settings/settings.xml). Also Aurora's floor: a lower limit
+/// Alchemy (LLMuteList::add, llmutelist.cpp). Also Aurora's floor: a lower limit
 /// would refuse blocks the reference viewers accept.
 pub const MUTE_LIMIT_DEFAULT: usize = 1000;
 /// Aurora's ceiling for MuteListLimit (#6780). The reference viewers take any
