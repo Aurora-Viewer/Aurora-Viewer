@@ -798,6 +798,9 @@ fn texture(
                 view,
                 Vec2::new(ui.available_width(), 260.0),
             );
+            // the middle-drag pans the 3D view: not the auto-scroll of
+            // Preferences › Accessibility › Scrolling in the list around it
+            crate::ui::scroll_area::claim_middle(ui, &response);
             widgets::local_texture::paint(ui, p, response.rect);
             preview_camera_controls(ui, p, view);
         } else {

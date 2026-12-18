@@ -153,6 +153,9 @@ impl Editor {
                         widgets::picture(ui, p, None, Vec2::splat(side), "cube-3d-sphere", "")
                     }
                     .on_hover_text(aurora_i18n::tr!("import-preview-gestures"));
+                    // the middle-drag pans the 3D view: not the auto-scroll of
+                    // Preferences › Accessibility › Scrolling in the list around it
+                    crate::ui::scroll_area::claim_middle(ui, &response);
                     ui.ctx()
                         .data_mut(|data| data.insert_temp(egui::Id::unique(("resource_material_scene", item.id)), response.rect));
                 });

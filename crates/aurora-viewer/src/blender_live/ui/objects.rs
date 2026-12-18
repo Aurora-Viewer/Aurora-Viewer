@@ -814,6 +814,9 @@ fn quick_look(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol
         live.quick_pose.1.clone(),
     )
     .on_hover_text(aurora_i18n::tr!("blender-live-quick-look-drag"));
+    // the middle-drag pans the 3D view: not the auto-scroll of
+    // Preferences › Accessibility › Scrolling in the list around it
+    crate::ui::scroll_area::claim_middle(ui, &response);
     if source.rigged() && live.quick_pose.1.is_some() {
         let bend = aurora_i18n::tr!(
             "blender-live-quick-look-bend",

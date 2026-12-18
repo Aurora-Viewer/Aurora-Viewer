@@ -169,7 +169,7 @@ impl AnimationExplorer {
                     let size = Vec2::splat(PREVIEW);
                     match model {
                         Some(model) => {
-                            aurora_render::preview::paint_with_pose(
+                            let response = aurora_render::preview::paint_with_pose(
                                 ui,
                                 egui::Id::unique("animation_explorer_preview"),
                                 model,
@@ -178,6 +178,9 @@ impl AnimationExplorer {
                                 pose,
                             )
                             .on_hover_text(aurora_i18n::tr!("import-preview-camera-help"));
+                            // the middle-drag pans the 3D view: not the auto-scroll of
+                            // Preferences › Accessibility › Scrolling in the list around it
+                            crate::ui::scroll_area::claim_middle(ui, &response);
                         }
                         None => {
                             widgets::picture(ui, p, None, size, "run", "");
