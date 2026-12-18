@@ -5116,19 +5116,18 @@ impl App {
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
-            NetEvent::TaskInventory {
-                object,
-                serial,
-                mut result,
-            } => {
+            NetEvent::TaskInventory { object, serial, result } => {
                 if self.demo
                     && let Ok(items) = &result
                 {
                     self.build_demo.adopt_contents(object, items);
                 }
                 self.interactions.on_purchase_inventory(object, &result);
-                if let Ok(items) = &mut result {
-                    self.contents_copies.filter_confirmed_moves(object, items);
+                if let Ok(items) = &result {
+                    let progress = self.contents_copies.active_progress();
+                    let _guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
+                    self.contents_copies
+                        .observe_source_listing(&self.build, &self.world, object, items, Instant::now());
                 }
                 let items = result
                     .as_ref()
@@ -24762,8 +24761,11 @@ impl App {
                     self.world.land.group_name(&group, &self.world.groups.groups);
                 }
                 if let Some(input) = rlva_actions.input {
+                    let progress = self.contents_copies.active_progress();
+                    let _guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
                     self.rlva_sync_settings();
                     self.world.rlva_console_input(&input);
+                    self.contents_copies.recheck_dispatch_context(&self.world);
                 }
                 ui::sim_console::show(
                     &ctx,

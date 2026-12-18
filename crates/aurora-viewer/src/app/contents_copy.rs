@@ -45,15 +45,23 @@ const COPY_RECONCILE: Duration = Duration::from_secs(10);
 
 /// Keep the per-item transfer path's recheck after a move confirmation and
 /// after asynchronous folder creation: the current listing owns permissions.
-fn refresh_copy(mut request: CopyRequest, build: &crate::build::BuildTool, world: &crate::world::World) -> Result<CopyRequest, String> {
+fn refresh_copy(request: CopyRequest, build: &crate::build::BuildTool, world: &crate::world::World) -> Result<CopyRequest, String> {
+    let listing = build.contents.objects.get(&request.object).map(|inv| inv.items.as_slice());
+    refresh_copy_from(request, build, world, listing)
+}
+
+fn refresh_copy_from(
+    mut request: CopyRequest,
+    build: &crate::build::BuildTool,
+    world: &crate::world::World,
+    listing: Option<&[aurora_net::build::TaskItem]>,
+) -> Result<CopyRequest, String> {
     use crate::build::task_inventory;
-    if let Some(inv) = build.contents.objects.get(&request.object) {
+    if let Some(items) = listing {
         // A mixed transfer only needs the rows in its ready batch. Do not
         // rebuild a full source map for each arrival-confirmed submission.
-        let selected =
-            (request.items.len() < inv.items.len()).then(|| request.items.iter().map(|item| item.item_id).collect::<HashSet<_>>());
-        let current: HashMap<_, _> = inv
-            .items
+        let selected = (request.items.len() < items.len()).then(|| request.items.iter().map(|item| item.item_id).collect::<HashSet<_>>());
+        let current: HashMap<_, _> = items
             .iter()
             .filter(|item| selected.as_ref().is_none_or(|ids| ids.contains(&item.item_id)))
             .map(|item| (item.item_id, item))
@@ -71,11 +79,7 @@ fn refresh_copy(mut request: CopyRequest, build: &crate::build::BuildTool, world
         &request.items,
         task_inventory::owned(world, request.object, build.props.get(&request.object)),
     )?;
-    request.transfer.scripted |= build
-        .contents
-        .objects
-        .get(&request.object)
-        .is_some_and(|inv| inv.items.iter().any(|item| item.asset_type == 10));
+    request.transfer.scripted |= listing.is_some_and(|items| items.iter().any(|item| item.asset_type == 10));
     Ok(request)
 }
 
@@ -111,9 +115,9 @@ struct FolderCreation {
     region_changed: bool,
 }
 
-/// MoveTaskInventory assigns new item IDs. Match the destination's actual
-/// records by name and type, including multiplicity, rather than counting
-/// unrelated entries or trusting a folder's advertised descendant count.
+/// MoveTaskInventory assigns new item IDs. Match destination records by name
+/// and type, including multiplicity. A no-copy move also needs a source
+/// listing that shows the original has left.
 #[derive(Clone)]
 struct PendingCopy {
     request: Uuid,
@@ -125,10 +129,11 @@ struct PendingCopy {
     count: usize,
     // Requests staged once; actual dispatch attempts are tracked by the session.
     sent: usize,
+    batch_start: usize,
     progress: Arc<TaskMoveProgress>,
     moved_sent: bool,
     moved_batch: Vec<Uuid>,
-    confirmed_moved: HashSet<Uuid>,
+    last_source_read: Option<Instant>,
     active: bool,
     started: Option<Instant>,
     last_read: Option<Instant>,
@@ -138,8 +143,7 @@ struct PendingCopy {
     generation: Option<u64>,
     seen: HashSet<Uuid>,
     counted_dispatches: usize,
-    confirmed: usize,
-    destination_loaded: bool,
+    matched: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -156,7 +160,7 @@ impl PendingCopy {
         aurora_i18n::tr!(
             "contents-copy-timeout-unconfirmed",
             folder = self.name.as_str(),
-            missing = self.count.saturating_sub(self.confirmed),
+            missing = self.count.saturating_sub(self.received()),
             count = self.count
         )
     }
@@ -175,10 +179,11 @@ impl PendingCopy {
             expected: HashMap::new(),
             unconfirmed: HashMap::new(),
             sent: 0,
+            batch_start: 0,
             progress: Arc::new(TaskMoveProgress::new(count).with_main_region(main_region)),
             moved_sent: false,
             moved_batch: Vec::new(),
-            confirmed_moved: HashSet::new(),
+            last_source_read: None,
             active: false,
             started: None,
             last_read: None,
@@ -187,8 +192,7 @@ impl PendingCopy {
             generation: None,
             seen: HashSet::new(),
             counted_dispatches: 0,
-            confirmed: 0,
-            destination_loaded: false,
+            matched: 0,
         }
     }
 
@@ -207,20 +211,24 @@ impl PendingCopy {
         // Entirely copyable contents enter the network pacer in one submission.
         // Mixed/no-copy transfers and Copy and wear retain arrival-confirmed batches.
         let end = if self.wear.is_some() || !self.source.transfer.moved.is_empty() {
-            if self.progress.dispatched() != self.sent || self.sent != self.confirmed {
+            if self.progress.dispatched() != self.sent || self.sent != self.received() {
                 return None;
             }
             (self.sent + COPY_WINDOW).min(self.count)
         } else {
             self.count
         };
-        Some(CopyRequest {
+        Some(self.request_slice(self.sent..end))
+    }
+
+    fn request_slice(&self, range: std::ops::Range<usize>) -> CopyRequest {
+        CopyRequest {
             object: self.source.object,
             name: self.source.name.clone(),
-            items: self.source.items[self.sent..end].to_vec(),
+            items: self.source.items[range].to_vec(),
             transfer: self.source.transfer.clone(),
             wear: self.wear,
-        })
+        }
     }
 
     fn record_batch(&mut self, batch: &CopyRequest, now: Instant) {
@@ -228,31 +236,42 @@ impl PendingCopy {
             self.since = now;
             self.last_read = None;
         }
+        self.batch_start = self.sent;
         self.sent += batch.items.len();
         self.moved_sent |= !batch.transfer.moved.is_empty();
         self.moved_batch.extend(batch.transfer.moved.iter().copied());
+        self.last_source_read = None;
         self.generation = None;
     }
 
-    fn confirm_moves(&mut self, inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
-        use crate::world::inventory::FetchState;
-        if self.sent != self.confirmed
-            || self.progress.dispatched() != self.sent
-            || inv
-                .folders
-                .get(&self.folder)
-                .is_none_or(|folder| folder.state != FetchState::Fetched)
-        {
-            return Vec::new();
+    fn received(&self) -> usize {
+        // The matching records might include any of the unverified moves.
+        self.matched.saturating_sub(self.moved_batch.len()).max(self.batch_start)
+    }
+
+    fn source_read_due(&self, now: Instant) -> bool {
+        !self.moved_batch.is_empty()
+            && self.matched == self.sent
+            && self.progress.dispatched() == self.sent
+            && self
+                .last_source_read
+                .is_none_or(|last| now.saturating_duration_since(last) >= COPY_RECONCILE)
+    }
+
+    fn observe_source_listing(&mut self, items: &[aurora_net::build::TaskItem], now: Instant) {
+        if self.last_source_read.is_none() || self.moved_batch.is_empty() {
+            return;
         }
-        let moved = std::mem::take(&mut self.moved_batch);
-        self.confirmed_moved.extend(moved.iter().copied());
-        moved
+        let before = self.moved_batch.len();
+        self.moved_batch.retain(|id| items.iter().any(|item| item.item_id == *id));
+        if self.moved_batch.len() < before {
+            self.since = now;
+        }
     }
 
     fn reconcile_due(&self, now: Instant, failed: bool) -> bool {
         self.active
-            && (failed || self.progress.dispatched() > self.confirmed)
+            && (failed || self.progress.dispatched() > self.matched)
             && now.saturating_duration_since(self.since) >= COPY_RECONCILE
             && self
                 .last_read
@@ -263,21 +282,16 @@ impl PendingCopy {
         log::info!(
             "contents copy result: state={state}, requested={}, received={}, dispatched={}, elapsed={:.3} s",
             self.count,
-            self.confirmed,
+            self.received(),
             self.progress.dispatched(),
             now.saturating_duration_since(self.started.unwrap_or(self.since)).as_secs_f64()
         );
     }
 
     fn poll(&mut self, inv: &crate::world::inventory::Inventory, now: Instant) -> CopyState {
-        use crate::world::inventory::FetchState;
         let Some(folder) = inv.folders.get(&self.folder) else {
             return CopyState::Unavailable;
         };
-        self.destination_loaded |= folder.state == FetchState::Fetched;
-        if folder.state == FetchState::Failed && !self.destination_loaded {
-            return CopyState::Unavailable;
-        }
         let dispatched = self.progress.dispatched().min(self.sent);
         for item in &self.source.items[self.counted_dispatches..dispatched] {
             let key = (item.name.clone(), i32::from(item.asset_type), i32::from(item.inv_type));
@@ -288,7 +302,7 @@ impl PendingCopy {
         }
         self.counted_dispatches = dispatched;
         if self.generation != Some(inv.generation) {
-            let before = self.confirmed;
+            let before = self.matched;
             // Destination IDs survive a resident moving an item out and back.
             // Keep one receipt per ID and cap each signature at the requests
             // already dispatched for it.
@@ -301,15 +315,15 @@ impl PendingCopy {
                     && *remaining > 0
                 {
                     *remaining -= 1;
-                    self.confirmed += 1;
+                    self.matched += 1;
                 }
             }
-            if self.confirmed > before {
+            if self.matched > before {
                 self.since = now;
             }
             self.generation = Some(inv.generation);
         }
-        if self.destination_loaded && self.progress.dispatched() == self.count && self.confirmed == self.count {
+        if self.progress.dispatched() == self.count && self.received() == self.count {
             CopyState::Complete
         } else if self.progress.dispatched() < self.count && self.progress.cancelled() {
             CopyState::Interrupted
@@ -367,13 +381,31 @@ impl ContentsCopies {
         }
     }
 
-    /// An older source listing must not put a confirmed move back into either
-    /// contents view while the copy is still running.
-    pub(super) fn filter_confirmed_moves(&self, object: Uuid, items: &mut Vec<aurora_net::build::TaskItem>) {
-        if let Some(copy) = self.copies.iter().find(|copy| copy.source.object == object)
-            && !copy.confirmed_moved.is_empty()
-        {
-            items.retain(|item| !copy.confirmed_moved.contains(&item.item_id));
+    pub(super) fn observe_source_listing(
+        &mut self,
+        build: &crate::build::BuildTool,
+        world: &crate::world::World,
+        object: Uuid,
+        items: &[aurora_net::build::TaskItem],
+        now: Instant,
+    ) {
+        let Some(copy) = self.copies.first_mut().filter(|copy| copy.source.object == object) else {
+            return;
+        };
+        copy.observe_source_listing(items, now);
+        let dispatched = copy.progress.dispatched();
+        if dispatched < copy.sent && !copy.progress.cancelled() {
+            let unsent = copy.request_slice(dispatched..copy.sent);
+            let current = refresh_copy_from(unsent.clone(), build, world, Some(items));
+            if !current.is_ok_and(|current| {
+                batch_approval_covers(&unsent, &current)
+                    && unsent
+                        .items
+                        .iter()
+                        .all(|item| unsent.transfer.moved.contains(&item.item_id) == current.transfer.moved.contains(&item.item_id))
+            }) {
+                copy.progress.interrupt(TaskMoveInterruption::SourceChanged);
+            }
         }
     }
 
@@ -425,6 +457,15 @@ impl ContentsCopies {
     }
 }
 
+fn batch_approval_covers(before: &CopyRequest, after: &CopyRequest) -> bool {
+    copy_approval_covers(&before.transfer, &after.transfer)
+        && before
+            .items
+            .iter()
+            .zip(&after.items)
+            .all(|(old, new)| !new.is_folder && old.name == new.name && old.asset_type == new.asset_type && old.inv_type == new.inv_type)
+}
+
 fn dispatch_contents_batch(
     build: &mut crate::build::BuildTool,
     world: &crate::world::World,
@@ -435,17 +476,11 @@ fn dispatch_contents_batch(
     if !rules::destination(&world.inventory, folder) {
         return Err(aurora_i18n::tr!("task-transfer-destination").to_owned());
     }
-    let before = batch.transfer.clone();
-    let original = batch.items.clone();
-    let batch = refresh_copy(batch, build, world)?;
-    if !copy_approval_covers(&before, &batch.transfer)
-        || original
-            .iter()
-            .zip(&batch.items)
-            .any(|(old, new)| new.is_folder || old.name != new.name || old.asset_type != new.asset_type || old.inv_type != new.inv_type)
-    {
+    let current = refresh_copy(batch.clone(), build, world)?;
+    if !batch_approval_covers(&batch, &current) {
         return Err(aurora_i18n::tr!("task-transfer-unavailable").to_owned());
     }
+    let batch = current;
     let (handle, local_id) = world
         .objects
         .index_of_uuid(&batch.object)
@@ -463,32 +498,6 @@ fn dispatch_contents_batch(
         });
     }
     Ok(batch)
-}
-
-// Keep both local views current only after destination confirmation, rather
-// than Firestorm's optimistic removal on send. Final readback still
-// reconciles the simulator's source listing, including ambiguous moves.
-fn remove_confirmed_moves(
-    build: &mut crate::build::BuildTool,
-    interactions: &mut crate::interaction::Interactions,
-    object: Uuid,
-    moved: &[Uuid],
-) {
-    if moved.is_empty() {
-        return;
-    }
-    if let Some(inv) = build.contents.objects.get_mut(&object) {
-        let count = inv.items.len();
-        inv.items.retain(|item| !moved.contains(&item.item_id));
-        if inv.items.len() != count {
-            inv.generation = inv.generation.wrapping_add(1);
-        }
-    }
-    if let Some(c) = interactions.contents.as_mut().filter(|c| c.target.object == object)
-        && let Some(Ok(items)) = c.result.as_mut()
-    {
-        items.retain(|item| !moved.contains(&item.id));
-    }
 }
 
 fn queue_copied_source_refresh(build: &mut crate::build::BuildTool, world: &crate::world::World, copy: &PendingCopy) -> bool {
@@ -749,7 +758,7 @@ impl App {
             aurora_i18n::tr!(
                 "contents-copy-incomplete",
                 folder = copy.name.as_str(),
-                received = copy.confirmed,
+                received = copy.received(),
                 sent = copy.progress.dispatched(),
                 count = copy.count,
                 reason = reason
@@ -765,7 +774,7 @@ impl App {
         copy.activate(now);
         let folder = copy.folder;
         let state = self.world.inventory.folders.get(&folder).map(|f| f.state);
-        if copy.destination_loaded && copy.reconcile_due(now, state == Some(FetchState::Failed)) {
+        if copy.reconcile_due(now, state == Some(FetchState::Failed)) {
             match state {
                 Some(FetchState::Fetched) => {
                     self.world.inventory.mark_unread([folder]);
@@ -779,17 +788,11 @@ impl App {
                 _ => {}
             }
         }
-        if self
-            .world
-            .inventory
-            .folders
-            .get(&folder)
-            .is_none_or(|f| f.state != FetchState::Fetched)
-        {
+        if copy.source_read_due(now) && queue_copied_source_refresh(&mut self.build, &self.world, copy) {
+            copy.last_source_read = Some(now);
+            self.flush_build();
             return;
         }
-        let moved = copy.confirm_moves(&self.world.inventory);
-        remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
         let Some(batch) = copy.batch() else {
             return;
         };
@@ -816,12 +819,12 @@ impl App {
         for (id, name) in self.contents_copies.expired_folders(now) {
             self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-folder-timeout", folder = name.as_str()));
         }
-        for (mut copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
+        for (copy, state) in self.contents_copies.poll(&self.world.inventory, now) {
             copy.progress.cancel();
             copy.log_result(&format!("{state:?}"), now);
-            let moved = copy.confirm_moves(&self.world.inventory);
-            remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
-            self.refresh_copied_source(&copy);
+            if state != CopyState::Complete {
+                self.refresh_copied_source(&copy);
+            }
             match state {
                 CopyState::Complete => {
                     self.inventory_ui.finish_contents_copy(
@@ -847,6 +850,7 @@ impl App {
                         Some(TaskMoveInterruption::CircuitChanged) => aurora_i18n::tr!("contents-copy-circuit-changed"),
                         Some(TaskMoveInterruption::SessionEnded) => aurora_i18n::tr!("contents-copy-session-ended"),
                         Some(TaskMoveInterruption::Restricted) => aurora_i18n::tr!("contents-copy-restricted"),
+                        Some(TaskMoveInterruption::SourceChanged) => aurora_i18n::tr!("task-transfer-unavailable"),
                         None => aurora_i18n::tr!("contents-copy-interrupted"),
                     };
                     self.report_incomplete_copy(&copy, reason);
@@ -857,15 +861,15 @@ impl App {
         }
         self.advance_contents_copy(now);
         if let Some(copy) = self.contents_copies.copies.first_mut()
-            && copy.reported != Some(copy.confirmed)
+            && copy.reported != Some(copy.received())
         {
-            copy.reported = Some(copy.confirmed);
+            copy.reported = Some(copy.received());
             self.inventory_ui.update_contents_copy(
                 copy.request,
                 aurora_i18n::tr!(
                     "contents-copy-progress",
                     folder = copy.name.as_str(),
-                    received = copy.confirmed,
+                    received = copy.received(),
                     count = copy.count
                 ),
                 true,

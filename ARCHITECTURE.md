@@ -4382,9 +4382,10 @@ restart the schedule. Reliable retransmission is unchanged. Entirely copyable tr
 queue every request once in the network session, independently of the viewer's
 polling cycle and inventory arrivals. Mixed/no-copy transfers and Copy and wear
 retain arrival confirmation in batches of up to 16 items, refilled at the next
-viewer frame instead of the half-second social poll. Each submission rechecks
-source permissions (mapping only the ready batch's rows) and the send boundary
-still enforces RLVa. A shared local dispatch ticket knows the total requested
+viewer frame instead of the half-second social poll once the batch is confirmed.
+Each submission rechecks source permissions. A new source listing can also
+cancel queued sends when the transfer mode changes. Dispatch uses the latest
+viewer authorization, including RLVa console changes. A shared local dispatch ticket knows the total requested
 count and counts attempted sends, not arrivals. The network session retains
 the original circuit across empty queues between batches, cancels undispatched
 requests on failure, timeout, logout, main-region change or circuit loss, and
@@ -4400,11 +4401,13 @@ Single-item transfers retain their existing immediate request path.
 A stalled copy requests a fresh destination snapshot every ten seconds;
 sixty seconds without a new receipt ends the transfer. Receipt counts only
 increase, even when a resident moves an item out of the destination. Copy and
-wear checks the folder's current items before wearing. A failed refresh of an
-existing destination can be retried within the same inactivity limit.
-Ambiguous items are not resent. Confirmed no-copy moves are removed
-from both local contents lists at each completed batch, with a final
-simulator source readback. The Second Life viewer's `move_task_inventory_callback`
+wear checks the folder's current items before wearing. The acknowledged
+destination can receive transfers during a failed first listing or refresh.
+The viewer retries the read within the same inactivity limit. A no-copy batch
+needs both matching destination records and a fresh source listing without
+those original item IDs. Source listings update both Contents views. Obsolete
+legacy Xfer packets are acknowledged without applying the superseded listing.
+Ambiguous items are not resent. The Second Life viewer's `move_task_inventory_callback`
 (indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
 an unbounded burst. The measured simulator load rejections and missing items justify
 Aurora's pacing, readback, inactivity stop and same-source duplicate refusal

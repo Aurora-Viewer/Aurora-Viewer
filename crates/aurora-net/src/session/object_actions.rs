@@ -38,7 +38,10 @@ impl TaskRequests {
             *previous.lock() = false;
         }
         self.pending.remove(&object);
-        self.xfers.retain(|_, xfer| xfer.object != object);
+        // Finish acknowledging legacy packets, but discard the old result.
+        for xfer in self.xfers.values_mut().filter(|xfer| xfer.object == object) {
+            xfer.superseded = true;
+        }
     }
 }
 
@@ -51,6 +54,7 @@ struct TaskXfer {
     size: usize,
     data: Vec<u8>,
     last: Instant,
+    superseded: bool,
 }
 
 impl TaskXfer {
@@ -92,7 +96,7 @@ impl Session<'_> {
         });
         self.tasks.xfers.retain(|_, x| {
             let keep = x.last.elapsed() < Duration::from_secs(30);
-            if !keep {
+            if !keep && !x.superseded {
                 expired.push(x.object);
             }
             keep
@@ -292,6 +296,7 @@ impl Session<'_> {
                         size: 0,
                         data: Vec::new(),
                         last: Instant::now(),
+                        superseded: false,
                     },
                 );
                 let mut m = RequestXfer::default();
@@ -328,6 +333,7 @@ impl Session<'_> {
             self.send(from, &ack, false);
             if !matches!(result, Ok(false))
                 && let Some(x) = self.tasks.xfers.remove(&m.xfer_id.id)
+                && !x.superseded
             {
                 let result = if result.is_ok() && x.data.len() == x.size {
                     task_inventory::parse_legacy(&x.data)
@@ -349,6 +355,7 @@ impl Session<'_> {
             let m: AbortXfer = pkt.decode()?;
             if self.tasks.xfers.get(&m.xfer_id.id).is_some_and(|x| x.sim == from)
                 && let Some(x) = self.tasks.xfers.remove(&m.xfer_id.id)
+                && !x.superseded
             {
                 emit(
                     self.sh,
@@ -377,8 +384,23 @@ mod tests {
             size: 0,
             data: Vec::new(),
             last: Instant::now(),
+            superseded: false,
         }
     }
+    #[test]
+    fn replaced_legacy_listing_can_finish_without_publishing() {
+        let mut requests = TaskRequests::default();
+        let mut old = xfer();
+        let object = Uuid::from_u128(1);
+        old.object = object;
+        assert_eq!(old.append(0, &[2, 0, 0, 0, b'a']), Some(Ok(false)));
+        requests.xfers.insert(42, old);
+        requests.replace_request(object);
+        let old = requests.xfers.get_mut(&42).unwrap();
+        assert!(old.superseded);
+        assert_eq!(old.append(LAST | 1, b"b"), Some(Ok(true)));
+    }
+
     #[test]
     fn inventory_transfer_duplicate_order_last_and_bounds() {
         let mut x = xfer();

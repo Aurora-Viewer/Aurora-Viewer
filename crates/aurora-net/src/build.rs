@@ -161,6 +161,7 @@ pub enum TaskMoveInterruption {
     CircuitChanged,
     SessionEnded,
     Restricted,
+    SourceChanged,
 }
 
 #[derive(Debug, Default)]
