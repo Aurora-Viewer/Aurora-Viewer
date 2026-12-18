@@ -7719,6 +7719,7 @@ impl App {
     }
 
     fn update_sounds(&mut self) {
+        let t_route = Instant::now();
         self.flush_object_sounds();
         let ui = &self.settings.audio.ui;
         // (in front in any of the viewer's windows: Conversations may be
@@ -7871,6 +7872,7 @@ impl App {
                 self.scene.sounds.trigger(id, pos.0, Some(av), 1.0);
             }
         }
+        self.scene.parts.add(Part::AgentRoute, t_route.elapsed().as_secs_f32() * 1000.0);
         let t_placed = Instant::now();
         let engine = self.audio_engine.as_ref();
         let sounds = &mut self.scene.sounds;
@@ -13452,6 +13454,7 @@ impl App {
             log::info!("weather: main switch off, ground cleaned up");
             self.env_ui.weather_clean = true;
         }
+        t_part = self.scene.parts.lap(Part::AgentInput, t_part);
         self.update_audio();
         self.update_wind_sound(dt, world_now());
         self.update_thunder();
@@ -13460,19 +13463,16 @@ impl App {
         let mut late_camera_settings = None;
         let mut late_poser_auto_moves = true;
         let mut late_controls = None;
-        let t_sounds_call = Instant::now();
         if self.in_world() {
             self.update_sounds();
+        }
+        // AgentMove below starts after the placement: the routing
+        // before it is AgentRoute, the placement AgentSounds (both
+        // added in update_sounds)
+        t_part = Instant::now();
+        if self.in_world() {
             self.update_attention();
         }
-        // the sound routing call's remaining time rides AgentMove; the
-        // placement inside it is AgentSounds (added in update_sounds)
-        let routed_ms = t_sounds_call.elapsed().as_secs_f32() * 1000.0;
-        let placed_ms = self.scene.parts.ms(Part::AgentSounds);
-        if routed_ms > placed_ms {
-            self.scene.parts.add(Part::AgentMove, routed_ms - placed_ms);
-        }
-        t_part = Instant::now();
         if self.in_world() {
             let ml = self
                 .studio_photo_session
@@ -17602,12 +17602,13 @@ impl App {
             {
                 let (at, file) = files.remove(0);
                 let t_capture = Instant::now();
-                match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
+                let saved = image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8);
+                let capture_ms = t_capture.elapsed().as_secs_f32() * 1000.0;
+                match &saved {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),
                 }
-                let capture_ms = t_capture.elapsed().as_secs_f32() * 1000.0;
-                if capture_ms >= 1.0 {
+                if saved.is_ok() && capture_ms >= 1.0 {
                     self.frame_profile.note_mark("screenshot saved", &format!("{capture_ms:.1} ms"));
                 }
                 if *exit && files.is_empty() {

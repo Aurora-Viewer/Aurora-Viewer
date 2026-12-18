@@ -529,10 +529,16 @@ pub enum Part {
     /// The wait for the GPU to finish the last frame, inside the
     /// limiter's pacing (`Limiter`); recorded only above a threshold.
     GpuWait,
+    /// Movement input and the small updates around it, before the
+    /// audio calls (`AgentCamera`).
+    AgentInput,
+    /// The sound routing before the placement (the interface sound
+    /// lists in `update_sounds`) (`AgentCamera`).
+    AgentRoute,
 }
 
 impl Part {
-    pub const ALL: [Part; 113] = [
+    pub const ALL: [Part; 115] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -612,7 +618,9 @@ impl Part {
         Part::ListsPaused,
         Part::ListsHuds,
         Part::AgentSetup,
+        Part::AgentInput,
         Part::AgentAudio,
+        Part::AgentRoute,
         Part::AgentSounds,
         Part::AgentMove,
         Part::AgentMatrices,
@@ -658,7 +666,7 @@ impl Part {
         // their discriminant order does not name
         match self {
             Part::AfterTail | Part::BetweenPolls => return "b_",
-            Part::AgentAudio | Part::AgentSounds => return "a_",
+            Part::AgentAudio | Part::AgentSounds | Part::AgentInput | Part::AgentRoute => return "a_",
             Part::UiPrepLabels | Part::UiPrepFootprints => return "u_",
             Part::HoverPick => return "h_",
             Part::GpuWait => return "m_",
@@ -794,6 +802,8 @@ impl Part {
             Part::UiPrepFootprints => "prep_footprints",
             Part::HoverPick => "hover_pick",
             Part::GpuWait => "gpu_wait",
+            Part::AgentInput => "input",
+            Part::AgentRoute => "route",
         }
     }
 }
@@ -916,6 +926,8 @@ impl Part {
             Part::UiPrepFootprints => "u_prep_footprints",
             Part::HoverPick => "h_hover_pick",
             Part::GpuWait => "m_gpu_wait",
+            Part::AgentInput => "a_input",
+            Part::AgentRoute => "a_route",
         }
     }
 
@@ -1012,7 +1024,7 @@ impl Part {
             Part::PoseSetup | Part::PosePrep | Part::PoseEval | Part::PosePublish => Lap::Poses,
             Part::EventsDrain | Part::EventsApply | Part::EventsInventory | Part::EventsSkeleton => Lap::Events,
             Part::AfterTail | Part::BetweenPolls => Lap::Between,
-            Part::AgentAudio | Part::AgentSounds => Lap::AgentCamera,
+            Part::AgentAudio | Part::AgentSounds | Part::AgentInput | Part::AgentRoute => Lap::AgentCamera,
             Part::UiPrepLabels | Part::UiPrepFootprints => Lap::UiPrep,
             Part::HoverPick => Lap::Hover,
             Part::GpuWait => Lap::Limiter,
@@ -1353,6 +1365,12 @@ pub struct FrameProfile {
     /// at exit); a manual dump is collected by `take_finished_trace`
     /// so the toggle can show where the trace went.
     trace_writer: Option<std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>>,
+    /// Writers left detached at an exit bound, still tracked: their
+    /// results settle like the current writer's once they finish,
+    /// and a later join attempt can still join them. A detached
+    /// writer whose handle dropped would be lost untracked.
+    trace_detached_writers:
+        Vec<std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>>,
     /// Finished dumps whose results the frame-end poll has not shown
     /// yet, oldest first: starting a new dump queues a finished
     /// dump's result here instead of consuming it. A failed write's
@@ -1462,6 +1480,10 @@ fn resolve_trace_path(explicit: Option<&std::path::Path>, dir: &std::path::Path,
 
 /// Timestamped traces kept in the profiles folder; older ones are
 /// deleted after a default-path dump, so profiles do not fill it.
+/// The just-written trace counts toward the ten and is always kept,
+/// even when its stamp sorts older than the cutoff (a clock move,
+/// or a long write under a stamp taken at dump start): the ten kept
+/// can then differ from the ten newest names by that trace.
 const DEFAULT_TRACES_KEPT: usize = 10;
 
 /// How long the exit dump may wait for its writer before shutdown
@@ -1648,6 +1670,7 @@ impl FrameProfile {
             trace_path: None,
             trace_dumped: false,
             trace_writer: None,
+            trace_detached_writers: Vec::new(),
             trace_results: std::collections::VecDeque::new(),
             trace_snapshot: None,
         }
@@ -1916,16 +1939,19 @@ impl FrameProfile {
     }
 
     /// Join the dump worker, waiting at most until `deadline` when
-    /// one is given: past it the worker is left detached (it keeps
-    /// writing until the process goes) and shutdown continues, so a
-    /// stopped filesystem cannot hang the exit. The temp-file write
-    /// keeps a cut write from leaving truncated JSON behind.
+    /// one is given: past it the worker is left detached but tracked
+    /// (`trace_detached_writers`: its result settles when it
+    /// finishes, and a later join attempt can still join it), and
+    /// shutdown continues, so a stopped filesystem cannot hang the
+    /// exit. The temp-file write keeps a cut write from leaving
+    /// truncated JSON behind.
     /// Whether the writer was joined (or none was running): false
     /// when the deadline left it detached, still writing — its
     /// trace may already be renamed into place, unreturned.
     fn join_writer(&mut self, deadline: Option<Instant>) -> bool {
+        self.queue_detached_finished();
         let Some(handle) = self.trace_writer.take() else {
-            return true;
+            return self.trace_detached_writers.is_empty();
         };
         loop {
             if handle.is_finished() {
@@ -1952,6 +1978,9 @@ impl FrameProfile {
             }
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 log::warn!("profile trace: dump writer still writing at the shutdown wait bound; leaving it behind");
+                // tracked, not dropped: a later join attempt (or the
+                // frame-end poll) still settles its result
+                self.trace_detached_writers.push(handle);
                 return false;
             }
             std::thread::sleep(Duration::from_millis(5));
@@ -2002,7 +2031,39 @@ impl FrameProfile {
     /// A finished dump worker's result, queued for the frame-end poll
     /// instead of being consumed here, so starting the next dump
     /// cannot swallow the previous one's outcome.
+    /// Queue one finished writer's result for the frame-end poll.
+    fn queue_writer_result(
+        &mut self,
+        handle: std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>,
+    ) {
+        let result = match handle.join() {
+            Ok(pair) => pair,
+            Err(_) => (Err("profile trace writer panicked".to_string()), None),
+        };
+        self.trace_results.push_back((result.0, result.1, false));
+    }
+
+    /// Settle detached writers that finished since the bound left
+    /// them behind: their results queue (and apply) like the current
+    /// writer's; the still-running ones stay tracked.
+    fn queue_detached_finished(&mut self) {
+        let detached = std::mem::take(&mut self.trace_detached_writers);
+        let mut settled = false;
+        for handle in detached {
+            if handle.is_finished() {
+                self.queue_writer_result(handle);
+                settled = true;
+            } else {
+                self.trace_detached_writers.push(handle);
+            }
+        }
+        if settled {
+            self.apply_trace_results();
+        }
+    }
+
     fn queue_finished_writer(&mut self) {
+        self.queue_detached_finished();
         if let Some(handle) = self.trace_writer.take() {
             if handle.is_finished() {
                 let result = match handle.join() {
@@ -3462,7 +3523,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_usage=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_audio=0.00 a_sounds=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_usage=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_input=0.00 a_audio=0.00 a_route=0.00 a_sounds=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         // the reordered parts keep their own values (not their
         // neighbours' in the trace order)
         assert!(l.contains("p_water_scan=2.00"), "{l}");
@@ -3925,6 +3986,31 @@ mod tests {
         });
         assert!(p.join_writer(None), "the writer was joined");
         assert!(p.trace_snapshot.is_some(), "the failed recording is the retry candidate");
+    }
+
+    #[test]
+    fn a_writer_left_at_the_bound_stays_tracked_until_joined() {
+        // past the deadline the writer is detached but tracked: a
+        // later join settles it instead of losing its result when
+        // the handle dropped at the bound
+        let mut p = FrameProfile::new(false);
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_writer = Some(std::thread::spawn(move || {
+            let _ = release_rx.recv();
+            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+        }));
+        assert!(!p.join_writer(Some(Instant::now())), "past the bound: left detached");
+        assert!(p.trace_writer.is_none(), "the handle moved");
+        assert_eq!(p.trace_detached_writers.len(), 1, "still tracked");
+        drop(release_tx);
+        for _ in 0..200 {
+            if p.join_writer(None) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(p.trace_detached_writers.is_empty(), "settled");
+        assert!(p.trace_snapshot.is_some(), "its failed recording is the retry candidate");
     }
 
     #[test]
