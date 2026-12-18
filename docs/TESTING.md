@@ -19791,8 +19791,10 @@ the same second takes a `-2` suffix); once that manual write finishes
 the file is revealed, selected, in the file manager (on Linux the
 folder opens, as file selection exists on Windows and macOS), the viewer shows
 `Profile trace: wrote <n> frames to <path>` (a failed write shows its
-error instead), and only the ten newest timestamped traces are kept
-(older ones deleted; pruning scans only the profiles folder, so
+error instead), and only ten timestamped traces are kept, the
+just-written one counting among them and kept even when its stamp
+sorts older (a clock move or a long write), so the ten kept can
+differ from the ten newest names by that trace (older ones deleted; pruning scans only the profiles folder, so
 an explicit capture given a generated-looking name anywhere else
 is never deleted — one deliberately placed inside the profiles
 folder is not protected). An env path is exact (with `1`, the fixed
