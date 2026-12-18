@@ -50,7 +50,11 @@ impl Recorder {
     /// opened.
     pub(crate) fn new(device: &wgpu::Device, plan: &vulkan::Plan) -> Arc<Self> {
         let native = vulkan::Native::new(device);
-        let at_start = Report::at_start(plan.offered, native.is_some());
+        let mut at_start = Report::at_start(plan.offered, vulkan::opened_with(device));
+        if native.is_none() {
+            // opened with it, its fence not made: said so, not "not asked for"
+            at_start = at_start.unreadable();
+        }
         log::info!("Driver fault report: {}", at_start.text());
         if first_loss().is_none()
             && let Some(sink) = SINK.get()

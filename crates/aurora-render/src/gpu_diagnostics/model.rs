@@ -28,10 +28,13 @@ pub(super) enum FaultStatus {
     Unconfirmed,
     /// Asked for; no loss.
     NotRequested,
+    /// Asked for, but nothing to read it with after a loss: its fence was
+    /// not made at device open (out of memory, vulkan.rs `Native::new`).
+    Unreadable,
 }
 
 /// The fault statuses in the order of their numbers on disk.
-const STATUSES: [FaultStatus; 10] = [
+const STATUSES: [FaultStatus; 11] = [
     FaultStatus::Unsupported,
     FaultStatus::Disabled,
     FaultStatus::Pending,
@@ -42,6 +45,7 @@ const STATUSES: [FaultStatus; 10] = [
     FaultStatus::Simulated,
     FaultStatus::Unconfirmed,
     FaultStatus::NotRequested,
+    FaultStatus::Unreadable,
 ];
 
 /// The addresses and vendor records read at most: the driver's counts are
@@ -66,6 +70,10 @@ pub struct Report {
     pub(super) vendors: u32,
     /// The kinds of those addresses, one bit each of [`ADDRESS_KINDS`].
     pub(super) address_kinds: u32,
+    /// The device was lost, whatever became of the report: a device that
+    /// did not ask for it keeps its status (not offered, not asked for)
+    /// and still shows its row in the crash report.
+    pub(super) lost: bool,
 }
 
 impl Report {
@@ -86,11 +94,21 @@ impl Report {
         }
     }
 
+    /// The report of a device opened with it that has nothing to read it
+    /// with ([`FaultStatus::Unreadable`]).
+    pub(super) fn unreadable(mut self) -> Self {
+        if self.enabled {
+            self.fault = FaultStatus::Unreadable;
+        }
+        self
+    }
+
     /// The status before the report is read, for a loss Vulkan may have
     /// `confirmed` (a simulated one is not).
     pub(super) fn at_loss(&self, confirmed: bool) -> Self {
         let mut report = self.clone();
-        if self.enabled {
+        report.lost = true;
+        if self.enabled && self.fault != FaultStatus::Unreadable {
             report.fault = if confirmed { FaultStatus::Pending } else { FaultStatus::Simulated };
         }
         report
@@ -104,10 +122,7 @@ impl Report {
 
     /// A loss was seen by this report's device.
     pub fn after_loss(&self) -> bool {
-        !matches!(
-            self.fault,
-            FaultStatus::Unsupported | FaultStatus::Disabled | FaultStatus::NotRequested
-        )
+        self.lost
     }
 
     /// The row where the session's own lines say the card was lost: a
@@ -145,6 +160,7 @@ impl Report {
             FaultStatus::Unsupported => "not offered by the driver".into(),
             FaultStatus::Disabled => "offered by the driver, not asked for".into(),
             FaultStatus::NotRequested => "asked for; no loss".into(),
+            FaultStatus::Unreadable => "asked for; not readable after a loss (no fence for it at device open)".into(),
             FaultStatus::Pending => "asked for; not read yet".into(),
             FaultStatus::Simulated => "not read: the loss was simulated".into(),
             FaultStatus::Unconfirmed => "not read: Vulkan did not confirm the loss".into(),
@@ -160,13 +176,14 @@ impl Report {
     /// changed file cannot publish a text of its own.
     pub fn encode_public(&self) -> String {
         format!(
-            "f1 {} {} {} {} {} {}\n",
+            "f1 {} {} {} {} {} {} {}\n",
             u8::from(self.offered),
             u8::from(self.enabled),
             self.fault as u8,
             self.addresses,
             self.vendors,
-            self.address_kinds
+            self.address_kinds,
+            u8::from(self.lost)
         )
     }
 
@@ -180,10 +197,16 @@ impl Report {
             return None;
         }
         let numbers: Vec<u32> = fields.map(str::parse).collect::<Result<_, _>>().ok()?;
-        let [offered, enabled, fault, addresses, vendors, kinds] = numbers.as_slice() else {
+        let [offered, enabled, fault, addresses, vendors, kinds, lost] = numbers.as_slice() else {
             return None;
         };
-        if *offered > 1 || *enabled > 1 || *addresses > MAX_ADDRESSES || *vendors > MAX_VENDORS || *kinds >= 1 << ADDRESS_KINDS.len() {
+        if *offered > 1
+            || *enabled > 1
+            || *lost > 1
+            || *addresses > MAX_ADDRESSES
+            || *vendors > MAX_VENDORS
+            || *kinds >= 1 << ADDRESS_KINDS.len()
+        {
             return None;
         }
         Some(Self {
@@ -193,6 +216,7 @@ impl Report {
             addresses: *addresses,
             vendors: *vendors,
             address_kinds: *kinds,
+            lost: *lost == 1,
         })
     }
 }
@@ -229,7 +253,7 @@ mod tests {
         report.note_address_kind(1);
         report.note_address_kind(3);
         let encoded = report.encode_public();
-        assert_eq!(encoded, "f1 1 1 6 3 1 10\n");
+        assert_eq!(encoded, "f1 1 1 6 3 1 10 0\n");
         assert_eq!(Report::decode_public(&encoded), Some(report.clone()));
         assert_eq!(
             report.text(),
@@ -237,16 +261,17 @@ mod tests {
         );
         for bad in [
             "",
-            "f1 1 1 6 3 1",
-            "f1 1 1 6 3 1 10 0",
-            "v1 1 1 6 3 1 10",
-            "f1 2 1 6 3 1 10",
-            "f1 1 1 10 3 1 10",
-            "f1 1 1 6 1025 1 10",
-            "f1 1 1 6 3 257 10",
-            "f1 1 1 6 3 1 32",
-            "f1 1 1 6 3 1 0xdeadbeef",
-            "f1 1 1 6 3 1 private-text",
+            "f1 1 1 6 3 1 10",
+            "f1 1 1 6 3 1 10 0 0",
+            "v1 1 1 6 3 1 10 0",
+            "f1 2 1 6 3 1 10 0",
+            "f1 1 1 11 3 1 10 0",
+            "f1 1 1 6 1025 1 10 0",
+            "f1 1 1 6 3 257 10 0",
+            "f1 1 1 6 3 1 32 0",
+            "f1 1 1 6 3 1 10 2",
+            "f1 1 1 6 3 1 0xdeadbeef 0",
+            "f1 1 1 6 3 1 10 private-text",
         ] {
             assert_eq!(Report::decode_public(bad), None, "{bad:?}");
         }
@@ -263,5 +288,40 @@ mod tests {
         assert_eq!(Report::at_start(true, false).at_loss(true).fault, FaultStatus::Disabled);
         assert_eq!(Report::at_start(false, false).at_loss(true).fault, FaultStatus::Unsupported);
         assert_eq!(Report::at_start(false, false).text(), "not offered by the driver");
+    }
+
+    #[test]
+    fn every_loss_is_kept_on_the_report_whatever_its_status() {
+        for at_start in [
+            Report::at_start(false, false),
+            Report::at_start(true, false),
+            Report::at_start(true, true),
+            Report::at_start(true, true).unreadable(),
+        ] {
+            assert!(!at_start.after_loss(), "{at_start:?}");
+            for confirmed in [true, false] {
+                let lost = at_start.at_loss(confirmed);
+                assert!(lost.after_loss(), "{lost:?}");
+                assert_eq!(Report::decode_public(&lost.encode_public()), Some(lost.clone()));
+            }
+        }
+        // not asked for, lost: the row keeps its words and is still shown
+        let lost = Report::at_start(true, false).at_loss(true);
+        assert_eq!(lost.encode_public(), "f1 1 0 1 0 0 0 1\n");
+        assert_eq!(lost.text_at_known_loss(), "offered by the driver, not asked for");
+    }
+
+    #[test]
+    fn a_report_with_nothing_to_read_it_says_so_and_never_not_asked_for() {
+        let unreadable = Report::at_start(true, true).unreadable();
+        assert_eq!(
+            unreadable.text(),
+            "asked for; not readable after a loss (no fence for it at device open)"
+        );
+        // the loss keeps the reason: nothing was read, and nothing is pending
+        assert_eq!(unreadable.at_loss(true).fault, FaultStatus::Unreadable);
+        assert_eq!(unreadable.at_loss(true).text_at_known_loss(), unreadable.text());
+        // only a device opened with the report can lack its reader
+        assert_eq!(Report::at_start(true, false).unreadable(), Report::at_start(true, false));
     }
 }

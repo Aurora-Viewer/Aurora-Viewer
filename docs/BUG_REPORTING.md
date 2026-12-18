@@ -197,12 +197,14 @@ What each part tells the one who fixes it:
   once after the loss, on a thread of its own. The row gives how many
   faulting addresses the driver gave and of which kinds (`read-invalid`,
   `write-invalid`, `execute-invalid`, `instruction pointer`) and how many
-  vendor records, or why there is nothing (not offered by the driver, the
-  loss simulated, the driver's query failed, or not saved at the loss when
-  the viewer could not write it then). Fixed words and counts only:
+  vendor records, or why there is nothing (not offered by the driver, not
+  asked for, nothing to read it with because its fence could not be made
+  when the card was opened, the loss simulated, the driver's query failed,
+  or not saved at the loss when the viewer could not write it then). Fixed words and counts only:
   the addresses themselves and the driver's texts go to
   `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
-  never into the report. Shown when the card was lost.
+  never into the report. Shown when the card was lost, the report itself
+  keeping that the loss happened.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came

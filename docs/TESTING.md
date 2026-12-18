@@ -16370,7 +16370,8 @@ What the inventory must show with these scenarios:
   offers `VK_EXT_device_fault` and its `deviceFault` feature (never the
   vendor's binary dump). The log says which at each start (`Driver fault
   report: asked for; no loss`, `not offered by the driver`, `offered by the
-  driver, not asked for`). A device that does not open with it opens
+  driver, not asked for`, or `asked for; not readable after a loss` when
+  the fence that confirms a loss could not be made). A device that does not open with it opens
   without it, the log saying why, before anything else is given up (frame
   generation's second queue, DLSS in VR, ray queries). After a real loss
   (`AURORA_DEMO_GPU_HANG`, which resets the GPU for every program: run it

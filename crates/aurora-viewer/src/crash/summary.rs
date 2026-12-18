@@ -3547,9 +3547,9 @@ mod tests {
         let (dir, record) = session();
         std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\n").unwrap();
         // asked for, no loss: another crash shows no row
-        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0\n").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0 0\n").unwrap();
         assert!(!build_at(&record, &dir, Some(10)).body.contains("Driver fault report"));
-        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 6 2 1 10\n").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 6 2 1 10 1\n").unwrap();
         std::fs::write(
             dir.join("gpu-device-fault-private.txt"),
             "description: private-driver-text\naddress: WRITE_INVALID 0x12345678\n",
@@ -3565,15 +3565,24 @@ mod tests {
         std::fs::write(dir.join(super::super::GPU_FAULT), "f1 private-driver-text\n").unwrap();
         assert!(!build_at(&record, &dir, Some(10)).body.contains("Driver fault report"));
         // not offered, and the device lost: said so
-        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 0 0 0 0 0 0\n").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 0 0 0 0 0 0 0\n").unwrap();
         std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
         // asked for, its write at the loss failed: never "no loss" beside one
-        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0\n").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0 0\n").unwrap();
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(
             body.contains("| Driver fault report | asked for; not saved at the loss |"),
+            "{body}"
+        );
+        // not asked for, lost, the loss line out of the tail and no
+        // gpu-lost.txt: the report's own flag keeps the row
+        std::fs::remove_file(dir.join("gpu-lost.txt")).unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 0 1 0 0 0 1\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| Driver fault report | offered by the driver, not asked for |"),
             "{body}"
         );
         std::fs::remove_dir_all(dir).unwrap();

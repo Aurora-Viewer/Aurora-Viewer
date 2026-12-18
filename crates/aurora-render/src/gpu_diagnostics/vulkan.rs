@@ -170,8 +170,16 @@ pub(super) struct Native {
     fault: ext::device_fault::Device,
 }
 
+/// The device was opened with the extension, as its own extension list
+/// says, whichever way it opened.
+pub(super) fn opened_with(device: &wgpu::Device) -> bool {
+    // SAFETY: only the extension list is read, while the device lives.
+    unsafe { device.as_hal::<Vulkan>() }.is_some_and(|hal| hal.enabled_device_extensions().contains(&ext::device_fault::NAME))
+}
+
 impl Native {
-    /// `None` for a device opened without the extension, or not Vulkan.
+    /// `None` for a device opened without the extension, not Vulkan, or
+    /// whose fence could not be made ([`opened_with`] tells them apart).
     pub(super) fn new(device: &wgpu::Device) -> Option<Self> {
         // SAFETY: the handles are copied while the device lives; `owner`
         // keeps it alive as long as they are used.
