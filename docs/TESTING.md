@@ -8472,7 +8472,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_PEOPLE_FILTER=<text>` | Initial name filter for a People demo scenario |
 | `AURORA_DEMO_ANTI_SPAM=1\|off\|global\|text\|burst` | Synthetic offer, script prompt and sound floods with Protections controls; `burst` many sources at once, one grouped notice |
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
-| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
+| `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the next-login alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
@@ -8723,10 +8723,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_RLVA`**: `enabled` opens Preferences > RLVa and
   applies synthetic object restrictions at frame 700. `disabled` delivers
   the same commands while the global opt-in stays off; `released` enables
-  them, then stops RLVa at frame 760 as the next start of the viewer would.
+  them, then stops RLVa at frame 760 as the next login would.
   Capture after frame 800 in EN and FR: verify the switch, the active list
   and the empty released list. `restart` turns the switch off at frame 760
-  as the user would: the "RLVa will be disabled after you restart" alert
+  as the user would: the "RLVa will be disabled the next time you log in" alert
   shows, the page says the same under the switch, and the restrictions stay
   (the log's `restrictions kept=true` at frame 800); capture after frame 800.
   This scenario never saves the opt-in to the normal viewer's preferences.
@@ -8756,6 +8756,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   filtered_rows=2`; `chat-silent` disables ellipses and reports zero filtered
   rows while OOC and directed chat remain visible. `version` logs legacy/new
   handshakes with numeric `3040300` and implementation `2040213` at frame 740.
+  `version-order` checks camera and two issuers’ numeric replies at frame 740.
   `version-compat` seeds an owned attachment matching a creator compatibility
   entry and logs numeric `2092800`, retaining the same implementation number.
   `chat-home` enables the native `tph` shortcut, applies tplm and invokes the

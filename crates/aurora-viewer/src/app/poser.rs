@@ -290,7 +290,7 @@ impl App {
         };
         self.ik_editor.set_poser_bridge(bridge);
         for command in consent.commands(self.bridge_runtime.query_endpoint()) {
-            self.net.send(command);
+            self.net.pose_consent(command);
         }
         self.world.poser_consent = consent;
     }

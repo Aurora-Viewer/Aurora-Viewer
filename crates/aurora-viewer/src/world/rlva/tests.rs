@@ -973,6 +973,23 @@ fn command(r: &mut Rlva, source: Uuid, text: &str) {
     assert!(r.receive(&c));
 }
 
+#[test]
+fn rlva_no_op_updates_keep_the_shared_receipt_revision() {
+    let mut r = enabled();
+    command(&mut r, A, "@fly=n");
+    let snapshot = r.live.clone();
+    for message in ["@fly=n", "@jump=y", "@clear=jump"] {
+        command(&mut r, A, message);
+        assert!(Arc::ptr_eq(&snapshot, &r.live), "{message}");
+    }
+    command(&mut r, B, "@clear");
+    assert!(Arc::ptr_eq(&snapshot, &r.live));
+    command(&mut r, A, "@clear=fly");
+    assert!(!Arc::ptr_eq(&snapshot, &r.live));
+    assert!(snapshot.rules.contains_key(&A));
+    assert!(!r.has("fly"));
+}
+
 fn enabled() -> Rlva {
     let mut r = Rlva::default();
     r.configure(true);
@@ -1096,7 +1113,7 @@ fn rlva_bad_options_unknown_commands_and_public_reply_channels_have_no_effect() 
         A,
         "@fly:bad=n,unknown=n,fly_sec=n,sendim:no-uuid=n,version=0,version=-3,version=2147483647",
     );
-    assert!(r.rules.is_empty());
+    assert!(r.view().rules.is_empty());
     assert!(r.out.is_empty());
     assert!(Command::parse("=n").is_none());
     assert!(Command::parse("fly=").is_none());
@@ -1813,6 +1830,9 @@ fn rlva_camera_aliases_share_limits_without_losing_independent_removal() {
     assert_eq!(r.distance_limit("fartouch", 1.5, Uuid::nil()), 3.0);
     command(&mut r, A, "@camdistmax:2=y");
     assert_eq!(r.camera_limit("setcam_avdistmax", f32::MAX, false), 5.0);
+    // #5637: a 0.8608 m leg gives 0.359 m to three decimal places.
+    let offset = camera::height_offset("1.16;1.200000;0.000000", 0.8608).unwrap();
+    assert!((offset - 0.35904).abs() < 1e-5);
     assert_eq!(camera::height_offset("3", 0.95), Some(0.03));
     assert!((camera::height_offset("1;2;0.01", 0.95).unwrap() - 0.11).abs() < 1e-5);
     assert_eq!(camera::height_offset("9999", 0.95), Some(crate::world::hover_height::MAX));
@@ -1863,11 +1883,11 @@ fn rlva_queued_force_reads_the_rules_it_was_received_under() {
     command(&mut w.rlva, B, "@fly=n");
     command(&mut w.rlva, A, "@fly=force");
     command(&mut w.rlva, B, "@fly=y");
-    let revision = w.rlva.revision;
+    let revision = w.rlva.view().revision;
     w.rlva_pending();
     assert!(!w.agent.flying, "refused under the lock held when it was received");
     assert!(!w.rlva.has("fly"), "the current rules are back once the queue has run");
-    assert_eq!(w.rlva.revision, revision, "running the queue changes no rule");
+    assert_eq!(w.rlva.view().revision, revision, "running the queue changes no rule");
     command(&mut w.rlva, A, "@fly=force");
     command(&mut w.rlva, B, "@fly=n");
     w.rlva_pending();
@@ -2945,7 +2965,7 @@ fn rlva_environment_forces_respect_other_objects_at_receipt_and_at_dispatch() {
     say(&mut world, A, "@setenv=y");
     say(&mut world, B, "@setenv_preset:midday=force");
     world.rlva_pending();
-    assert!(world.rlva.environment_request.is_some());
+    assert!(world.rlva.environment_request.current().is_some());
     say(&mut world, B, "@setenv_daytime:-1=force");
     assert!(!world.rlva.pending.is_empty());
     world.reset();
@@ -2957,7 +2977,7 @@ fn rlva_environment_forces_respect_other_objects_at_receipt_and_at_dispatch() {
         "the previous session's reset cannot clear a new local choice"
     );
     assert!(!world.eep.rlva_locked && world.rlva.environment.is_none());
-    assert!(world.rlva.environment_request.is_none());
+    assert!(world.rlva.environment_request.current().is_none());
 }
 
 /// An attachment on the demo avatar, with its inventory item.
@@ -3648,6 +3668,98 @@ fn parity_demo_world() -> crate::world::World {
     world
 }
 
+#[test]
+fn rlva_relay_seen_between_gc_passes_does_not_leave_a_second_set_of_locks() {
+    let mut r = enabled();
+    let now = std::time::Instant::now();
+    let locks = "@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n";
+    command(&mut r, A, locks);
+    r.collect(now, |_| false);
+    r.collect(now + std::time::Duration::from_secs(1), |id| id == A);
+    command(&mut r, B, locks);
+    r.preferences.debug_commands = true;
+    for release in [
+        "@unsit=y",
+        "@touchworld=y",
+        "@fartouch=y",
+        "@touchattachother=y",
+        "@touchattachself=y",
+    ] {
+        command(&mut r, B, release);
+        assert_eq!(r.take_debug_line().unwrap(), format!(" executes: {release}"));
+    }
+    assert_eq!(r.restrictions().len(), 5);
+    r.collect(now + std::time::Duration::from_secs(30), |_| false);
+    assert!(r.restrictions().is_empty());
+}
+
+#[test]
+fn rlva_relay_releases_only_its_own_sit_and_touch_restrictions() {
+    let mut world = parity_demo_world();
+    let relay = worn_attachment(&mut world, 0x7011, 31);
+    let other = worn_attachment(&mut world, 0x7012, 6);
+    let mut say = |id, text: &str| {
+        let mut message = chat(text);
+        message.source_id = id;
+        message.owner_id = world.agent_id;
+        world.apply(aurora_net::NetEvent::Chat(message));
+    };
+    say(other, "@unsit=n");
+    say(relay, "@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n");
+    for release in [
+        "@unsit=y",
+        "@touchworld=y",
+        "@fartouch=y",
+        "@touchattachother=y",
+        "@touchattachself=y",
+    ] {
+        say(relay, release);
+    }
+    assert!(world.rlva.has("unsit"));
+    assert!(!world.rlva.has_except("unsit", other));
+    assert_eq!(world.rlva.restrictions().len(), 1);
+    command(&mut world.rlva, other, "@unsit=y");
+    assert!(world.rlva.restrictions().is_empty());
+}
+
+#[test]
+fn rlva_unlinked_attachment_kill_releases_a_child_before_the_first_watchdog_tick() {
+    use aurora_net::NetEvent;
+    let mut world = parity_demo_world();
+    world.movement_complete = false;
+    let handle = world.main_region.unwrap();
+    let item = Uuid::from_u128(0x7021);
+    let mut root = crate::demo::outfit_attachment(&attach_request(item, 31, true));
+    root.full_id = Uuid::from_u128(0x7022);
+    let local = root.local_id;
+    world.objects.upsert(handle, root.clone());
+    let child = parity_prim(&mut world, 0x7023, local);
+    let mut message = chat("@unsit=n,touchworld=n,fartouch=n,touchattachother=n,touchattachself=n");
+    message.source_id = child;
+    message.owner_id = world.agent_id;
+    world.apply(NetEvent::Chat(message));
+    assert_eq!(world.rlva.restrictions().len(), 5);
+    let child_local = parity_local(&world, child);
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![child_local],
+    });
+    root.parent_id = 0;
+    root.state = 0;
+    root.name_values.clear();
+    world.apply(NetEvent::ObjectUpdates {
+        handle,
+        objects: vec![root],
+    });
+    assert_eq!(world.rlva.restrictions().len(), 5, "unlink alone can be a drop");
+    world.apply(NetEvent::ObjectsKilled {
+        handle,
+        local_ids: vec![local],
+    });
+    assert!(world.rlva.restrictions().is_empty());
+    assert!(!world.rlva.watchdog.issuer_roots.contains_key(&child));
+}
+
 /// RlvHandler::onDetach: a killed attachment clears the restrictions of
 /// every object rooted on it and the listeners hear "/clear"; a kill ignored
 /// during a teleport keeps the attachment and its restrictions.
@@ -3872,7 +3984,7 @@ fn rlva_status_lists_rules_in_issue_order_and_ignores_a_third_option_token() {
     command(&mut r, A, "@clear");
     command(&mut r, B, "@clear");
     assert_eq!(status(&mut r, A, "@getstatusall=999"), "");
-    assert!(r.issued.is_empty() && r.rules.is_empty());
+    assert!(r.view().issued.is_empty() && r.view().rules.is_empty());
 }
 
 /// RlvCommandHandlerBaseImpl<RLV_TYPE_REPLY>::processCommand: a query that
@@ -5131,4 +5243,83 @@ fn rlva_setenv_reset_is_an_unknown_command_like_the_legacy_viewer() {
     }
     assert!(!environment::command_names(true).iter().any(|name| name == "setenv_reset"));
     assert!(!command_list("setenv_;force").split(';').any(|name| name == "setenv_reset"));
+}
+
+#[test]
+fn rlva_network_policy_preserves_partial_patterns_and_preview_fallback() {
+    use aurora_net::inventory::{InvItem, operations::NewItem};
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let preview = |asset_type| {
+        NetCommand::PreviewInventoryItem(InvItem {
+            asset_type,
+            ..Default::default()
+        })
+    };
+    let create = |kind| NetCommand::CreateInventoryItem {
+        parent: Uuid::nil(),
+        kind,
+        name: String::new(),
+        permissions: None,
+    };
+    assert!(world.rlva_allows_command(&preview(0), Uuid::nil()));
+    world.rlva.configure(true);
+    command(
+        &mut world.rlva,
+        A,
+        "@viewtexture=n,viewnote=n,viewscript=n,showloc=n,alwaysrun=n,temprun=n",
+    );
+    for kind in [0, 7, 10] {
+        assert!(!world.rlva_allows_command(&preview(kind), Uuid::nil()));
+    }
+    for cmd in [
+        preview(99),
+        create(NewItem::Note),
+        NetCommand::SetAlwaysRun(false),
+        NetCommand::RequestGroups,
+        NetCommand::RequestBalance,
+        NetCommand::ClearObjectCache,
+        NetCommand::TeleportCancel,
+    ] {
+        assert!(world.rlva_allows_command(&cmd, Uuid::nil()));
+    }
+    assert!(!world.rlva_allows_command(&create(NewItem::Landmark), Uuid::nil()));
+    assert!(!world.rlva_allows_command(&NetCommand::SetAlwaysRun(true), Uuid::nil()));
+}
+
+#[test]
+fn rlva_teleport_offer_preflight_and_dispatch_agree() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    for (rule, allowed) in [("@showloc=n", false), ("@showloc=y", true)] {
+        command(&mut world.rlva, A, rule);
+        let mut offer = NetCommand::OfferTeleport {
+            to: vec![B],
+            message: String::new(),
+        };
+        assert_eq!(world.rlva_allows_command(&offer, Uuid::nil()), allowed);
+        assert_eq!(
+            matches!(world.rlva_send_boundary(&mut offer, Uuid::nil()), Boundary::Send)
+                && matches!(offer,NetCommand::OfferTeleport{ref to,..} if !to.is_empty()),
+            allowed
+        );
+    }
+}
+
+#[test]
+fn rlva_queue_waits_use_injected_elapsed_time_even_if_wall_clock_moves_back() {
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.rlva.configure(true);
+    command(&mut world.rlva, A, "@attachthis=force");
+    let mut tick = Tick {
+        monotonic: std::time::Instant::now() + std::time::Duration::from_secs(90),
+        wall: std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(300),
+    };
+    world.rlva_pending_at(tick);
+    tick.monotonic += std::time::Duration::from_secs(30);
+    tick.wall = std::time::SystemTime::UNIX_EPOCH;
+    world.rlva_pending_at(tick);
+    assert_eq!(world.rlva.relative.issuers().collect::<Vec<_>>(), [A]);
+    tick.monotonic += std::time::Duration::from_nanos(1);
+    world.rlva_pending_at(tick);
+    assert!(world.rlva.relative.issuers().next().is_none());
 }

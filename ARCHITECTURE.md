@@ -2075,8 +2075,19 @@ fallback; their actual URI stays available through the copy-link menu.
 
 RLVa is an explicit opt-in (`Settings::rlva_enabled`, false by
 default), exposed in Preferences > RLVa with the session's active
-restrictions. `world/rlva.rs` owns parsing, object-scoped rules, strict
-exceptions, protocol replies and garbage collection. The shared exception
+restrictions. `world/rlva.rs` owns parsing, strict exceptions, protocol
+replies and garbage collection.
+`world/rlva/rule_store.rs` owns the per-object sets, issuance order and
+revision together. Queued reads share an immutable receipt snapshot via
+`Arc`. Historical reads leave the live store in place. Only effective
+changes trigger copy-on-write.
+`world/rlva/session.rs` tracks the pending environment request. A retry
+must match its session, issuer incarnation and request ticket. Replacement,
+issuer removal and session reset invalidate stale retries.
+`world/rlva/operation.rs` checks the issuer's overlay ownership and parses
+the alpha value after command resolution. The resulting owned operation
+separates the decision from mutating visual state or publishing a reply.
+The shared exception
 checker requires secure issuers by default and all issuers under permissive=n;
 non-strict behaviours keep permissive exceptions. Channel exclusions reuse
 that checker and require the native general restriction. Its `policy.rs` checks
@@ -2154,14 +2165,20 @@ The simulator's llOpenFloater ("URLFloater" GenericMessage) is read by
 `aurora-net/src/url_floater.rs` into `NetEvent::UrlFloater`; the app opens it
 like any other web link (`open_web_link`: refused schemes, link question,
 browser choice), never with more trust.
-`app/rlva.rs` dispatches
-forced actions through the native application handlers. Camera constraints
+`app/rlva.rs` owns the viewer batch and executes each native action before
+advancing to the next command. `world/rlva/viewer_drain.rs` handles one
+item for both App and offline tests, using camera and height values sampled
+for that item. The frame loop advances RLVa once even with the UI hidden.
+Drawing Preferences only refreshes settings. Queue processing takes a monotonic
+sample for elapsed waits and a wall-clock sample for day cycles.
+Camera constraints
 also cover the free camera; HUD text and avatar tags are filtered at drawing.
 Disabling clears rules, queued commands and temporary camera values. No
 restriction is saved to settings or restored for a later account.
 Forced outfit transactions retain their issuer through the asynchronous COF
-reply and attachment sync. A later query waits until the preceding outfit
-transaction finishes. Inventory moves/copies compare lock sources, and
+reply and attachment sync. While a forced outfit transaction waits for
+confirmation, eligible queries can read the last confirmed state.
+A query awaiting its own data holds the replies behind it. Inventory moves/copies compare lock sources, and
 renaming or removing a parent cannot invalidate explicit folder locks.
 `app/teleport_lookup.rs` retains the issuer, destination and orientation of
 named teleports behind a single request ticket. Map resolution only returns
@@ -2176,13 +2193,13 @@ uses local position plus X; explicit headings remain unit vectors.
 syntax. `rlva/numeric.rs` reads every number and key of a command as the
 Legacy Viewer does (`std::stoi`, `std::stof`, LLStringUtil::convertTo*,
 `sscanf` vectors, LLUUID::set and parseUUID); the places that compute with a
-value keep their own guards against `inf` and `nan`. `rlva/dictionary.rs` is
-the Legacy behaviour dictionary in registration order, which @getcommand
-lists. `rlva/startup.rs` keeps the settings RLVa reads once when it starts
+value keep their own guards against `inf` and `nan`. `rlva/dictionary.rs`
+indexes accepted forms, strict and experimental flags, modifier ownership
+and viewer routing. `@getcommand` enumerates visible rows in registration
+order. Debug, environment and local modifier extensions stay unlisted. `rlva/startup.rs` keeps the settings RLVa reads once when it starts
 (at the login) and retains the commands received before the login completes.
-`rlva/switch.rs` holds whether RLVa runs in this start of the viewer, apart
-from its saved switch: it starts with a login, and once it runs a change
-applies at the next start.
+`rlva/switch.rs` samples the saved preference at each login before choosing
+the start location. Current restrictions stay in effect until logout.
 `collection.rs` is shared by forced wear and worn-inventory queries:
 it folds point folders and single-level folder links, includes gestures,
 honors shared-wear and prefix preferences, and reports missing targets for
@@ -2283,8 +2300,13 @@ human grid checks required before publication.
 `world/rlva/boundary.rs` is the RLVa send boundary: `World::rlva_send_boundary`
 reduces an outgoing command to what the restrictions leave of it and says
 whether it leaves, is dropped or is refused, and `rlva_note_sent` records what
-RLVa remembers of a command that left. `App::send_from` calls both for every
-command, whoever asks.
+RLVa remembers of a command that left. `app/transport.rs` privately owns
+the client. `App::send_from` checks actions and records accepted commands.
+An offer with no permitted teleport recipients is dropped.
+Narrow entry points handle protocol replies, pose consent, script reports
+and the logout flush of pending friend rights. The scene borrows only
+asset services. Viewer Clippy rules restrict client construction and
+submission to the transport owner.
 
 `world/rlva_selftest.rs` is the RLVa self-test, the Dev Toolbox tool T1 of
 development builds (`available`: any build profile but `release`). The human

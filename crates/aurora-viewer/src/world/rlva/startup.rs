@@ -102,7 +102,7 @@ impl Rlva {
 /// onIdleStartup answers during the login.
 fn version_reply(chat: &ChatMessage) -> bool {
     Command::parse(&chat.message[1..])
-        .is_some_and(|c| matches!(c.param, Param::Reply(_)) && matches!(c.behaviour.as_str(), "version" | "versionnew" | "versionnum"))
+        .is_some_and(|c| matches!(c.param, Param::Reply(_)) && super::dictionary::version_kind(&c.behaviour).is_some())
 }
 
 impl World {

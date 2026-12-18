@@ -493,3 +493,211 @@ fn core_g5_notify_lines_wait_behind_the_queued_replies() {
         "with nothing queued, the line is immediate"
     );
 }
+
+#[test]
+fn rlva_catalogue_dispositions() {
+    use diagnostics::Outcome::*;
+    let mut r = enabled();
+    for (issuer, command, expected) in [
+        (A, "versionnum=y", Unset),
+        (A, "versionnum=n", Rejected),
+        (A, "version_sec=42", Rejected),
+        (A, "versionnum=0", Rejected),
+        (A, "versionnum=2147483647", Rejected),
+        (A, "setoverlay_alpha=y", Rejected),
+        (A, "setoverlay_alpha:0.4=force", Rejected),
+        (A, "setoverlay:x=n", Rejected),
+        (A, "setoverlay=n", Processed),
+        (A, "setoverlay=n", Duplicate),
+        (B, "setoverlay_alpha:0.4=force", Rejected),
+        (B, "setoverlay=n", Processed),
+        (A, "setoverlay_alpha:0.4=force", Processed),
+        (A, "setoverlay_alpha:bad=force", Rejected),
+        (B, "clear=overlay", Processed),
+        (A, "setoverlay=y", Processed),
+        (A, "setoverlay=y", Unset),
+    ] {
+        assert_eq!(r.process(issuer, Command::parse(command).unwrap()), expected, "{command}");
+    }
+    assert!(!r.has("setoverlay"));
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    say(&mut r, A, "@versionnum=42");
+    assert_eq!(replies(&mut r), [reply(42, "3040300")]);
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+#[ignore = "manual timing sample for the RLVa catalogue migration"]
+fn rlva_catalogue_workload() {
+    for _ in 0..6 {
+        let mut r = enabled();
+        let start = Instant::now();
+        for _ in 0..600 {
+            say(&mut r, A, "@versionnum=42");
+        }
+        for _ in 0..500 {
+            say(&mut r, B, "@setoverlay=n,setoverlay=y");
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(r.out.len(), 600);
+        assert!(r.pending.is_empty() && r.viewer.is_empty() && !r.has("setoverlay"));
+        eprintln!("RLVa workload {elapsed:?}, peak output {}", r.out.len());
+    }
+}
+
+#[test]
+fn rlva_version_capacity_and_read_time() {
+    use diagnostics::Outcome::*;
+    let mut r = enabled();
+    let query = Command::parse("versionnum=42").unwrap();
+    r.pending.resize(MAX_QUEUED - 1, (A, query.clone()));
+    assert_eq!(r.process(B, query.clone()), Queued);
+    assert_eq!(r.process(B, query.clone()), Rejected);
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    r.pending.clear();
+    r.out.resize_with(MAX_QUEUED - 1, || NetCommand::ChatReply {
+        channel: 1,
+        message: String::new(),
+    });
+    let item = aurora_net::inventory::InvItem {
+        creator: B,
+        ..Default::default()
+    };
+    r.version.prepare(&format!("creator:{B}"), A, Some(&item));
+    assert!(r.drain_version(A, &query));
+    assert!(r.drain_version(B, &query));
+    assert_eq!(r.out.len(), MAX_QUEUED);
+    assert!(matches!(r.out.last(),Some(NetCommand::ChatReply{channel:42,message}) if message=="2092800"));
+    assert_eq!(r.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn rlva_version_routing_never_evaluates_a_full_viewer_queue() {
+    let mut w = world();
+    let camera = Command::parse("getcam_avdist=41").unwrap();
+    for size in [MAX_QUEUED - 1, MAX_QUEUED] {
+        w.rlva.viewer.clear();
+        w.rlva.viewer.resize(size, (A, camera.clone()));
+        say(&mut w.rlva, B, "@versionnum=42");
+        let _ = w.rlva_pending();
+        assert_eq!(w.rlva.viewer.len(), MAX_QUEUED);
+        assert_eq!(w.rlva.viewer.last().unwrap().0, if size == MAX_QUEUED { A } else { B });
+        assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    }
+}
+
+#[test]
+fn rlva_deferred_version_reads_current_compatibility_once() {
+    let mut w = world();
+    let item = aurora_net::inventory::InvItem {
+        creator: B,
+        ..Default::default()
+    };
+    let preference = format!("creator:{B}");
+    w.rlva.version.prepare(&preference, A, None);
+    w.rlva.viewer.push((B, Command::parse("getcam_avdist=41").unwrap()));
+    say(&mut w.rlva, A, "@versionnum=42");
+    let _ = w.rlva_pending();
+    assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 0);
+    w.rlva.version.prepare(&preference, A, Some(&item));
+    let (issuer, c) = w.rlva.viewer.pop().unwrap();
+    assert_eq!(issuer, A);
+    assert!(w.rlva.drain_version(issuer, &c));
+    assert_eq!(replies(&mut w.rlva), [reply(42, "2092800")]);
+    assert_eq!(w.rlva.version.evaluations.load(std::sync::atomic::Ordering::Relaxed), 1);
+}
+
+#[test]
+fn rlva_overlay_alpha_is_private_to_its_owner() {
+    let mut r = enabled();
+    let now = Instant::now();
+    say(&mut r, A, "@setoverlay=n,setoverlay_alpha:0.25=force,setoverlay_alpha:NaN=force");
+    say(&mut r, B, "@setoverlay=n,setoverlay_alpha:0.75=force");
+    assert_eq!(r.visuals.overlays[&A].color(now)[3], 0.25);
+    assert_eq!(r.visuals.overlays[&B].color(now)[3], 0.75);
+    say(&mut r, A, "@setoverlay_alpha=force");
+    assert_eq!(r.visuals.overlays[&A].color(now)[3], 1.0);
+    say(&mut r, A, "@clear=overlay");
+    assert_eq!(r.visuals.overlay_order, [B]);
+    r.configure(false);
+    assert!(!r.receive(&owner_say(B, "@setoverlay=n")));
+    assert!(r.visuals.overlays.is_empty());
+    assert_eq!(dictionary::commands("setoverlay", dictionary::FORCE, true), ["setoverlay_tween"]);
+}
+
+#[test]
+fn rlva_overlay_reports_the_actual_failure() {
+    let mut r = enabled();
+    for text in ["setoverlay_alpha:bad=force", "setoverlay_tween:bad=force"] {
+        let parse = || Command::parse(text).unwrap();
+        assert_eq!(
+            r.process_report(A, parse()),
+            (diagnostics::Outcome::Rejected, Some("base behaviour not held"))
+        );
+        say(&mut r, A, "@setoverlay=n");
+        assert_eq!(
+            r.process_report(A, parse()),
+            (diagnostics::Outcome::Rejected, Some("invalid option"))
+        );
+        say(&mut r, A, "@clear");
+    }
+}
+
+#[test]
+fn rlva_equal_count_replacement_preserves_receipt_order() {
+    let mut r = enabled();
+    say(&mut r, A, "@fly=n,getcam_avdist=41,getstatus=42,fly=y,jump=n");
+    let (actor, query) = r.pending.pop().unwrap();
+    assert_eq!(r.inline_at_receipt(actor, &query).as_deref(), Some("/fly"));
+    assert!(r.has("jump") && !r.has("fly"));
+    say(&mut r, A, "@clear");
+    for _ in 0..1000 {
+        say(&mut r, A, "@setcam_eyeoffset:1/2/3=n,setcam_eyeoffset:1/2/3=y");
+    }
+    assert!(r.live.issued_order.is_empty() && r.live.rules.is_empty() && r.live.issued.is_empty());
+}
+
+#[test]
+fn rlva_collects_ruleless_work_and_preserves_earned_notices() {
+    let mut r = enabled();
+    say(&mut r, A, "@notify:42;fly=n");
+    say(&mut r, B, "@notify:42;fly=n");
+    say(&mut r, TARGET, "@getcam_avdist=11");
+    r.notify("fly");
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [TARGET, A, B]
+    );
+    r.resolve_sources(|_| true);
+    r.collect(Instant::now(), |id| id != TARGET);
+    r.release(A);
+    assert_eq!(
+        r.pending
+            .iter()
+            .map(|(id, c)| c.received.subscriber().unwrap_or(*id))
+            .collect::<Vec<_>>(),
+        [A, B]
+    );
+    r.configure(false);
+    assert!(r.pending.is_empty());
+}
+
+#[test]
+fn rlva_relative_retry_boundary() {
+    let mut waiting = relative::RelativeWear::default();
+    let now = Instant::now();
+    for _ in 0..257 {
+        waiting.wait(A, Command::parse("attachthis=force").unwrap(), now);
+    }
+    assert_eq!(waiting.update(now + Duration::from_secs(30), 255, |_| true).len(), 255);
+    assert_eq!(waiting.issuers().count(), 1);
+    assert!(
+        waiting
+            .update(now + Duration::from_secs(30) + Duration::from_nanos(1), 1, |_| true)
+            .is_empty()
+    );
+    assert_eq!(waiting.issuers().count(), 0);
+}

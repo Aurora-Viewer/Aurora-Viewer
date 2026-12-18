@@ -111,6 +111,7 @@ impl Rlva {
             // they were stored, so two objects redirecting to one channel
             // hear the line twice.
             let channels: Vec<i32> = self
+                .view()
                 .issued_order
                 .iter()
                 .filter(|(_, r)| r.behaviour == redirect)
@@ -179,7 +180,7 @@ impl Rlva {
     }
 
     fn has_options(&self, name: &str) -> bool {
-        self.enabled && self.rules.values().any(|rs| rs.iter().any(|r| r.behaviour == name))
+        self.enabled && self.view().rules.values().any(|rs| rs.iter().any(|r| r.behaviour == name))
     }
 }
 

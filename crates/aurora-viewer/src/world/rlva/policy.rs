@@ -74,7 +74,31 @@ pub enum DoubleClickRlva {
 /// (ParticleEditor::scriptInjectReturned, `NetCommand::Build` below).
 pub const PARTICLE_EDITOR: Uuid = Uuid::from_u128(0x726c_7661_7061_7274_6963_6c65_0000_0001);
 
+#[derive(Clone, Copy)]
+enum TeleportTarget {
+    Home,
+    Landmark,
+    Location,
+    Delta(Vec3),
+    Offer(Uuid),
+}
+
 impl World {
+    fn rlva_teleport_allowed(&self, target: TeleportTarget, actor: Uuid) -> bool {
+        if !self.rlva.enabled() {
+            return true;
+        }
+        let locked = |name| self.rlva.has_except(name, actor);
+        let seated = self.agent.is_sitting() && locked("unsit");
+        match target {
+            TeleportTarget::Home => !seated && !(locked("tplm") && locked("tploc")),
+            TeleportTarget::Landmark => !seated && !locked("tplm"),
+            TeleportTarget::Location => !seated && !locked("tploc"),
+            TeleportTarget::Delta(delta) => self.rlva_teleport_delta_allowed(delta, actor),
+            TeleportTarget::Offer(id) => self.rlva_answers_teleport_request(id) || self.rlva_can_offer_teleport(id),
+        }
+    }
+
     /// Resident and group payments follow RLV `@pay`; object purchases use
     /// the independent `@buy` restriction.
     pub fn rlva_can_pay(&self) -> bool {
@@ -279,7 +303,7 @@ impl World {
     /// distance (LLPanelPlaces::updateVerbs, LLTeleportHistoryPanel,
     /// FSFloaterPlaceDetails): no @tploc, and free to stand up.
     pub fn rlva_can_teleport_location(&self) -> bool {
-        !self.rlva.enabled() || (!self.rlva.has("tploc") && !(self.agent.is_sitting() && self.rlva.has("unsit")))
+        self.rlva_teleport_allowed(TeleportTarget::Location, Uuid::nil())
     }
 
     /// The Home buttons of the navigation bar and of the map
@@ -326,9 +350,7 @@ impl World {
                 kind: aurora_net::inventory::operations::NewItem::Landmark,
                 ..
             } => !r.has("showloc"),
-            NetCommand::OfferTeleport { to, .. } => to
-                .iter()
-                .all(|id| self.rlva_answers_teleport_request(*id) || self.rlva_can_offer_teleport(*id)),
+            NetCommand::OfferTeleport { to, .. } => to.iter().all(|id| self.rlva_teleport_allowed(TeleportTarget::Offer(*id), actor)),
             NetCommand::PickUpdate(pick) if r.has("showloc") => self
                 .profiles
                 .picks
@@ -390,19 +412,19 @@ impl World {
             NetCommand::LeaveGroup(group) => *group != self.groups.active || !blocked("setgroup"),
             // LLAgent::teleportViaLandmark: home stays allowed unless both
             // @tplm and @tploc restrict it
-            NetCommand::TeleportHome => !(blocked("tplm") && blocked("tploc")) && !(self.agent.is_sitting() && blocked("unsit")),
-            NetCommand::TeleportLandmark(_) => !blocked("tplm") && !(self.agent.is_sitting() && blocked("unsit")),
+            NetCommand::TeleportHome => self.rlva_teleport_allowed(TeleportTarget::Home, actor),
+            NetCommand::TeleportLandmark(_) => self.rlva_teleport_allowed(TeleportTarget::Landmark, actor),
             NetCommand::TeleportTo { handle, position, .. } => {
                 if r.stand_return == Some((*handle, *position)) {
                     return true;
                 }
                 let Some(main) = self.main_region else {
-                    return !blocked("tploc") && !(self.agent.is_sitting() && blocked("unsit"));
+                    return self.rlva_teleport_allowed(TeleportTarget::Location, actor);
                 };
                 let (x, y) = aurora_net::handle_to_origin(*handle);
                 let (ox, oy) = aurora_net::handle_to_origin(main);
                 let shift = Vec3::new((x as f64 - ox as f64) as f32, (y as f64 - oy as f64) as f32, 0.0);
-                self.rlva_teleport_delta_allowed(*position + shift - self.agent.position, actor)
+                self.rlva_teleport_allowed(TeleportTarget::Delta(*position + shift - self.agent.position), actor)
             }
             NetCommand::TeleportToRegion { name, position, .. } => {
                 let handle = self
@@ -562,7 +584,187 @@ impl World {
                             .flatten(),
                     )
                 }),
-            _ => true,
+            // These actions previously fell through to allow. Preserve that
+            // decision here. This only classifies submissions reaching this
+            // boundary. Other entry points still enforce their own restrictions.
+            // Remaining cases of the guarded patterns above.
+            NetCommand::SetAlwaysRun(..)
+            | NetCommand::SendImDialog { .. }
+            | NetCommand::ScriptDialogReply { .. }
+            | NetCommand::PickUpdate(..)
+            | NetCommand::ClassifiedUpdate(..)
+            | NetCommand::CreateInventoryItem { .. } => true,
+            // Viewer session, agent state and protocol traffic.
+            NetCommand::UpdateAgentLanguage
+            | NetCommand::SetHoverHeight { .. }
+            | NetCommand::SetDefaultObjectPerms { .. }
+            | NetCommand::RequestMuteList { .. }
+            | NetCommand::UpdateMute { .. }
+            | NetCommand::RemoveMute { .. }
+            | NetCommand::RequestGroups
+            | NetCommand::RequestOfflineMessages
+            | NetCommand::RequestOfflineMessagesLegacy
+            | NetCommand::ChatServiceRequest { .. }
+            | NetCommand::AnswerOfflineFriendship { .. }
+            | NetCommand::AnswerOfflineGroupInvite { .. }
+            | NetCommand::SetGroupFlags { .. }
+            | NetCommand::TerminateFriendship(..)
+            | NetCommand::AgentAnimation { .. }
+            | NetCommand::AgentAnimations { .. }
+            | NetCommand::AgentAnimationChanges { .. }
+            | NetCommand::AnimationStateReset
+            | NetCommand::RevokePermissions { .. }
+            | NetCommand::ForceScriptControlRelease
+            | NetCommand::ChatSession { .. }
+            | NetCommand::ModerateText { .. }
+            | NetCommand::Call { .. }
+            | NetCommand::Login(..)
+            | NetCommand::Logout
+            | NetCommand::ArrivalGivenUp
+            | NetCommand::Chat { .. }
+            | NetCommand::ChatReply { .. }
+            | NetCommand::ImReply { .. }
+            | NetCommand::RequestObjects { .. }
+            | NetCommand::TeleportCancel
+            | NetCommand::SetMaturityPreference(..)
+            | NetCommand::SetHomeLocation { .. }
+            | NetCommand::RequestUserInfo
+            | NetCommand::UpdateUserInfo { .. }
+            | NetCommand::ServerReleaseNotes
+            | NetCommand::FetchPathfinding { .. }
+            | NetCommand::SimConsole(..)
+            | NetCommand::FetchLslSyntax { .. }
+            | NetCommand::ModerateVoice { .. }
+            | NetCommand::RefuseNeighbourRegions(..)
+            | NetCommand::SetFov(..)
+            | NetCommand::SetInterestListMode(..)
+            | NetCommand::SetInterestListRegions(..)
+            | NetCommand::AgentControls(..)
+            | NetCommand::ForceAgentUpdate
+            | NetCommand::GameControlData(..)
+            | NetCommand::LookAt { .. }
+            | NetCommand::PointAt { .. }
+            | NetCommand::ResetSkeleton { .. }
+            | NetCommand::Beam { .. } => true,
+            // Social, messaging and experience operations.
+            NetCommand::CheckInventoryOffer { .. }
+            | NetCommand::AcceptFriendship { .. }
+            | NetCommand::DeclineFriendship { .. }
+            | NetCommand::OfferCallingCard { .. }
+            | NetCommand::AnswerCallingCard { .. }
+            | NetCommand::ExperienceInfo(..)
+            | NetCommand::GroupExperiences(..)
+            | NetCommand::MyExperiences
+            | NetCommand::ExperiencePermission { .. }
+            | NetCommand::ExperienceAdmin(..)
+            | NetCommand::ExperienceQuery { .. }
+            | NetCommand::UpdateExperience { .. } => true,
+            // Object, directory, land and group services.
+            NetCommand::ObjectRelease { .. }
+            | NetCommand::RequestTaskInventory { .. }
+            | NetCommand::RequestObjectProperties { .. }
+            | NetCommand::RequestReportObjectProperties { .. }
+            | NetCommand::RequestAbuseCategories { .. }
+            | NetCommand::SendAbuseReport(..)
+            | NetCommand::RequestPayPrice { .. }
+            | NetCommand::RequestProfile(..)
+            | NetCommand::PickInfoRequest { .. }
+            | NetCommand::PickDelete(..)
+            | NetCommand::ClassifiedsRequest(..)
+            | NetCommand::ClassifiedInfoRequest(..)
+            | NetCommand::ClassifiedDelete(..)
+            | NetCommand::ClassifiedStatsRequest(..)
+            | NetCommand::ClassifiedClick { .. }
+            | NetCommand::ParcelInfoRequest(..)
+            | NetCommand::DirQuery { .. }
+            | NetCommand::EventInfoRequest(..)
+            | NetCommand::GroupProfileRequest(..)
+            | NetCommand::GroupMembersRequest { .. }
+            | NetCommand::GroupRoleDataRequest { .. }
+            | NetCommand::GroupRoleMembersRequest { .. }
+            | NetCommand::GroupTitlesRequest { .. }
+            | NetCommand::GroupTitleUpdate { .. }
+            | NetCommand::GroupNoticesListRequest(..)
+            | NetCommand::EjectGroupMembers { .. }
+            | NetCommand::GroupRoleChanges { .. }
+            | NetCommand::GroupBans { .. }
+            | NetCommand::BanInGroups { .. }
+            | NetCommand::GroupRoleUpdate { .. }
+            | NetCommand::UpdateGroupInfo { .. }
+            | NetCommand::CreateGroup { .. }
+            | NetCommand::GroupNoticeRequest(..)
+            | NetCommand::GroupLandQuery { .. }
+            | NetCommand::SetGroupContribution { .. }
+            | NetCommand::GroupAccount(..)
+            | NetCommand::JoinGroup(..)
+            | NetCommand::InviteToGroup { .. }
+            | NetCommand::ProductInfoRequest
+            | NetCommand::RemoteParcelRequest { .. }
+            | NetCommand::RegionHandleRequest(..)
+            | NetCommand::Land(..)
+            | NetCommand::Estate(..)
+            | NetCommand::RequestGodlikePowers { .. }
+            | NetCommand::God(..)
+            | NetCommand::GrantUserRights { .. }
+            | NetCommand::UpdateProfile { .. }
+            | NetCommand::RequestNames(..)
+            | NetCommand::RequestDisplayNames(..)
+            | NetCommand::SetDisplayName { .. }
+            | NetCommand::CancelRegionRestart
+            | NetCommand::MapBlockRequest { .. }
+            | NetCommand::MapNameRequest { .. }
+            | NetCommand::MapItemRequest { .. }
+            | NetCommand::TrackAgent(..)
+            | NetCommand::FindAgent(..) => true,
+            // Inventory, assets and commerce.
+            NetCommand::FetchInventoryTree { .. }
+            | NetCommand::FetchInventory { .. }
+            | NetCommand::InventoryItemsKnown { .. }
+            | NetCommand::FetchItems { .. }
+            | NetCommand::FetchAttachmentItems { .. }
+            | NetCommand::FetchInventoryOrphans { .. }
+            | NetCommand::CopyInventoryItem { .. }
+            | NetCommand::FinishInventoryCopies { .. }
+            | NetCommand::SaveTaskNotecard { .. }
+            | NetCommand::LoadScriptExperiences { .. }
+            | NetCommand::Bridge { .. }
+            | NetCommand::BridgeQuery { .. }
+            | NetCommand::FetchInventoryThumbnail { .. }
+            | NetCommand::UploadInventoryThumbnail { .. }
+            | NetCommand::UploadAsset { .. }
+            | NetCommand::QuoteMesh { .. }
+            | NetCommand::UploadMesh { .. }
+            | NetCommand::DiscardMeshQuote(..)
+            | NetCommand::RequestBalance
+            | NetCommand::CurrencyQuote { .. }
+            | NetCommand::BuyCurrency { .. }
+            | NetCommand::LandToolPreflight { .. }
+            | NetCommand::LandToolBuy { .. }
+            | NetCommand::RequestInventoryMerchant
+            | NetCommand::RequestMerchantStatus
+            | NetCommand::Slm(..) => true,
+            // Appearance and cache synchronisation.
+            NetCommand::SaveWearable { .. }
+            | NetCommand::CreateInventoryWearable { .. }
+            | NetCommand::RestoreInventoryObject(..)
+            | NetCommand::SaveInventoryContent { .. }
+            | NetCommand::CreateNotecardItem { .. }
+            | NetCommand::CreateScriptItem { .. }
+            | NetCommand::CreateSettingsItem { .. }
+            | NetCommand::LoadGesture { .. }
+            | NetCommand::SetGestureActive { .. }
+            | NetCommand::GestureSound { .. }
+            | NetCommand::CopyNotecardInventory { .. }
+            | NetCommand::UpdateOutfitCategory { .. }
+            | NetCommand::SetInventoryFavorite { .. }
+            | NetCommand::UploadBake { .. }
+            | NetCommand::SetAppearance { .. }
+            | NetCommand::QueryCachedBakes { .. }
+            | NetCommand::RequestServerAppearance { .. }
+            | NetCommand::IncrementCofVersion
+            | NetCommand::AvatarTexturesRequest(..)
+            | NetCommand::DummyWearablesUpdate
+            | NetCommand::ClearObjectCache => true,
         }
     }
 
@@ -633,11 +835,18 @@ impl World {
 
     /// Queries requiring world state and force commands are consumed in their
     /// original order. The issuing object may bypass only its own locks.
+    #[cfg(test)]
     pub fn rlva_pending(&mut self) -> Vec<(Uuid, NetCommand)> {
-        self.rlva_relative_tick(std::time::Instant::now());
+        self.rlva_pending_at(super::Tick {
+            monotonic: std::time::Instant::now(),
+            wall: std::time::SystemTime::UNIX_EPOCH,
+        })
+    }
+    pub(crate) fn rlva_pending_at(&mut self, tick: super::Tick) -> Vec<(Uuid, NetCommand)> {
+        self.rlva_relative_tick(tick.monotonic);
         let mut commands = Vec::new();
         if self.rlva.appearance_busy || !self.rlva.appearance.is_empty() {
-            self.rlva_answer_held_replies(&mut commands);
+            self.rlva_answer_held_replies(tick, &mut commands);
             return commands;
         }
         let mut pending = std::mem::take(&mut self.rlva.pending).into_iter();
@@ -659,14 +868,12 @@ impl World {
             {
                 continue;
             }
-            let live = self.rlva.rewind(&c);
-            let go_on = self.rlva_run_queued(source, c, &mut pending, &mut commands);
-            self.rlva.resume(live);
+            let go_on = self.rlva_at_receipt(tick, source, c, &mut pending, &mut commands);
             if !go_on {
                 break;
             }
         }
-        self.rlva_answer_held_replies(&mut commands);
+        self.rlva_answer_held_replies(tick, &mut commands);
         commands
     }
 
@@ -677,7 +884,7 @@ impl World {
     /// COF update: a query after a forced wear reads the outfit before the
     /// change has landed. Only a query that waits for data of its own (an
     /// inventory not loaded yet) holds the replies after it.
-    fn rlva_answer_held_replies(&mut self, commands: &mut Vec<(Uuid, NetCommand)>) {
+    fn rlva_answer_held_replies(&mut self, tick: super::Tick, commands: &mut Vec<(Uuid, NetCommand)>) {
         if !self.rlva.pending.iter().any(|(_, c)| matches!(c.param, super::Param::Reply(_))) {
             return;
         }
@@ -688,9 +895,7 @@ impl World {
                 kept.push((source, c));
                 continue;
             }
-            let live = self.rlva.rewind(&c);
-            let go_on = self.rlva_run_queued(source, c, &mut Vec::new().into_iter(), commands);
-            self.rlva.resume(live);
+            let go_on = self.rlva_at_receipt(tick, source, c, &mut Vec::new().into_iter(), commands);
             if !go_on {
                 blocked = true;
                 kept.append(&mut self.rlva.pending);
@@ -699,10 +904,26 @@ impl World {
         self.rlva.pending = kept;
     }
 
+    // Only the read view changes. Mutations always target the live store.
+    fn rlva_at_receipt(
+        &mut self,
+        tick: super::Tick,
+        source: Uuid,
+        c: super::Command,
+        pending: &mut std::vec::IntoIter<(Uuid, super::Command)>,
+        commands: &mut Vec<(Uuid, NetCommand)>,
+    ) -> bool {
+        let previous = std::mem::replace(&mut self.rlva.historical, c.received.0.clone());
+        let go_on = self.rlva_run_queued(tick, source, c, pending, commands);
+        self.rlva.historical = previous;
+        go_on
+    }
+
     /// One queued command. False stops the queue: the commands after it wait
     /// for what this one started.
     fn rlva_run_queued(
         &mut self,
+        tick: super::Tick,
         source: Uuid,
         c: super::Command,
         pending: &mut std::vec::IntoIter<(Uuid, super::Command)>,
@@ -711,6 +932,7 @@ impl World {
         // A @notify line told while this queue waited: sent in its place,
         // behind the camera and debug commands queued before it.
         if c.behaviour == super::NOTICE {
+            debug_assert!(c.received.subscriber().is_some());
             if let super::Param::Reply(channel) = c.param {
                 if self.rlva.viewer.is_empty() {
                     self.rlva.reply(channel, "notify", c.option);
@@ -723,24 +945,20 @@ impl World {
         if !self.rlva.controllers.accepts(source, c.param) {
             return true;
         }
-        if self.rlva_environment_command(source, &c) {
+        if self.rlva_environment_command(source, &c, tick.wall) {
             return true;
         }
         // A reply from RLVa's own state, queued to keep the order of the
-        // replies: it reads the rules it was received under (`rewind`).
+        // replies: it reads the rules it was received under (receipt view).
         if let super::Param::Reply(channel) = c.param
             && self.rlva.viewer.is_empty()
             && let Some(text) = self.rlva.inline_reply(source, &c)
         {
-            self.rlva.reply(channel, &c.behaviour, text);
+            self.rlva.publish_inline(channel, &c.behaviour, text);
             return true;
         }
-        if c.behaviour.starts_with("getcam_")
-            || (matches!(c.param, super::Param::Reply(_)) && !self.rlva.viewer.is_empty() && self.rlva.inline_reply(source, &c).is_some())
-            || c.behaviour.starts_with("setcam_")
-            || c.behaviour.starts_with("getdebug_")
-            || c.behaviour.starts_with("setdebug_")
-            || matches!(c.behaviour.as_str(), "adjustheight" | "getheightoffset")
+        if super::dictionary::route(&c.behaviour) == super::dictionary::Route::Viewer
+            || (matches!(c.param, super::Param::Reply(_)) && !self.rlva.viewer.is_empty() && super::Inline::lookup(&c.behaviour).is_some())
         {
             if self.rlva.viewer.len() < super::MAX_QUEUED {
                 self.rlva.viewer.push((source, c));
@@ -759,7 +977,7 @@ impl World {
                     self.groups.active_name.clone()
                 }),
                 "getsitid" => Some(self.rlva_sit_id().to_string()),
-                name if super::QUERIES.contains(&name) => self.rlva_inventory_query(&c, source),
+                name if super::dictionary::supports(name, super::dictionary::REPLY) => self.rlva_inventory_query(&c, source),
                 _ => Some(String::new()),
             };
             if let Some(text) = text {
@@ -772,7 +990,7 @@ impl World {
             return true;
         }
         if super::inventory::force_kind(&c.behaviour).is_some() {
-            if !self.rlva_inventory_force(source, &c) {
+            if !self.rlva_inventory_force_at(source, &c, tick.monotonic) {
                 self.rlva.pending.push((source, c));
             }
             // The next force command of the same object joins this one's
@@ -789,7 +1007,7 @@ impl World {
             return true;
         }
         if c.behaviour == "setgroup" {
-            commands.extend(self.rlva_group_force(source, &c, std::time::Instant::now()));
+            commands.extend(self.rlva_group_force(source, &c, tick.monotonic));
             return true;
         }
         let command = match c.behaviour.as_str() {

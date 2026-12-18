@@ -101,7 +101,8 @@ impl Rlva {
         if !self.enabled {
             return Vec::new();
         }
-        self.rules
+        self.view()
+            .rules
             .iter()
             .flat_map(|(id, rules)| {
                 rules
@@ -117,7 +118,8 @@ impl Rlva {
         if !self.enabled {
             return Vec::new();
         }
-        self.rules
+        self.view()
+            .rules
             .iter()
             .flat_map(|(id, rules)| rules.iter().filter(|r| listed_as_exception(r)).map(move |r| (*id, r)))
             .map(|(source, r)| Exception {

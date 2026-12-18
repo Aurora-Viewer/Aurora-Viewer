@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "aurora_net::NetClient::new", reason = "Only app::transport owns the viewer client" },
+    { path = "aurora_net::NetClient::send", reason = "Use App::send or a typed transport operation" },
+]
