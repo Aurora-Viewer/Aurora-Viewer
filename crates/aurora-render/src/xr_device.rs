@@ -177,6 +177,9 @@ impl Graphics {
             )?
         };
         let instance = unsafe { wgpu::Instance::from_hal::<hal::api::Vulkan>(hi) };
+        if let Some(text) = crate::main_thread::validation_unreached(flags, "the VR runtime's Vulkan instance", "start without VR") {
+            log::warn!("{text}");
+        }
         Ok(Self {
             instance,
             xr,

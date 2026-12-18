@@ -3235,6 +3235,18 @@ fn gpu_instance_flags(validation: Option<&std::ffi::OsStr>) -> wgpu::InstanceFla
     }
 }
 
+/// The warning for a Vulkan instance made outside wgpu, which the
+/// validation layer does not reach (docs/TESTING.md, *Details*): `None`
+/// unless `AURORA_GPU_VALIDATION` asked for the layer, so a validation run
+/// says it went unchecked instead of passing silently.
+pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, instead: &str) -> Option<String> {
+    flags.contains(wgpu::InstanceFlags::VALIDATION).then(|| {
+        format!(
+            "AURORA_GPU_VALIDATION: {instance} is made without the validation layer, so this session is not checked; to validate, {instead}"
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3355,6 +3367,28 @@ mod tests {
         assert!(!gpu_instance_flags(Some("1".as_ref())).contains(gpu));
         assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::VALIDATION));
         assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION));
+    }
+
+    /// An instance the layer does not reach is named in the log for both
+    /// validation values, and never without them.
+    #[test]
+    fn an_unchecked_instance_is_named_only_under_validation() {
+        let named = |value: Option<&str>| {
+            validation_unreached(
+                gpu_instance_flags(value.map(AsRef::as_ref)),
+                "the VR runtime's Vulkan instance",
+                "start without VR",
+            )
+        };
+        assert_eq!(named(None), None);
+        for value in ["1", "gpu"] {
+            let text = named(Some(value)).expect("validation asked for");
+            assert!(
+                text.contains("the VR runtime's Vulkan instance is made without the validation layer"),
+                "{text}"
+            );
+            assert!(text.ends_with("to validate, start without VR"), "{text}");
+        }
     }
 
     #[test]

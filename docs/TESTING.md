@@ -18968,7 +18968,8 @@ checks; until a later layer fixes it, launch `gpu` with
 still run. Neither value reaches the two Vulkan instances that wgpu does
 not create itself: in VR, the OpenXR runtime's, and on Windows with DLSS,
 the one made through Streamline (`dlss.rs`). On those the layer is not
-loaded and the viewer runs unchecked without saying so. Validate without
+loaded, and the log says so in a warning that starts
+`AURORA_GPU_VALIDATION: … is made without the validation layer`. Validate without
 VR, and on Windows with `AURORA_DLSS=0`; on Linux, DLSS's instance is
 wgpu's and is checked.
 
