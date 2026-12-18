@@ -1,5 +1,5 @@
 //! Disk files contain only the signed tangent byte of each original
-//! triangle corner. Small faces kept locally also reuse their seam splits
+//! triangle corner. Faces kept locally can also reuse their seam splits
 //! and draw order. Positions, UVs and skin weights are always current.
 
 use super::jobs::order_mesh;
@@ -30,8 +30,8 @@ const MEMORY_FACES: usize = 256;
 // reads and encodes. Publication uses the same sealed store as textures.
 static WRITER: LazyLock<Option<cache::Writer>> = LazyLock::new(|| cache::Writer::start("aurora-tangents", 16 << 20));
 
-// A large face is kept only until all overlapping users have taken
-// their codes. One writer reservation covers the shared buffer.
+// The disk buffer lives until all overlapping users have taken their
+// codes. One writer reservation covers the shared buffer.
 struct Pending {
     codes: OnceLock<Option<Vec<u8>>>,
     charge: cache::Reservation,
@@ -87,6 +87,10 @@ impl CachedFace {
         if let Some(codes) = corners {
             return Self::Corners(codes);
         }
+        Self::from_ordered(welded)
+    }
+
+    fn from_ordered(welded: &Welded) -> Self {
         Self::Welded {
             indices: welded.indices.as_slice().into(),
             sources: welded.sources.as_slice().into(),
@@ -128,10 +132,47 @@ struct Recent {
 }
 
 impl Recent {
-    fn slot(&mut self, key: Key, count: usize) -> Option<Slot> {
-        if let Some((_, _, slot)) = self.entries.iter().find(|(k, _, _)| k == &key) {
-            return Some(slot.clone());
+    fn find(&self, key: &Key) -> Option<Slot> {
+        self.entries.iter().find(|(k, _, _)| k == key).map(|(_, _, slot)| slot.clone())
+    }
+
+    // Disk-backed faces can use spare space. Put them first in line
+    // for eviction and never evict a smaller face to make room.
+    fn spare(&mut self, key: Key, count: usize) -> Option<Slot> {
+        self.reclaim(count);
+        if self.entries.len() >= MEMORY_FACES || self.bytes + count > MEMORY_DATA || self.find(&key).is_some() {
+            return None;
         }
+        let slot = Arc::new(OnceLock::new());
+        self.entries.push_front((key, count, slot.clone()));
+        self.bytes += count;
+        Some(slot)
+    }
+
+    // A pending face reserves one vertex per corner. Under pressure
+    // charge finished entries only for their immutable slices.
+    fn reclaim(&mut self, count: usize) {
+        if self.bytes + count > MEMORY_DATA {
+            for (_, size, slot) in &mut self.entries {
+                if let Some(Some(CachedFace::Welded {
+                    indices,
+                    sources,
+                    tangents,
+                })) = slot.get()
+                {
+                    let actual = 2 * (indices.len() + sources.len()) + tangents.len();
+                    self.bytes -= *size - actual;
+                    *size = actual;
+                }
+            }
+        }
+    }
+
+    fn slot(&mut self, key: Key, count: usize) -> Option<Slot> {
+        if let Some(slot) = self.find(&key) {
+            return Some(slot);
+        }
+        self.reclaim(count);
         // Workers hold a strong reference during generation and replay.
         // Never reuse their reservation until they have dropped the slot.
         while self.entries.len() >= MEMORY_FACES || self.bytes + count > MEMORY_DATA {
@@ -235,17 +276,40 @@ impl Store {
             }
             return compute(vertices).map(ordered);
         }
+        let key = fingerprint(face, bind);
+        // Keep at most a quarter of the session budget per disk-backed
+        // face. No lock covers the disk access, ordering or slice copies.
+        let reuse = self.memory && vertices.len() == face.positions.len() && 2 * n <= MEMORY_DATA / 4;
+        if reuse {
+            let slot = self.recent.lock().unwrap_or_else(|e| e.into_inner()).find(&key);
+            if let Some(Some(saved)) = slot.as_ref().and_then(|s| s.get())
+                && let Some(welded) = saved.replay(vertices, &face.indices)
+            {
+                self.memory_hits.fetch_add(1, Relaxed);
+                return Some(welded);
+            }
+        }
         let size = HEADER + n;
         let Some((writer, charge)) = WRITER.as_ref().and_then(|w| w.reserve(size).map(|charge| (w, charge))) else {
             return compute(vertices).map(ordered);
         };
-        let key = fingerprint(face, bind);
+        let finish = |welded| {
+            let welded = ordered(welded);
+            let count = 2 * welded.indices.len() + 3 * welded.sources.len();
+            if reuse && count <= MEMORY_DATA / 4 {
+                let slot = self.recent.lock().unwrap_or_else(|e| e.into_inner()).spare(key, count);
+                if let Some(slot) = slot {
+                    let _ = slot.set(Some(CachedFace::from_ordered(&welded)));
+                }
+            }
+            welded
+        };
         let path = file_path(&self.dir, &key);
         if let Some(codes) = read(&path, &key, n)
             && let Some(welded) = tangents::weld_packed(vertices, &face.indices, &codes)
         {
             self.disk_hits.fetch_add(1, Relaxed);
-            return Some(ordered(welded));
+            return Some(finish(welded));
         }
         // Share concurrent misses only after disk I/O. Only a leaf CPU
         // calculation can hold this slot while another worker waits.
@@ -271,7 +335,7 @@ impl Store {
             compute(vertices)
         };
         slot.publish(writer, path);
-        result.map(ordered)
+        result.map(finish)
     }
 
     fn missing(&self, key: Key, charge: cache::Reservation) -> Arc<Pending> {
@@ -453,6 +517,39 @@ mod tests {
     }
 
     #[test]
+    fn finished_splits_return_unused_space_before_eviction() {
+        let mut recent = Recent::default();
+        let slot = recent.slot([1; 32], CachedFace::charge(6)).unwrap();
+        let next = MEMORY_DATA - 24;
+        // The worker has not published the split count yet.
+        assert!(recent.slot([2; 32], next).is_none());
+        assert_eq!(recent.bytes, 30);
+        let face = CachedFace::Welded {
+            indices: Box::new([0, 1, 2, 0, 2, 3]),
+            sources: Box::new([0, 1, 2, 3]),
+            tangents: Box::new([1; 4]),
+        };
+        assert!(slot.set(Some(face)).is_ok());
+        recent.spare([2; 32], next).unwrap();
+        assert_eq!(recent.bytes, MEMORY_DATA);
+        assert!(Arc::ptr_eq(&slot, &recent.find(&[1; 32]).unwrap()));
+        assert!(recent.spare([3; 32], 1).is_none());
+        assert_eq!(recent.entries.len(), 2);
+    }
+
+    #[test]
+    fn disk_backed_entries_go_first_when_small_faces_need_room() {
+        let mut recent = Recent::default();
+        recent.slot([1; 32], MEMORY_DATA / 2).unwrap();
+        recent.spare([2; 32], MEMORY_DATA / 4).unwrap();
+        assert!(recent.spare([2; 32], 1).is_none());
+        recent.slot([3; 32], MEMORY_DATA / 2).unwrap();
+        assert!(recent.find(&[1; 32]).is_some());
+        assert!(recent.find(&[2; 32]).is_none());
+        assert!(recent.find(&[3; 32]).is_some());
+    }
+
+    #[test]
     fn key_follows_decoded_lod_and_bind_but_not_weights() {
         let mut f = panels(1);
         let key = fingerprint(&f, None);
@@ -572,8 +669,16 @@ mod tests {
         hold.publish(writer, path.clone());
         flush();
         same(&reference, &prepare(&face, &store));
-        assert_eq!(store.stats(), (1, 2, 1));
+        assert_eq!(store.stats(), (1, 3, 0));
+        let reopened = Store {
+            memory: true,
+            ..Store::disk(dir.clone())
+        };
+        same(&reference, &prepare(&face, &reopened));
+        assert_eq!(reopened.stats(), (0, 0, 1));
         std::fs::remove_file(path).unwrap();
+        same(&reference, &prepare(&face, &reopened));
+        assert_eq!(reopened.stats(), (0, 1, 1));
         std::fs::remove_dir(dir.join("mesh")).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
