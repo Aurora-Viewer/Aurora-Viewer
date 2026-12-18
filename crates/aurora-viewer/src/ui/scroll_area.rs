@@ -114,10 +114,6 @@ impl ScrollArea {
         Self::new([true, true])
     }
 
-    pub fn neither() -> Self {
-        Self::new([false, false])
-    }
-
     pub fn max_width(mut self, max_width: f32) -> Self {
         self.inner = self.inner.max_width(max_width);
         self
@@ -128,11 +124,6 @@ impl ScrollArea {
         self
     }
 
-    pub fn min_scrolled_width(mut self, min_scrolled_width: f32) -> Self {
-        self.inner = self.inner.min_scrolled_width(min_scrolled_width);
-        self
-    }
-
     pub fn min_scrolled_height(mut self, min_scrolled_height: f32) -> Self {
         self.inner = self.inner.min_scrolled_height(min_scrolled_height);
         self
@@ -140,11 +131,6 @@ impl ScrollArea {
 
     pub fn scroll_bar_visibility(mut self, visibility: ScrollBarVisibility) -> Self {
         self.inner = self.inner.scroll_bar_visibility(visibility);
-        self
-    }
-
-    pub fn scroll_bar_rect(mut self, rect: Rect) -> Self {
-        self.inner = self.inner.scroll_bar_rect(rect);
         self
     }
 
@@ -173,42 +159,9 @@ impl ScrollArea {
         self
     }
 
-    pub fn on_hover_cursor(mut self, cursor: egui::CursorIcon) -> Self {
-        self.inner = self.inner.on_hover_cursor(cursor);
-        self
-    }
-
-    pub fn on_drag_cursor(mut self, cursor: egui::CursorIcon) -> Self {
-        self.inner = self.inner.on_drag_cursor(cursor);
-        self
-    }
-
-    pub fn hscroll(mut self, hscroll: bool) -> Self {
-        self.enabled[0] = hscroll;
-        self.inner = self.inner.hscroll(hscroll);
-        self
-    }
-
-    pub fn vscroll(mut self, vscroll: bool) -> Self {
-        self.enabled[1] = vscroll;
-        self.inner = self.inner.vscroll(vscroll);
-        self
-    }
-
-    pub fn scroll(mut self, direction_enabled: impl Into<Vec2b>) -> Self {
-        self.enabled = direction_enabled.into();
-        self.inner = self.inner.scroll(self.enabled);
-        self
-    }
-
     pub fn scroll_source(mut self, source: ScrollSource) -> Self {
         self.source = source;
         self.inner = self.inner.scroll_source(source);
-        self
-    }
-
-    pub fn wheel_scroll_multiplier(mut self, multiplier: Vec2) -> Self {
-        self.inner = self.inner.wheel_scroll_multiplier(multiplier);
         self
     }
 
@@ -219,16 +172,6 @@ impl ScrollArea {
 
     pub fn animated(mut self, animated: bool) -> Self {
         self.inner = self.inner.animated(animated);
-        self
-    }
-
-    pub fn content_margin(mut self, margin: impl Into<egui::Margin>) -> Self {
-        self.inner = self.inner.content_margin(margin);
-        self
-    }
-
-    pub fn stick_to_right(mut self, stick: bool) -> Self {
-        self.inner = self.inner.stick_to_right(stick);
         self
     }
 
