@@ -278,11 +278,16 @@ impl PlainTree {
         if self.filter.is_empty() {
             return true;
         }
-        let name = match inv.items.get(&id) {
-            Some(it) => it.name.to_lowercase(),
-            None => folder_name(inv, id).to_lowercase(),
+        let matches = |name: &str| {
+            let name = name.to_lowercase();
+            self.filter.iter().all(|word| name.contains(word.as_str()))
         };
-        self.filter.iter().all(|word| name.contains(word.as_str()))
+        match inv.items.get(&id) {
+            Some(it) => matches(&it.name),
+            // Enter on duplicate stored names opens this filter. Keep
+            // both folders even if one of them has a translated label.
+            None => matches(&folder_name(inv, id)) || inv.folders.get(&id).is_some_and(|folder| matches(&folder.info.name)),
+        }
     }
 
     pub fn is_open(&self, id: Uuid) -> bool {

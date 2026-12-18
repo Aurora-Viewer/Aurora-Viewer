@@ -135,7 +135,7 @@ fn folder_path(inv: &Inventory, folder: Uuid, trash: Option<Uuid>) -> Option<Str
         if f.library || Some(current) == trash {
             return None;
         }
-        parts.push(folder_name(inv, current));
+        parts.push(path_component(inv, current));
         if current == inv.root {
             break;
         }

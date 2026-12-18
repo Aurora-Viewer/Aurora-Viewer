@@ -515,6 +515,7 @@ fn english_regional_locales_preserve_technical_terms() {
         assert_eq!(aurora_i18n::text_in(locale, "wearable-param-167"), "Moustache");
         assert!(aurora_i18n::text_in(locale, "wearable-favorites-new-folder-prompt").contains("Favorite Wearables"));
         assert!(aurora_i18n::text_in(locale, "favorites-empty-text").contains("Favorites folder"));
+        assert_eq!(aurora_i18n::text_in(locale, "inventory-system-folder-favorites"), "Favorites");
     }
 }
 
@@ -742,6 +743,7 @@ fn english_regional_catalogs_cover_american_spellings() {
         ("demo-nearby-media-page-cinema", &["center", "color"]),
         ("demo-nearby-media-page-next-door", &["center", "color"]),
         ("status-aurora-viewer-skin-theme-json-colors", &["colors"]),
+        ("inventory-system-folder-favorites", &["favorites"]),
         ("wearable-favorites-new-folder-prompt", &["favorite"]),
         ("wearable-favorites-rename-prompt", &["favorite"]),
         ("wearable-favorites-invalid-name", &["favorite"]),
