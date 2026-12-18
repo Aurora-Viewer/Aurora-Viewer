@@ -136,10 +136,12 @@ fn tile(ui: &mut egui::Ui, p: &Palette, g: &Glance, forecast: Option<&Forecast>)
                 // the rain when some is coming, else the temperature
                 let tab = if f.points.iter().any(|pt| pt.chance > 0.15) { 1 } else { 0 };
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(graph));
+                child.set_clip_rect(graph.intersect(ui.clip_rect()));
                 weather_window::forecast_graph(&mut child, p, f, tab, g.fahrenheit, graph.height());
             }
             if let Some(days) = days {
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(days));
+                child.set_clip_rect(days.intersect(ui.clip_rect()));
                 weather_window::forecast_days(&mut child, p, f, g.fahrenheit);
             }
         }

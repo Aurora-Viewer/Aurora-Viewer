@@ -17,6 +17,8 @@ pub(super) struct VehicleHud {
     /// saved choice is left alone.
     demo: Option<crate::demo::vehicle::Demo>,
     demo_read: bool,
+    /// `AURORA_DEMO_WEATHER_TILE`'s tile hidden from its menu, for the run.
+    demo_weather_hidden: bool,
 }
 
 /// The land's height under `p`, once its patch has come.
@@ -210,13 +212,25 @@ impl App {
     pub(super) fn vehicle_prefs(&self) -> hud::Prefs {
         hud::Prefs {
             mode: self.vehicle_mode(),
+            // (the demo's tile ticked while it shows)
+            weather: self.weather_tile_shown(),
             ..self.settings.vehicle_hud.clone()
         }
     }
 
     /// The weather tile is shown: its switch, or the demo's.
     pub(super) fn weather_tile_shown(&self) -> bool {
-        self.settings.vehicle_hud.weather || (self.demo && ui::vehicle_hud::weather_demo_size().is_some())
+        self.settings.vehicle_hud.weather || self.weather_tile_demo()
+    }
+
+    /// The demo's weather tile is shown (the saved choice left alone).
+    fn weather_tile_demo(&self) -> bool {
+        self.demo && ui::vehicle_hud::weather_demo_size().is_some() && !self.vehicle_hud.demo_weather_hidden
+    }
+
+    /// Boating's Sea instrument is shown (it reads the forecast's wind).
+    pub(super) fn sea_instrument_shown(&self) -> bool {
+        self.in_world() && self.vehicle_mode() == Some(Mode::Boating) && self.settings.vehicle_hud.shows(Mode::Boating, hud::Widget::Sea)
     }
 
     /// The weather at a glance (the weather tile's, the top bar's readout).
@@ -303,7 +317,12 @@ impl App {
         let now = Instant::now();
         match action {
             Action::OpenWeather => {
-                self.env_ui.weather_open = true;
+                self.open_aurora_weather();
+                return;
+            }
+            Action::Weather if self.weather_tile_demo() => {
+                // the demo's tile: hidden for the run, the saved choice left
+                self.vehicle_hud.demo_weather_hidden = true;
                 return;
             }
             Action::Fahrenheit => {

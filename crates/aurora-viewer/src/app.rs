@@ -7923,7 +7923,10 @@ impl App {
             arrived: std::mem::take(&mut self.auto_weather_arrived),
             // (the Forecast card, the weather tile's graph and days, the
             // bars' readout's next hours)
-            forecast_wanted: self.env_ui.weather_page_open() || self.weather_tile_shown() || self.system_island().weather,
+            forecast_wanted: self.env_ui.weather_page_open()
+                || self.weather_tile_shown()
+                || self.system_island().weather
+                || self.sea_instrument_shown(),
         };
         self.auto_weather.update(on, &chosen.auto, chosen, &inputs, dt);
     }
@@ -19333,13 +19336,7 @@ impl App {
             }
             BarAction::SharedEnvironment => self.world.eep.clear_local(),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
-            BarAction::AuroraWeather => {
-                if self.rlva_environment_windows_locked() {
-                    self.env_ui.weather_open = false;
-                } else {
-                    ui::widgets::open_floater(&self.egui_ctx, "aurora_weather", &mut self.env_ui.weather_open);
-                }
-            }
+            BarAction::AuroraWeather => self.open_aurora_weather(),
             BarAction::NewEnvironment(kind) => self.open_new_environment(kind),
             BarAction::TeleportHistory => self.toggle_teleport_history(),
             BarAction::CreateLandmark => self.open_create_landmark(None),
@@ -19398,7 +19395,12 @@ impl App {
                 tips.all_objects = menu.all_objects;
                 self.settings.save();
             }
-            BarAction::SystemIsland(shown) => {
+            BarAction::SystemIsland(mut shown) => {
+                if self.demo && ui::vehicle_hud::weather_demo_size().is_some() {
+                    // AURORA_DEMO_WEATHER_TILE shows the readout for the run
+                    // only: the saved choice stays (`system_island`)
+                    shown.weather = self.settings.system_island.weather;
+                }
                 if shown.weather
                     && !self.settings.system_island.weather
                     && let Some(toolbar) = self.settings.toolbar.as_mut()
@@ -20969,6 +20971,17 @@ impl App {
 
     /// The bars' clock settings, with the demo's (`AURORA_DEMO_BARS`) for
     /// the run.
+    /// World › Environment › Aurora Weather, the weather tile's and the
+    /// readout's click: its window, unless RLVa's @setenv holds the
+    /// environment windows.
+    fn open_aurora_weather(&mut self) {
+        if self.rlva_environment_windows_locked() {
+            self.env_ui.weather_open = false;
+        } else {
+            ui::widgets::open_floater(&self.egui_ctx, "aurora_weather", &mut self.env_ui.weather_open);
+        }
+    }
+
     fn system_island(&self) -> crate::settings::SystemIsland {
         let s = self.settings.system_island;
         if !self.demo {
@@ -21977,6 +21990,12 @@ impl App {
                     current_toolbar.top.retain(|button| button.command != "report_bug");
                 }
                 toolbar_migrated |= current_toolbar.set_bug_visible(layout, self.settings.show_bug_report);
+                // the weather readout shown: its control beside the clock,
+                // whatever layout came since (an account's interface, a
+                // preset, an import, an undo)
+                if self.settings.system_island.weather {
+                    toolbar_migrated |= current_toolbar.place_beside("bar_weather", "bar_clock");
+                }
                 let mut demo_toolbar = None;
                 // AURORA_DEMO_TOOLBAR=custom|side|labels|right: the mockup's
                 // side bar, for this run only

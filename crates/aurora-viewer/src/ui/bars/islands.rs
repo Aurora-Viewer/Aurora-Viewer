@@ -861,6 +861,7 @@ pub(super) fn system_parts(
     let mut audio_action = crate::ui::audio::AudioAction::None;
     let mut readouts_zone = Rect::NOTHING;
     let mut fps_hovered = false;
+    let mut weather_hovered = false;
     let mut x = island.left() + PAD;
     for item in only.map_or_else(|| items(st), |item| vec![item]) {
         let w = item_width(ui, &texts, item);
@@ -905,6 +906,7 @@ pub(super) fn system_parts(
                     *action = BarAction::AuroraWeather;
                 }
                 // its own tooltip (the next hours), not the system tip
+                weather_hovered = weather.hovered();
                 continue;
             }
             Item::Ping => {
@@ -1023,7 +1025,7 @@ pub(super) fn system_parts(
         }
     }
     // gone under a menu or the volume panel
-    let hovered = !fps_hovered && readouts_zone.is_positive() && ui.rect_contains_pointer(readouts_zone);
+    let hovered = !fps_hovered && !weather_hovered && readouts_zone.is_positive() && ui.rect_contains_pointer(readouts_zone);
     (audio_action, hovered)
 }
 
@@ -1095,18 +1097,13 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
         .count();
     // the last item shown stays: the island keeps something to right-click
     let can = |on: bool| !on || shown > 1;
-    let checks: [(&str, &str, bool, crate::settings::SystemIsland); 5] = [
+    // (the weather's switch follows the clock's, in `clock_menu`)
+    let checks: [(&str, &str, bool, crate::settings::SystemIsland); 4] = [
         (
             "clock-filled",
             aurora_i18n::tr!("ui-bars-show-clock"),
             s.clock,
             crate::settings::SystemIsland { clock: !s.clock, ..s },
-        ),
-        (
-            "umbrella-filled",
-            aurora_i18n::tr!("ui-bars-show-weather"),
-            s.weather,
-            crate::settings::SystemIsland { weather: !s.weather, ..s },
         ),
         (
             "antenna-bars-5",
