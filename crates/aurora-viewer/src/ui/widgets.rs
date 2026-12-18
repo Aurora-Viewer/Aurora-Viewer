@@ -8,9 +8,11 @@
 //   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
 //   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
-//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner key steps) and minerjr
+//     (FS:minerjr, FIRE-36603, full tab label as tooltip)
 //   [Second Life viewer] llui/llfolderviewitem.cpp
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
@@ -92,8 +94,8 @@ pub use pills::{
 };
 pub use text_field::text_field;
 pub use tracks::{
-    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, labelled_choice, paint_tile_button, track_button,
-    wide_button_track,
+    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, icon_track_inline, labelled_choice, paint_tile_button,
+    track_button, wide_button_track,
 };
 pub use unread::{CountSize, UnreadCount, unread_count};
 pub use volume::{VolumeScale, perceptual_override, set_perceptual_volume, volume_slider, volume_slider_with};
@@ -121,8 +123,8 @@ pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 /// the floor, a body taller than the room took the height egui's window
 /// had last frame, so a window squeezed once (the viewer's window made tiny,
 /// a tester's report of 2026-11-17) kept its small height for good.
-pub(crate) fn auto_height_body(room: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical()
+pub(crate) fn auto_height_body(room: f32) -> crate::ui::scroll_area::ScrollArea {
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .auto_shrink([false, true])
@@ -466,7 +468,8 @@ impl WheelSteps {
 /// LLSpinCtrl::handleScrollWheel (indra/llui/llspinctrl.cpp) calls onDownBtn
 /// for a positive click count and onUpBtn for a negative one, and returns
 /// true so the panel does not also scroll. The Legacy Viewer negates the
-/// platform wheel (llwindowsdl2.cpp), so rolling it up raises the value.
+/// platform wheel (llwindowsdl.cpp, llwindowsdl2.cpp before Firestorm's SDL
+/// rename), so rolling it up raises the value.
 /// winit reports that roll as a positive delta.y. Each whole notch is scaled
 /// like onUpBtn. While the pointer stays on an enabled field the smoothed
 /// scroll is eaten, including the frames after the notch, so the build panel
@@ -819,8 +822,11 @@ pub struct Floater<'a> {
     /// Extra title bar buttons: (Tabler icon, tooltip, set when clicked),
     /// the first one nearest "Collapse". Always shown (only the standard
     /// buttons can be hidden, `title_buttons`), and in the title bar's
-    /// right-click menu too.
+    /// right-click menu too, except the size buttons on the minimized bar.
     pub actions: Vec<(&'a str, &'a str, &'a mut bool)>,
+    /// The places in `actions` of the buttons that widen or narrow the
+    /// window (`size_action`).
+    pub size_actions: Vec<usize>,
     /// No open / close sounds (sound_flags="0", e.g. floater_tools).
     pub silent: bool,
     /// An inset dark title bar and edge-to-edge body for inspector layouts.
@@ -902,6 +908,7 @@ impl<'a> Floater<'a> {
             width_only: false,
             help: None,
             actions: Vec::new(),
+            size_actions: Vec::new(),
             silent: false,
             framed_header: None,
             auto_height: false,
@@ -991,6 +998,15 @@ impl<'a> Floater<'a> {
         self
     }
 
+    /// A title bar button that widens or narrows the window (Compact view,
+    /// Widen the window): the minimized bar leaves it out, as it leaves out
+    /// help and reset, since the window stays minimized after it.
+    pub fn size_action(mut self, icon: &'a str, tip: &'a str, clicked: &'a mut bool) -> Self {
+        self.size_actions.push(self.actions.len());
+        self.actions.push((icon, tip, clicked));
+        self
+    }
+
     /// The title bar's right-click menu's view of this window (`at_outside`:
     /// drawn in its own window outside the viewer's).
     fn menu_window(&self, minimized: bool, compact: bool, at_outside: bool) -> title_buttons::MenuWindow<'_> {
@@ -1008,7 +1024,11 @@ impl<'a> Floater<'a> {
             id: self.id,
             collapse,
             outside: (at_outside || self.goes_outside()).then_some(at_outside),
-            actions: self.actions.iter().map(|(icon, tip, _)| (*icon, *tip)).collect(),
+            // the bar (minimized, no compact body) leaves the size buttons out
+            actions: (self.actions.iter().enumerate())
+                .filter(|(i, _)| !(minimized && !compact && !at_outside && self.size_actions.contains(i)))
+                .map(|(i, (icon, tip, _))| (i, *icon, *tip))
+                .collect(),
             help: self.help,
             closable: self.closable,
         }
@@ -1460,6 +1480,17 @@ impl<'a> Floater<'a> {
                 .default_width(self.default_size.x)
                 .min_width(self.default_size.x)
                 .min_height(EGUI_WINDOW_HEIGHT.min(work.height()));
+            // A fixed window opened anew (its cascade `Opening`) or reset is
+            // laid out from its own width again. egui's Resize keeps the width
+            // the window last had and only ever grows it, so a preview drawn
+            // wide once (#6179, before the fix above) opened as wide forever,
+            // across restarts and resets. Held on those frames (the cascade's
+            // first two of a new window, the reset's one), the width is
+            // stored back at the default, and the content grows it again
+            // from there as for a new window.
+            if reset || opening.is_some() {
+                w = w.max_width(self.default_size.x);
+            }
         }
         // LLFloater::setMinimized keeps the expanded geometry. egui's Resize
         // otherwise retains the old height when the body disappears, and then
@@ -1472,9 +1503,19 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening.as_ref().and_then(|o| o.size).filter(|_| !self.auto_height) {
+        } else if let Some(size) = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable)
+        {
             // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size
+            // (`cascade::Group::keeps_step`) stops at its least size. A
+            // fixed window takes only the position of its group's saved
+            // rect, never its size: LLFloater::applyRectControl reshapes
+            // from the saved rect only `if (mResizable)`
+            // (indra/llui/llfloater.cpp). Else one wide animation preview
+            // (a long name) made every later one as wide, across restarts
+            // too (#6179).
             w = w.fixed_size(size.max(self.min_size));
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
@@ -1665,11 +1706,12 @@ impl<'a> Floater<'a> {
                             (false, false) => aurora_i18n::tr!("common-collapse"),
                         };
                         // collapse and expand each with its own choice
-                        if shows(if minimized {
+                        let minimize_shown = shows(if minimized {
                             title_buttons::EXPAND
                         } else {
                             title_buttons::COLLAPSE
-                        }) {
+                        });
+                        if minimize_shown {
                             let response = title_button(ui, p, icon).on_hover_text(tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -1678,15 +1720,33 @@ impl<'a> Floater<'a> {
                                 toggle_min = true;
                             }
                         }
-                        if goes_outside
-                            && shows(title_buttons::OUTSIDE)
-                            && title_button(ui, p, OUTSIDE_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-outside"))
-                                .clicked()
-                        {
-                            go_outside = true;
+                        // The minimized bar leaves help and reset out, so
+                        // the name keeps room (#4756): LLFloater::
+                        // updateTitleButtons (indra/llui/llfloater.cpp)
+                        // hides help on a minimized floater. A compact
+                        // view is no bar and keeps them.
+                        let bar = minimized && !compact;
+                        // Sending the window outside the viewer is rare and
+                        // opens the bar at its full size, so the bar does not
+                        // show the button (a compact view goes outside as it
+                        // is and keeps it), and a gap keeps it out of the way
+                        // of a quick click on minimize.
+                        if goes_outside && !bar && shows(title_buttons::OUTSIDE) {
+                            if minimize_shown {
+                                ui.add_space(OUTSIDE_GAP);
+                            }
+                            let response = title_button(ui, p, OUTSIDE_ICON).on_hover_text(aurora_i18n::tr!("common-window-outside"));
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_outside", self.id)), response.rect));
+                            if response.clicked() {
+                                go_outside = true;
+                            }
                         }
-                        for (icon, tip, clicked) in &mut self.actions {
+                        let size_actions = &self.size_actions;
+                        for (_, (icon, tip, clicked)) in
+                            (self.actions.iter_mut().enumerate()).filter(|(i, _)| !(bar && size_actions.contains(i)))
+                        {
                             let response = title_button(ui, p, icon).on_hover_text(*tip);
                             #[cfg(test)]
                             ui.ctx()
@@ -1695,12 +1755,6 @@ impl<'a> Floater<'a> {
                                 **clicked = true;
                             }
                         }
-                        // The minimized bar leaves help and reset out, so
-                        // the name keeps room (#4756): LLFloater::
-                        // updateTitleButtons (indra/llui/llfloater.cpp)
-                        // hides help on a minimized floater. A compact
-                        // view is no bar and keeps them.
-                        let bar = minimized && !compact;
                         if let Some(h) = self.help.filter(|_| !bar && shows(title_buttons::HELP)) {
                             let response = title_button(ui, p, "help-circle-filled").on_hover_text(h);
                             #[cfg(test)]
@@ -1902,7 +1956,7 @@ impl<'a> Floater<'a> {
                     let room = (work.height() - above - BODY_CHROME).max(MIN_SCROLLED_BODY);
                     // exactly the room tall while it scrolls, not the
                     // smaller room a squeeze left (`auto_height_body`)
-                    let shown = egui::ScrollArea::vertical()
+                    let shown = crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("floater_body")
                         .max_height(room)
                         .min_scrolled_height(room)
@@ -2469,7 +2523,7 @@ const OUTSIDE_SLACK: f32 = 1.0;
 fn sized_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     // (more room below, what is above staying where it is)
     ui.expand_to_include_y(ui.max_rect().bottom() + OUTSIDE_SLACK);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("floater_body")
         .auto_shrink([false, true])
         .show(ui, body)
@@ -2766,6 +2820,9 @@ fn header_rows<'a>(
 /// The title bar's button that sends a window outside the viewer's, and
 /// the one that brings it back.
 const OUTSIDE_ICON: &str = "app-window-filled";
+/// Extra space between minimize and the button that sends a window outside
+/// the viewer, on top of the buttons' own spacing.
+pub(crate) const OUTSIDE_GAP: f32 = 14.0;
 const INSIDE_ICON: &str = "picture-in-picture-filled";
 /// The size a window had outside the viewer's, kept with the layout.
 pub(crate) const OUTSIDE_SIZE: &str = "outside_size";
@@ -3338,8 +3395,20 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     *open = !*open;
     if !*open {
         forget_keyboard(ctx, id);
+        // the close itself, for a window whose closing does something
+        // (`take_toggled_closed`): a toggle opening it again before its
+        // next frame leaves no trace in its open flag
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
     }
     unminimize_quietly(ctx, id);
+}
+
+/// `toggle_floater` closed the floater `id` since the last call: true once,
+/// even when a later toggle opened it again (the toolbar button, the menu
+/// entry or a shortcut pressed twice between two frames).
+pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(TOGGLED_CLOSED)))
+        .unwrap_or(false)
 }
 
 /// The toolbar button of a floater the app opens itself (its opening loads
@@ -3516,6 +3585,10 @@ pub(crate) const EXPAND: &str = "expand";
 /// Temporary frame of a floater asked to close (`close_floater`).
 const CLOSE: &str = "close";
 
+/// Temporary flag of a floater closed by `toggle_floater`
+/// (`take_toggled_closed`).
+const TOGGLED_CLOSED: &str = "toggled_closed";
+
 /// Temporary flag of a floater shown by a button or a link (`show_floater`).
 const SHOWN: &str = "shown";
 
@@ -3629,6 +3702,10 @@ pub(crate) fn title_bar_sample(ui: &mut egui::Ui, p: &Palette, choices: &title_b
             };
             if choices.shown_all(key) {
                 title_button(ui, p, known.icon).on_hover_text((known.label)());
+                // the gap the bar keeps between outside and minimize
+                if key == title_buttons::OUTSIDE && choices.shown_all(title_buttons::COLLAPSE) {
+                    ui.add_space(OUTSIDE_GAP);
+                }
             }
         }
         title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
@@ -3689,17 +3766,11 @@ fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Respo
 /// at rest. The content stops where the drag that scrolls it leaves it, at
 /// the edge of the list (egui 0.37 lets it coast on and spring back past the
 /// edge). `ui/theme_guard.rs` keeps windows from setting another style.
+/// The width is Preferences › Accessibility › Scrolling's
+/// (`crate::scroll_bars`); Aurora's bar paints over the strip
+/// (`ui::scroll_area`).
 pub fn reserved_scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle {
-        dormant_background_opacity: 0.2,
-        dormant_handle_opacity: 0.6,
-        kinetic: egui::style::KineticScrollStyle {
-            decay_time: 0.0,
-            rubber_band: false,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    }
+    crate::scroll_bars::style(&crate::scroll_bars::current())
 }
 
 /// The width left to the rows of a vertical scroll area opened next in `ui`
@@ -3826,15 +3897,23 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let track = if *on { p.violet } else { p.raised };
+    switch_face(ui, p, rect, KNOB, t, *on, true);
+    resp
+}
+
+/// The face of a `switch` in `rect`, its knob `knob` points wide at `t`
+/// (0 off, 1 on, animated by the caller), greyed out when not `enabled`:
+/// a compact switch inside a larger click target (the import window's
+/// Textures) draws the same track and knob.
+pub fn switch_face(ui: &egui::Ui, p: &Palette, rect: egui::Rect, knob: f32, t: f32, on: bool, enabled: bool) {
+    let fade = |colour: Color32| if enabled { colour } else { colour.gamma_multiply(0.4) };
     let radius = ui.visuals().window_corner_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, track);
+    painter.rect_filled(rect, radius, fade(if on { p.violet } else { p.raised }));
     let half = rect.height() / 2.0;
     let x = egui::lerp(rect.left() + half..=rect.right() - half, t);
-    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(KNOB));
-    painter.rect_filled(knob, inner_radius(ui.visuals()), if *on { p.on_accent } else { p.muted });
-    resp
+    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(knob));
+    painter.rect_filled(knob, inner_radius(ui.visuals()), fade(if on { p.on_accent } else { p.muted }));
 }
 
 pub const TEXT_BUTTON_HEIGHT: f32 = 18.0;
@@ -4244,6 +4323,25 @@ fn segmented_track(
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
+    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+}
+
+/// `segmented` that also says which segment was activated this frame (by
+/// a click or the keyboard), the one already chosen included: a segment
+/// whose second press reopens its settings (the import window's Custom
+/// collision quality). Returns (selection changed, segment activated).
+pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
+    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+}
+
+fn segmented_pressed_track(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+    disabled: &[Option<&str>],
+    height: f32,
+) -> (bool, Option<usize>) {
     let galleys = segment_galleys(ui, options);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + SEGMENT_PAD_X).collect();
     let size = Vec2::new(segmented_size(ui, options).x, height);
@@ -4277,6 +4375,7 @@ fn segmented_track(
         ui.painter().rect_filled(lit, inner_radius(ui.visuals()), face);
     }
     let mut changed = false;
+    let mut pressed = None;
     for (i, ((label, accent), galley)) in options.iter().zip(galleys).enumerate() {
         let rect = rects[i];
         let off = off(i);
@@ -4302,12 +4401,15 @@ fn segmented_track(
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, off.is_none(), sel, *label));
         if let Some(tip) = off {
             resp.on_hover_text(tip);
-        } else if resp.clicked() && !sel {
-            *selected = i;
-            changed = true;
+        } else if resp.clicked() {
+            pressed = Some(i);
+            if !sel {
+                *selected = i;
+                changed = true;
+            }
         }
     }
-    changed
+    (changed, pressed)
 }
 
 /// Where to paint a one-line galley so that its letters, from the baseline
@@ -4329,6 +4431,19 @@ fn letters_in_middle(painter: &egui::Painter, galley: &egui::Galley, rect: egui:
 /// after its label (Aurora's Places, the money tracker): the chosen one is
 /// lit in `raised`. Returns true when the selection changed.
 pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut usize, tabs: &[(&str, usize)]) -> bool {
+    let marked: Vec<_> = tabs.iter().map(|(label, count)| (*label, Some(*count), false)).collect();
+    count_tabs_marked(ui, p, id_salt, selected, &marked)
+}
+
+/// `count_tabs` where a tab may have no count, and may carry a dot in the
+/// warning colour (something there wants a look: an update to install).
+pub fn count_tabs_marked(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: &str,
+    selected: &mut usize,
+    tabs: &[(&str, Option<usize>, bool)],
+) -> bool {
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(bar, radius, p.field);
@@ -4354,7 +4469,7 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         ui.painter().layout_job(job)
     };
     let mut changed = false;
-    for (i, (label, count)) in tabs.iter().enumerate() {
+    for (i, (label, count, dot)) in tabs.iter().enumerate() {
         let r = egui::Rect::from_min_size(
             egui::pos2(bar.left() + 2.0 + i as f32 * (tab_w + 2.0), bar.top() + 2.0),
             Vec2::new(tab_w, bar.height() - 4.0),
@@ -4368,11 +4483,19 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         }
         let ink = if on { p.ink } else { p.muted };
         let name = line(label, 12.5, on, tab_w - 30.0);
-        let num = line(&count.to_string(), 11.0, false, 30.0);
-        let (nw, total) = (name.size().x, name.size().x + 6.0 + num.size().x);
+        let num = count.map(|count| line(&count.to_string(), 11.0, false, 30.0));
+        let num_w = num.as_ref().map_or(0.0, |num| 6.0 + num.size().x);
+        let dot_w = if *dot { 11.0 } else { 0.0 };
+        let (nw, total) = (name.size().x, name.size().x + num_w + dot_w);
         let x = r.center().x - total * 0.5;
         paint_row_text(ui.painter(), name, x, r.center().y, ink);
-        paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        if let Some(num) = num {
+            paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        }
+        if *dot {
+            ui.painter()
+                .circle_filled(egui::pos2(x + nw + num_w + 8.0, r.center().y), 3.0, p.warn);
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
         if resp.clicked() && !on {
             *selected = i;
@@ -4749,6 +4872,16 @@ pub enum ActionKind {
     /// A wash of the danger color with its text in it, full when hovered:
     /// a destructive action that stays in view among flat ones (Leave).
     SoftDanger,
+    /// A wash of the accent with its text in pale violet: an action that
+    /// leads its own area of a window whose one solid violet button is
+    /// elsewhere (the import window's Preview beside Calculate price).
+    SoftAccent,
+    /// A wash of the caution color with its text in it, lit when hovered:
+    /// the fix of a tip on its faint amber face (the import window's checks).
+    SoftCaution,
+    /// A wash of the live color (teal) with its icon in it, lit when
+    /// hovered: an action on a live preview's tile (Remove Preview).
+    SoftTeal,
 }
 
 /// Filled button with a Tabler icon before its label: every kind is a plain
@@ -4970,6 +5103,9 @@ fn action_button_inner(
         ActionKind::FlatDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger => (p.danger.gamma_multiply(0.14), p.danger),
+        ActionKind::SoftAccent => (p.violet.gamma_multiply(if hot { 0.34 } else { 0.22 }), p.violet_pale),
+        ActionKind::SoftCaution => (p.amber.gamma_multiply(if hot { 0.30 } else { 0.18 }), p.amber),
+        ActionKind::SoftTeal => (p.teal.gamma_multiply(if hot { 0.24 } else { 0.10 }), p.teal),
         ActionKind::Flat | ActionKind::FlatDanger => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
     };
     let fade = if enabled { 1.0 } else { 0.45 };
@@ -4977,7 +5113,17 @@ fn action_button_inner(
     ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
     // high contrast: the dark faces get the buttons' light border, white
     // when hovered (the accent's and the states' faces stand out already)
-    if p.high_contrast && matches!(kind, ActionKind::Flat | ActionKind::FlatDanger | ActionKind::SoftDanger) {
+    if p.high_contrast
+        && matches!(
+            kind,
+            ActionKind::Flat
+                | ActionKind::FlatDanger
+                | ActionKind::SoftDanger
+                | ActionKind::SoftAccent
+                | ActionKind::SoftCaution
+                | ActionKind::SoftTeal
+        )
+    {
         let edge = if hot { p.ink } else { p.muted_dim };
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);
@@ -5123,6 +5269,16 @@ pub struct DialogButton<'a> {
     pub label: &'a str,
     pub kind: ActionKind,
     pub enabled: bool,
+}
+
+/// A well cut into `surface` for the buttons it holds: about ten steps under
+/// it, toward the bar, so the buttons' face stands out. The near-black field
+/// was seventeen steps under the glass and too harsh, and frosted blocks
+/// lighter than the glass hid the buttons (human request, import window
+/// round 14 grid test, measured on captures: glass 41 44 54, field 24 27 35;
+/// LiveMesh grid test of 2026-12-18).
+pub fn recess(p: &Palette, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(p.bar, 0.45)
 }
 
 /// The width `action_button` gives `label` with `icon` when it fits its content.

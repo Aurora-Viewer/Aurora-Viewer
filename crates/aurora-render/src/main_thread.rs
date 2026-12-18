@@ -106,6 +106,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can draw (Preferences › Graphics ›
     /// Anti-aliasing), on a Mac.
     pub metalfx: crate::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (Preferences ›
+    /// Graphics › Image), on a Mac.
+    pub metalfx_fg: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -578,6 +581,8 @@ pub struct Renderer {
     pub second_view: Option<crate::second_view::SecondViewJob>,
     /// Set by the device-lost callback (device_lost.rs).
     lost: DeviceLost,
+    /// Reads the driver's fault report at a loss; `lost` holds it weakly.
+    _fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
     /// AURORA_DEMO_GPU_LOST: the frame the device is taken as lost at.
     demo_lost: Option<u64>,
     /// AURORA_DEMO_GPU_HANG: the frame a real GPU hang is submitted at, and
@@ -626,7 +631,7 @@ impl Renderer {
         let desc = || {
             let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
             desc.backends = crate::BACKENDS;
-            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
+            desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").as_deref());
             desc
         };
         // the card opened through the VR runtime, watched by the viewer
@@ -670,6 +675,11 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        // Vulkan showed the cards only once Dozen was let back in: no driver
+        // of the card's maker at this start (the start's message says so,
+        // #6148)
+        #[allow(unused_mut)] // set only by the Windows retries below
+        let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -737,6 +747,7 @@ impl Renderer {
                     );
                 } else {
                     log::info!("Vulkan adapter enumeration recovered after allowing Dozen");
+                    dozen_only = true;
                 }
             }
         }
@@ -795,7 +806,10 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
-            crate::adapter_choice::hint(&candidates)
+            // (the loader asked only on Windows, where Optimus is)
+            crate::adapter_choice::hint(&candidates, || {
+                cfg!(windows) && crate::vulkan_layers::installed(crate::adapter_choice::OPTIMUS_LAYER)
+            })
         };
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
@@ -831,7 +845,14 @@ impl Renderer {
                 }
             }
         }
-        let (index, o) = opened.ok_or(failure)?;
+        // no card opened: the first one tried that lacks a feature Aurora
+        // needs, for the start's message (#6148), else the last error
+        let Some((index, o)) = opened else {
+            return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
+                Some((gpu, lack, driver)) => RenderError::Lacks { gpu, lack, driver },
+                None => failure,
+            });
+        };
         let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
         if let Some(s) = &software {
             // a warning, so the crash report's GPU row skips it and its
@@ -864,6 +885,7 @@ impl Renderer {
             adapter_specific,
             max_textures,
             ray_tracing,
+            fault_report,
         } = o;
         // the runtime's own eye size, its last call of the VR step; the
         // renderer's setup after it is not the runtime's
@@ -903,7 +925,7 @@ impl Renderer {
         // GPU: said in the log, where the crash report finds it, and nothing
         // waits on the device any more (device_lost.rs). `Destroyed` is the
         // device's own end at shutdown.
-        let lost = DeviceLost::for_new_renderer();
+        let lost = DeviceLost::for_new_renderer().with_fault_report(&fault_report);
         // AURORA_GPU_START_FAIL=lost: as if the driver lost the device now
         if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode == "lost") {
             log::error!("GPU device lost (Unknown): AURORA_GPU_START_FAIL");
@@ -951,6 +973,7 @@ impl Renderer {
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
+            metalfx_fg: crate::metalfx_fg::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -980,7 +1003,7 @@ impl Renderer {
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
         let uploads = UploadQueue::sized(&device, pool_size);
         log::info!(
-            "staging pool: {} MB in {} MB chunks (mappable video memory: {})",
+            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
             uploads.pool().max_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
@@ -1189,6 +1212,7 @@ impl Renderer {
             lost_textures: Vec::new(),
             second_view: None,
             lost,
+            _fault_report: fault_report,
             // one of the list for each renderer of the run (a recovery's
             // counts its frames from 0 again)
             demo_lost: crate::device_lost::demo_frame_of(
@@ -1643,10 +1667,12 @@ impl Renderer {
         self.vsync = vsync;
     }
 
-    /// DLSS frame generation may run on the next frames: only while the
-    /// window is in front, or for a timed run. Behind another workspace it
-    /// stops, and the window presents in the vsync setting's mode until it
-    /// is in front again (`Renderer::fg_on` on the render thread).
+    /// Frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run, and not while power saving
+    /// holds the frame rate (the viewer's `frame_generation_allowed`).
+    /// Behind another workspace DLSS's stops, and the window presents in
+    /// the vsync setting's mode until it is in front again
+    /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
     }
@@ -1751,6 +1777,13 @@ impl Renderer {
 
     pub fn replace_texture(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
+    }
+
+    /// A streamed RGBA chain that could not be staged. On success the
+    /// frame takes the large buffers; levels up to keep_side stay readable.
+    pub fn replace_texture_streamed(&mut self, slot: u32, mips: &mut [(u32, u32, Vec<u8>)], keep_side: u32) -> bool {
+        self.textures
+            .replace_streamed(&self.device, &mut self.writes, slot, mips, keep_side)
     }
 
     /// At the viewer's exit only, before the renderer is dropped (winit's
@@ -2241,16 +2274,20 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
-        // the video memory free, for Linux's frame generation to be made
-        // only with room for it (dlss.rs `fg_room_for`): the last complete
+        // the video memory free, for frame generation to be made only with
+        // room for it (dlss.rs `fg_room_for`): the last complete
         // sample, when its query began and wgpu's bytes allocated as it ran
         // (none without them), no driver call here. Each frame,
         // not only once frame generation is ready: DLSS turned on makes it
         // on its first frame
-        #[cfg(all(feature = "dlss", target_os = "linux"))]
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
         {
             crate::dlss::fg_memory(self.video_memory.fg_reading());
         }
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
+            .then(|| self.video_memory.free())
+            .flatten();
         let packet = FramePacket {
             output,
             index,
@@ -2274,6 +2311,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2377,6 +2415,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
@@ -2784,6 +2823,8 @@ struct OpenedDevice {
     adapter_specific: bool,
     max_textures: u32,
     ray_tracing: crate::RayTracingSupport,
+    /// Reads the driver's fault report at a loss (gpu_diagnostics).
+    fault_report: std::sync::Arc<crate::gpu_diagnostics::Recorder>,
 }
 
 /// Whether a device ray-traces: `card` has ray queries, the device was
@@ -2968,39 +3009,66 @@ fn open_device(
     // frame_gen_present.rs; a driver that refuses it opens as usual, and
     // frame generation then presents on wgpu's queue)
     crate::frame_gen_present::device_opening();
-    let open = |features: wgpu::Features| {
-        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features)) {
+    // The driver's own report of a loss, for the crash report
+    // (gpu_diagnostics): asked for on each way the device opens, where the
+    // driver offers it; a device that does not open with it opens without.
+    let mut fault = crate::gpu_diagnostics::vulkan::Plan::query(adapter);
+    // refused with the fault report: without it first, the second queue and
+    // the features kept; a second queue refused without it too leaves it to
+    // the one queue, asked for again
+    let open = |features: wgpu::Features, fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let descriptor = descriptor(features);
+        let asked = *fault;
+        let two = match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
+            Some(Err(e)) if fault.enabled => {
+                fault.refused(&e);
+                crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault)
+            }
+            two => two,
+        };
+        match two {
             Some(Ok(opened)) => return Ok(opened),
-            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            Some(Err(e)) => {
+                log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one");
+                *fault = asked;
+            }
             None => {}
         }
-        pollster::block_on(adapter.request_device(&descriptor(features))).map_err(|e| e.to_string())
+        fault.or_without(|fault| crate::gpu_diagnostics::vulkan::open(adapter, &descriptor, fault))
     };
-    let mut request = || match open(features) {
-        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
-            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
-            features.remove(crate::rt_shadows::FEATURES);
-            open(features).map_err(RenderError::Device)
+    // then without ray queries, the fault report asked for again (and given
+    // up first again)
+    let mut request = |fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let asked = *fault;
+        match open(features, fault) {
+            Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
+                log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
+                features.remove(crate::rt_shadows::FEATURES);
+                *fault = asked;
+                open(features, fault)
+            }
+            opened => opened,
         }
-        opened => opened.map_err(RenderError::Device),
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
         // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
         // dlss.rs, as request_device does below)
+        // (refused with the fault report: without it before DLSS, xr_device.rs)
         let graphics = xr
-            .open(adapter, &descriptor(asked))
+            .open(adapter, &descriptor(asked), &mut fault)
             .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
-    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone()) {
+    } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone(), &fault) {
         // (the instance carries the DLSS extensions, dlss.rs)
         opened
     } else {
-        request()?
+        request(&mut fault).map_err(RenderError::Device)?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let (device, queue) = request()?;
+    let (device, queue) = request(&mut fault).map_err(RenderError::Device)?;
+    let fault_report = crate::gpu_diagnostics::Recorder::new(&device, &fault);
     let ray_queries = ray_queries && features.contains(crate::rt_shadows::FEATURES) == asked.contains(crate::rt_shadows::FEATURES);
     Ok(OpenedDevice {
         device,
@@ -3011,6 +3079,7 @@ fn open_device(
         adapter_specific,
         max_textures,
         ray_tracing: ray_tracing_support(ray_queries, features.contains(crate::rt_shadows::FEATURES), vr),
+        fault_report,
     })
 }
 
@@ -3190,15 +3259,35 @@ fn follow_window(size: (u32, u32), width: u32, height: u32) -> ((u32, u32), bool
     }
 }
 
-fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
-    if validation {
-        wgpu::InstanceFlags::debugging()
-    } else {
+/// The instance flags for `AURORA_GPU_VALIDATION`'s value. Unset: none.
+/// `gpu`: the Khronos layer's GPU-assisted checks too (out-of-bounds buffer
+/// and descriptor accesses found by instrumenting the shaders; much slower).
+/// Any other value: the layer's core checks, with its synchronization
+/// validation, which wgpu-hal turns on whenever the layer offers
+/// VK_EXT_validation_features (`vulkan/instance.rs`).
+fn gpu_instance_flags(validation: Option<&std::ffi::OsStr>) -> wgpu::InstanceFlags {
+    match validation {
         // No VALIDATION_INDIRECT_CALL: wgpu does not apply it to the GPU-culled
         // scene's multi_draw_indexed_indirect_count (cull.wgsl clamps those
         // ranges), and the CPU-built lists are range-checked when pushed.
-        wgpu::InstanceFlags::empty()
+        None => wgpu::InstanceFlags::empty(),
+        Some(value) if value.eq_ignore_ascii_case("gpu") => wgpu::InstanceFlags::advanced_debugging(),
+        Some(_) => wgpu::InstanceFlags::debugging(),
     }
+}
+
+/// The warning for a Vulkan instance made outside wgpu, which the
+/// validation layer does not reach (docs/TESTING.md, *Details*): `None`
+/// unless `AURORA_GPU_VALIDATION` asked for the layer, so a validation run
+/// says what went unchecked instead of passing silently. It names that
+/// instance only: one that finds no GPU is dropped for a plain instance,
+/// which the layer does reach.
+pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, instead: &str) -> Option<String> {
+    flags.contains(wgpu::InstanceFlags::VALIDATION).then(|| {
+        format!(
+            "AURORA_GPU_VALIDATION: {instance} is made without the validation layer, so a device opened on it is not checked; to validate, {instead}"
+        )
+    })
 }
 
 #[cfg(test)]
@@ -3306,9 +3395,43 @@ mod tests {
 
     #[test]
     fn indirect_call_validation_is_left_to_debugging() {
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
-        assert!(!gpu_instance_flags(false).contains(wgpu::InstanceFlags::DEBUG));
-        assert!(gpu_instance_flags(true).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::DEBUG));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::DEBUG));
+    }
+
+    /// `AURORA_GPU_VALIDATION=gpu` adds the layer's GPU-assisted checks; any
+    /// other value keeps the core and synchronization ones alone.
+    #[test]
+    fn gpu_assisted_validation_only_when_asked() {
+        let gpu = wgpu::InstanceFlags::GPU_BASED_VALIDATION;
+        assert!(gpu_instance_flags(Some("gpu".as_ref())).contains(gpu | wgpu::InstanceFlags::VALIDATION));
+        assert!(gpu_instance_flags(Some("GPU".as_ref())).contains(gpu));
+        assert!(!gpu_instance_flags(Some("1".as_ref())).contains(gpu));
+        assert!(gpu_instance_flags(Some("1".as_ref())).contains(wgpu::InstanceFlags::VALIDATION));
+        assert!(!gpu_instance_flags(None).contains(wgpu::InstanceFlags::VALIDATION));
+    }
+
+    /// An instance the layer does not reach is named in the log for both
+    /// validation values, and never without them.
+    #[test]
+    fn an_unchecked_instance_is_named_only_under_validation() {
+        let named = |value: Option<&str>| {
+            validation_unreached(
+                gpu_instance_flags(value.map(AsRef::as_ref)),
+                "the VR runtime's Vulkan instance",
+                "start without VR",
+            )
+        };
+        assert_eq!(named(None), None);
+        for value in ["1", "gpu"] {
+            let text = named(Some(value)).expect("validation asked for");
+            assert!(
+                text.contains("the VR runtime's Vulkan instance is made without the validation layer"),
+                "{text}"
+            );
+            assert!(text.ends_with("to validate, start without VR"), "{text}");
+        }
     }
 
     #[test]

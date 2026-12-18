@@ -9,6 +9,9 @@
 //   newview/llviewerobject.h, newview/llvoavatar.cpp, newview/llvoavatar.h
 //     Copyright (C) 2002-2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by minerjr (FS:minerjr, floating text background) and
+//     Ansariel Hiller (FS:Ansariel, name tag typing and distance, name tag
+//     complexity and floating text fading)
 //   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett

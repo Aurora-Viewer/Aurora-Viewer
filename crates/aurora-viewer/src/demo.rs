@@ -155,6 +155,9 @@ pub mod coplanar_decal;
 pub mod coplanar_layers;
 #[path = "demo_crowd_skin.rs"]
 pub(crate) mod crowd_skin;
+/// AURORA_DEMO_DECK: a wide pale deck over a white floor.
+#[path = "demo_deck.rs"]
+pub mod deck;
 /// A deformed avatar to reset (AURORA_DEMO_DEFORM).
 #[path = "demo_deform.rs"]
 pub mod deform;
@@ -3417,6 +3420,54 @@ pub fn minimap_voice(levels: &mut std::collections::HashMap<Uuid, (f32, bool)>, 
 /// The local ids of `minimap_prim_event`'s objects.
 const MINIMAP_PRIM_IDS: std::ops::Range<u32> = 9800..9840;
 
+/// AURORA_DEMO_MAP=mini,prims,surround: a region surround of old around
+/// `center`, as in #6337: three megaprims of 640 by 340 m, past what a prim
+/// can be built with, overlapping over the estate, flat under the land and
+/// the water (`lowest_ground`). The maps leave them out as scenery: drawn,
+/// their see-through layers covered the whole map in grey.
+pub fn minimap_surround_event(center: Vec3) -> NetEvent {
+    use crate::ui::context::flags::OBJECT_YOU_OWNER;
+    let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let (east_west, north_south) = (Vec3::new(640.0, 340.0, 1.0), Vec3::new(340.0, 640.0, 1.0));
+    // the plaza stands well over the lagoon: under the plaza is not under
+    // the ground
+    let top = lowest_ground() - 3.0;
+    // (east, north) of the centre: each centre within the region
+    let pieces = [((-100.0, 0.0), north_south), ((100.0, 0.0), north_south), ((0.0, 100.0), east_west)];
+    let objects = pieces
+        .into_iter()
+        .zip(MINIMAP_SURROUND_IDS)
+        .map(|((at, size), id)| {
+            let pos = Vec3::new(center.x + at.0, center.y + at.1, top - size.z * 0.5);
+            let mut o = prim(
+                id,
+                pos,
+                Quat::IDENTITY,
+                size,
+                cube,
+                te([0.55, 0.6, 0.5, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                "",
+            );
+            o.update_flags &= !OBJECT_YOU_OWNER;
+            o
+        })
+        .collect();
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
+/// The local ids of `minimap_surround_event`'s objects, after those of
+/// `demo_map_meshes`.
+const MINIMAP_SURROUND_IDS: std::ops::Range<u32> = 9860..9863;
+
+/// The lowest ground of the demo region, the lagoon's bottom: the terrain
+/// (`height`) every 4 m, finer than its dunes.
+fn lowest_ground() -> f32 {
+    (0..=64)
+        .flat_map(|i| (0..=64).map(move |j| height(i as f32 * 4.0, j as f32 * 4.0)))
+        .fold(f32::INFINITY, f32::min)
+}
+
 #[cfg(test)]
 mod minimap_prim_tests {
     use super::*;
@@ -3480,6 +3531,28 @@ mod minimap_prim_tests {
         assert_eq!(overhead, 2);
         let roots = || objects.iter().filter(|o| o.parent_id == 0);
         assert!(roots().all(|o| o.position.truncate().distance(center.truncate()) < 45.0));
+    }
+
+    /// The surround is scenery to the maps, over the estate and under its
+    /// land and water, each piece rooted within the region.
+    #[test]
+    fn the_surround_scenario_is_scenery_over_the_estate() {
+        let center = Vec3::new(132.0, 126.0, 22.0);
+        let NetEvent::ObjectUpdates { handle, objects } = minimap_surround_event(center) else {
+            panic!("object updates expected");
+        };
+        assert_eq!(handle, HANDLE);
+        assert_eq!(objects.len(), 3);
+        for o in &objects {
+            assert!(MINIMAP_SURROUND_IDS.contains(&o.local_id) && o.parent_id == 0);
+            assert!(o.scale.max_element() > crate::build::MAX_PRIM_SCALE);
+            let off = (center.truncate() - o.position.truncate()).abs();
+            assert!(off.cmple(o.scale.truncate() * 0.5).all(), "{:?}", o.position);
+            // under the lagoon's bottom and its water (at 20 m)
+            let top = o.position.z + o.scale.z * 0.5;
+            assert!(top < lowest_ground() && top < 20.0, "{top}");
+            assert!((0.0..256.0).contains(&o.position.x) && (0.0..256.0).contains(&o.position.y));
+        }
     }
 }
 
@@ -7065,6 +7138,7 @@ pub fn events() -> Vec<NetEvent> {
                 || mode == "track"
                 || (mode == "worn" && wind)
                 || mode == "aura"
+                || mode == "crowd"
             {
                 continue;
             }
@@ -7125,9 +7199,10 @@ pub fn events() -> Vec<NetEvent> {
             add(collar);
             id += 1;
         }
-        if mode == "aura" {
+        if mode == "aura" || mode == "crowd" {
             // an aura worn on our avatar's chest, its particles against the
-            // body and the ground (no soft fade, as in the Legacy Viewer)
+            // body and the ground (no soft fade, as in the Legacy Viewer);
+            // `crowd`: amid more fountains than the particle limit allows
             let mut o = prim(
                 id,
                 Vec3::ZERO,
@@ -7189,10 +7264,17 @@ pub fn events() -> Vec<NetEvent> {
         id += 1;
     }
     // AURORA_DEMO_PARTICLES=load: a ring of 32 more fountains around the
-    // plaza, about 4 000 particles alive (the particle steps of the profile)
-    if particles_mode == "load" {
-        for i in 0..32 {
-            let a = i as f32 / 32.0 * std::f32::consts::TAU;
+    // plaza, about 4 000 particles alive (the particle steps of the profile).
+    // `crowd`: 96, about 12 000 wanted, more than any particle limit, with
+    // the aura worn above: a busy club where the limit is shared (#4558)
+    let fountains = match particles_mode.as_str() {
+        "load" => 32,
+        "crowd" => 96,
+        _ => 0,
+    };
+    if fountains > 0 {
+        for i in 0..fountains {
+            let a = i as f32 / fountains as f32 * std::f32::consts::TAU;
             let (x, y) = (cx + 14.0 * a.cos(), cy + 14.0 * a.sin());
             let mut o = prim(
                 id,
@@ -8133,6 +8215,39 @@ fn notification_samples(notifications: bool, inventory_offer: bool, menu: Option
             ),
             channel: -4242,
             buttons: labels.to_vec(),
+        });
+        return ev;
+    }
+    // `symbols` (#6686): a script's triangles, text as in Firestorm's
+    // dialogs, with each variation selector (which change nothing there); the
+    // message: symbols the text fonts have, the same with U+FE0F (still
+    // text), then emoji the text fonts have (text), those they lack (✅ ✨ ❌
+    // in Alchemy's list, ⏯ ❣ in no text face of Aurora) and those from
+    // U+1F000 (pictures).
+    if menu == "symbols" {
+        let labels = [
+            "▶ 25B6",
+            "▶\u{FE0E} +FE0E",
+            "▶\u{FE0F} +FE0F",
+            "► 25BA",
+            "⏵ 23F5",
+            "▸ 25B8",
+            "◀ 25C0",
+            "◄ 25C4",
+            "⏴ 23F4",
+            "▷ 25B7",
+            "▲ 25B2",
+            "▼ 25BC",
+        ];
+        ev.push(NetEvent::ScriptDialog {
+            sender: ([127, 0, 0, 1], 13000).into(),
+            object_id: Uuid::from_u128(0xF0),
+            object_name: aurora_i18n::tr!("demo-fountain").into(),
+            owner_name: aurora_i18n::tr!("demo-violet-wolf").into(),
+            owner_id: Uuid::nil(),
+            message: "▶ ◀ ✔ ♥ ☺ ↔\n▶\u{FE0F} ◀\u{FE0F} ✔\u{FE0F} ♥\u{FE0F} ☺\u{FE0F} ↔\u{FE0F}\n⌚ ⭐ ☕ ⚡ ✅ ✨ ❌ ⏯ ❣ 🔥 🌡".into(),
+            channel: -4243,
+            buttons: labels.iter().map(|l| (*l).to_owned()).collect(),
         });
         return ev;
     }
@@ -11274,6 +11389,8 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
             } else if *id == TEX_ORM_DISC {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 [if dx * dx + dy * dy < 256.0 { 255 } else { 0 }, 26, 255, 255]
+            } else if *id == deck::TEX_NO_GLOW {
+                [0, 0, 0, 255]
             } else if *id == TEX_PROJECTED {
                 let (dx, dy) = (fx - 31.5, fy - 31.5);
                 if dx * dx + dy * dy < 100.0 {
@@ -11416,6 +11533,8 @@ pub fn pbr_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
         list.push((legacy_bump::PBR_MATERIAL, legacy_bump::pbr_material()));
     }
     list.extend(neon_room::materials());
+    list.extend(deck::materials());
+    list.extend(dome::materials());
     list.extend(water::materials());
     list.extend(parked::materials());
     for (mat, double_sided) in MAT_PBR_SIDED.into_iter().zip([false, true]) {

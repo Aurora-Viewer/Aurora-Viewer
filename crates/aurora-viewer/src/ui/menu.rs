@@ -6,6 +6,7 @@
 //   llui/llresizebar.cpp, llui/llresizebar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, translucent menus)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -210,7 +211,7 @@ fn fitted<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
         return body(ui);
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(window_room(ui.ctx()).y)
         .show(ui, body)
         .inner
@@ -310,18 +311,30 @@ pub fn glaze(ctx: &egui::Context, p: &Palette) {
                         } else {
                             faded_tint
                         };
+                        // inside the border, its corners concentric with
+                        // the border's; the border again over it: the blur's
+                        // edge left bright pixels at each corner (human
+                        // report, 2026-12-14, the import window's Add files
+                        // menu)
                         shapes.push(aurora_render::glass_panel_faded(
                             rect.shrink(1.0),
-                            radius,
+                            (radius - 1.0).max(0.0),
                             tint.gamma_multiply(fade),
                             blur.unwrap_or(0.0) * fade,
                         ));
                     }
-                    if distinct.contains(&layer) {
+                    let edge = if distinct.contains(&layer) {
+                        p.muted_dim
+                    } else if p.panel_alpha < 255 {
+                        frame_border(p)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    if edge != Color32::TRANSPARENT {
                         shapes.push(egui::Shape::rect_stroke(
                             rect,
                             radius,
-                            Stroke::new(1.0, p.muted_dim.gamma_multiply(fade)),
+                            Stroke::new(1.0, edge.gamma_multiply(fade)),
                             egui::StrokeKind::Inside,
                         ));
                     }
@@ -1074,7 +1087,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    submenu.show(ui, response, noted(body));
+    show_submenu(ui, response, submenu, noted(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1378,9 +1391,77 @@ pub(crate) fn command_submenu(
         Sense::click_and_drag(),
     );
     if enabled {
-        egui::containers::menu::SubMenu::new().show(ui, &resp, noted(body));
+        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), noted(body));
     }
     resp
+}
+
+/// `SubMenu::show`, right in a layer egui scales too (the menus of the bars
+/// at their own scale, `bar_scale`). egui 0.37 compares the pointer, on the
+/// screen, with the rects of the row, of its menu and of the sub-menu in
+/// their layers' own points: a scaled menu opened the sub-menu of another
+/// row than the one under the pointer (#6015).
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: impl FnOnce(&mut Ui)) {
+    use egui::containers::menu::{MenuState, SubMenu};
+    let ctx = ui.ctx();
+    let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
+        submenu.show(ui, row, body);
+        return;
+    };
+    let id = SubMenu::id_from_widget_id(row.id);
+    let is_open = || MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let was_open = is_open();
+    // what sets egui's private `MenuState::ignore_hover`, read before egui
+    // handles it: Enter, Space or the right arrow on the focused row, or the
+    // focus that comes to it (Tab too, which egui leaves out: harmless, the
+    // next move of the pointer counts again)
+    let by_keyboard = row.gained_focus()
+        || (row.has_focus()
+            && ((row.clicked() && !row.clicked_by(egui::PointerButton::Primary)) || ctx.input(|i| i.key_pressed(egui::Key::ArrowRight))));
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect`, which it maps to the screen itself
+    let mut on_screen = row.clone();
+    on_screen.rect = to_screen.mul_rect(row.rect);
+    let shown = submenu.show(ui, &on_screen, body);
+
+    // An open sub-menu closes as the pointer comes to another row of its
+    // menu, unless it is on its way to the sub-menu: decided again here,
+    // from what is on the screen. Only once the pointer moved since the
+    // sub-menu opened or was last entered with the keyboard, so that a
+    // resting pointer leaves that one alone, as in egui.
+    let moved_id = id.with("pointer_moved");
+    let moving = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    let moved = was_open && !by_keyboard && (moving || ctx.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false));
+    ctx.data_mut(|d| d.insert_temp(moved_id, moved));
+    let (Some(shown), Some(pos)) = (shown, ctx.pointer_hover_pos()) else {
+        return;
+    };
+    if !moved || ctx.input(|i| i.pointer.any_click()) || ui.will_parent_close() || shown.response.should_close() {
+        return;
+    }
+    let sub = crate::ui::bar_scale::layer_rect_on_screen(ctx, shown.response.layer_id, shown.response.rect);
+    let towards = ctx.input(|i| i.pointer.is_moving_towards_rect(&sub));
+    let menu = MenuState::from_ui(ui, |_, stack| stack.unique_id);
+    let in_menu = ctx.layer_id_at(pos) == Some(row.layer_id)
+        && ctx
+            .read_response(menu)
+            .is_some_and(|menu| to_screen.mul_rect(menu.rect).contains(pos));
+    let other_row = in_menu && !on_screen.rect.contains(pos) && !shown.response.contains_pointer();
+    if !other_row {
+        return;
+    }
+    let open = is_open();
+    if open && !towards {
+        MenuState::from_ui(ui, |state, _| state.open_item = None);
+        ctx.request_repaint();
+    } else if !open && towards && moving {
+        // egui closed it on its way to a part of the sub-menu its own
+        // points do not reach
+        MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    }
+    if towards {
+        ctx.request_repaint();
+    }
 }
 
 /// Whether the sub-menu of the row about to be allocated in `ui` is open:
@@ -1888,7 +1969,7 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     // and the field stays in place (the popup, sized on the last frame,
     // would otherwise hold them to the height of the unfiltered menu)
     let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, body);
@@ -2473,7 +2554,7 @@ mod tests {
                         heading(ui, &p, "Recent");
                         item_keys(ui, &p, "history", long, "A region");
                         info_colored(ui, "history", long, p.muted, p.ink);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt(("set_width_rows", fixed))
                             .auto_shrink([false, true])
                             .show(ui, |ui| suggestion_row(ui, &p, "history", long, "", false));

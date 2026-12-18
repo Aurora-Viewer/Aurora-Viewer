@@ -1915,6 +1915,18 @@ impl Controller {
                 }
             }
         }
+        // An import preview's clip wins where it and a base motion (the AO's)
+        // move a joint at one authored priority, whichever started first: it
+        // leads the list, since the first state of a priority takes the
+        // channel. Priorities stay as authored; joints it does not key keep
+        // the base motions'.
+        if let Some((Some(target), _)) = self.preview_start
+            && let Some(at) = self.motions.iter().position(|m| m.id == target && m.stop.is_none())
+            && at > 0
+        {
+            let motion = self.motions.remove(at);
+            self.motions.insert(0, motion);
+        }
         self.advance_motions(now)
     }
 
@@ -3416,6 +3428,25 @@ mod tests {
         assert!((controller.playing(sample)[0].2 - 3.0).abs() < 1e-6);
     }
 
+    /// The import preview's clip leads the motions whichever started first,
+    /// so it wins an equal-priority tie with an AO motion started after it.
+    #[test]
+    fn the_previewed_clip_leads_a_motion_started_after_it() {
+        let xml = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/character/avatar_skeleton.xml")).expect("skeleton");
+        let rig = Rig::new(&Skeleton::parse(&xml).expect("parse"));
+        let (clip, ao) = (bend(&rig, 0.5, 0.0), bend(&rig, -0.5, 0.0));
+        let (imported, base) = (Uuid::from_u128(0x1), Uuid::from_u128(0x2));
+        let start = Instant::now();
+        let mut controller = Controller::default();
+        controller.set_preview_clock(Some((Some(imported), start)));
+        let get = |id: &Uuid| Some(if *id == imported { clip.clone() } else { ao.clone() });
+        controller.sync(&[signal(imported, 1, start)], start, get);
+        let later = start + Duration::from_secs(1);
+        controller.sync(&[signal(base, 2, later), signal(imported, 1, start)], later, get);
+        assert_eq!(controller.motions[0].id, imported, "the AO motion started later does not lead");
+        assert_eq!(controller.motions.len(), 2);
+    }
+
     /// The rig at rest must give the SL joint world matrices (own scale
     /// included): rigged meshes' inverse bind matrices are built for them.
     #[test]
@@ -4218,6 +4249,57 @@ mod tests {
             torso.abs() < 0.02 && torso_held.abs() < 0.02,
             "the torso keeps the stand: {torso_held} {torso}"
         );
+    }
+
+    /// A pose that keys the neck and head at LOW_PRIORITY (0) bends them
+    /// under HEAD_ROT (MEDIUM_PRIORITY, holding the head toward the
+    /// look-at target ahead), which reads as a stiff neck (#2390: the
+    /// same pose bends in Firestorm, where a cleared look-at stops
+    /// HEAD_ROT). With the head motion stopped (cleared, eyes ahead),
+    /// the bend shows again; at MEDIUM_PRIORITY and above the bend holds
+    /// against HEAD_ROT either way.
+    #[test]
+    fn a_low_priority_neck_bend_shows_again_when_the_head_motion_stops() {
+        let rig = rig();
+        let run = |priority: i32, look: Option<Vec3>, cleared: bool| {
+            let mut animation = swing(&rig).anim.clone();
+            animation.looping = true;
+            animation.base_priority = priority;
+            animation.joints = [("mTorso", 0.30f32), ("mNeck", 0.30), ("mHead", 0.20)]
+                .into_iter()
+                .map(|(name, pitch)| aurora_assets::JointMotion {
+                    joint_name: name.into(),
+                    priority,
+                    rot_keys: vec![aurora_assets::anim::RotKey {
+                        time: 0.0,
+                        rotation: Quat::from_rotation_y(pitch),
+                    }],
+                    pos_keys: Vec::new(),
+                })
+                .collect();
+            let animation = Arc::new(BoundAnim::bind(animation, &rig));
+            let t0 = Instant::now();
+            let mut controller = synchronized_controller();
+            controller.sync(&[signal(Uuid::from_u128(7), 1, t0)], t0, |_| Some(animation.clone()));
+            controller.look = look;
+            controller.look_cleared = cleared;
+            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+            for i in 0..=60 {
+                controller.evaluate(&rig, t0 + Duration::from_secs_f32(i as f32 * 0.05), None, &mut pose);
+            }
+            let rot = |name: &str| Mat4::from_cols_array_2d(&pose[rig.names[name]]).to_scale_rotation_translation().1;
+            let f = (rot("mChest").inverse() * rot("mHead")) * Vec3::X;
+            (-f.z).atan2((f.x * f.x + f.y * f.y).sqrt())
+        };
+        let ahead = Some(Vec3::new(2.0, 0.0, 0.0));
+        let flattened = run(0, ahead, false);
+        assert!(flattened.abs() < 0.05, "HEAD_ROT flattens a LOW_PRIORITY neck bend: {flattened}");
+        let shown = run(0, None, true);
+        assert!(shown > 0.35, "the bend shows again with the head motion stopped: {shown}");
+        for priority in [1, 4] {
+            let held = run(priority, ahead, false);
+            assert!(held > 0.35, "priority {priority} holds its bend against HEAD_ROT: {held}");
+        }
     }
 
     /// An animation that turns the body round (a walk in circles) with

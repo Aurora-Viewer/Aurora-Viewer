@@ -20,10 +20,13 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix) and Kitty Barnett (Catznip viewer, group chat snooze)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -33,6 +36,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (typing animation during emotes)
 //   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
@@ -924,6 +928,21 @@ impl ChatUi {
         self.show_profile = false;
         self.contacts = false;
         self.conv_focus_request = true;
+    }
+
+    /// Show what follows a closed conversation (`keys::after_close`). The
+    /// nearby chat torn off into its own window is not brought back for it:
+    /// closing an IM leaves a window the user minimized or moved away alone.
+    /// The selection stays on the closed conversation then, and
+    /// `select_main` picks what the window shows next, once it is closed:
+    /// selecting the nearby chat here would draw it in the window for one
+    /// pass and mark its lines read (`mark_read`) while its own window
+    /// stays minimized.
+    fn select_after_close(&mut self, next: Option<uuid::Uuid>) {
+        if next.is_none() && self.popped.contains(None) {
+            return;
+        }
+        self.select_tab(next);
     }
 
     /// The style of the settings, every frame. A change made in the
@@ -3780,7 +3799,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -4389,7 +4408,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4847,7 +4866,7 @@ pub fn show(
         && actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == closed))
     {
         let next = keys::after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
     }
     select_main(st, open);
@@ -4947,7 +4966,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });

@@ -6,6 +6,7 @@
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner steps)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -350,7 +351,7 @@ fn spinner(
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
     // onDownBtn, which step from the typed text and commit it; here the
     // wheel leaves a field being typed in alone, as a spin arrow pressed
-    // while typing does (TASKS.md). With the window's "wheel on hover" off
+    // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
     let (take, typed_keeps) = wheel_targets(ui, &r);
@@ -827,7 +828,7 @@ mod tests {
             };
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     shown.gap = ui.min_rect().min + egui::vec2(12.0, 8.0);
                     shown.field = ui.cursor().min + egui::vec2(20.0, 10.0);
@@ -1274,7 +1275,7 @@ mod tests {
             let mut offset = 0.0;
             let mut current = value.get();
             let mut output = ctx.run_ui(input(time, events), |ui| {
-                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                let scrolled = crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.add_space(30.0);
                     field = ui.cursor().min + egui::vec2(20.0, 10.0);
                     edit = spin(ui, &mut current, 1.0, 0.0..=100.0, 2, 90.0, false);
