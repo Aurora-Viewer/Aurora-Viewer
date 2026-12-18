@@ -287,13 +287,24 @@ fn duplicates(inv: &Inventory, matched: PathMatch) -> Option<(Uuid, String)> {
     same.next().map(|_| (parent, name))
 }
 
+/// One folder a typed path could go on with, as its completion row shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Completion {
+    pub id: Uuid,
+    /// The folder's menu label (`Habits (Clothing)` for a translated one).
+    pub label: String,
+    /// The parent's path when two parents both match, else empty: the
+    /// row's muted detail.
+    pub parent: String,
+}
+
 /// The folders a typed path could go on with: the subfolders of its
 /// complete part, with menu labels. Tab builds the path from the ID.
-pub(crate) fn completions(inv: &Inventory, base: Uuid, text: &str) -> Vec<(Uuid, String)> {
+pub(crate) fn completions(inv: &Inventory, base: Uuid, text: &str) -> Vec<Completion> {
     completions_with(inv, base, text, folder_name)
 }
 
-fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<(Uuid, String)> {
+fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<Completion> {
     let (head, tail) = match text.rfind(SEPARATOR) {
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
@@ -324,20 +335,17 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         .flatten()
         .flat_map(|parent| {
             let tail = &tail;
-            let prefix = show_parent.then(|| path_text(inv, base, parent));
+            let parent_path = if show_parent { path_text(inv, base, parent) } else { String::new() };
             subfolders_with(inv, parent, &display_name)
                 .into_iter()
                 .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
-                .map(move |(id, label)| {
-                    let choice = folder_choice(label, &path_component(inv, id));
-                    let name = match &prefix {
-                        Some(path) => format!("{path}{SEPARATOR}{choice}"),
-                        None => choice,
-                    };
-                    (id, name)
+                .map(move |(id, label)| Completion {
+                    id,
+                    label: folder_choice(label, &path_component(inv, id)),
+                    parent: parent_path.clone(),
                 })
         })
-        .filter(|(id, _)| seen.insert(*id))
+        .filter(|c| seen.insert(c.id))
         .take(COMPLETIONS)
         .collect()
 }
@@ -405,7 +413,7 @@ pub(super) fn show(
         menu::dropdown(&more, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
             for folder in path[..start].iter().rev() {
                 let name = folder_name(inv, *folder);
-                if menu::item_keys(ui, p, "folder-filled", &name, &path_detail(inv, *folder, &name)) {
+                if menu::item_detail(ui, p, "folder-filled", &name, &path_detail(inv, *folder, &name)) {
                     chosen = Some(*folder);
                 }
             }
@@ -420,19 +428,24 @@ pub(super) fn show(
         let last = index + 1 == path.len();
         let name = folder_name(inv, *folder);
         let detail = path_detail(inv, *folder, &name);
-        if !detail.is_empty() {
-            ui.add(egui::Label::new(egui::RichText::new(detail).monospace().size(11.0).color(p.muted)).extend());
-        }
-        let link = if last {
+        let mut link = if last {
             ui.add(
                 egui::Label::new(sheet::semibold(ui, &name, 13.0, p.ink))
                     .truncate()
+                    // the hover text below already holds the whole name
+                    .show_tooltip_when_elided(detail.is_empty())
                     .sense(Sense::click()),
             )
         } else {
             ui.add(egui::Label::new(egui::RichText::new(&name).size(13.0).color(p.muted)).sense(Sense::click()))
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
         };
+        // a translated system folder keeps its stored name (the one a typed
+        // path uses) out of the bar, as Firestorm does, but in its hover
+        // text, written as Move To writes it: `Habits (Clothing)`
+        if !detail.is_empty() {
+            link = link.on_hover_text(folder_choice(name.clone(), &detail));
+        }
         #[cfg(test)]
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique(("inventory_crumb", *folder)), link.rect));
@@ -550,8 +563,8 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             edit.pick = edit.pick.and_then(|n| n.checked_sub(1));
         }
     }
-    if tab && let Some((id, _)) = options.get(edit.pick.unwrap_or(0)) {
-        edit.complete(inv, base, *id);
+    if tab && let Some(option) = options.get(edit.pick.unwrap_or(0)) {
+        edit.complete(inv, base, option.id);
     }
     let field = egui::TextEdit::singleline(&mut edit.text)
         .id(ui.scope_id().with("inventory_path_field"))
@@ -581,11 +594,12 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
             .fixed_pos(below)
             .show(ui.ctx(), |ui| {
                 egui::Frame::menu(ui.style()).show(ui, |ui| {
-                    ui.set_max_width(420.0);
                     ui.set_min_width(r.rect.width().min(420.0));
-                    for (n, (id, name)) in options.iter().enumerate() {
-                        if ui.add(egui::Button::selectable(edit.pick == Some(n), name).wrap()).clicked() {
-                            chosen = Some(*id);
+                    for (n, option) in options.iter().enumerate() {
+                        // the parent's path, muted at the right end, tells
+                        // two folders of the same name apart
+                        if menu::suggestion_row(ui, p, "folder-filled", &option.label, &option.parent, edit.pick == Some(n)).clicked() {
+                            chosen = Some(option.id);
                         }
                     }
                 });
@@ -598,8 +612,8 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         return;
     }
     if enter_key {
-        if let Some((id, _)) = edit.pick.and_then(|n| options.get(n)) {
-            chosen = Some(*id);
+        if let Some(option) = edit.pick.and_then(|n| options.get(n)) {
+            chosen = Some(option.id);
         } else if let Some(id) = edit.completed {
             if !chain(inv, base, id).is_empty() {
                 chosen = Some(id);
@@ -925,13 +939,17 @@ mod tests {
         let (mut inv, root) = tree();
         let clothing = Uuid::from_u128(2);
         inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
-        let suggestion = vec![(clothing, "Habits (Clothing)".into())];
+        let suggestion = vec![Completion {
+            id: clothing,
+            label: "Habits (Clothing)".into(),
+            parent: String::new(),
+        }];
         assert_eq!(completions_with(&inv, root, "~/clo", french_name), suggestion);
         assert_eq!(completions_with(&inv, root, "~/HAB", french_name), suggestion);
         assert_eq!(
             completions_with(&inv, root, "~/", french_name)
                 .iter()
-                .filter(|(id, _)| *id == clothing)
+                .filter(|c| c.id == clothing)
                 .count(),
             1
         );
@@ -951,8 +969,16 @@ mod tests {
         assert_eq!(
             completions_with(&inv, clothing, "Habits/Shi", french_name),
             [
-                (relative_shirts, "Clothing/Habits/Shirts".to_owned()),
-                (top_shirts, "Clothing/Shirts".to_owned())
+                Completion {
+                    id: relative_shirts,
+                    label: "Shirts".into(),
+                    parent: "Clothing/Habits".into(),
+                },
+                Completion {
+                    id: top_shirts,
+                    label: "Shirts".into(),
+                    parent: "Clothing".into(),
+                }
             ]
         );
         let stored_path = path_text(&inv, clothing, top_shirts);
@@ -973,7 +999,7 @@ mod tests {
         let ids = |text| {
             completions_with(&inv, clothing, text, french_name)
                 .into_iter()
-                .map(|(id, _)| id)
+                .map(|c| c.id)
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids("Habits/Shi"), [absolute]);
@@ -997,7 +1023,7 @@ mod tests {
     #[test]
     fn completions_list_the_matching_subfolders_in_natural_order() {
         let (inv, root) = tree();
-        let names = |text: &str| completions(&inv, root, text).into_iter().map(|(_, p)| p).collect::<Vec<_>>();
+        let names = |text: &str| completions(&inv, root, text).into_iter().map(|c| c.label).collect::<Vec<_>>();
         assert_eq!(names("Clothing/sh"), vec!["Shirts", "Shoes"]);
         assert_eq!(names("~/Item"), vec!["Item 9", "Item 10"]);
         // the root's translated name still leads to the same folders

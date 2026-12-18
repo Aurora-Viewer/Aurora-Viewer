@@ -96,6 +96,17 @@ impl MoveTo {
 }
 
 fn destinations(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Vec<Destination> {
+    destinations_with(inv, ids, protected, folder_name)
+}
+
+/// [`destinations`] with the folder labels of `display_name` (a language
+/// of the tests' choosing).
+fn destinations_with(
+    inv: &Inventory,
+    ids: &[Uuid],
+    protected: &HashSet<Uuid>,
+    display_name: impl Fn(&Inventory, Uuid) -> String + Sync,
+) -> Vec<Destination> {
     if ids.is_empty() || ids.iter().any(|id| !rules::relocatable(inv, *id, protected)) {
         return Vec::new();
     }
@@ -123,7 +134,7 @@ fn destinations(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Vec
                 }
                 parts.push(path_component(inv, current));
                 if current == inv.root {
-                    let name = folder_choice(folder_name(inv, id), parts.first()?);
+                    let name = folder_choice(display_name(inv, id), parts.first()?);
                     parts.reverse();
                     return Some(Destination {
                         id,
@@ -417,6 +428,49 @@ mod tests {
         picker.update(&egui::Context::default(), &inv, &HashSet::new());
         assert!(picker.visible.is_empty());
         assert!(picker.selected.is_none());
+    }
+
+    #[test]
+    fn a_translated_system_folder_shows_its_stored_name_beside_a_resident_folder_of_that_label() {
+        let mut inv = fixture();
+        let root = inv.root;
+        for (n, parent, name, kind) in [
+            (8400, root, "Clothing", 5),
+            (8401, root, "Habits", -1),
+            (8402, id(8400), "Shirts", -1),
+        ] {
+            inv.folders.insert(
+                id(n),
+                Folder {
+                    info: InvFolder {
+                        id: id(n),
+                        parent,
+                        name: name.into(),
+                        type_default: kind,
+                        ..Default::default()
+                    },
+                    children: Vec::new(),
+                    items: Vec::new(),
+                    state: FetchState::Fetched,
+                    library: false,
+                },
+            );
+            inv.folders.get_mut(&parent).expect("parent").children.push(id(n));
+        }
+        let french = |inv: &Inventory, folder: Uuid| folder_name_with(inv, folder, "fr", |key| aurora_i18n::text_in("fr", key));
+        let rows = destinations_with(&inv, &[id(8100)], &HashSet::new(), french);
+        let row = |n| rows.iter().find(|row| row.id == id(n)).expect("a destination");
+        let top = folder_name(&inv, root);
+        // the system folder: its label and stored name; its path the stored names
+        assert_eq!(row(8400).name, "Habits (Clothing)");
+        assert_eq!(row(8400).search, "habits (clothing)");
+        assert_eq!(row(8400).path, format!("{top} / Clothing"));
+        // the resident's own folder: its name alone, a path of its own
+        assert_eq!(row(8401).name, "Habits");
+        assert_eq!(row(8401).path, format!("{top} / Habits"));
+        // a folder under the system folder keeps the stored name in its path
+        assert_eq!(row(8402).name, "Shirts");
+        assert_eq!(row(8402).path, format!("{top} / Clothing / Shirts"));
     }
 
     #[test]
