@@ -1,9 +1,9 @@
 //! Detailed probes of the network side (AURORA_PROFILE): every UDP message
 //! type in and out, the kinds of object updates, and the HTTP requests by
 //! kind of asset and by host. Off by default: each counting point first
-//! reads one flag ([`enabled`]), and costs a few relaxed atomic additions
-//! once it is on; nothing allocates or locks per packet. The viewer turns
-//! it on and writes what [`take_messages`], [`take_objects`] and
+//! reads one flag ([`enabled`]). While on, each UDP message updates its own
+//! counter without allocating or locking. The viewer turns it on
+//! and writes what [`take_messages`], [`take_objects`] and
 //! [`take_http`] return as its `msg summary` and `http summary` lines, every
 //! 10 s (deep_profile.rs; docs/TESTING.md#profiling lists the fields).
 
@@ -182,28 +182,38 @@ fn id_of(slot: usize) -> MsgId {
     }
 }
 
+// Each slot holds a count in the upper 24 bits and bytes in the lower 40.
+// Per sampling window that allows 16,777,215 packets and just under 1 TiB
+// per message type and direction, beyond the throughput of a viewer circuit.
+const MESSAGE_BYTE_BITS: u32 = 40;
+const MESSAGE_COUNT_UNIT: u64 = 1 << MESSAGE_BYTE_BITS;
+const MESSAGE_BYTE_MASK: u64 = MESSAGE_COUNT_UNIT - 1;
+
 struct MsgTable {
-    count: [[AtomicU64; SLOTS]; 2],
-    bytes: [[AtomicU64; SLOTS]; 2],
+    slots: [[AtomicU64; SLOTS]; 2],
 }
 
-static MESSAGES: MsgTable = MsgTable {
-    count: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-    bytes: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
-};
+impl MsgTable {
+    const fn new() -> Self {
+        Self {
+            slots: [const { [const { AtomicU64::new(0) }; SLOTS] }; 2],
+        }
+    }
 
-fn count_message(dir: usize, id: MsgId, bytes: usize) {
-    if let Some(s) = slot(id) {
-        MESSAGES.count[dir][s].fetch_add(1, Relaxed);
-        MESSAGES.bytes[dir][s].fetch_add(bytes as u64, Relaxed);
+    fn record(&self, dir: usize, id: MsgId, bytes: usize) {
+        if let Some(s) = slot(id) {
+            self.slots[dir][s].fetch_add(MESSAGE_COUNT_UNIT | bytes as u64, Relaxed);
+        }
     }
 }
+
+static MESSAGES: MsgTable = MsgTable::new();
 
 /// A packet came in carrying message `id`, `bytes` long on the wire.
 #[inline]
 pub fn message_in(id: MsgId, bytes: usize) {
     if enabled() {
-        count_message(0, id, bytes);
+        MESSAGES.record(0, id, bytes);
     }
 }
 
@@ -214,7 +224,7 @@ pub fn message_out(payload: &[u8], bytes: usize) {
     if enabled()
         && let Ok((id, _)) = MsgId::decode(payload)
     {
-        count_message(1, id, bytes);
+        MESSAGES.record(1, id, bytes);
     }
 }
 
@@ -229,21 +239,29 @@ pub struct MessageCount {
 /// The messages of the period, in then out, each list from the most bytes
 /// down (types not seen left out); the counts start again from nothing.
 pub fn take_messages() -> [Vec<MessageCount>; 2] {
-    std::array::from_fn(|dir| {
-        let mut out: Vec<MessageCount> = (0..SLOTS)
-            .filter_map(|s| {
-                let count = MESSAGES.count[dir][s].swap(0, Relaxed);
-                let bytes = MESSAGES.bytes[dir][s].swap(0, Relaxed);
-                (count > 0).then(|| MessageCount {
-                    name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
-                    count,
-                    bytes,
+    MESSAGES.take()
+}
+
+impl MsgTable {
+    fn take(&self) -> [Vec<MessageCount>; 2] {
+        std::array::from_fn(|dir| {
+            let mut out: Vec<MessageCount> = (0..SLOTS)
+                .filter_map(|s| {
+                    // Drain both fields together so a packet stays in one sample.
+                    let packed = self.slots[dir][s].swap(0, Relaxed);
+                    let count = packed >> MESSAGE_BYTE_BITS;
+                    let bytes = packed & MESSAGE_BYTE_MASK;
+                    (count != 0).then(|| MessageCount {
+                        name: aurora_msg::message_info(id_of(s)).map_or("?", |i| i.name),
+                        count,
+                        bytes,
+                    })
                 })
-            })
-            .collect();
-        out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
-        out
-    })
+                .collect();
+            out.sort_by(|a, b| b.bytes.cmp(&a.bytes).then(b.count.cmp(&a.count)));
+            out
+        })
+    }
 }
 
 /// Adds the messages of `other` to `acc` (the same lists for a longer
@@ -781,6 +799,54 @@ mod tests {
             assert_eq!(id_of(s), id);
         }
         assert_eq!(slot(MsgId::Low(5000)), None);
+    }
+
+    #[test]
+    fn udp_sample_preserves_the_largest_representable_totals() {
+        let id = MsgId::High(1);
+        let table = MsgTable::new();
+        let max_count = u64::MAX >> MESSAGE_BYTE_BITS;
+        let slot = &table.slots[0][slot(id).unwrap()];
+        slot.store(((max_count - 1) << MESSAGE_BYTE_BITS) | (MESSAGE_BYTE_MASK - 128), Relaxed);
+        table.record(0, id, 128);
+        let [incoming, outgoing] = table.take();
+        assert_eq!(incoming.len(), 1);
+        assert_eq!((incoming[0].count, incoming[0].bytes), (max_count, MESSAGE_BYTE_MASK));
+        assert!(outgoing.is_empty());
+        assert!(table.take().iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn concurrent_udp_samples_keep_packet_counts_and_bytes_together() {
+        const PACKETS: u64 = 20_000;
+        const BYTES_PER_PACKET: usize = 128;
+        let table = MsgTable::new();
+        let start = std::sync::Barrier::new(2);
+        let mut total_packets = 0;
+        let mut sample = || {
+            let [incoming, outgoing] = table.take();
+            assert!(outgoing.is_empty());
+            for row in incoming {
+                assert_eq!(row.bytes, row.count * BYTES_PER_PACKET as u64);
+                total_packets += row.count;
+            }
+        };
+        std::thread::scope(|scope| {
+            let producer = scope.spawn(|| {
+                start.wait();
+                for _ in 0..PACKETS {
+                    table.record(0, MsgId::High(1), BYTES_PER_PACKET);
+                }
+            });
+            start.wait();
+            while !producer.is_finished() {
+                sample();
+            }
+            producer.join().unwrap();
+        });
+        sample();
+        assert_eq!(total_packets, PACKETS);
+        assert!(table.take().iter().all(Vec::is_empty));
     }
 
     #[test]
