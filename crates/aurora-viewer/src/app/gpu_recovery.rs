@@ -103,6 +103,12 @@ impl App {
         if !std::mem::take(&mut self.settings.new_profile) {
             return;
         }
+        if crate::cli::get().safe {
+            // `--safe` chose the level already (safe_graphics.rs)
+            log::info!("new profile: the safe graphics of --safe kept");
+            self.settings.save();
+            return;
+        }
         let system_mb = {
             use sysinfo::{MemoryRefreshKind, RefreshKind, System};
             let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
@@ -198,6 +204,15 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
     }
 }
 
+/// Until when one more loss closes the viewer ([`loss_step`]'s third): the
+/// oldest loss `history` counts, plus [`LOSS_SPAN`], once it holds two.
+/// Preferences asks before raising the graphics level until then (#6169).
+pub(super) fn close_risk_until(history: &std::collections::VecDeque<Instant>) -> Option<Instant> {
+    (history.len() >= 2)
+        .then(|| history.front().map(|first| *first + LOSS_SPAN))
+        .flatten()
+}
+
 /// Whether a loss at `now` begins a run of losses: none in the last
 /// [`LOSS_SPAN`], as [`loss_step`] counts them (before it notes this one).
 /// The crash report names the state at that loss (`crash::STATE_AT_LOSS`).
@@ -219,6 +234,21 @@ pub(super) fn enabled(setting: bool) -> bool {
 /// then would miss the textures egui sent before.
 pub(super) fn shadow_kept() -> bool {
     forced() != Some(false)
+}
+
+/// What the crash report says of a renderer that did not start again: the
+/// kind of error, never its text.
+fn restart_failure(error: &aurora_render::RenderError) -> crate::crash::RestartFailure {
+    use crate::crash::RestartFailure;
+    use aurora_render::RenderError;
+    match error {
+        RenderError::NoAdapter(_) => RestartFailure::NoAdapter,
+        RenderError::Device(_) => RestartFailure::Device,
+        RenderError::Surface(_) => RestartFailure::Surface,
+        RenderError::DeviceLost => RestartFailure::DeviceLost,
+        RenderError::VideoMemoryFull => RestartFailure::VideoMemoryFull,
+        RenderError::Lacks { .. } => RestartFailure::Lacks,
+    }
 }
 
 /// `AURORA_GPU_RECOVERY`: `1` on, `0` off, whatever the setting.
@@ -293,6 +323,9 @@ impl App {
             return false;
         };
         crate::crash::gpu_recovered(started.elapsed().as_millis(), safe);
+        // a third loss within minutes closes: Preferences asks before the
+        // level goes up until then (`ui::options::preset_choice`)
+        self.options_ui.gpu_close_risk_until = close_risk_until(&self.gpu_losses);
         log::warn!(
             "GPU recovery: new window and renderer in {} ms{}",
             started.elapsed().as_millis(),
@@ -358,21 +391,25 @@ impl App {
     /// The wait holds the event loop, as the whole recovery does (it made
     /// the new renderer in up to 11 s in the crash reports): on this path
     /// the viewer used to end. Making the recovery wait in the event loop
-    /// instead is noted in TASKS.md.
+    /// instead is noted in the AV plan.
     fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
         // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
-        // device lost while it starts, with wgpu's panic (docs/TESTING.md)
-        let demo_fail = self.demo && std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").is_some();
+        // device lost while it starts, with wgpu's panic; =all: every start
+        // does, and the recovery gives up (docs/TESTING.md)
+        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").filter(|_| self.demo);
+        let demo_fail_all = demo_fail.as_deref().is_some_and(|value| value == "all");
+        let demo_fail = demo_fail.is_some();
         for attempt in 1..=RESTART_ATTEMPTS {
             let window = match self.open_window(event_loop, plan) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("GPU recovery: cannot create a window: {e}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Window, true);
                     return None;
                 }
             };
             match aurora_render::start_guarded(|| {
-                if demo_fail && attempt == 1 {
+                if demo_fail && (attempt == 1 || demo_fail_all) {
                     panic!(
                         "Failed to get mapped range for buffer created with mapped_at_creation: Buffer with '' label is invalid (AURORA_DEMO_GPU_RESTART_FAIL)"
                     );
@@ -382,13 +419,16 @@ impl App {
                 Ok(Ok(renderer)) => return Some((window, renderer)),
                 Ok(Err(aurora_render::RenderError::DeviceLost)) => {
                     log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::DeviceLost, attempt == RESTART_ATTEMPTS);
                 }
                 Ok(Err(e)) => {
                     log::error!("GPU recovery: no new renderer: {e}");
+                    crate::crash::gpu_restart_failed(restart_failure(&e), true);
                     return None;
                 }
                 Err(panic) => {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Panicked, attempt == RESTART_ATTEMPTS);
                 }
             }
             // a start that panicked may have no loss on record, and a reopen
@@ -396,6 +436,9 @@ impl App {
             crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
+                // the next start begins: until this line the report says
+                // the session ended before it
+                crate::crash::gpu_restart_retried();
             }
         }
         None
@@ -501,7 +544,10 @@ mod tests {
         let t = Instant::now();
         let m = |n: u64| Duration::from_secs(n * 60);
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
+        assert_eq!(close_risk_until(&history), None);
         assert_eq!(loss_step(&mut history, t + m(2)), LossStep::RecoverSafe);
+        // one more loss closes until the first is five minutes old
+        assert_eq!(close_risk_until(&history), Some(t + LOSS_SPAN));
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::Close);
         // losses far apart each recover as the first
         let mut history = std::collections::VecDeque::new();

@@ -6267,7 +6267,6 @@ ui-options-private-edit-beam = Nascondi raggio di modifica
 ui-options-private-edit-beam-help = Nasconde completamente il raggio durante la modifica o la presa di oggetti, sia sul tuo schermo sia per gli altri. Non modifica gli indizi del bersaglio né i raggi per consegna o rilascio.
 ui-options-private-look-at-help = Gli altri vedono l'avatar guardare dritto davanti a sé invece che dove si sta guardando.
 ui-options-private-local-look-at = Non inviare nessuno sguardo, nemmeno a me
-ui-options-private-local-look-at-help = La testa e gli occhi dell'avatar guardano dritto davanti invece che verso ciò che si guarda, anche nella propria visuale. Con l'opzione qui sopra, non viene inviato proprio nulla
 ui-options-limit-look-at-distance = Limita la distanza (dalla testa)
 ui-options-head-follows-mouse = La testa segue il mouse
 ui-options-head-vertical-range = Intervallo verticale
@@ -7512,7 +7511,6 @@ login-camera-limits-title = I limiti della camera sono di nuovo attivi
 login-camera-limits = Come nel Legacy Viewer, la camera resta di nuovo entro la distanza di disegno e si ferma davanti a muri e oggetti. Per disattivarli di nuovo: Preferenze › Camera › Comportamento, “Camera senza limiti” e “Disattiva le collisioni della camera”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferenze della camera
-ui-perf-downloaded = Scaricato
 common-teleport-2 = Teleport
 common-teleport-accepted = Teleport accettato…
 world-mod-teleporting = Teleport in corso…
@@ -8795,7 +8793,6 @@ ui-bars-conversations-open = Conversazioni aperte
 ui-bars-conversations-no-nearby-flash = Non lampeggiare per la chat locale
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " non lette)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB di memoria video rilevati" }
-ui-perf-active-queued = { $value0 }{ " attivi · " }{ $value1 }{ " in coda" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " cieli · " }{ $value1 }{ " acque · " }{ $value2 }{ " cicli giornata" }
 ui-land-access-entries-imported = { $value0 }{ " voci importate." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " oggetti spostati nel Cestino" }
@@ -14032,10 +14029,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identificatore dell'oggetto live non valido o duplicato.
 blender-live-connection = Connessione
 blender-live-objects = Oggetti
-blender-live-plugins = Plugin
-blender-shape-send = Aggiungi uno scheletro con il mio corpo
 import-preview-bend = Piegatura di prova (°)
-blender-shape-apply = Applica il mio corpo allo scheletro selezionato
 blender-shape-missing = Il corpo indossato e i suoi permessi nell'inventario devono essere caricati prima.
 blender-shape-no-modify = Questo corpo non può essere modificato in Second Life. Il trasferimento non è disponibile.
 blender-shape-sending = Trasferimento del corpo…
@@ -14043,9 +14037,7 @@ blender-shape-changed = Il corpo indossato o i suoi permessi di modifica sono ca
 blender-shape-failed = Trasferimento del corpo non riuscito: { $error }
 blender-shape-invalid = Questo corpo non contiene una definizione di avatar valida e utilizzabile.
 blender-shape-too-large = Questo corpo supera il limite di trasferimento di 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Cerca Blender
-blender-live-choose-blender = Installa in Blender…
 blender-live-choose-executable = Scegli l'eseguibile di Blender in cui installare il plugin
 blender-live-choosing = Scelta dell'eseguibile di Blender…
 blender-live-checking = Controllo del Blender selezionato…
@@ -14070,7 +14062,6 @@ blender-live-invalid-executable = Scegliere l'eseguibile di Blender (blender.exe
 blender-live-installer-timeout = Blender non ha terminato in tempo. Riprovare l'operazione. I file precedenti vengono salvati in una copia di sicurezza durante l'installazione.
 blender-live-installer-no-report = Blender non è riuscito a completare questa operazione. Verificare che questo eseguibile si avvii normalmente, poi riprovare.
 blender-live-empty = Nessun oggetto in questa anteprima.
-blender-live-visible = Mostra questo oggetto sul mio avatar
 blender-live-upload = Importa
 blender-live-restore = Ripristina gli oggetti rimossi
 blender-live-upload-frozen = Istantanea di LiveMesh. Ulteriori modifiche live non cambiano questa bozza. Usare di nuovo Importa per una nuova istantanea.
@@ -14097,7 +14088,6 @@ blender-live-invalid-color = Superficie vuota o colore del materiale non valido.
 blender-live-invalid-weights = Vertice senza pesi, normale non valida o indice di giuntura non valido.
 blender-live-invalid-revision = Le revisioni devono aumentare all'interno di una connessione.
 blender-live-port = Porta
-blender-live-addon-outdated = Il plugin di Blender è obsoleto e non può connettersi. Aggiornarlo nella scheda Plugin, poi riavviare Blender.
 blender-live-stopped = Anteprima disattivata
 blender-live-start = Attiva l'anteprima
 blender-live-stop = Ferma e rimuovi
@@ -14110,7 +14100,6 @@ blender-live-counts =
         [one] { $triangles } triangolo
        *[other] { $triangles } triangoli
     }
-blender-live-revision = Revisione { $revision }
 blender-live-error = Anteprima: { $error }
 blender-live-no-avatar = L'avatar non è ancora disponibile. Inviare di nuovo quando compare.
 blender-live-instructions = In Blender, installare Aurora LiveMesh, selezionare le mesh, poi aprire Barra laterale › Aurora › Connect to Aurora.
@@ -14174,17 +14163,6 @@ blender-live-invalid-link = Parentela dell'oggetto live non valida.
 blender-object-root = { $name } (radice)
 blender-object-child = { $name } — collegato a { $root }
 blender-object-child-frame = Posizione e rotazione relative alla radice: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } oggetto
-       *[other] { $objects } oggetti
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prim
-    } · { $triangles ->
-        [one] { $triangles } triangolo
-       *[other] { $triangles } triangoli
-    }
 blender-object-linkset = { $name } — radice #1 · { $prims } prim
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Permessi in blocco

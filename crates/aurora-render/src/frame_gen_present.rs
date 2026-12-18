@@ -132,6 +132,7 @@ pub(crate) fn opened() -> bool {
 pub(crate) fn open_with_present_queue(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor,
+    fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     use wgpu::hal;
     if !present_queue() {
@@ -149,9 +150,13 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
+    let mut fault_feature = fault.feature();
     // SAFETY: the callback only raises the first family's queue count to
-    // two, which the family offers; it removes nothing.
-    let opened = unsafe {
+    // two, which the family offers, and adds the driver's fault report
+    // where it is offered (its feature outliving the call); it removes
+    // nothing. A refusal is wgpu-hal's panic, taken as the error while the
+    // fault report is asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,
@@ -159,13 +164,14 @@ pub(crate) fn open_with_present_queue(
             Some(Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs| {
                 let first = args.queue_create_infos[0];
                 args.queue_create_infos[0] = first.queue_priorities(&PRIORITIES);
+                fault.add(args.extensions, args.create_info, &mut fault_feature);
             })),
         )
-    };
+    });
     drop(hal_adapter);
     let opened = match opened {
         Ok(opened) => opened,
-        Err(e) => return Some(Err(format!("{e}"))),
+        Err(e) => return Some(Err(e)),
     };
     // SAFETY: the device was opened from this adapter with its features.
     let device = unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(opened, descriptor) }.map_err(|e| e.to_string());
@@ -180,6 +186,7 @@ pub(crate) fn open_with_present_queue(
 pub(crate) fn open_with_present_queue(
     _adapter: &wgpu::Adapter,
     _descriptor: &wgpu::DeviceDescriptor,
+    _fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     None
 }
@@ -360,6 +367,7 @@ impl Presenter {
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        lost: &crate::device_lost::DeviceLost,
         surface: Arc<wgpu::Surface<'static>>,
         config: &wgpu::SurfaceConfiguration,
     ) -> Presenter {
@@ -449,6 +457,7 @@ impl Presenter {
             rate_since: Instant::now(),
             rate_counts: (0, 0),
             ending: ending.clone(),
+            lost: lost.clone(),
         };
         let thread = std::thread::Builder::new()
             .name("frame gen pacing".into())
@@ -835,6 +844,18 @@ fn received<T>(got: Result<T, std::sync::mpsc::RecvTimeoutError>, ending: bool) 
     }
 }
 
+/// [`next_job`], or the end once the device is `lost`: the frames still
+/// queued are not shown. Outside a Mac the presenter's drop does not set
+/// `ending` and the pacing thread shows every frame queued before it goes:
+/// after a loss those were copies recorded on the lost device, where AMD's
+/// and NVIDIA's drivers faulted (#6718, #6078).
+fn next_frame<T>(jobs: &Receiver<T>, ending: &std::sync::atomic::AtomicBool, lost: bool) -> Next<T> {
+    if lost {
+        return Next::End;
+    }
+    next_job(jobs, ending)
+}
+
 struct Pacer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -861,6 +882,9 @@ struct Pacer {
     rate_counts: (u32, u32),
     /// The presenter is going (`Presenter`'s `Drop`).
     ending: Arc<std::sync::atomic::AtomicBool>,
+    /// The renderer's device lost (device_lost.rs): nothing more is
+    /// recorded or presented on it, the frames still queued included.
+    lost: crate::device_lost::DeviceLost,
 }
 
 /// The frames shown and drawn a second over the last second, and when
@@ -919,14 +943,22 @@ impl Pacer {
     /// the main window's, a window outside it, the VR mirror): wgpu waits
     /// for the whole device there, and NVIDIA's driver faulted once in a
     /// poll beside such work (renderer.rs `quiet_fsr_fg`). False once the
-    /// device is lost.
+    /// device is lost, without polling it.
     fn poll(&self) -> bool {
+        if self.lost.get() {
+            return false;
+        }
         let _configuring = match crate::present::SWAPCHAIN.try_lock() {
             Ok(guard) => guard,
             Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
             Err(std::sync::TryLockError::WouldBlock) => return true,
         };
         crate::device_lost::poll_guarded(&self.device, wgpu::PollType::Poll).is_some()
+    }
+
+    /// The presenter goes, or its device is lost: nothing more is shown.
+    fn stopped(&self) -> bool {
+        self.ending.load(std::sync::atomic::Ordering::Relaxed) || self.lost.get()
     }
 
     /// The time wgpu's queue was through `done` (not the time this thread
@@ -944,7 +976,7 @@ impl Pacer {
                 break Some(at);
             }
             let waited = t.elapsed();
-            if !wait_goes_on(waited, self.ending.load(std::sync::atomic::Ordering::Relaxed)) {
+            if !wait_goes_on(waited, self.stopped()) {
                 if waited > GPU_WAIT_LIMIT {
                     log::warn!("frame gen: a frame not through after {GPU_WAIT_LIMIT:?}, not shown");
                 }
@@ -969,7 +1001,8 @@ impl Pacer {
     /// one is left to the render thread to configure again.
     fn show(&mut self, generated: bool, slot: usize) -> Option<Arc<DoneAt>> {
         let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-        if crate::present::main_size() != (self.config.width, self.config.height) {
+        // (read once the lock is held: the wait for it can outlast the loss)
+        if self.lost.get() || crate::present::main_size() != (self.config.width, self.config.height) {
             return None;
         }
         let image = match self.surface.get_current_texture() {
@@ -980,6 +1013,11 @@ impl Pacer {
             }
             _ => return None,
         };
+        // (read again: the acquire can wait, and a loss meanwhile leaves
+        // the image acquired but not presented, nothing more on that device)
+        if self.lost.get() {
+            return None;
+        }
         let view = image.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame gen present"),
@@ -1051,7 +1089,7 @@ impl Pacer {
         let fifo = matches!(self.config.present_mode, wgpu::PresentMode::Fifo | wgpu::PresentMode::FifoRelaxed);
         let stats = crate::frame_gen::mode().is_some();
         loop {
-            let job = match next_job(&jobs, &self.ending) {
+            let job = match next_frame(&jobs, &self.ending, self.lost.get()) {
                 Next::Job(job) => job,
                 Next::Idle => {
                     self.poll();
@@ -1067,9 +1105,10 @@ impl Pacer {
                 continue;
             };
             self.release();
-            // (the presenter went while this frame waited for wgpu's queue:
-            // no drawable asked for, the generated frame's neither)
-            if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+            // (the presenter went, or the device was lost, while this frame
+            // waited for wgpu's queue: no drawable asked for, the generated
+            // frame's neither)
+            if self.stopped() {
                 break;
             }
             let Some(raw) = self.raw.as_mut() else { break };
@@ -1077,7 +1116,7 @@ impl Pacer {
             // (how long before its aim the real frame's copy is started)
             let mut lead = 0.0;
             if job.generated {
-                generated_copy = raw.show(true, job.slot);
+                generated_copy = raw.show(true, job.slot, &self.lost);
                 if generated_copy.is_some() {
                     self.note(true);
                 }
@@ -1100,7 +1139,9 @@ impl Pacer {
                 let start = aim - Duration::from_secs_f32(lead / 1000.0);
                 let t = Instant::now();
                 while let Some(left) = start.checked_duration_since(Instant::now()) {
-                    self.poll();
+                    if !self.poll() {
+                        break;
+                    }
                     self.release();
                     if left > Duration::from_millis(1) {
                         std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
@@ -1112,8 +1153,13 @@ impl Pacer {
             } else {
                 self.last_done = None;
             }
-            // (the presenter went meanwhile: no second drawable asked for)
-            if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+            // (the presenter went, or the device was lost, meanwhile: no
+            // second drawable asked for. The generated copy, submitted, is
+            // kept for the retirement, which waits for it)
+            if self.stopped() {
+                if generated_copy.is_some() {
+                    self.in_flight.push_back((job.frame, generated_copy));
+                }
                 break;
             }
             let Some(raw) = self.raw.as_mut() else { break };
@@ -1128,7 +1174,7 @@ impl Pacer {
             }
             #[cfg(not(target_os = "macos"))]
             let started = Instant::now();
-            let copy = raw.show(false, job.slot);
+            let copy = raw.show(false, job.slot, &self.lost);
             if copy.is_some() {
                 self.note(false);
                 self.real_presented(job.sent);
@@ -1166,6 +1212,9 @@ impl Pacer {
                 break;
             }
         }
+        if self.lost.get() {
+            log::info!("frame gen: the device is lost, the pacing thread ends");
+        }
         // ended: the second queue's objects go once it is idle, waited for
         // on a thread of its own where a copy is still queued
         // (`RawPresent::retire`), not here: the render thread joins this one
@@ -1180,7 +1229,7 @@ impl Pacer {
             return self.run_raw(jobs);
         }
         loop {
-            let job = match next_job(&jobs, &self.ending) {
+            let job = match next_frame(&jobs, &self.ending, self.lost.get()) {
                 Next::Job(job) => job,
                 Next::Idle => {
                     self.poll();
@@ -1207,7 +1256,9 @@ impl Pacer {
                 let aim = done + Duration::from_secs_f32(self.interval_ms * 0.5 / 1000.0);
                 let t = Instant::now();
                 while let Some(left) = aim.checked_duration_since(Instant::now()) {
-                    self.poll();
+                    if !self.poll() {
+                        break;
+                    }
                     if left > Duration::from_millis(1) {
                         std::thread::sleep(Duration::from_micros(500).min(left - Duration::from_millis(1)));
                     } else {
@@ -1215,9 +1266,9 @@ impl Pacer {
                     }
                 }
                 self.stats.sleep_ms += t.elapsed().as_secs_f32() * 1000.0;
-                // (the presenter went meanwhile: no second drawable asked
-                // for, as on the second queue)
-                if self.ending.load(std::sync::atomic::Ordering::Relaxed) {
+                // (the presenter went, or the device was lost, meanwhile: no
+                // second drawable asked for, as on the second queue)
+                if self.stopped() {
                     break;
                 }
                 if let Some(index) = self.show(false, job.slot)
@@ -1243,6 +1294,9 @@ impl Pacer {
                 cv.notify_all();
             }
             self.log();
+        }
+        if self.lost.get() {
+            log::info!("frame gen: the device is lost, the pacing thread ends");
         }
     }
 
@@ -1519,10 +1573,12 @@ mod raw {
         }
 
         /// One frame copied to a swapchain image and presented on the second
-        /// queue; the fence of its copy.
-        pub(super) fn show(&mut self, generated: bool, slot: usize) -> Option<Copy> {
+        /// queue; the fence of its copy. Nothing once the device is `lost`
+        /// (#6718: AMD's driver faulted in the barrier below, recorded after
+        /// a loss).
+        pub(super) fn show(&mut self, generated: bool, slot: usize, lost: &crate::device_lost::DeviceLost) -> Option<Copy> {
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-            if crate::present::main_size() != self.size {
+            if lost.get() || crate::present::main_size() != self.size {
                 return None;
             }
             if crate::present::main_recreations() != self.recreations && !self.fetch_swapchain() {
@@ -1575,6 +1631,12 @@ mod raw {
                 // and its frame's images went back to the render thread)
                 p.uses += 1;
                 self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
+                // (read again: the waits above can last seconds, and fences
+                // that signalled before a loss still pass them. The image
+                // acquired is not presented, nothing more is on that device)
+                if lost.get() {
+                    return None;
+                }
                 d.reset_fences(&[p.fence]).ok()?;
                 d.reset_command_buffer(p.command, vk::CommandBufferResetFlags::empty()).ok()?;
                 d.begin_command_buffer(
@@ -2008,11 +2070,12 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
 
         /// One frame drawn into a drawable of the layer and presented on
         /// the second queue; its copy's number.
-        pub(super) fn show(&mut self, generated: bool, slot: usize) -> Option<Copy> {
+        pub(super) fn show(&mut self, generated: bool, slot: usize, lost: &crate::device_lost::DeviceLost) -> Option<Copy> {
             // (asked for this copy alone, shown or not)
             let timed = self.timed.take().map(|lead| (std::time::Instant::now(), lead));
             let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-            if crate::present::main_size() != self.size {
+            // (nothing on a lost device, as on Vulkan)
+            if lost.get() || crate::present::main_size() != self.size {
                 return None;
             }
             self.pop_through();
@@ -2035,6 +2098,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                     return None;
                 };
                 self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
+                // (read again: the wait for a drawable can last a second)
+                if lost.get() {
+                    return None;
+                }
                 let target = drawable.texture();
                 // (a layer configured again since: the render thread makes
                 // another presenter for it)
@@ -2234,6 +2301,26 @@ mod tests {
         drop(tx);
         assert!(matches!(next_job(&rx, &ending), Next::Job(7)));
         assert!(matches!(next_job(&rx, &ending), Next::End));
+    }
+
+    /// After a GPU loss the pacing thread records nothing more: outside a
+    /// Mac the presenter's drop leaves `ending` unset, and the frames still
+    /// queued were copied on the lost device, where the drivers faulted
+    /// (#6718, #6078).
+    #[test]
+    fn a_lost_device_shows_none_of_the_frames_still_queued() {
+        let (tx, rx) = std::sync::mpsc::sync_channel(SLOTS);
+        let ending = std::sync::atomic::AtomicBool::new(false);
+        for frame in 1..=3 {
+            tx.send(frame).expect("room for a frame");
+        }
+        assert!(matches!(next_frame(&rx, &ending, false), Next::Job(1)));
+        assert!(matches!(next_frame(&rx, &ending, true), Next::End), "frames 2 and 3 are not taken");
+        assert!(
+            matches!(next_frame(&rx, &ending, true), Next::End),
+            "nor later, the sender still there"
+        );
+        drop(tx);
     }
 
     #[test]

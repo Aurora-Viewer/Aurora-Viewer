@@ -452,7 +452,7 @@ fn table(ui: &mut egui::Ui, p: &Palette, s: &mut TopState, rows: &[&TopObject], 
     }
     let height = ui.available_height();
     let selected_row = rows.iter().position(|o| s.selected.contains(&o.task_id));
-    widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 26.0)
+    widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 26.0)
         .id_salt("region_top_objects_list")
         .max_height(height)
         .min_scrolled_height(height)

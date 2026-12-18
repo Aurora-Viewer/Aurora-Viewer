@@ -6434,7 +6434,6 @@ ui-options-private-edit-beam = Скрыть луч редактирования
 ui-options-private-edit-beam-help = Полностью скрывает луч при редактировании или захвате объектов как на вашем экране, так и для других. Не влияет на подсказки цели выбора и лучи передачи или сброса предметов.
 ui-options-private-look-at-help = Другие жители видят, что аватар смотрит прямо перед собой.
 ui-options-private-local-look-at = Отключить точку взгляда и на своём экране
-ui-options-private-local-look-at-help = Голова и глаза аватара смотрят прямо перед собой даже на вашем экране. Если включён и параметр выше, точка взгляда не отправляется совсем.
 ui-options-limit-look-at-distance = Ограничить расстояние от головы
 ui-options-head-follows-mouse = Голова следует за мышью
 ui-options-head-vertical-range = Вертикальный диапазон
@@ -7708,7 +7707,6 @@ login-camera-limits-title = Ограничения камеры восстано
 login-camera-limits = Как в классическом вьюере, камера снова остаётся в пределах дальности прорисовки и останавливается перед стенами и объектами. Чтобы снять ограничения, откройте «Настройки → Камера → Поведение» и включите «Камера без ограничений» и «Отключить столкновения камеры».
 login-camera-limits-ok = ОК
 login-camera-limits-preferences = Настройки камеры
-ui-perf-downloaded = Загружено
 common-teleport-2 = Телепортироваться
 common-teleport-accepted = Телепорт принят…
 world-mod-teleporting = Телепортация…
@@ -9004,7 +9002,6 @@ ui-bars-conversations-open = Открыть разговоры
 ui-bars-conversations-no-nearby-flash = Не подсвечивать для общего чата
 ui-bars-unread = { $value0 }{ " (не прочитано: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Обнаружено видеопамяти: " }{ $value0 }{ " МБ" }
-ui-perf-active-queued = { "Активно: " }{ $value0 }{ " · в очереди: " }{ $value1 }
 ui-environment-skies-waters-day-cycles = { "Небо: " }{ $value0 }{ " · вода: " }{ $value1 }{ " · суточные циклы: " }{ $value2 }
 ui-land-access-entries-imported = { "Импортировано записей: " }{ $value0 }.
 build-mod-object-s-sent-to-trash = { "Перемещено в корзину объектов: " }{ $value0 }
@@ -14507,10 +14504,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Неверный или повторяющийся идентификатор объекта LiveMesh.
 blender-live-connection = Подключение
 blender-live-objects = Объекты
-blender-live-plugins = Плагины
-blender-shape-send = Добавить скелет с моей фигурой
 import-preview-bend = Проверка сгиба (°)
-blender-shape-apply = Применить мою фигуру к выбранному скелету
 blender-shape-missing = Сначала должны загрузиться надетая фигура и её права в инвентаре.
 blender-shape-no-modify = Эту фигуру нельзя изменять в Second Life. Передача недоступна.
 blender-shape-sending = Передача фигуры…
@@ -14518,9 +14512,7 @@ blender-shape-changed = Надетая фигура или право на её 
 blender-shape-failed = Не удалось передать фигуру: { $error }
 blender-shape-invalid = Фигура не содержит пригодного определения аватара.
 blender-shape-too-large = Размер этой фигуры превышает допустимые для передачи 8 МиБ.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Найти Blender
-blender-live-choose-blender = Установить в Blender…
 blender-live-choose-executable = Выберите исполняемый файл Blender для установки плагина
 blender-live-choosing = Выбрать исполняемый файл Blender…
 blender-live-checking = Проверка выбранной установки Blender…
@@ -14545,7 +14537,6 @@ blender-live-invalid-executable = Выберите исполняемый фай
 blender-live-installer-timeout = Blender не завершил операцию вовремя. Повторите попытку. При установке сохраняются резервные копии прежних файлов.
 blender-live-installer-no-report = Blender не смог завершить операцию. Проверьте, что выбранный файл запускается, и повторите попытку.
 blender-live-empty = В предпросмотре нет объектов.
-blender-live-visible = Показать этот объект на моём аватаре
 blender-live-upload = Импортировать
 blender-live-restore = Восстановить убранные объекты
 blender-live-upload-frozen = Снимок LiveMesh. Дальнейшие изменения в Blender не повлияют на этот черновик. Снова нажмите «Импортировать», чтобы получить новый снимок.
@@ -14572,7 +14563,6 @@ blender-live-invalid-color = Пустая поверхность или недо
 blender-live-invalid-weights = Вершина без весов, недопустимая нормаль или неверный индекс сустава.
 blender-live-invalid-revision = В рамках одного подключения номера ревизий должны возрастать.
 blender-live-port = Порт
-blender-live-addon-outdated = Устаревший плагин Blender не может подключиться. Обновите его на вкладке «Плагины» и перезапустите Blender.
 blender-live-stopped = Предпросмотр выключен
 blender-live-start = Включить предпросмотр
 blender-live-stop = Остановить и удалить
@@ -14589,7 +14579,6 @@ blender-live-counts =
         [many] { $triangles } треугольников
        *[other] { $triangles } треугольника
     }
-blender-live-revision = Ревизия { $revision }
 blender-live-error = Предпросмотр: { $error }
 blender-live-no-avatar = Ваш аватар ещё недоступен. Повторите отправку, когда он появится.
 blender-live-instructions = Установите Aurora LiveMesh в Blender, выделите меши и выберите «Боковая панель › Aurora › Connect to Aurora».
@@ -14653,23 +14642,6 @@ blender-live-invalid-link = Недопустимая иерархия объек
 blender-object-root = { $name } (корневой прим)
 blender-object-child = { $name } · Связан с { $root }
 blender-object-child-frame = Положение и вращение относительно корневого прима: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } объект
-        [few] { $objects } объекта
-        [many] { $objects } объектов
-       *[other] { $objects } объекта
-    } · { $prims ->
-        [one] { $prims } прим
-        [few] { $prims } прима
-        [many] { $prims } примов
-       *[other] { $prims } прима
-    } · { $triangles ->
-        [one] { $triangles } треугольник
-        [few] { $triangles } треугольника
-        [many] { $triangles } треугольников
-       *[other] { $triangles } треугольника
-    }
 blender-object-linkset = { $name } · Корневой прим № 1 · Всего примов: { $prims }
 blender-object-linked-prim = № { $number } · { $name }
 inventory-bulk-permissions = Массовое изменение прав

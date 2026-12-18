@@ -6381,7 +6381,6 @@ ui-options-private-edit-beam = Ukryj promień edycji
 ui-options-private-edit-beam-help = Całkowicie ukrywa promień podczas edycji lub chwytania obiektów, zarówno na twoim ekranie, jak i u innych. Nie zmienia wskazówek celu ani promieni przy przekazywaniu lub upuszczaniu.
 ui-options-private-look-at-help = Inni widzą, że awatar patrzy prosto przed siebie, a nie tam, gdzie naprawdę patrzy
 ui-options-private-local-look-at = Nie wysyłaj żadnego celu, nawet do mnie
-ui-options-private-local-look-at-help = Głowa i oczy awatara patrzą prosto przed siebie zamiast w stronę tego, na co się patrzy, także we własnym widoku. Razem z ustawieniem powyżej nic nie jest wysyłane
 ui-options-limit-look-at-distance = Ogranicz odległość od głowy
 ui-options-head-follows-mouse = Głowa podąża za myszą
 ui-options-head-vertical-range = Zakres pionowy
@@ -7648,7 +7647,6 @@ login-camera-limits-title = Limity kamery są znowu włączone
 login-camera-limits = Jak w Legacy Viewer, kamera znowu trzyma się w polu widzenia i zatrzymuje się przed ścianami i obiektami. Aby to ponownie wyłączyć: Ustawienia › Kamera › Zachowanie, „Nieograniczona kamera” i „Wyłącz kolizje kamery”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Ustawienia kamery
-ui-perf-downloaded = Pobrano
 common-teleport-2 = Teleportuj
 common-teleport-accepted = Teleport przyjęty…
 world-mod-teleporting = Teleportowanie…
@@ -8939,7 +8937,6 @@ ui-bars-conversations-open = Otwarte rozmowy
 ui-bars-conversations-no-nearby-flash = Nie migaj przy czacie w pobliżu
 ui-bars-unread = { $value0 }{ " (nieprzeczytane: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Wykryta pamięć wideo: " }{ $value0 }{ " MB" }
-ui-perf-active-queued = { "aktywne: " }{ $value0 }{ " · w kolejce: " }{ $value1 }{ "" }
 ui-environment-skies-waters-day-cycles = { "nieba: " }{ $value0 }{ " · wody: " }{ $value1 }{ " · cykle dnia: " }{ $value2 }{ "" }
 ui-land-access-entries-imported = { "Zaimportowane wpisy: " }{ $value0 }{ "." }
 build-mod-object-s-sent-to-trash = { "Obiekty wysłane do Kosza: " }{ $value0 }{ "" }
@@ -14369,10 +14366,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Nieprawidłowy lub zduplikowany identyfikator obiektu na żywo.
 blender-live-connection = Połączenie
 blender-live-objects = Obiekty
-blender-live-plugins = Wtyczki
-blender-shape-send = Dodaj szkielet z moim kształtem
 import-preview-bend = Testowe zgięcie (°)
-blender-shape-apply = Zastosuj mój kształt do wybranego szkieletu
 blender-shape-missing = Najpierw należy wczytać założony kształt i jego uprawnienia w szafie.
 blender-shape-no-modify = Tego kształtu nie można modyfikować w Second Life. Przeniesienie jest niedostępne.
 blender-shape-sending = Przenoszenie kształtu…
@@ -14380,9 +14374,7 @@ blender-shape-changed = Założony kształt lub jego prawo modyfikacji się zmie
 blender-shape-failed = Przeniesienie kształtu nie powiodło się: { $error }
 blender-shape-invalid = Ten kształt nie zawiera prawidłowej, użytecznej definicji awatara.
 blender-shape-too-large = Ten kształt przekracza limit przenoszenia 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Szukaj Blendera
-blender-live-choose-blender = Zainstaluj w Blenderze…
 blender-live-choose-executable = Wybierz plik wykonywalny Blendera, aby zainstalować wtyczkę
 blender-live-choosing = Wybierz plik wykonywalny Blendera…
 blender-live-checking = Sprawdzanie wybranego Blendera…
@@ -14407,7 +14399,6 @@ blender-live-invalid-executable = Wybierz plik wykonywalny Blendera (blender.exe
 blender-live-installer-timeout = Blender nie zakończył pracy na czas. Ponów operację. Podczas instalacji poprzednie pliki są zachowywane w kopii zapasowej.
 blender-live-installer-no-report = Blender nie mógł zakończyć tej operacji. Sprawdź, czy ten plik wykonywalny uruchamia się normalnie, a następnie spróbuj ponownie.
 blender-live-empty = Brak obiektów w tym podglądzie.
-blender-live-visible = Pokazuj ten obiekt na moim awatarze
 blender-live-upload = Importuj
 blender-live-restore = Przywróć usunięte obiekty
 blender-live-upload-frozen = Zrzut LiveMesh. Dalsze edycje na żywo nie zmieniają tej wersji roboczej. Aby uzyskać nowy zrzut, użyj ponownie Importuj.
@@ -14434,7 +14425,6 @@ blender-live-invalid-color = Pusta powierzchnia lub nieprawidłowy kolor materia
 blender-live-invalid-weights = Wierzchołek bez wag, nieprawidłowa normalna lub nieprawidłowy indeks stawu.
 blender-live-invalid-revision = Numery rewizji muszą rosnąć w ramach połączenia.
 blender-live-port = Port
-blender-live-addon-outdated = Wtyczka Blendera jest nieaktualna i nie może się połączyć. Zaktualizuj ją w karcie Wtyczki, a następnie uruchom ponownie Blendera.
 blender-live-stopped = Podgląd wyłączony
 blender-live-start = Włącz podgląd
 blender-live-stop = Zatrzymaj i usuń
@@ -14451,7 +14441,6 @@ blender-live-counts =
         [many] { $triangles } trójkątów
        *[other] { $triangles } trójkąta
     }
-blender-live-revision = Rewizja { $revision }
 blender-live-error = Podgląd: { $error }
 blender-live-no-avatar = Awatar nie jest jeszcze dostępny. Wyślij ponownie, gdy się pojawi.
 blender-live-instructions = W Blenderze zainstaluj Aurora LiveMesh, zaznacz mesze, a następnie otwórz Sidebar › Aurora › Connect to Aurora.
@@ -14515,23 +14504,6 @@ blender-live-invalid-link = Nieprawidłowe powiązanie rodzic-dziecko obiektu na
 blender-object-root = { $name } (główny)
 blender-object-child = { $name } — scalony z { $root }
 blender-object-child-frame = Pozycja i obrót względem primu głównego: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } obiekt
-        [few] { $objects } obiekty
-        [many] { $objects } obiektów
-       *[other] { $objects } obiektu
-    } · { $prims ->
-        [one] { $prims } prim
-        [few] { $prims } primy
-        [many] { $prims } primów
-       *[other] { $prims } primu
-    } · { $triangles ->
-        [one] { $triangles } trójkąt
-        [few] { $triangles } trójkąty
-        [many] { $triangles } trójkątów
-       *[other] { $triangles } trójkąta
-    }
 blender-object-linkset = { $name } — główny #1 · primy: { $prims }
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Zbiorcze uprawnienia

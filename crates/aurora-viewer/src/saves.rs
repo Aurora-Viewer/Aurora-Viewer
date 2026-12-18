@@ -23,6 +23,10 @@
 //!   file not started yet, which held an older state of it;
 //! - [`change`]: a save that changes the file from what it holds (read,
 //!   change, write) runs after every save of the file asked before it;
+//! - [`in_turn`]: work tied to the file's saves that a newer save does not
+//!   make useless (a reply to a caller, another file whose steps must follow
+//!   this one's saves) runs after every save of the file asked before it,
+//!   and is never dropped;
 //! - each file with saves waiting has a thread of its own, which ends once
 //!   they are written: a file held for 2 s, or a large cache file, never
 //!   holds the saves of the others back;
@@ -51,6 +55,17 @@ use std::time::{Duration, Instant};
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// How a save stands against the newer ones of its file.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    /// Writes the whole file: drops the saves not started yet ([`replace`]).
+    Whole,
+    /// Changes the file: dropped by a newer whole-file save ([`change`]).
+    Change,
+    /// Never dropped ([`in_turn`]).
+    InTurn,
+}
+
 /// How long a read of a file waits for the saves of it still under way
 /// ([`wait_for`]): a flush and the 2 s a held file may take on Windows
 /// (atomic_file.rs). Nothing is waited for when the file has none, the
@@ -67,7 +82,7 @@ struct State {
     /// The files with saves left, each the saves not started yet. A file is
     /// listed for as long as its thread runs: until its last save is
     /// written.
-    files: HashMap<PathBuf, VecDeque<Job>>,
+    files: HashMap<PathBuf, VecDeque<(Kind, Job)>>,
     /// The files listed whose thread is not started: just asked, or refused
     /// by the system and kept until one starts.
     no_thread: Vec<PathBuf>,
@@ -94,13 +109,22 @@ struct Saves {
 /// Write the whole file at `path` with `job`, after its saves under way;
 /// its saves not started yet are dropped.
 pub fn replace(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
-    queue(saves(), path.into(), true, Box::new(job));
+    queue(saves(), path.into(), Kind::Whole, Box::new(job));
 }
 
 /// Change the file at `path` with `job`, after every save of it asked
 /// before.
 pub fn change(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
-    queue(saves(), path.into(), false, Box::new(job));
+    queue(saves(), path.into(), Kind::Change, Box::new(job));
+}
+
+/// Run `job` on the save thread of `path`, after every save of it asked
+/// before, and never drop it for a newer save: it does more than write a
+/// state of the file that a newer one replaces. Held for want of a thread
+/// like any save, never run on the caller: it answers once one starts (or
+/// at exit, when [`wait`] writes the saves left).
+pub fn in_turn(path: impl Into<PathBuf>, job: impl FnOnce() + Send + 'static) {
+    queue(saves(), path.into(), Kind::InTurn, Box::new(job));
 }
 
 /// Until every save asked is written, `timeout` at most: before the viewer
@@ -113,6 +137,17 @@ pub fn wait(timeout: Duration) -> bool {
         log::warn!("saves: not written within {timeout:?}: {}", names(&left));
     }
     left.is_empty()
+}
+
+/// At exit, until `path` has no save left, `timeout` at most, as [`wait`]
+/// does for every file: a save of it with no thread is written here, the
+/// last resort. For an answer the exit waits for from the saves of one
+/// file (the safe graphics' steps, on the settings' queue), before the
+/// exit's [`wait`] and within its bound: without a thread, nothing else
+/// would give it in that time. Whether none is left; nothing is logged, the
+/// caller says what was not answered.
+pub fn wait_for_at_exit(path: &Path, timeout: Duration) -> bool {
+    saves().wait(Some(path), timeout, true).is_empty()
 }
 
 /// Until `path` has no save left, `timeout` at most: before it is read
@@ -142,16 +177,16 @@ fn saves() -> &'static Arc<Saves> {
     SAVES.get_or_init(Default::default)
 }
 
-fn queue(saves: &Arc<Saves>, path: PathBuf, whole: bool, job: Job) {
+fn queue(saves: &Arc<Saves>, path: PathBuf, kind: Kind, job: Job) {
     let mut state = saves.lock();
     if let Some(waiting) = state.files.get_mut(&path) {
         // its thread (running, or to be started) takes it
-        if whole {
-            waiting.clear();
+        if kind == Kind::Whole {
+            waiting.retain(|(kind, _)| *kind == Kind::InTurn);
         }
-        waiting.push_back(job);
+        waiting.push_back((kind, job));
     } else {
-        state.files.insert(path.clone(), VecDeque::from([job]));
+        state.files.insert(path.clone(), VecDeque::from([(kind, job)]));
         state.no_thread.push(path);
     }
     // this file's thread, and those refused before
@@ -241,7 +276,7 @@ impl Saves {
                     return;
                 }
                 match state.files.get_mut(path).and_then(VecDeque::pop_front) {
-                    Some(job) => job,
+                    Some((_, job)) => job,
                     None => {
                         state.files.remove(path);
                         self.done.notify_all();
@@ -305,7 +340,7 @@ impl Saves {
 
 #[cfg(test)]
 mod tests {
-    use super::{Saves, queue};
+    use super::{Kind, Saves, queue};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::Ordering;
     use std::sync::{Arc, Barrier, Mutex};
@@ -342,10 +377,10 @@ mod tests {
         let written = Arc::new(Mutex::new(Vec::new()));
         // the first save holds the thread while three more are asked
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), true, first);
+        queue(&saves, file("a"), Kind::Whole, first);
         started.wait();
         for n in 1..=3 {
-            queue(&saves, file("a"), true, note(&written, n));
+            queue(&saves, file("a"), Kind::Whole, note(&written, n));
         }
         gate.wait();
         assert!(saves.wait(None, LONG, false).is_empty());
@@ -357,10 +392,10 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
         for n in 1..=3 {
-            queue(&saves, file("a"), false, note(&written, n));
+            queue(&saves, file("a"), Kind::Change, note(&written, n));
         }
         gate.wait();
         assert!(saves.wait(None, LONG, false).is_empty());
@@ -372,14 +407,32 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
-        queue(&saves, file("a"), false, note(&written, 1));
-        queue(&saves, file("a"), true, note(&written, 2));
-        queue(&saves, file("a"), false, note(&written, 3));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
+        queue(&saves, file("a"), Kind::Whole, note(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note(&written, 3));
         gate.wait();
         assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 2, 3]);
+    }
+
+    /// What `in_turn` asks still runs, in its turn, once a newer whole-file
+    /// save drops the saves not started yet around it.
+    #[test]
+    fn work_in_turn_is_never_dropped_by_a_newer_save() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (first, started, gate) = held(&written, 0);
+        queue(&saves, file("a"), Kind::Whole, first);
+        started.wait();
+        queue(&saves, file("a"), Kind::Whole, note(&written, 1));
+        queue(&saves, file("a"), Kind::InTurn, note(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note(&written, 3));
+        queue(&saves, file("a"), Kind::Whole, note(&written, 4));
+        gate.wait();
+        assert!(saves.wait(None, LONG, false).is_empty());
+        assert_eq!(*written.lock().expect("written"), vec![0, 2, 4]);
     }
 
     #[test]
@@ -387,9 +440,9 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("slow"), true, first);
+        queue(&saves, file("slow"), Kind::Whole, first);
         started.wait();
-        queue(&saves, file("quick"), true, note(&written, 1));
+        queue(&saves, file("quick"), Kind::Whole, note(&written, 1));
         assert!(saves.wait(Some(&file("quick")), LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![1]);
         // the held one is still left, and named
@@ -406,7 +459,7 @@ mod tests {
         assert!(saves.wait(Some(&file("a")), Duration::ZERO, false).is_empty());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), true, first);
+        queue(&saves, file("a"), Kind::Whole, first);
         started.wait();
         assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(20), false), vec![file("a")]);
         assert!(
@@ -423,10 +476,10 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         let (first, started, gate) = held(&written, 0);
-        queue(&saves, file("a"), false, first);
+        queue(&saves, file("a"), Kind::Change, first);
         started.wait();
-        queue(&saves, file("a"), false, Box::new(|| panic!("a save that fails")));
-        queue(&saves, file("a"), false, note(&written, 1));
+        queue(&saves, file("a"), Kind::Change, Box::new(|| panic!("a save that fails")));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
         gate.wait();
         assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![0, 1]);
@@ -456,14 +509,14 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
-        queue(&saves, file("a"), true, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::Whole, note_on(&written, 1));
         assert!(numbers(&written).is_empty(), "written on the caller");
         // a read's wait only tries the thread again, it never writes it
         assert_eq!(saves.wait(Some(&file("a")), Duration::from_millis(120), false), vec![file("a")]);
         assert!(numbers(&written).is_empty(), "written by a read's wait");
         // the next save asked, of another file, starts the thread kept
         refuse(&saves, false);
-        queue(&saves, file("b"), true, note_on(&written, 2));
+        queue(&saves, file("b"), Kind::Whole, note_on(&written, 2));
         assert!(saves.wait(None, LONG, false).is_empty());
         let mut all = numbers(&written);
         all.sort_unstable();
@@ -471,12 +524,31 @@ mod tests {
         assert!(!on_caller(&written, 1) && !on_caller(&written, 2));
     }
 
+    /// Work asked in turn (the safe graphics' backup steps, a save that
+    /// removes a file once written) is held like any save when the system
+    /// refuses a thread: never run on the caller, and never dropped by a
+    /// newer whole-file save meanwhile.
+    #[test]
+    fn work_in_turn_refused_a_thread_waits_for_one_in_its_turn() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), Kind::Whole, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::InTurn, note_on(&written, 2));
+        queue(&saves, file("a"), Kind::Whole, note_on(&written, 3));
+        assert!(numbers(&written).is_empty(), "run on the caller");
+        refuse(&saves, false);
+        assert!(saves.wait(Some(&file("a")), LONG, false).is_empty());
+        assert_eq!(numbers(&written), vec![2, 3]);
+        assert!(!on_caller(&written, 2), "run on the caller");
+    }
+
     #[test]
     fn a_wait_starts_the_thread_once_the_system_gives_one() {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
-        queue(&saves, file("a"), false, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 1));
         assert_eq!(saves.refused_threads.load(Ordering::SeqCst), 1);
         // the system gives threads again once the wait below has been
         // refused one itself: it is its retry that starts the thread
@@ -498,8 +570,8 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
-        queue(&saves, file("a"), false, note_on(&written, 1));
-        queue(&saves, file("a"), false, note_on(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 2));
         assert!(numbers(&written).is_empty());
         // the last resort: the exit's wait writes them, in their order
         assert!(saves.wait(None, LONG, true).is_empty());
@@ -513,13 +585,13 @@ mod tests {
         queue(
             &saves,
             file("a"),
-            false,
+            Kind::Change,
             Box::new(move || {
                 std::thread::sleep(Duration::from_millis(100));
                 w.lock().expect("written").push((3, std::thread::current().id()));
             }),
         );
-        queue(&saves, file("a"), false, note_on(&written, 4));
+        queue(&saves, file("a"), Kind::Change, note_on(&written, 4));
         assert_eq!(saves.wait(None, Duration::from_millis(20), true), vec![file("a")]);
         assert!(!numbers(&written).contains(&4), "written past the bound");
         // still kept for a thread, which writes it once one starts
@@ -529,12 +601,33 @@ mod tests {
         assert!(!on_caller(&written, 4));
     }
 
+    /// Codex on #6669: the exit's wait for the safe graphics' answer, on
+    /// the settings' queue, only slept while no thread could start, and
+    /// left nothing of the 5 s to the exit's wait that writes such saves.
+    /// Waiting at exit for one file writes that file's saves itself, and
+    /// leaves the others to the exit's wait.
+    #[test]
+    fn an_exit_wait_for_one_file_writes_its_saves_with_no_thread_itself() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), Kind::Whole, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::InTurn, note_on(&written, 2));
+        queue(&saves, file("b"), Kind::Whole, note_on(&written, 3));
+        assert!(saves.wait(Some(&file("a")), LONG, true).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2]);
+        assert!(on_caller(&written, 1) && on_caller(&written, 2));
+        // the other file is still the exit's wait's
+        assert!(saves.wait(None, LONG, true).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2, 3]);
+    }
+
     #[test]
     fn waits_that_wake_each_other_retry_the_threads_at_their_pace() {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
-        queue(&saves, file("a"), false, note(&written, 1));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
         // both begin together and wait 300 ms each: they wait side by side
         let together = Arc::new(Barrier::new(2));
         let waits: Vec<_> = (0..2)
@@ -564,15 +657,15 @@ mod tests {
         let saves = Arc::new(Saves::default());
         let written = Arc::new(Mutex::new(Vec::new()));
         refuse(&saves, true);
-        queue(&saves, file("a"), false, note(&written, 1));
-        queue(&saves, file("a"), false, note(&written, 2));
+        queue(&saves, file("a"), Kind::Change, note(&written, 1));
+        queue(&saves, file("a"), Kind::Change, note(&written, 2));
         // a whole-file save still drops those not started
-        queue(&saves, file("a"), true, note(&written, 3));
-        queue(&saves, file("a"), false, note(&written, 4));
-        queue(&saves, file("a"), false, note(&written, 5));
+        queue(&saves, file("a"), Kind::Whole, note(&written, 3));
+        queue(&saves, file("a"), Kind::Change, note(&written, 4));
+        queue(&saves, file("a"), Kind::Change, note(&written, 5));
         assert!(written.lock().expect("written").is_empty());
         refuse(&saves, false);
-        queue(&saves, file("a"), false, note(&written, 6));
+        queue(&saves, file("a"), Kind::Change, note(&written, 6));
         assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(*written.lock().expect("written"), vec![3, 4, 5, 6]);
     }

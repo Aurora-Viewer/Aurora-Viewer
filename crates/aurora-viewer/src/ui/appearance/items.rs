@@ -459,7 +459,7 @@ fn attach_menu(
         },
         !points.is_empty(),
         |ui| {
-            egui::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().max_height(500.0).show(ui, |ui| {
                 for (id, _) in points {
                     let name = world
                         .avatar_lib

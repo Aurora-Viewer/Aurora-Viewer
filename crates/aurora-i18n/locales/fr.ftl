@@ -4843,6 +4843,22 @@ ui-options-high-contrast-help = Pour une vue faible : texte blanc sur des surfac
 ui-options-high-contrast-skin = Quand le contraste élevé est activé (Accessibilité), il remplace les couleurs de l’habillage.
 ui-options-disable-glass = Désactiver le verre
 ui-options-disable-glass-help = Les fenêtres, les barres, les menus et les boîtes de dialogue restent opaques, sans transparence ni flou. Le contraste élevé le fait déjà.
+ui-options-scrolling = Défilement
+ui-options-scroll-bar-width = Largeur des barres de défilement
+ui-options-scroll-bar-width-help = La largeur de toutes les barres de défilement. Très large fait 24 points, la taille de cible que demandent les règles d’accessibilité.
+ui-options-scroll-bar-standard = Standard
+ui-options-scroll-bar-wide = Large
+ui-options-scroll-bar-extra-wide = Très large
+ui-options-scroll-bar-visible = Barres de défilement très visibles
+ui-options-scroll-bar-visible-help = Une poignée claire avec des lignes de prise sur une piste en creux, longue d’au moins 40 points. Elle remplit la barre quand vous la pointez ou la faites glisser.
+ui-options-scroll-bar-arrows = Boutons fléchés aux extrémités
+ui-options-scroll-bar-arrows-help = Un bouton à chaque bout de chaque barre de défilement avance d’une ligne par clic, et continue tant qu’il est maintenu.
+ui-options-scroll-fine-drag = Contrôle fin avec Maj
+ui-options-scroll-fine-drag-help = Maintenez Maj pendant que vous faites glisser la poignée d’une barre de défilement pour avancer quatre fois plus lentement, et jamais plus d’une ligne par pixel dans les longues listes. Relâchez Maj pour reprendre là où se trouve la poignée.
+ui-options-scroll-track-pages = Cliquer sur la piste pour avancer d’une page
+ui-options-scroll-track-pages-help = Un clic à côté de la poignée avance d’une page dans cette direction, et continue tant qu’il est maintenu. Désactivé : la poignée saute là où vous cliquez.
+ui-options-scroll-autoscroll = Défilement automatique au clic du milieu
+ui-options-scroll-autoscroll-help = Appuyez sur le bouton du milieu de la souris dans une liste, puis déplacez la souris vers le haut ou le bas : la liste défile dans ce sens, d’autant plus vite que vous vous éloignez. Un clic la fait défiler jusqu’au clic suivant, Échap, la molette, ou jusqu’à ce que le pointeur passe sur une autre fenêtre ; maintenu, il s’arrête quand vous relâchez.
 ui-options-interface-colors = Couleurs de l’interface
 ui-options-opacity = Opacité
 ui-options-opacity-help = À quel point le fond des fenêtres et des barres cache le monde. Le texte et les images restent pleins.
@@ -6411,6 +6427,10 @@ ui-options-lod-test-bar-hint = Une barre en bas de l'écran pour activer ou dés
 ui-options-deluxe-rt-warning-title = Activer Deluxe (RT) ?
 ui-options-deluxe-rt-warning-text = Deluxe (RT), c’est High avec les ombres et la lumière indirecte calculées en lancer de rayons par la carte graphique. Il faut une carte avec le ray tracing matériel (NVIDIA RTX, AMD Radeon RX 6000 ou plus récente, Intel Arc) et un pilote à jour, et ça coûte bien plus cher que High : sur une carte milieu de gamme, les images par seconde peuvent beaucoup baisser dans les endroits chargés. Le ray tracing est encore en test : si l’image semble fausse ou si le viewer ralentit, revenez à High. Ses réglages sont dans l’onglet Ray tracing.
 ui-options-deluxe-rt-warning-turn-on = Activer
+ui-options-gpu-resets-warning-title = Monter les graphismes maintenant ?
+ui-options-gpu-resets-warning-text = La carte graphique a été réinitialisée deux fois ces dernières minutes : Aurora est passé aux graphismes de secours (le niveau Patate). Une réinitialisation de plus dans les minutes qui viennent ferme Aurora. Attendez quelques minutes, ou relancez Aurora, avant de monter les graphismes.
+ui-options-gpu-resets-warning-keep = Garder les graphismes de secours
+ui-options-gpu-resets-warning-raise = Monter quand même
 ui-options-ray-tracing-needs-shadows = Nécessite les ombres
 ui-options-ray-tracing-needs-ssr = Nécessite les reflets écran
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = Occlusion ambiante, reflets (eau, miroirs, sondes), reflets écran
@@ -7083,7 +7103,7 @@ ui-options-private-edit-beam = Masquer le rayon d’édition
 ui-options-private-edit-beam-help = Masque totalement le rayon pendant que vous éditez ou saisissez des objets, sur votre écran et chez les autres. Les indications de sélection et les rayons de don ou de dépôt restent inchangés.
 ui-options-private-look-at-help = Les autres vous voient regarder droit devant vous au lieu de l'endroit que vous regardez
 ui-options-private-local-look-at = Ne communiquer aucun point de mire, même à moi
-ui-options-private-local-look-at-help = La tête et les yeux de votre avatar regardent droit devant au lieu de ce que vous regardez, dans votre propre vue aussi. Avec le réglage du dessus, plus rien n'est envoyé
+ui-options-no-look-at-target-help = Les yeux de votre avatar regardent droit devant au lieu de ce que vous regardez, dans votre propre vue aussi, et sa tête cesse de suivre votre vue (la courbure du cou d’une pose réapparaît). Avec le réglage du dessus, plus rien n’est envoyé
 ui-options-limit-look-at-distance = Distance limite depuis la tête
 ui-options-head-follows-mouse = La tête suit la souris
 ui-options-head-vertical-range = Amplitude verticale
@@ -8345,6 +8365,10 @@ login-safe-graphics-use = Utiliser les graphismes de secours
 login-safe-graphics-keep = Garder mes réglages
 login-safe-graphics-active-title = Graphismes de secours activés
 login-safe-graphics-active = Aurora tourne au niveau Patate depuis que la carte graphique a cessé de répondre. Une fois la cause corrigée (pilote à jour, overlays coupés), remettez vos propres réglages.
+login-safe-graphics-asked = Aurora a démarré avec les graphismes de secours (le niveau Patate), comme --safe l’a demandé. Vos réglages sont mis de côté : remettez-les ici une fois la cause corrigée (pilote à jour, overlays coupés).
+login-safe-graphics-older = Aurora tourne avec les graphismes de secours (le niveau Patate), mais vos réglages actuels n’ont pas pu être mis de côté. Remettre mes graphismes remet des réglages plus anciens, mis de côté auparavant.
+login-safe-graphics-unread = Vos réglages mis de côté n’ont pas pu être lus, donc rien n’a changé. Réessayez Remettre mes graphismes dans un instant (un autre programme tient peut-être le fichier), ou choisissez Garder les graphismes de secours pour les abandonner.
+login-safe-graphics-not-kept = Aurora tourne avec les graphismes de secours (le niveau Patate), mais vos réglages n’ont pas pu être mis de côté : il n’y a rien à remettre. Une fois la cause corrigée (pilote à jour, overlays coupés), choisissez de nouveau votre niveau dans Préférences › Graphismes.
 login-safe-graphics-restore = Remettre mes graphismes
 login-safe-graphics-stay = Garder les graphismes de secours
 login-photo-quality-off-title = Qualité photo coupée
@@ -8359,7 +8383,6 @@ login-camera-limits-title = Les limites de la caméra sont de retour
 login-camera-limits = Comme dans le Legacy Viewer, la caméra reste de nouveau dans la distance d'affichage et s'arrête devant les murs et les objets. Pour les couper à nouveau : Préférences › Caméra › Comportement, « Caméra sans limites » et « Désactiver les collisions de la caméra ».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Préférences de la caméra
-ui-perf-downloaded = Téléchargé
 common-teleport-2 = Téléportation
 common-teleport-accepted = Téléportation acceptée…
 world-mod-teleporting = Téléportation en cours…
@@ -8587,6 +8610,8 @@ common-blank = Vierge
 demo-purple = Violet
 ui-context-visit-link = Visiter le lien
 ui-context-visit-anyway = Visiter quand même
+ui-context-open-in-your-web-browser = Ouvrir dans votre navigateur web ?
+ui-context-a-web-page-wants-to-open-this-address-in-your = Une page web veut ouvrir cette adresse dans votre navigateur web. Ouvrir des pages web d'une source inconnue peut mettre votre ordinateur en danger.
 ui-options-show-glow = Visualiser le glow
 ui-options-show-shadow-cascades = Visualiser les cascades d'ombres
 ui-options-shadow-cascade-each-pixel-reads-instead-of-the-image = Cascade d'ombres lue par chaque pixel à la place de l'image (rouge, vert, bleu depuis la plus proche), plus sombre là où il est dans l'ombre
@@ -9745,7 +9770,6 @@ ui-bars-conversations-open = Ouvrir les conversations
 ui-bars-conversations-no-nearby-flash = Ne pas faire clignoter pour le chat local
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " non lus)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " Mo de mémoire vidéo détectés" }
-ui-perf-active-queued = { $value0 }{ " actifs · " }{ $value1 }{ " en file" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " ciels · " }{ $value1 }{ " eaux · " }{ $value2 }{ " cycles du jour" }
 ui-land-access-entries-imported = { $value0 }{ " entrées importées." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objet(s) envoyé(s) à la corbeille" }
@@ -10177,7 +10201,7 @@ hud-move-locked = Verrouiller le déplacement rapide
 hud-local-scale-reset = Revenir à 100 %
 hud-local-scale-forget = Oublier le réglage mémorisé
 hud-local-scale-help = Maintenez la touche des HUDs : clic gauche pour déplacer, molette pour changer la taille, Maj pour affiner. La taille est mémorisée sur ce PC par nom et créateur, pour ce compte. En édition d’un HUD, la molette sans cette touche zoome la vue de tous les HUDs.
-cli-usage = { "Aurora Viewer\u000A\u000AUsage : aurora-viewer [--title <texte>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <nom>]\u000A                      [--login <prénom> <nom>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <texte>  Nomme cette fenêtre et son journal (aurora-<texte>.log,\u000A                  aurora-demo-<texte>.log en démo)\u000A  --fps-limit <fps>  Limite cette instance à 1..500 FPS sans enregistrer le réglage\u000A  --language <code>  Force la langue de cette instance (" }{ $languages }{ ")\u000A  --grid <nom>    Démarre sur agni, aditi, une grille enregistrée ou une adresse de connexion (aussi --loginuri <uri>)\u000A  --login <prénom> <nom>  Se connecte tout de suite avec le mot de passe mémorisé de ce compte\u000A  <slurl>, --url <slurl>  Démarre à ce lieu ; rien n'est lu après. Un viewer déjà\u000A                  ouvert le reçoit à la place\u000A  --vr             Passer en VR dès que le monde s'affiche (casque connecté)\u000A  -V, --version   Affiche la version compilée puis quitte\u000A  --uninstall     Retire ce qu'Aurora a enregistré hors de ses dossiers (liens,\u000A                  coffre d'identifiants, module Blender), l'affiche avec les dossiers restants, puis quitte\u000A  -h, --help      Affiche cette aide\u000A\u000ALes scénarios de test utilisent des variables (AURORA_DEMO=1, AURORA_CAPTURE=...) :\u000Avoir README.md." }
+cli-usage-text = { "Aurora Viewer\u000A\u000AUsage : aurora-viewer [--title <texte>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <nom>]\u000A                      [--login <prénom> <nom>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <texte>  Nomme cette fenêtre et son journal (aurora-<texte>.log,\u000A                  aurora-demo-<texte>.log en démo)\u000A  --fps-limit <fps>  Limite cette instance à 1..500 FPS sans enregistrer le réglage\u000A  --language <code>  Force la langue de cette instance (" }{ $languages }{ ")\u000A  --grid <nom>    Démarre sur agni, aditi, une grille enregistrée ou une adresse de connexion (aussi --loginuri <uri>)\u000A  --login <prénom> <nom>  Se connecte tout de suite avec le mot de passe mémorisé de ce compte\u000A  <slurl>, --url <slurl>  Démarre à ce lieu ; rien n'est lu après. Un viewer déjà\u000A                  ouvert le reçoit à la place\u000A  --vr             Passer en VR dès que le monde s'affiche (casque connecté)\u000A  --safe          Démarre avec les graphismes de secours (le niveau Patate), vos\u000A                  réglages mis de côté, que l'écran de connexion remet\u000A  -V, --version   Affiche la version compilée puis quitte\u000A  --uninstall     Retire ce qu'Aurora a enregistré hors de ses dossiers (liens,\u000A                  coffre d'identifiants, module Blender), l'affiche avec les dossiers restants, puis quitte\u000A  -h, --help      Affiche cette aide\u000A\u000ALes scénarios de test utilisent des variables (AURORA_DEMO=1, AURORA_CAPTURE=...) :\u000Avoir README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Cliqu%C3%A9 !'\" style='font-size:48px;padding:10px 40px'>Cliquer</button><br><input placeholder='Taper ici' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Cinéma de la place</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinéma</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcelle voisine</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Chez le voisin</h1></body></html>" }
@@ -10570,7 +10594,23 @@ monitor-palettes-sent = Palettes de squelettes écrites
 monitor-cull-sent = Tables de culling écrites
 monitor-journal = Journal du thread de rendu
 monitor-per-frame = { $value } par image
-monitor-network-sub = { $circuits } circuits UDP · { $active } requêtes HTTP actives
+monitor-network-circuits = { $circuits ->
+    [one] { $circuits } circuit UDP
+   *[other] { $circuits } circuits UDP
+    }
+monitor-network-scope = Le débit entrant inclut l’UDP des simulateurs et les corps des réponses HTTP mesurées à la fin des requêtes. Le débit sortant mesure l’UDP des simulateurs.
+monitor-asset-queue = { $count ->
+    [one] { $count } téléchargement de ressources en attente
+   *[other] { $count } téléchargements de ressources en attente
+    }
+monitor-asset-downloads = Ressources téléchargées
+monitor-network-sub = { $circuits ->
+    [one] { $circuits } circuit UDP
+   *[other] { $circuits } circuits UDP
+    } · { $active ->
+    [one] { $active } requête HTTP active
+   *[other] { $active } requêtes HTTP actives
+    }
 monitor-incoming-value = Entrant { $value }
 monitor-outgoing-value = Sortant { $value }
 monitor-scale-minute = échelle { $scale } · 60 s
@@ -15581,15 +15621,12 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identifiant d’objet live invalide ou en double.
 blender-live-connection = Connexion
 blender-live-objects = Objets
-blender-live-plugins = Plugins
-blender-shape-send = Ajouter un squelette avec ma shape
 livemesh-import-connect = Connectez Blender avec le plugin 0.11.0 ou supérieur, ou Maya avec le plugin 0.2.0 ou supérieur, pour préparer les LOD de l’import.
 livemesh-import-preparing = Préparation de l’objet et de ses LOD dans Blender ou Maya…
 livemesh-import-ready = LOD reçus. Prêts dans l’importateur.
 livemesh-import-failed = Échec de la préparation de l’import : { $error }
 livemesh-import-timeout = Blender ou Maya n’a pas terminé la préparation. Vérifiez la connexion (dans Blender, passez en mode Objet) et réessayez.
 import-preview-bend = Flexion de test (°)
-blender-shape-apply = Appliquer ma shape au squelette sélectionné
 livemesh-shape-apply-tooltip = Vérifier les droits de modification puis adapter le squelette sélectionné dans Blender ou Maya et ses maillages liés (par MayaStar pour un rig MayaStar). Le squelette doit être local et compatible Second Life.
 livemesh-shape-update-apply = Mettez le plugin Blender à jour vers la version 0.10.0 ou supérieure, ou le plugin Maya vers la version 0.4.0 ou supérieure, puis reconnectez-le.
 livemesh-shape-applied = Shape appliquée au squelette sélectionné.
@@ -15605,9 +15642,7 @@ livemesh-shape-success = Shape importée sous forme d’un nouveau corps de réf
 blender-shape-failed = Échec du transfert de la shape : { $error }
 blender-shape-invalid = Cette shape ne contient pas de définition d’avatar valide et utilisable.
 blender-shape-too-large = Cette shape dépasse la limite de transfert de 8 Mio.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Rechercher Blender
-blender-live-choose-blender = Installer dans Blender…
 blender-live-choose-executable = Choisir l’exécutable Blender où installer le plugin
 blender-live-choosing = Choisissez l’exécutable Blender…
 blender-live-checking = Vérification du Blender choisi…
@@ -15632,7 +15667,6 @@ blender-live-invalid-executable = Choisissez l’exécutable de Blender (blender
 blender-live-installer-timeout = Blender n’a pas terminé à temps. Réessayez l’opération. Les fichiers précédents sont sauvegardés pendant l’installation.
 blender-live-installer-no-report = Blender n’a pas pu terminer cette opération. Vérifiez que cet exécutable démarre normalement, puis réessayez.
 blender-live-empty = Aucun objet dans cet aperçu.
-blender-live-visible = Afficher cet objet sur mon avatar
 blender-live-upload = Importer
 blender-live-restore = Restaurer les objets retirés
 blender-live-upload-frozen = Copie de LiveMesh. Les retouches live suivantes ne modifient pas ce brouillon. Utilisez à nouveau Importer pour prendre une nouvelle copie.
@@ -15645,7 +15679,6 @@ blender-live-package-extension = Blender 4.2+ (extension)
 blender-live-package-legacy = Blender 2.93–4.1 (plugin classique)
 blender-live-addon-saved = Plugin enregistré. Installez ce ZIP dans les préférences de Blender.
 blender-live-addon-error = Impossible d’enregistrer le plugin : { $error }
-blender-live-maya-version = Aurora LiveMesh pour Maya { $version }
 blender-live-maya-instructions = Enregistrez le ZIP et décompressez-le, puis faites glisser install.mel dans une vue de Maya. Ouvrez LiveMesh depuis l’étagère Aurora, ajoutez vos maillages et cliquez sur Connect.
 blender-live-save-maya = Enregistrer le plugin Maya…
 blender-live-maya-saved = Plugin enregistré. Décompressez le ZIP et faites glisser install.mel dans une vue de Maya.
@@ -15664,7 +15697,6 @@ blender-live-invalid-weights = Sommet sans poids, normale invalide ou indice d�
 blender-live-invalid-revision = Les révisions doivent augmenter au cours d’une connexion.
 blender-live-port = Port
 livemesh-plugin-connected = Plugin connecté
-blender-live-addon-outdated = Le plugin Blender n’est pas à jour et ne peut pas se connecter. Mettez-le à jour dans l’onglet Plugins, puis redémarrez Blender.
 livemesh-token-refused = Un programme a tenté de se connecter sans la clé de cet aperçu. Seul le plugin Aurora de Blender ou de Maya peut se connecter.
 livemesh-waiting-plugin = En attente de Blender ou Maya…
 blender-live-stopped = Aperçu désactivé
@@ -15679,7 +15711,6 @@ blender-live-counts =
         [one] { $triangles } triangle
        *[other] { $triangles } triangles
     }
-blender-live-revision = Révision { $revision }
 blender-live-error = Aperçu : { $error }
 blender-live-no-avatar = Votre avatar n’est pas encore disponible. Renvoyez le maillage après son apparition.
 blender-live-instructions = Dans Blender, installez Aurora LiveMesh, sélectionnez vos maillages, puis ouvrez le panneau latéral › Aurora › Connecter à Aurora.
@@ -15747,59 +15778,19 @@ blender-object-root = { $name } (root)
 blender-object-child = { $name } — lié à { $root }
 blender-object-child-frame = Position et rotation relatives au root : { $root }
 
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objet
-       *[other] { $objects } objets
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
 blender-object-linkset = { $name } — root #1 · { $prims } prims
 blender-object-linked-prim = #{ $number } · { $name }
-blender-live-tab-place = Placer
 blender-live-tab-avatar = Avatar
-blender-live-objects-help = Les maillages que Blender ou Maya envoie. Sélectionnez-en un pour le placer, ou importez-le depuis son menu.
 blender-live-more = Plus
-blender-live-place = Placer
 blender-live-linked-prims = Afficher ou masquer les prims liées
 blender-live-tag-rigged = Riggé
-blender-live-card-rigged = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-static = Statique · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-linkset = Statique · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-triangles = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-place-help = L’emplacement du maillage statique sélectionné. Les maillages riggés suivent toujours votre avatar.
-blender-live-place-none = Sélectionnez un objet statique pour le placer.
 blender-live-where = Emplacement
-blender-live-transform = Position, rotation et taille
 blender-live-size-note = La taille multiplie ce que le plug-in envoie : les modifications suivantes dans Blender ou Maya la conservent.
-blender-live-avatar-help = Pour les maillages riggés : envoyez votre silhouette à Blender ou Maya pour modéliser dessus.
 livemesh-shape-section = Votre silhouette dans Blender ou Maya
-blender-live-import-help = Fige un instantané de l’objet pour l’import normal : vérification, prix, puis confirmation. Les modifications suivantes dans Blender ou Maya ne le changent pas.
-blender-live-from = Source
 blender-live-plugins-help = Aurora installe le plug-in correspondant dans chaque Blender, garde une sauvegarde du précédent et n’installe jamais une version plus ancienne.
 blender-live-ago-seconds = { $count } s
 blender-live-ago-minutes = { $count } min
 blender-live-ago-hours = { $count } h
-blender-live-changed-tip = Temps écoulé depuis la dernière modification de cet objet dans Blender ou Maya
 blender-live-show-all = Tout afficher
 blender-live-hide-all = Tout masquer
 blender-live-bend-section = Vérifier les poids
@@ -15838,12 +15829,8 @@ fit-lab-remove = Retirer les mannequins
 fit-lab-choose = Choisissez au moins un corps.
 fit-lab-clip = Montrer où le corps traverse
 fit-lab-clip-note = Rouge : le corps sort du vêtement. Ambre : le corps et le vêtement se touchent. Sur votre avatar et les mannequins, vus depuis la caméra. Tout autre objet riggé porté compte comme le corps : retirez une veste ou des cheveux portés par-dessus le vêtement.
-blender-live-levels = Niveaux de détail
-blender-live-levels-pending = Blender ou Maya prépare les niveaux de détail quand vous cliquez sur Importer.
 blender-live-levels-note = Préparés dans Blender ou Maya d’après les réglages LiveMesh de chaque objet.
-blender-live-quick-look-tip = Aperçu rapide : voir cet objet en plus grand
 blender-live-quick-look-drag = Faites glisser pour le tourner, double-cliquez pour le remettre de face.
-blender-live-quick-look-changed = Modifié dans Blender ou Maya il y a { $ago }.
 blender-live-quick-look-bend = Plié comme dans l’onglet Avatar : coudes { $elbows }°, genoux { $knees }°.
 blender-live-undo = Annuler
 blender-live-warning-textures = Textures ignorées, couleur unie affichée
@@ -15852,6 +15839,89 @@ blender-live-undo-derez = { $name } dérezzé · toujours dans la liste du plug-
 blender-live-undo-detach = { $name } détaché · toujours dans la liste du plug-in
 blender-live-undo-drop = { $name } posé au sol
 blender-live-undo-attach = { $name } déplacé vers { $point }
+livemesh-tab-setup = Installation
+livemesh-connected-blender = Blender { $version } connecté
+livemesh-connected-maya = Maya { $version } connecté
+livemesh-summary-changed = Révision { $revision } · modifiée il y a { $ago }
+livemesh-summary-nothing = Rien d’envoyé pour l’instant
+livemesh-summary-waiting = Connectez-vous depuis le panneau Aurora de Blender ou Maya
+livemesh-summary-off = Activez-le pour voir vos maillages sur vous, en direct
+livemesh-figure-objects = Objets
+livemesh-figure-prims = Prims
+livemesh-figure-triangles = Triangles
+livemesh-figure-joints = Articulations
+livemesh-figure-materials = Matériaux
+livemesh-figure-changed = Modifié
+livemesh-footer = Cet aperçu est visible uniquement par vous
+livemesh-addon-outdated = Le plugin Blender n’est pas à jour et ne peut pas se connecter. Mettez-le à jour dans l’onglet Installation, puis redémarrez Blender.
+livemesh-view = Affichage
+livemesh-search-objects = Rechercher des objets
+livemesh-sort-by = Trier par
+livemesh-sort-name = Nom
+livemesh-sort-changed = Dernière modification
+livemesh-sort-triangles = Triangles
+livemesh-show = Afficher
+livemesh-show-all = Tous
+livemesh-show-rigged = Riggés
+livemesh-show-static = Statiques
+livemesh-no-match = Aucun objet ne correspond à la recherche.
+livemesh-no-match-filter = Aucun objet de ce genre : Affichage ne montre que les objets riggés ou que les objets statiques.
+livemesh-empty-off = L’aperçu est désactivé
+livemesh-empty-off-text = Activez-le ci-dessus, puis connectez-vous depuis Blender ou Maya. Vos maillages s’affichent sur vous, en direct.
+livemesh-empty-waiting = Rien du plugin pour l’instant
+livemesh-empty-waiting-text = Dans Blender, sélectionnez vos maillages, puis ouvrez le panneau latéral › Aurora › Connecter à Aurora. Dans Maya, ouvrez LiveMesh depuis l’étagère Aurora.
+livemesh-open-setup = Ouvrir l’installation
+livemesh-hide-object = Masquer de l’aperçu
+livemesh-show-object = Afficher dans l’aperçu
+livemesh-row-open-tip = L’ouvrir : aperçu rapide, emplacement et chiffres
+livemesh-thousands = { $count } k
+livemesh-row-prims = { $prims ->
+        [one] { $prims } prim
+       *[other] { $prims } prims
+    } · { $triangles }
+livemesh-follows-avatar = Suit votre avatar
+livemesh-follows-avatar-text = Les maillages riggés sont portés par vous, localement. Pliez vos coudes et vos genoux pour vérifier les poids.
+livemesh-check-weights = Vérifier les poids
+livemesh-import-note = S’ouvre dans l’importateur avec ses niveaux de détail, prêt à chiffrer.
+livemesh-import-tip = Blender ou Maya prépare ses niveaux de détail, puis l’importateur s’ouvre avec lui
+livemesh-import-busy = L’importateur est occupé par un autre modèle.
+livemesh-placing = Placement de l’objet…
+livemesh-bend-only-you = vous seul voyez la flexion
+livemesh-bend-shown = Coudes { $elbows }°, genoux { $knees }° sur votre avatar et dans l’aperçu rapide
+livemesh-shape-create-title = Ajouter un squelette à ma silhouette
+livemesh-shape-create-text = Un nouveau corps de référence riggé sur lequel modéliser
+livemesh-shape-apply-title = Appliquer ma silhouette au squelette sélectionné
+livemesh-shape-apply-text = Adapte le squelette sélectionné dans Blender ou Maya, et ses maillages
+livemesh-get-started = Premiers pas
+livemesh-get-started-note = environ une minute
+livemesh-step-install = Installer le plugin
+livemesh-step-install-text = Aurora trouve Blender et l’installe pour vous
+livemesh-step-connect = Se connecter depuis Blender
+livemesh-step-connect-text = Sélectionnez vos maillages, puis panneau latéral › Aurora › Connecter à Aurora
+livemesh-step-see = Le voir sur vous, en direct
+livemesh-step-see-text = Chaque modification dans Blender s’affiche ici en un instant. Vous seul la voyez.
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = LiveMesh { $version } inclus
+livemesh-maya-included = LiveMesh pour Maya { $version }
+livemesh-not-searched = Aucune recherche de Blender pour l’instant.
+livemesh-up-to-date = À jour
+livemesh-install-in-blender = Installer dans Blender
+livemesh-maya-plugin = Aurora LiveMesh pour Maya
+livemesh-save-plugin = Enregistrer le plugin
+livemesh-save-blender-plugin = Enregistrer le plugin Blender
+livemesh-port-local = sur 127.0.0.1, cet ordinateur uniquement
+livemesh-port-note = Le port ne peut changer que lorsque l’aperçu est désactivé.
+fit-lab-note = des mannequins que vous seul voyez
+fit-lab-bodies = Des corps, habillés de ce que vous portez
+fit-lab-motion-range-short = Amplitude
+fit-lab-clip-out = Le corps ressort
+fit-lab-clip-meet = Corps et vêtement se touchent
+fit-lab-place-short = Amener ici
+fit-lab-standing = { $count ->
+        [one] Un mannequin se tient devant vous
+       *[other] { $count } mannequins se tiennent devant vous
+    }
 
 inventory-bulk-permissions = Permissions par lot
 inventory-bulk-adjust = Modifier les permissions des éléments
@@ -16193,6 +16263,22 @@ scene-nav-vertical = Personnage vertical
 about-tab-info = Infos
 about-tab-licences = Licences
 about-tab-libraries = Bibliothèques
+about-tab-credits = Crédits
+about-credits-team = L'équipe d'Aurora Viewer
+about-credits-team-intro = Aurora Viewer est fait par son équipe et ses contributeurs :
+about-credits-founders = Fondatrices et fondateurs
+about-credits-project-management = Gestion de projet
+about-credits-development = Développement
+about-credits-infrastructure-management = Gestion de l'infrastructure
+about-credits-quality-assurance = Assurance qualité
+about-credits-community-management = Gestion de la communauté
+about-credits-community-mediation = Médiation de la communauté
+about-credits-every-contributor = Tous les contributeurs
+about-credits-authors = Auteurs du code que suit Aurora
+about-credits-authors-intro = Aurora Viewer porte le code du viewer Second Life, de Firestorm et d'Alchemy. Celles et ceux qui ont écrit ou modifié le code qu'il suit, comme ses licences les créditent :
+about-credits-who-wrote-what = Qui a écrit quoi
+about-credits-secondlife = Contributeurs du viewer Second Life
+about-credits-secondlife-intro = Second Life vous est proposé par les Linden, avec les contributions Open Source de :
 about-copy = Copier dans le presse-papiers
 about-copied = Copié
 about-copy-hint = Copie tout ce qui précède, en anglais, pour une demande d'aide ou un rapport de bug.

@@ -4760,6 +4760,22 @@ ui-options-high-contrast-help = 視力が弱い方向け：スキンの色の代
 ui-options-high-contrast-skin = ハイコントラストが有効な間（アクセシビリティ）は、スキンの色を置き換えます。
 ui-options-disable-glass = ガラス効果を無効にする
 ui-options-disable-glass-help = ウィンドウ、バー、メニュー、ダイアログを不透明にし、背後のワールドをぼかしません。ハイコントラストではすでに無効です。
+ui-options-scrolling = スクロール
+ui-options-scroll-bar-width = スクロールバーの幅
+ui-options-scroll-bar-width-help = すべてのスクロールバーの幅です。「特大」は２４ポイントで、アクセシビリティのガイドラインが求めるターゲットサイズです。
+ui-options-scroll-bar-standard = 標準
+ui-options-scroll-bar-wide = 広い
+ui-options-scroll-bar-extra-wide = 特大
+ui-options-scroll-bar-visible = 見やすいスクロールバー
+ui-options-scroll-bar-visible-help = くぼんだトラックの上に、つまみ線の付いた明るいハンドルを表示します。長さは最低４０ポイントです。ポインターを合わせたりドラッグしたりすると、バーの幅いっぱいに広がります。
+ui-options-scroll-bar-arrows = 両端の矢印ボタン
+ui-options-scroll-bar-arrows-help = すべてのスクロールバーの両端にボタンを表示し、１クリックで１行ずつ移動します。押し続けると移動し続けます。
+ui-options-scroll-fine-drag = Shiftで微調整
+ui-options-scroll-fine-drag-help = スクロールバーのハンドルをドラッグ中にShiftを押し続けると、４分の１の速さで移動します。長いリストでも１ピクセルにつき１行を超えません。Shiftを離すと、ハンドルの位置から続けて操作できます。
+ui-options-scroll-track-pages = トラックのクリックで１ページ移動
+ui-options-scroll-track-pages-help = ハンドルの横をクリックすると、その方向に１ページ移動し、押し続けると移動し続けます。オフの場合は、クリックした位置へハンドルが移動します。
+ui-options-scroll-autoscroll = 中クリックで自動スクロール
+ui-options-scroll-autoscroll-help = リストの中でマウスの中ボタンを押してからマウスを上下に動かすと、その方向へスクロールします。離れるほど速くなります。クリックすると、次のクリック、Esc、ホイール操作、またはポインターが別のウィンドウに移るまでスクロールを続けます。押し続けた場合は離すと止まります。
 ui-options-interface-colors = インターフェースの色
 ui-options-opacity = 不透明度
 ui-options-opacity-help = ウィンドウとバーの背景がワールドを隠す度合いです。文字と画像はそのまま表示されます。
@@ -6307,6 +6323,10 @@ ui-options-lod-test-bar-hint = 画面下部のバーで、各最適化をワン�
 ui-options-deluxe-rt-warning-title = デラックス (RT) をオンにしますか？
 ui-options-deluxe-rt-warning-text = デラックス (RT) は、影と間接光をグラフィックスカードのレイトレーシングで描く「高」です。ハードウェアレイトレーシング対応のカード（NVIDIA RTX、AMD Radeon RX 6000 以降、Intel Arc）と最新のドライバーが必要で、「高」よりはるかに負荷がかかります。ミドルクラスのカードでは、混雑した場所でフレームレートが大きく下がることがあります。レイトレーシングはまだテスト中です。画像がおかしい、またはビューアーが重くなった場合は「高」に戻してください。設定は「レイトレーシング」タブにあります。
 ui-options-deluxe-rt-warning-turn-on = オンにする
+ui-options-gpu-resets-warning-title = グラフィックの引き上げ
+ui-options-gpu-resets-warning-text = この数分間にグラフィックカードが２回リセットされたため、Auroraは安全なグラフィック（ポテトレベル）に切り替えました。この先数分以内にもう一度リセットされると、Auroraは終了します。グラフィックを上げる前に、数分待つか、Auroraを再起動してください。
+ui-options-gpu-resets-warning-keep = 安全なグラフィックを維持
+ui-options-gpu-resets-warning-raise = それでも上げる
 ui-options-ray-tracing-needs-shadows = 影が必要です
 ui-options-ray-tracing-needs-ssr = スクリーンスペース反射が必要です
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = アンビエントオクルージョン、反射（水面、ミラー、プローブ）、スクリーンスペース反射
@@ -6977,7 +6997,7 @@ ui-options-private-edit-beam = 編集ビームを非表示にする
 ui-options-private-edit-beam-help = オブジェクトの編集やつかみ操作中のビームを、自分の画面でも他の人の画面でも完全に非表示にし、送信もしません。選択対象のヒントやアイテムの受け渡し・ドロップ時のビームには影響しません。
 ui-options-private-look-at-help = 他の人からは、見ている場所ではなく正面を見ているように見えます
 ui-options-private-local-look-at = 自分にも含め、注視先を一切送信しない
-ui-options-private-local-look-at-help = 自分の画面でも、アバターの頭と目は見ているものではなく正面を向きます。上の設定と組み合わせると、何も送信されません
+ui-options-no-look-at-target-help = 自分の画面でも、アバターの目は見ているものではなく正面を向き、頭は視線を追わなくなります（ポーズの首の曲がりが再び見えます）。上の設定と組み合わせると、何も送信されません
 ui-options-limit-look-at-distance = 頭部からの距離を制限
 ui-options-head-follows-mouse = 頭がマウスを追う
 ui-options-head-vertical-range = 垂直方向の範囲
@@ -8226,6 +8246,10 @@ login-safe-graphics-use = 安全なグラフィックを使用
 login-safe-graphics-keep = 自分の設定を維持
 login-safe-graphics-active-title = 安全なグラフィックがオンです
 login-safe-graphics-active = グラフィックカードが応答しなくなったため、Auroraはポテトレベルで動作しています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、自分の設定に戻してください。
+login-safe-graphics-asked = --safeの指定により、Auroraは安全なグラフィック（ポテトレベル）で起動しました。自分の設定は別に保存されています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、ここで元に戻してください。
+login-safe-graphics-older = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、現在の設定は別に保存できませんでした。「自分のグラフィック設定を復元」では、以前に別に保存された古い設定に戻ります。
+login-safe-graphics-unread = 別に保存された設定を読み込めなかったため、何も変更されていません。しばらくしてから「自分のグラフィック設定を復元」をもう一度お試しください（別のプログラムがファイルを使用している可能性があります）。破棄する場合は「安全なグラフィックを維持」を選んでください。
+login-safe-graphics-not-kept = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、設定を別に保存できなかったため、戻せる設定はありません。原因を解決したら（ドライバを更新、オーバーレイをオフ）、初期設定 › グラフィックでレベルを選び直してください。
 login-safe-graphics-restore = 自分のグラフィック設定を復元
 login-safe-graphics-stay = 安全なグラフィックを維持
 login-photo-quality-off-title = 写真の品質をオフにしました
@@ -8240,7 +8264,6 @@ login-camera-limits-title = カメラの制限が再びオンになりました
 login-camera-limits = レガシービューアと同様に、カメラは再び描画距離の内側にとどまり、壁やオブジェクトの手前で止まります。再びオフにするには「初期設定 › カメラ › 動作」の「カメラの制限なし」と「カメラの衝突を無効にする」を使います。
 login-camera-limits-ok = OK
 login-camera-limits-preferences = カメラの初期設定
-ui-perf-downloaded = ダウンロード済み
 common-teleport-2 = テレポート
 common-teleport-accepted = テレポートが受け入れられました…
 world-mod-teleporting = テレポートしています…
@@ -8468,6 +8491,8 @@ common-blank = ブランク
 demo-purple = 紫
 ui-context-visit-link = リンクを開く
 ui-context-visit-anyway = それでも開く
+ui-context-open-in-your-web-browser = ウェブブラウザで開きますか？
+ui-context-a-web-page-wants-to-open-this-address-in-your = ウェブページがこのアドレスをウェブブラウザで開こうとしています。不明な提供元のウェブページを開くと、コンピューターが危険にさらされる可能性があります。
 ui-options-show-glow = グローを表示
 ui-options-show-shadow-cascades = シャドウカスケードを表示
 ui-options-shadow-cascade-each-pixel-reads-instead-of-the-image = 画像の代わりに各ピクセルが参照するシャドウカスケード（近い順に赤、緑、青）。影になっている部分は暗く表示
@@ -9620,7 +9645,6 @@ ui-bars-conversations-open = 会話を開く
 ui-bars-conversations-no-nearby-flash = 近くのチャットでは点滅しない
 ui-bars-unread = { $value0 }{ "（未読" }{ $unread }{ "）" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ "㎆のビデオメモリを検出しました" }
-ui-perf-active-queued = { $value0 }{ "件処理中・" }{ $value1 }{ "件待機中" }
 ui-environment-skies-waters-day-cycles = { "空" }{ $value0 }{ "・水面" }{ $value1 }{ "・デイサイクル" }{ $value2 }
 ui-land-access-entries-imported = { $value0 }{ "件のエントリをインポートしました。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ "個のオブジェクトをゴミ箱に送りました" }
@@ -10049,7 +10073,7 @@ hud-move-locked = クイック移動をロック
 hud-local-scale-reset = １００％にリセット
 hud-local-scale-forget = 保存したサイズを消去
 hud-local-scale-help = ＨＵＤでキーを押したまま、左ドラッグで移動、ホイールでサイズ変更、Shiftでより細かく調整します。サイズは名前と制作者ごとに、このアカウント用としてこのＰＣに保存されます。ＨＵＤの編集中は、このキーを押さずにホイールを回すとすべてのＨＵＤの表示がズームします。
-cli-usage = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
+cli-usage-text = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  --safe           安全なグラフィック（ポテトレベル）で起動する。自分の設定は別に保存され、\u000A                   ログイン画面で元に戻せる\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Auroraメディア</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='クリックされました！'\" style='font-size:48px;padding:10px 40px'>クリック</button><br><input placeholder='ここに記入' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>広場の映画館</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>映画館</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隣の区画</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隣の区画</h1></body></html>" }
@@ -10448,6 +10472,10 @@ monitor-palettes-sent = 書き込まれたスケルトンパレット
 monitor-cull-sent = 書き込まれたカリングテーブル
 monitor-journal = 描画スレッドのジャーナル
 monitor-per-frame = １フレームあたり{ $value }
+monitor-network-circuits = ＵＤＰ回線 { $circuits } 本
+monitor-network-scope = 受信はシミュレーターのＵＤＰ通信と、リクエスト完了時に集計した計測対象のＨＴＴＰ応答本文です。送信はシミュレーターのＵＤＰ通信です。
+monitor-asset-queue = アセットのダウンロード待ち { $count } 件
+monitor-asset-downloads = アセットのダウンロード
 monitor-network-sub = { $circuits ->
     [one] １本のＵＤＰ回線
    *[other] { $circuits }本のＵＤＰ回線
@@ -15362,15 +15390,12 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = ライブオブジェクトの識別子が無効か、重複しています。
 blender-live-connection = 接続
 blender-live-objects = オブジェクト
-blender-live-plugins = プラグイン
-blender-shape-send = 自分のシェイプでスケルトンを追加
 livemesh-import-connect = インポートのＬｏＤを準備するには、プラグイン0.11.0以降のBlender、またはプラグイン0.2.0以降のMayaを接続してください。
 livemesh-import-preparing = BlenderまたはMayaでオブジェクトとそのＬｏＤを準備しています…
 livemesh-import-ready = ＬｏＤを受信しました。インポーターで準備完了です。
 livemesh-import-failed = インポートの準備に失敗しました：{ $error }
 livemesh-import-timeout = BlenderまたはMayaがインポートの準備を完了しませんでした。接続を確認し（Blenderではオブジェクトモードにして）再試行してください。
 import-preview-bend = 曲げのテスト（度）
-blender-shape-apply = 選択したスケルトンに自分のシェイプを適用
 livemesh-shape-apply-tooltip = 修正の権限を確認してから、BlenderまたはMayaで選択したスケルトンとバインドされたメッシュを調整します（MayaStarのリグはMayaStarで）。Second Life互換のローカルのスケルトンを選択してください。
 livemesh-shape-update-apply = Blenderのプラグインを0.10.0以降に、またはMayaのプラグインを0.4.0以降に更新してから、再接続してください。
 livemesh-shape-applied = 選択したスケルトンにシェイプを適用しました。
@@ -15386,9 +15411,7 @@ livemesh-shape-success = シェイプを新しいリグ付きの参照ボディ�
 blender-shape-failed = シェイプの転送に失敗しました：{ $error }
 blender-shape-invalid = このシェイプには有効で使用可能なアバターの定義が含まれていません。
 blender-shape-too-large = このシェイプは8 MiBの転送上限を超えています。
-blender-live-bundled-version = Auroraライブメッシュ{ $version }
 blender-live-detect = Blenderを検索
-blender-live-choose-blender = Blenderにインストール…
 blender-live-checking = 選択したBlenderを確認しています…
 blender-live-choosing = Blenderの実行ファイルを選択してください…
 blender-live-choose-executable = プラグインをインストールするBlenderの実行ファイルを選択
@@ -15413,7 +15436,6 @@ blender-live-invalid-executable = Blenderの実行ファイル（Windowsでは b
 blender-live-installer-timeout = Blenderが時間内に完了しませんでした。操作を再試行してください。以前のファイルはインストール中にバックアップされます。
 blender-live-installer-no-report = Blenderはこの操作を完了できませんでした。この実行ファイルが正常に起動するか確認してから、再試行してください。
 blender-live-empty = このプレビューにオブジェクトはありません。
-blender-live-visible = このオブジェクトを自分のアバターに表示
 blender-live-upload = インポート
 blender-live-restore = 削除したオブジェクトを復元
 blender-live-upload-frozen = LiveMeshのスナップショットです。この後のライブ編集はこの下書きを変更しません。新しいスナップショットにはもう一度インポートを使ってください。
@@ -15426,7 +15448,6 @@ blender-live-package-extension = Blender 4.2以降（拡張機能）
 blender-live-package-legacy = Blender 2.93～4.1（従来のアドオン）
 blender-live-addon-saved = プラグインを保存しました。BlenderのプリファレンスでこのZIPをインストールしてください。
 blender-live-addon-error = プラグインを保存できませんでした：{ $error }
-blender-live-maya-version = Maya用Auroraライブメッシュ{ $version }
 blender-live-maya-instructions = ZIPを保存して展開し、install.melをMayaのビューポートにドラッグしてください。AuroraシェルフからLiveMeshを開き、メッシュを追加して「Connect」をクリックします。
 blender-live-save-maya = Mayaのプラグインを保存…
 blender-live-maya-saved = プラグインを保存しました。ZIPを展開し、install.melをMayaのビューポートにドラッグしてください。
@@ -15445,7 +15466,6 @@ blender-live-invalid-weights = ウェイトのない頂点、無効な法線、�
 blender-live-invalid-revision = リビジョンは接続内で増加する必要があります。
 blender-live-port = ポート
 livemesh-plugin-connected = プラグイン接続済み
-blender-live-addon-outdated = Blenderプラグインが古いため接続できません。プラグインタブで更新してから、Blenderを再起動してください。
 livemesh-token-refused = このプレビューのキーを持たないプログラムが接続しようとしました。接続できるのはBlenderまたはMayaのAuroraプラグインだけです。
 livemesh-waiting-plugin = BlenderまたはMayaを待機しています…
 blender-live-stopped = プレビュー無効
@@ -15460,7 +15480,6 @@ blender-live-counts =
         [one] 三角形{ $triangles }個の三角形
        *[other] 三角形{ $triangles }個の三角形
     }
-blender-live-revision = リビジョン{ $revision }
 blender-live-error = プレビュー：{ $error }
 blender-live-no-avatar = アバターはまだ利用できません。表示されてからもう一度送信してください。
 blender-live-instructions = BlenderでAurora LiveMeshをインストールし、メッシュを選択してから、サイドバー › Aurora › Connect to Aurora を開いてください。
@@ -15528,59 +15547,19 @@ blender-object-root = { $name }（ルート）
 blender-object-child = { $name }‐{ $root }にリンク
 blender-object-child-frame = ルートに対する位置と回転：{ $root }
 
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects }個のオブジェクト
-       *[other] { $objects }個のオブジェクト
-    } · { $prims ->
-        [one] { $prims }個のプリム
-       *[other] { $prims }個のプリム
-    } · { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
 blender-object-linkset = { $name }‐ルート#1・{ $prims }個のプリム
 blender-object-linked-prim = #{ $number }個・{ $name }
-blender-live-tab-place = 配置
 blender-live-tab-avatar = アバター
-blender-live-objects-help = BlenderまたはMayaが送信しているメッシュです。選択すると配置でき、メニューからインポートできます。
 blender-live-more = その他
-blender-live-place = 配置
 blender-live-linked-prims = リンクされたプリムを表示または非表示
 blender-live-tag-rigged = リグ付き
-blender-live-card-rigged = { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-card-static = 静的・{ $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-card-linkset = 静的・{ $prims ->
-        [one] { $prims }個のプリム
-       *[other] { $prims }個のプリム
-    }・{ $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-triangles = { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-place-help = 選択した静的メッシュの場所です。リグ付きメッシュは常にアバターに追従します。
-blender-live-place-none = 配置する静的オブジェクトを選択してください。
 blender-live-where = 場所
-blender-live-transform = 位置、回転、サイズ
 blender-live-size-note = サイズはプラグインから送られる寸法に掛けられるため、BlenderまたはMayaでの後の編集でも保持されます。
-blender-live-avatar-help = リグ付きメッシュ用：シェイプをBlenderまたはMayaに送り、それに合わせてモデリングします。
 livemesh-shape-section = BlenderまたはMaya内のシェイプ
-blender-live-import-help = 通常のインポート用にオブジェクトのスナップショットを固定します：確認、料金、そして確定。BlenderまたはMayaでの後の編集は反映されません。
-blender-live-from = 元
 blender-live-plugins-help = Auroraは各Blenderに対応するプラグインをインストールし、以前のものをバックアップし、古いバージョンをインストールすることはありません。
 blender-live-ago-seconds = { $count }秒
 blender-live-ago-minutes = { $count }分
 blender-live-ago-hours = { $count }時間
-blender-live-changed-tip = BlenderまたはMayaでこのオブジェクトが最後に変更されてからの時間
 blender-live-show-all = すべて表示
 blender-live-hide-all = すべて非表示
 blender-live-bend-section = ウェイトを確認
@@ -15619,12 +15598,8 @@ fit-lab-remove = マネキンを削除
 fit-lab-choose = 体型を1つ以上選んでください。
 fit-lab-clip = 体が突き抜ける場所を表示
 fit-lab-clip-note = 赤：体が衣服から出ています。琥珀色：体と衣服が接しています。あなたのアバターとマネキンに、カメラから見た状態で表示します。身に着けているほかのリグ付きアイテムは体として扱われます。衣服の上に着ているジャケットや髪は外してください。
-blender-live-levels = 詳細レベル
-blender-live-levels-pending = インポートをクリックすると、BlenderまたはMayaが詳細レベルを準備します。
 blender-live-levels-note = 各オブジェクトのLiveMesh設定に基づいてBlenderまたはMayaで準備されます。
-blender-live-quick-look-tip = クイックルック：このオブジェクトを大きく表示
 blender-live-quick-look-drag = ドラッグで回転、ダブルクリックで元の向きに戻ります。
-blender-live-quick-look-changed = { $ago }前にBlenderまたはMayaで変更されました。
 blender-live-quick-look-bend = アバタータブと同じ曲げ：肘 { $elbows }°、膝 { $knees }°
 blender-live-undo = 元に戻す
 blender-live-warning-textures = テクスチャを読み込めず、単色で表示
@@ -15633,6 +15608,83 @@ blender-live-undo-derez = { $name }をRez解除しました（プラグインの
 blender-live-undo-detach = { $name }を取り外しました（プラグインのリストには残っています）
 blender-live-undo-drop = { $name }を地面に置きました
 blender-live-undo-attach = { $name }を{ $point }に移動しました
+livemesh-tab-setup = セットアップ
+livemesh-connected-blender = Blender { $version }接続済み
+livemesh-connected-maya = Maya { $version }接続済み
+livemesh-summary-changed = リビジョン{ $revision }・{ $ago }前に変更
+livemesh-summary-nothing = まだ何も送信されていません
+livemesh-summary-waiting = BlenderまたはMayaのAuroraパネルから接続してください
+livemesh-summary-off = 有効にすると、メッシュを自分の体でライブ確認できます
+livemesh-figure-objects = オブジェクト
+livemesh-figure-prims = プリム
+livemesh-figure-triangles = 三角形
+livemesh-figure-joints = ジョイント
+livemesh-figure-materials = マテリアル
+livemesh-figure-changed = 最終変更
+livemesh-footer = このプレビューはあなたにしか見えません
+livemesh-addon-outdated = Blenderプラグインが古いため接続できません。セットアップタブで更新してから、Blenderを再起動してください。
+livemesh-view = 表示
+livemesh-search-objects = オブジェクトを検索
+livemesh-sort-by = 並べ替え
+livemesh-sort-name = 名前
+livemesh-sort-changed = 最終変更
+livemesh-sort-triangles = 三角形
+livemesh-show = 表示
+livemesh-show-all = すべて
+livemesh-show-rigged = リグ付き
+livemesh-show-static = 静的
+livemesh-no-match = 検索に一致するオブジェクトはありません。
+livemesh-no-match-filter = この種類のオブジェクトはありません。表示でリグ付きのみ、または静的のみに絞り込まれています。
+livemesh-empty-off = プレビューは無効です
+livemesh-empty-off-text = 上で有効にしてから、BlenderまたはMayaから接続してください。メッシュが自分の体にライブで表示されます。
+livemesh-empty-waiting = プラグインからまだ何も届いていません
+livemesh-empty-waiting-text = Blenderでメッシュを選択してから、サイドバー › Aurora › Connect to Aurora を開いてください。Mayaでは、AuroraシェルフからLiveMeshを開いてください。
+livemesh-open-setup = セットアップを開く
+livemesh-hide-object = プレビューから隠す
+livemesh-show-object = プレビューに表示
+livemesh-row-open-tip = 開く：クイックルック、配置、数値
+livemesh-thousands = { $count }Ｋ
+livemesh-row-prims = { $prims }プリム・{ $triangles }
+livemesh-follows-avatar = アバターに追従
+livemesh-follows-avatar-text = リグ付きメッシュはローカルであなたが装着します。肘と膝を曲げてウェイトを確認してください。
+livemesh-check-weights = ウェイトを確認
+livemesh-import-note = 詳細レベル付きでインポーターに開き、価格を確認できます。
+livemesh-import-tip = BlenderまたはMayaが詳細レベルを準備してから、インポーターで開きます
+livemesh-import-busy = インポーターは別のモデルを処理中です。
+livemesh-placing = オブジェクトを配置しています…
+livemesh-bend-only-you = 曲げはあなたにしか見えません
+livemesh-bend-shown = 肘{ $elbows }°、膝{ $knees }°をアバターとクイックルックに適用中
+livemesh-shape-create-title = 自分のシェイプでスケルトンを追加
+livemesh-shape-create-text = モデリング用の新しいリグ付き参照ボディ
+livemesh-shape-apply-title = 選択したスケルトンに自分のシェイプを適用
+livemesh-shape-apply-text = BlenderまたはMayaで選択したスケルトンとそのメッシュを調整します
+livemesh-get-started = はじめに
+livemesh-get-started-note = 約１分
+livemesh-step-install = プラグインをインストール
+livemesh-step-install-text = AuroraがBlenderを見つけてインストールします
+livemesh-step-connect = Blenderから接続
+livemesh-step-connect-text = メッシュを選択してから、サイドバー › Aurora › Connect to Aurora
+livemesh-step-see = 自分の体でライブ確認
+livemesh-step-see-text = Blenderでの編集はすぐにここに表示されます。あなたにしか見えません。
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = LiveMesh { $version }同梱
+livemesh-maya-included = Maya用LiveMesh { $version }
+livemesh-not-searched = Blenderはまだ検索されていません。
+livemesh-up-to-date = 最新
+livemesh-install-in-blender = Blenderにインストール
+livemesh-maya-plugin = Maya用Aurora LiveMesh
+livemesh-save-plugin = プラグインを保存
+livemesh-save-blender-plugin = Blenderのプラグインを保存
+livemesh-port-local = 127.0.0.1、このコンピューターのみ
+livemesh-port-note = ポートはプレビューが無効なときだけ変更できます。
+fit-lab-note = あなたにしか見えないマネキン
+fit-lab-bodies = 着ているものを着せた体型
+fit-lab-motion-range-short = 可動域
+fit-lab-clip-out = 体がはみ出す
+fit-lab-clip-meet = 体と衣服が接する
+fit-lab-place-short = ここに呼ぶ
+fit-lab-standing = マネキン{ $count }体があなたの前に立っています
 
 inventory-bulk-permissions = 権限の一括変更
 inventory-bulk-adjust = アイテムの権限を調整
@@ -15974,6 +16026,22 @@ scene-nav-vertical = 垂直のキャラクター
 about-tab-info = 情報
 about-tab-licences = ライセンス
 about-tab-libraries = ライブラリ
+about-tab-credits = クレジット
+about-credits-team = Auroraビューアのチーム
+about-credits-team-intro = Auroraビューアは、チームと貢献者によって開発されています：
+about-credits-founders = 創設者
+about-credits-project-management = プロジェクト管理
+about-credits-development = 開発
+about-credits-infrastructure-management = インフラ管理
+about-credits-quality-assurance = 品質保証
+about-credits-community-management = コミュニティマネジメント
+about-credits-community-mediation = コミュニティの調停
+about-credits-every-contributor = すべての貢献者
+about-credits-authors = Auroraが従うコードの作者
+about-credits-authors-intro = AuroraビューアはSecond Lifeビューア、Firestorm、Alchemyのコードを移植しています。Auroraが従うコードを書いた、または変更した人々（ライセンスの記載どおり）：
+about-credits-who-wrote-what = 誰が何を書いたか
+about-credits-secondlife = Second Lifeビューアの貢献者
+about-credits-secondlife-intro = Second Life は Lindens によって開発され、以下のオープンソースの貢献があります：
 about-copy = クリップボードにコピー
 about-copied = コピーしました
 about-copy-hint = サポートへの問い合わせやバグレポート用に、上記のすべてを英語でコピーします。

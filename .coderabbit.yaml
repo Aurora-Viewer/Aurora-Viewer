@@ -7,9 +7,9 @@
 # that the tests of check.ps1 cannot see (what a test already enforces is left
 # to the test), plus the workflow security checks a public repository needs.
 #
-# The main ruleset requires every review thread to be resolved: the author's
-# agent answers each finding in its thread (scripts/review-threads.ps1) and
-# talks with CodeRabbit until it resolves the thread itself.
+# Advisory: nothing waits on its review or its threads before a merge. The
+# author's agent answers each finding in its thread (scripts/review-threads.ps1)
+# before its own review, and never resolves the thread itself.
 
 language: en-US
 tone_instructions: >-
@@ -215,13 +215,6 @@ reviews:
         pull request's code, untrusted text (titles, bodies, branch names)
         expanded inside `run:` without going through an environment
         variable, and permissions wider than the job needs.
-
-    - path: "TASKS.md"
-      instructions: |
-        Only check that the lines this PR adds or changes use the markers
-        (✅ done, 🟡 done but not verified on the grid, 🔧 in progress, ⬜ to
-        do), name their issue or say "no issue", and do not rewrite other
-        tasks' lines. A line may name its PR only once the PR exists.
 
   pre_merge_checks:
     title:

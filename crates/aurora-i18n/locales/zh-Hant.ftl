@@ -6256,7 +6256,6 @@ ui-options-private-edit-beam = 隱藏編輯光束
 ui-options-private-edit-beam-help = 編輯或抓取物件時徹底隱藏編輯光束，自己與其他人都看不到，也不會傳送。不影響選取目標提示以及給予或放下物品時的光束。
 ui-options-private-look-at-help = 他人看到您直視前方，而非看您所看之處
 ui-options-private-local-look-at = 完全不傳送注視目標，連我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的檢視中，化身的頭和眼睛也直視前方，而不朝向您注視的對象。配合上方設定，將完全不傳送任何注視目標
 ui-options-limit-look-at-distance = 限制距頭部距離
 ui-options-head-follows-mouse = 頭部跟隨滑鼠
 ui-options-head-vertical-range = 垂直範圍
@@ -7501,7 +7500,6 @@ login-camera-limits-title = 相機限制已恢復
 login-camera-limits = 與傳統檢視器一樣，相機再次限制在繪製距離內，並會在牆壁與物件前停下。若要再次關閉：偏好設定 › 相機 › 行為，“相機無限制”與“停用相機碰撞”。
 login-camera-limits-ok = 確定
 login-camera-limits-preferences = 相機偏好設定
-ui-perf-downloaded = 已下載
 common-teleport-2 = 瞬間傳送
 common-teleport-accepted = 已接受瞬間傳送…
 world-mod-teleporting = 正在瞬間傳送…
@@ -8784,7 +8782,6 @@ ui-bars-conversations-open = 開啟對話
 ui-bars-conversations-no-nearby-flash = 附近聊天不閃爍
 ui-bars-unread = { $value0 }{ "（" }{ $unread }{ " 條未讀）" }
 ui-options-mb-of-video-memory-detected = 偵測到 { $value0 } MB 顯示記憶體
-ui-perf-active-queued = { $value0 } 進行中 · { $value1 } 等待
 ui-environment-skies-waters-day-cycles = { $value0 }{ " 天空 · " }{ $value1 }{ " 水體 · " }{ $value2 }{ " 晝夜循環" }
 ui-land-access-entries-imported = { $value0 }{ " 條項目已匯入。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ " 個物件已送入垃圾桶" }
@@ -14014,10 +14011,7 @@ blender-live-title = 即時模型預覽
 blender-live-invalid-source = 即時物件識別碼無效或重複。
 blender-live-connection = 連線
 blender-live-objects = 物件
-blender-live-plugins = 外掛
-blender-shape-send = 以我的身形新增骨架
 import-preview-bend = 測試彎曲（°）
-blender-shape-apply = 將我的身形套用到所選骨架
 blender-shape-missing = 必須先載入所穿戴的身形及其庫存權限。
 blender-shape-no-modify = 此身形在 Second Life 中無法修改。無法傳輸。
 blender-shape-sending = 正在傳輸身形…
@@ -14025,9 +14019,7 @@ blender-shape-changed = 所穿戴的身形或其修改權限已改變。傳輸�
 blender-shape-failed = 身形傳輸失敗：{ $error }
 blender-shape-invalid = 此身形不含有效可用的化身定義。
 blender-shape-too-large = 此身形超出 8 MiB 傳輸上限。
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = 搜尋 Blender
-blender-live-choose-blender = 安裝到 Blender…
 blender-live-choose-executable = 選擇要安裝外掛的 Blender 執行檔
 blender-live-choosing = 正在選擇 Blender 執行檔…
 blender-live-checking = 正在檢查所選的 Blender…
@@ -14052,7 +14044,6 @@ blender-live-invalid-executable = 請選擇 Blender 執行檔（Windows 上為 b
 blender-live-installer-timeout = Blender 未能及時完成。請重試。安裝時之前的檔案會被備份。
 blender-live-installer-no-report = Blender 無法完成此操作。請確認該執行檔能正常啟動後重試。
 blender-live-empty = 此預覽中沒有物件。
-blender-live-visible = 在我的化身上顯示此物件
 blender-live-upload = 匯入
 blender-live-restore = 恢復已移除的物件
 blender-live-upload-frozen = 即時模型快照。後續即時編輯不會改變此草稿。再次匯入可生成新快照。
@@ -14079,7 +14070,6 @@ blender-live-invalid-color = 表面為空或材質顏色無效。
 blender-live-invalid-weights = 頂點未加權、法線無效或關節索引無效。
 blender-live-invalid-revision = 同一次連線內修訂號必須遞增。
 blender-live-port = 埠
-blender-live-addon-outdated = Blender 外掛已過時，無法連線。請在“外掛”分頁更新，然後重啟 Blender。
 blender-live-stopped = 預覽已停用
 blender-live-start = 啟用預覽
 blender-live-stop = 停止並移除
@@ -14092,7 +14082,6 @@ blender-live-counts =
         [one] { $triangles } 個三角面
        *[other] { $triangles } 個三角面
     }
-blender-live-revision = 修訂 { $revision }
 blender-live-error = 預覽：{ $error }
 blender-live-no-avatar = 您的化身尚不可用。請等其出現後重新發送。
 blender-live-instructions = 在 Blender 中安裝 Aurora LiveMesh，選擇網格模型，然後開啟側邊欄 › Aurora › Connect to Aurora。
@@ -14156,17 +14145,6 @@ blender-live-invalid-link = 即時物件的父子關係無效。
 blender-object-root = { $name }（根）
 blender-object-child = { $name } — 聯結到 { $root }
 blender-object-child-frame = 相對根部的位置與旋轉：{ $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } 個物件
-       *[other] { $objects } 個物件
-    } · { $prims ->
-        [one] { $prims } 個元素
-       *[other] { $prims } 個元素
-    } · { $triangles ->
-        [one] { $triangles } 個三角面
-       *[other] { $triangles } 個三角面
-    }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 個元素
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = 批次權限

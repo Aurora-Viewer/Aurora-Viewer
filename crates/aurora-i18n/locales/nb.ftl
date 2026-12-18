@@ -6268,7 +6268,6 @@ ui-options-private-edit-beam = Skjul redigeringsstråle
 ui-options-private-edit-beam-help = Skjuler strålen helt mens du redigerer eller griper objekter, både på din skjerm og for andre. Valgmålhint og stråler ved overlevering eller slipp påvirkes ikke.
 ui-options-private-look-at-help = Andre ser at du ser rett frem i stedet for dit du ser
 ui-options-private-local-look-at = Ikke send noe mål i det hele tatt, heller ikke til meg
-ui-options-private-local-look-at-help = Hodet og øynene til avataren din ser rett frem i stedet for mot det du ser på, også i din egen visning. Med innstillingen over sendes ingenting i det hele tatt
 ui-options-limit-look-at-distance = Begrens avstanden fra hodet
 ui-options-head-follows-mouse = Hodet følger musen
 ui-options-head-vertical-range = Vertikalt utslag
@@ -7513,7 +7512,6 @@ login-camera-limits-title = Kameragrensene er på igjen
 login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
-ui-perf-downloaded = Lastet ned
 common-teleport-2 = Teleporter
 common-teleport-accepted = Teleport godtatt…
 world-mod-teleporting = Teleporterer…
@@ -8796,7 +8794,6 @@ ui-bars-conversations-open = Åpne samtaler
 ui-bars-conversations-no-nearby-flash = Ikke blink for chat i nærheten
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " uleste)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB videominne oppdaget" }
-ui-perf-active-queued = { $value0 }{ " aktive · " }{ $value1 }{ " i kø" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " himler · " }{ $value1 }{ " vann · " }{ $value2 }{ " døgnsykluser" }
 ui-land-access-entries-imported = { $value0 }{ " oppføringer importert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objekt(er) sendt til papirkurven" }
@@ -14033,10 +14030,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Ugyldig eller duplisert identifikator for liveobjekt.
 blender-live-connection = Tilkobling
 blender-live-objects = Objekter
-blender-live-plugins = Programtillegg
-blender-shape-send = Legg til et skjelett med figuren min
 import-preview-bend = Testbøying (°)
-blender-shape-apply = Bruk figuren min på det valgte skjelettet
 blender-shape-missing = Figuren du har på, og tillatelsene for den i beholdningen må lastes inn først.
 blender-shape-no-modify = Denne figuren kan ikke endres i Second Life. Overføring er ikke tilgjengelig.
 blender-shape-sending = Overfører figur…
@@ -14044,9 +14038,7 @@ blender-shape-changed = Figuren du har på, eller endretillatelsen for den, er e
 blender-shape-failed = Overføringen av figuren mislyktes: { $error }
 blender-shape-invalid = Denne figuren inneholder ikke en gyldig, brukbar avatardefinisjon.
 blender-shape-too-large = Denne figuren overskrider overføringsgrensen på 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Søk etter Blender
-blender-live-choose-blender = Installer i Blender…
 blender-live-choose-executable = Velg den kjørbare Blender-filen for å installere programtillegget
 blender-live-choosing = Velg den kjørbare Blender-filen…
 blender-live-checking = Kontrollerer den valgte Blender-installasjonen…
@@ -14071,7 +14063,6 @@ blender-live-invalid-executable = Velg den kjørbare Blender-filen (blender.exe 
 blender-live-installer-timeout = Blender ble ikke ferdig i tide. Prøv operasjonen på nytt. Tidligere filer sikkerhetskopieres under installasjonen.
 blender-live-installer-no-report = Blender kunne ikke fullføre denne operasjonen. Kontroller at denne kjørbare filen starter normalt, og prøv igjen.
 blender-live-empty = Ingen objekter i denne forhåndsvisningen.
-blender-live-visible = Vis dette objektet på avataren min
 blender-live-upload = Importer
 blender-live-restore = Gjenopprett fjernede objekter
 blender-live-upload-frozen = Øyeblikksbilde fra LiveMesh. Senere endringer i sanntid endrer ikke dette utkastet. Bruk «Importer» igjen for et nytt øyeblikksbilde.
@@ -14098,7 +14089,6 @@ blender-live-invalid-color = Tom flate eller ugyldig materialfarge.
 blender-live-invalid-weights = Hjørnepunkt uten vekt, ugyldig normal eller ugyldig leddindeks.
 blender-live-invalid-revision = Revisjonene må øke innenfor en tilkobling.
 blender-live-port = Port
-blender-live-addon-outdated = Blender-programtillegget er utdatert og kan ikke koble til. Oppdater det i fanen «Programtillegg», og start Blender på nytt.
 blender-live-stopped = Forhåndsvisning deaktivert
 blender-live-start = Aktiver forhåndsvisning
 blender-live-stop = Stopp og fjern
@@ -14111,7 +14101,6 @@ blender-live-counts =
         [one] { $triangles } trekant
        *[other] { $triangles } trekanter
     }
-blender-live-revision = Revisjon { $revision }
 blender-live-error = Forhåndsvisning: { $error }
 blender-live-no-avatar = Avataren din er ikke tilgjengelig ennå. Send på nytt når den har dukket opp.
 blender-live-instructions = I Blender installerer du Aurora LiveMesh, velger meshene dine og åpner deretter Sidebar › Aurora › Connect to Aurora.
@@ -14175,17 +14164,6 @@ blender-live-invalid-link = Ugyldig hierarki for liveobjekt.
 blender-object-root = { $name } (rot)
 blender-object-child = { $name } — koblet til { $root }
 blender-object-child-frame = Posisjon og rotasjon i forhold til roten: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objekt
-       *[other] { $objects } objekter
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } primer
-    } · { $triangles ->
-        [one] { $triangles } trekant
-       *[other] { $triangles } trekanter
-    }
 blender-object-linkset = { $name } — rot #1 · { $prims } primer
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Massetillatelser

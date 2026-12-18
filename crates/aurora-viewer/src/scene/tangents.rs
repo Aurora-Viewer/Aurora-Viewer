@@ -158,7 +158,7 @@ impl MeshTangents {
     }
 }
 
-/// None when the face has no normals or no texture coordinates, or an index out of range.
+/// Skip faces with missing attributes, out-of-range indices or non-finite MikkTSpace inputs.
 pub fn mesh_corner_tangents(
     positions: &[[f32; 3]],
     normals: &[[f32; 3]],
@@ -167,7 +167,7 @@ pub fn mesh_corner_tangents(
     scale: Vec3,
 ) -> Option<MeshTangents> {
     let count = positions.len();
-    if normals.len() != count || uvs.len() != count || indices.iter().any(|&i| i as usize >= count) {
+    if normals.len() != count || uvs.len() != count || indices.iter().copied().max().is_some_and(|i| usize::from(i) >= count) {
         return None;
     }
     let scale = if scale.is_finite() && scale.min_element() > 0.0 {
@@ -175,8 +175,14 @@ pub fn mesh_corner_tangents(
     } else {
         Vec3::ONE
     };
+    // Even a finite scale can overflow. Reject bad inputs before allocating
+    // the per-corner array or entering MikkTSpace's spatial grouping.
+    let positions: Vec<_> = positions.iter().map(|p| Vec3::from_array(*p) * scale).collect();
+    if positions.iter().any(|p| !p.is_finite()) || normals.as_flattened().iter().chain(uvs.as_flattened()).any(|x| !x.is_finite()) {
+        return None;
+    }
     let mut mikk = Mikk {
-        positions: positions.iter().map(|p| Vec3::from_array(*p) * scale).collect(),
+        positions,
         normals: normals.iter().map(|n| (Vec3::from_array(*n) / scale).normalize_or_zero()).collect(),
         uvs,
         indices,
@@ -197,10 +203,47 @@ pub struct Welded {
     pub sources: Vec<u16>,
 }
 
+pub(super) fn generate(f: &aurora_assets::MeshFace, vertices: &mut [Vertex], bind: Option<glam::Mat4>) -> Option<Welded> {
+    let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
+    let corners = mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale)?;
+    let result = weld(vertices, &f.indices, &corners, bind);
+    if result.is_none() {
+        pack_volume_tangents(vertices, &f.indices);
+    }
+    result
+}
+
 /// Splits `vertices` where the corners sharing one carry different
 /// tangents (a mirrored UV island), as MikkTSpace's per-corner output is
 /// welded again in cacheOptimize. `None` past the 16-bit index limit.
 pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &MeshTangents, bind: Option<glam::Mat4>) -> Option<Welded> {
+    weld_by(
+        vertices,
+        indices,
+        &corners.raw,
+        |([x, y, z], hand)| [x, y, z, hand].map(f32::to_bits),
+        |base, corner| {
+            let (t, hand) = corners.transformed(corner, bind);
+            pack_tangent(base.normal, t, hand)
+        },
+    )
+}
+
+/// The same first occurrence order and per-source splits on replay.
+pub(super) fn weld_packed(vertices: &[Vertex], indices: &[u16], codes: &[u8]) -> Option<Welded> {
+    if codes.len() != indices.len() {
+        return None;
+    }
+    weld_by(vertices, indices, codes, |code| code, |_, code| code as i8)
+}
+
+fn weld_by<T: Copy, K: Copy + Eq>(
+    vertices: &[Vertex],
+    indices: &[u16],
+    corners: &[T],
+    key_of: impl Fn(T) -> K,
+    pack: impl Fn(&Vertex, T) -> i8,
+) -> Option<Welded> {
     let mut out = Welded {
         vertices: Vec::with_capacity(vertices.len()),
         indices: Vec::with_capacity(indices.len()),
@@ -208,21 +251,19 @@ pub fn weld(vertices: &[Vertex], indices: &[u16], corners: &MeshTangents, bind: 
     };
     // Keep the first raw tangent per vertex. Corners in one smoothing
     // group repeat it exactly. Other groups still weld by packed tangent.
-    let mut first: Vec<Option<([u32; 4], i8, u16)>> = vec![None; vertices.len()];
+    let mut first: Vec<Option<(K, i8, u16)>> = vec![None; vertices.len()];
     let mut others = HashMap::<(u16, i8), u16>::new();
-    for (&src, &corner) in indices.iter().zip(&corners.raw) {
+    for (&src, &corner) in indices.iter().zip(corners) {
         let base = vertices.get(src as usize)?;
         let slot = first[src as usize];
-        let ([x, y, z], hand) = corner;
-        let key = [x, y, z, hand].map(f32::to_bits);
+        let key = key_of(corner);
         if let Some((previous, _, index)) = slot
             && previous == key
         {
             out.indices.push(index);
             continue;
         }
-        let (t, hand) = corners.transformed(corner, bind);
-        let code = pack_tangent(base.normal, t, hand);
+        let code = pack(base, corner);
         if let Some((_, first_code, index)) = slot {
             if code == first_code {
                 out.indices.push(index);
