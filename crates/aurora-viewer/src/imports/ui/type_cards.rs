@@ -598,7 +598,7 @@ pub(super) fn texture(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: 
 /// Firestorm's floater_animation_bvh_preview.xml types the loop's ends in
 /// percent and in frames; here they are typed in seconds, snapped to the
 /// file's frames when it has them, with the frame and the percent written
-/// under each (a visible difference, noted in TASKS.md).
+/// under each (a visible difference, noted in the AV plan).
 pub(super) fn animation(ui: &mut egui::Ui, p: &Palette, animation: &mut Animation, bvh: Option<&BvhInfo>, joint_count: usize) {
     let mut info = aurora_i18n::tr!(
         "import-animation-info",

@@ -14,7 +14,7 @@
 //! decode (alpha class, pick mask, size of the JPEG 2000 image). Back in a
 //! region, the texture is read from there and goes to the GPU as it is: no
 //! JPEG 2000 decode, no mips, no BC7 encoding (190 s of processor for an
-//! arrival at a busy store on the grid, TASKS.md).
+//! arrival at a busy store on the grid, the AV plan).
 //!
 //! One file per texture, holding the finest level decoded so far, largest
 //! level first: a coarser level is read from the middle of the file (its

@@ -16868,7 +16868,7 @@ What the inventory must show with these scenarios:
   they break into blocks and streaks. The nearest of them can still show
   its thin lines doubled in such a capture, about one time in two: a card
   takes its new picture and its new facing at once, and TAA fades the old
-  picture into it for a few frames (TASKS.md). With `AURORA_DEBUG_MOTION=1` beside
+  picture into it for a few frames (the AV plan). With `AURORA_DEBUG_MOTION=1` beside
   them, each card over the ground is a dark figure in the ground's moving
   colour (the stored motion: none), and with `0` the cards cannot be told
   from the ground. What
