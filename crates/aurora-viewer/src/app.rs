@@ -13618,8 +13618,17 @@ impl App {
                     _ => {}
                 }
             }
-            // what carries an edited attachment stands still (pauseAssociatedAvatars)
+            // what carries an edited attachment stands still (pauseAssociatedAvatars),
+            // someone else's included while its right-click menu holds it selected
             self.scene.paused_skeletons = crate::build::anim_pause::paused_skeletons(&self.world, &self.build.selection);
+            // and what an open Inspect window holds (LLFloaterInspect keeps the
+            // selection); not "Inspect avatar", Aurora's own window on all that
+            // is worn, which has no counterpart there and leaves the avatar moving
+            if self.inspect_ui.open && self.inspect_ui.subject == ui::inspect::Subject::Objects {
+                self.scene
+                    .paused_skeletons
+                    .extend(crate::build::anim_pause::held_skeletons(&self.world, &self.inspect_ui.roots));
+            }
             // the avatar whose part the poser shows, drawn from its meshes
             // (the joints go with the frame's parameters), or whose part
             // under the cursor it asks (part_pick.rs): its faces listed
