@@ -91,14 +91,14 @@ pub enum LoadState {
 }
 
 /// MuteListLimit's default, the same in the Second Life viewer, Firestorm and
-/// Alchemy (LLMuteList::add, llmutelist.cpp). Also Aurora's floor: a lower limit
+/// Alchemy (Firestorm's LLMuteList::add, llmutelist.cpp; the other two have
+/// the same). Also Aurora's floor: a lower limit
 /// would refuse blocks the reference viewers accept.
 pub const MUTE_LIMIT_DEFAULT: usize = 1000;
 /// Aurora's ceiling for MuteListLimit (#6780). The reference viewers take any
 /// value; this one covers the largest lists reported on the grid (about 2000)
-/// with room, and stays well inside the 1 MiB the mute list file download
-/// accepts (`aurora-net` session_social.rs, about 106 bytes for the longest
-/// entry line). Only adding checks the limit: a longer list from the server
+/// with room, and fits the mute list file download even at the longest names
+/// (`aurora_net::social::MAX_MUTE_FILE`, tested below). Only adding checks the limit: a longer list from the server
 /// still loads in full, as in the reference viewers.
 pub const MUTE_LIMIT_MAX: usize = 5000;
 
@@ -868,6 +868,30 @@ mod tests {
         // the setting outlives a new login
         m.reset(Uuid::from_u128(98));
         assert_eq!(m.limit, 1500);
+    }
+
+    /// A full list at the ceiling, every name as long as the server's
+    /// MuteName field allows (254 bytes) in 3-byte characters, still fits
+    /// the file download: otherwise the next login would drop the list.
+    #[test]
+    fn a_full_list_of_the_longest_names_fits_the_download() {
+        let mut m = list();
+        m.set_limit(MUTE_LIMIT_MAX);
+        for n in 0..MUTE_LIMIT_MAX {
+            // 4 digits, 83 three-byte characters, 1 byte: 254 bytes
+            let name = format!("{n:04}{}x", "\u{20AC}".repeat(83));
+            assert_eq!(name.len(), 254);
+            let mute = Mute {
+                id: Uuid::nil(),
+                name,
+                kind: MuteType::ByName,
+                flags: 0,
+            };
+            m.add(mute, flag::ALL).expect("room on the list");
+        }
+        assert_eq!(m.len(), MUTE_LIMIT_MAX);
+        let file = m.to_text();
+        assert!(file.len() <= aurora_net::social::MAX_MUTE_FILE, "{} bytes", file.len());
     }
 
     /// Only adding checks the limit: a list from the server longer than it

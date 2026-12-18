@@ -33,6 +33,13 @@ pub struct GroupMembership {
     pub contribution: i32,
 }
 
+/// Largest mute list file accepted from the simulator. The longest entry
+/// line is about 300 bytes (`type id name|flags`, a by-name entry's name up
+/// to 254 bytes, the MuteName field), so 4 MiB holds about 14,000 of them:
+/// the viewer's MuteListLimit ceiling of 5000 at the longest names, and a
+/// list raised further by another viewer still loads.
+pub const MAX_MUTE_FILE: usize = 4 << 20;
+
 /// Where the mute list came from (LLMuteList::EMuteListSource).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MuteListSource {
