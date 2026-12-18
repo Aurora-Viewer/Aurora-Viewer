@@ -763,6 +763,9 @@ pub struct World {
     /// Objects of the regions out of reach, until their simulator closes
     /// them or they are in reach again (parked.rs).
     parked: HashMap<RegionHandle, parked::Parked>,
+    /// Bumped whenever the parked object set changes (parked.rs):
+    /// caches of parked ids key on it.
+    parked_generation: u64,
     /// Metres beyond which a region is parked (parked::reach_for).
     reach: f64,
     appearances: HashMap<Uuid, (AvatarAppearance, u64)>,
@@ -1367,6 +1370,7 @@ impl World {
             coarse: HashMap::new(),
             region_left: None,
             parked: HashMap::new(),
+            parked_generation: 0,
             reach: parked::OUT_OF_REACH,
             appearances: HashMap::new(),
             listed_worn: HashMap::new(),
@@ -4401,7 +4405,9 @@ impl World {
                 None
             }
             NetEvent::RegionRemoved { handle } => {
-                self.parked.remove(&handle);
+                if self.parked.remove(&handle).is_some() {
+                    self.parked_generation += 1;
+                }
                 self.remove_region_objects(handle);
                 self.dirty_terrain_dependents(handle);
                 self.regions.remove(&handle);
