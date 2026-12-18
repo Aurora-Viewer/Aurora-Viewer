@@ -3014,17 +3014,28 @@ fn open_device(
         }
         crate::gpu_diagnostics::vulkan::open(adapter, &descriptor(features), fault)
     };
-    let mut request = |fault: &crate::gpu_diagnostics::vulkan::Plan| match open(features, fault) {
-        Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
-            log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
-            features.remove(crate::rt_shadows::FEATURES);
-            open(features, fault)
-        }
-        opened => opened,
-    };
     let without_fault = |fault: &mut crate::gpu_diagnostics::vulkan::Plan, e: &str| {
         log::warn!("the GPU device does not open with the driver's fault report ({e}): opened without it");
         fault.disable();
+    };
+    // refused with the fault report: without it first, the features kept;
+    // then without ray queries
+    let mut request = |fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let mut opened = open(features, fault);
+        if fault.enabled
+            && let Err(e) = &opened
+        {
+            without_fault(fault, e);
+            opened = open(features, fault);
+        }
+        match opened {
+            Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
+                log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
+                features.remove(crate::rt_shadows::FEATURES);
+                open(features, fault)
+            }
+            opened => opened,
+        }
     };
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     let (device, queue) = if let Some(xr) = xr {
@@ -3044,24 +3055,10 @@ fn open_device(
         // (the instance carries the DLSS extensions, dlss.rs)
         opened
     } else {
-        match request(&fault) {
-            Err(e) if fault.enabled => {
-                without_fault(&mut fault, &e);
-                request(&fault)
-            }
-            opened => opened,
-        }
-        .map_err(RenderError::Device)?
+        request(&mut fault).map_err(RenderError::Device)?
     };
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
-    let (device, queue) = match request(&fault) {
-        Err(e) if fault.enabled => {
-            without_fault(&mut fault, &e);
-            request(&fault)
-        }
-        opened => opened,
-    }
-    .map_err(RenderError::Device)?;
+    let (device, queue) = request(&mut fault).map_err(RenderError::Device)?;
     let fault_report = crate::gpu_diagnostics::Recorder::new(&device, &fault);
     let ray_queries = ray_queries && features.contains(crate::rt_shadows::FEATURES) == asked.contains(crate::rt_shadows::FEATURES);
     Ok(OpenedDevice {

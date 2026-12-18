@@ -3921,7 +3921,7 @@ mod imp {
         // `with_fg` (Linux): sl-ngx's presenter's queue and extensions too
         // ([`presenter_device_extensions`]); `fg` comes back with what was
         // added for it ([`PRESENTER_DEVICE`]).
-        let open = |with_rr: bool, with_fg: bool| {
+        let open = |with_rr: bool, with_fg: bool, fault: &crate::gpu_diagnostics::vulkan::Plan| {
             let mut added = Err(String::from("the device was opened without asking"));
             let mut rr = false;
             #[cfg(target_os = "linux")]
@@ -3985,20 +3985,30 @@ mod imp {
         // devices for super resolution alone: `RR_INSTANCE`)
         let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
         let with_fg = cfg!(target_os = "linux");
-        let (mut opened, mut added, mut rr, mut fg) = open(with_rr, with_fg);
+        let (mut opened, mut added, mut rr, mut fg) = open(with_rr, with_fg, fault);
+        // refused with the driver's fault report: without it, all else
+        // kept (gpu_diagnostics reads the device's own extension list)
+        let mut fault = *fault;
+        if fault.enabled
+            && let Err(e) = &opened
+        {
+            log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
+            fault.disable();
+            (opened, added, rr, fg) = open(with_rr, with_fg, &fault);
+        }
         // refused with the presenter's queue and extensions: without them,
         // and frame generation presents the prototype's way
         if fg != 0
             && let Err(e) = &opened
         {
             log::error!("DLSS: device with frame generation's presenter queue failed: {e}: opening it without");
-            (opened, added, rr, fg) = open(with_rr, false);
+            (opened, added, rr, fg) = open(with_rr, false, &fault);
         }
         // refused with Ray Reconstruction's extensions: super resolution's
         // alone before the usual way, so DLSS is not lost for it
         if rr && let Err(e) = &opened {
             log::error!("DLSS: device with Ray Reconstruction's extensions failed: {e}: opening it with super resolution's alone");
-            (opened, added, rr, fg) = open(false, false);
+            (opened, added, rr, fg) = open(false, false, &fault);
         }
         drop(held);
         let opened = match (opened, added) {
