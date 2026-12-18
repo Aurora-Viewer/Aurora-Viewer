@@ -1150,6 +1150,7 @@ import-animation-model-remove = 从列表移除 { $name }
 import-animation-model-kept = 保留上一次的预览。
 import-animation-model-help = 一次添加本地绑定的 DAE、glTF 或 GLB 模型，之后从这份保存的列表中选择。该选择会应用于所有排队的动画，并在以后导入时记住。模型必须使用 Second Life 骨骼（含 Bento）。移除条目时不会删除其文件。模型仅用于预览，不会上传。
 import-animation-model-rigged = 选择已绑定到 Second Life 骨架的模型。
+import-animation-base = 基础姿势
 import-animation-base-help = 在预览人偶上与所选文件一起播放的动画。此选择不会修改导入的文件。
 import-lod-preview-help = 在预览中显示此层级。
 import-no-source-file = 未选择文件
@@ -2525,6 +2526,12 @@ ui-options-fsr-fg-needs = FSR 帧生成需要在“抗锯齿”中选择 TAA 或
 ui-options-metalfx-reactive = MetalFX 反应遮罩
 ui-options-metalfx-reactive-help = MetalFX 在绘制每帧时即取用玻璃、粒子与水面，使其不留下拖影。实验性，默认关闭：会占用几个百分点的帧时，目前尚未显示可见收益。
 ui-options-metalfx-reactive-needs = MetalFX 反应遮罩需要 macOS 14.4 或更高版本。
+ui-options-frame-generation = 帧生成
+ui-options-metalfx-fg = MetalFX 帧插值
+ui-options-metalfx-fg-help = 使用 Apple MetalFX 帧插值，屏幕上最多显示两倍帧数：在查看器绘制的每两帧之间生成一帧。会额外增加约半帧延迟，快速运动或新粒子可能留下伪影。不适用于 VR 或拍照。
+ui-options-metalfx-fg-no-device = 此 Mac 的显卡或其 macOS 版本不支持 MetalFX 帧插值：需要 macOS 26 或更高版本。
+ui-options-metalfx-fg-failed = MetalFX 无法在此窗口尺寸下插值帧。日志中说明了原因。
+ui-options-metalfx-fg-power-saving = 低电量模式或电脑的温度限制降低帧率时暂停。限制结束后会自动恢复。
 ui-options-specular-aa = 高光抗锯齿
 ui-options-specular-aa-help = 相机移动时，在表面变化快于一个像素处加宽高光，从而抑制细小亮高光的闪烁（细微浮雕、金属、亮泽头发）。几乎无消耗
 ui-options-transparency = 透明度
@@ -3955,9 +3962,13 @@ uninstall-kind-settings = 设置
 uninstall-kind-cache = 缓存
 uninstall-kind-chosen-cache = 缓存（您选择的文件夹）
 uninstall-kind-logs = 日志
+uninstall-kind-instances = 运行中查看器的状态文件
 uninstall-kind-media-plugins = 媒体插件
+uninstall-kind-ffmpeg-pack = 为导演录制下载的 ffmpeg
 uninstall-kind-transcripts = 对话历史（您选择的文件夹）
 uninstall-kind-blender-backups = 插件安装程序备份的 Blender 偏好设置
+uninstall-kind-blender-live = 实时模型连接密钥（Blender 与 Maya）
+uninstall-kind-dlss = NVIDIA DLSS 文件
 uninstall-kind-menu-entry = 桌面菜单项
 uninstall-kind-viewer = 查看器本身
 uninstall-open-folder = 打开文件夹
@@ -5082,6 +5093,12 @@ ui-inventory-controls-keep-by-default = 默认保留
 ui-login-stored-in-windows-credential-manager-as-the-hash-sent = 以登录时发送的哈希值存于 Windows 凭据管理器（绝不明文保存）；任何使用您的 Windows 会话的人都能登录
 ui-login-stored-in-the-macos-keychain-as-the-hash-sent = 以登录时发送的哈希形式保存在 macOS 密钥串中（绝不明文）；任何使用您 macOS 会话的人都能登录
 ui-login-stored-in-the-secret-service-as-the-hash-sent = 以登录时发送的哈希形式保存在桌面钱包（Secret Service：KWallet、GNOME Keyring、KeePassXC…）中（绝不明文）；任何在您解锁会话期间使用它的人都能登录。没有钱包则不会记住密码
+ui-login-store-waiting = 正在从系统凭据存储读取记住的密码。若系统提示，请解锁。
+ui-login-store-refused = 系统凭据存储未提供记住的密码：它已锁定、拒绝访问或未运行。请解锁后重试，或输入密码。
+ui-login-store-retry = 重试
+ui-login-store-waiting-mfa = 正在从系统凭据存储读取记住的两步验证授权。若系统提示，请解锁，或输入验证器应用中的验证码。
+ui-login-store-mfa-code = 使用验证码
+ui-login-store-refused-mfa = 系统凭据存储未提供记住的两步验证授权：它已锁定、拒绝访问或未运行。请解锁后重试，或在要求时输入验证码。
 ui-options-left-right-strafe-instead-of-turning-shift-reverses-this = 左右横移而非转身（按住 Shift 则相反）
 ui-context-freeze = 冻结
 world-inventory-demo-demo-gesture = 演示手势
@@ -6366,6 +6383,10 @@ ui-options-lod-test-bar-hint = 位于屏幕底部的测试栏，可一键开启�
 ui-options-deluxe-rt-warning-title = 开启奢华（光追）？
 ui-options-deluxe-rt-warning-text = 奢华（光追）在“高”画质基础上，由显卡追踪阴影与间接光照。它需要支持硬件光线追踪的显卡（NVIDIA RTX、AMD Radeon RX 6000 及更新型号、Intel Arc）和最新驱动，且性能开销远大于“高”：在人多的场景中，中端显卡的帧率可能会大幅下降。光线追踪仍在测试中：如果画面异常或客户端变卡，请将画质切回“高”。相关设置位于“光线追踪”标签页中。
 ui-options-deluxe-rt-warning-turn-on = 开启
+ui-options-gpu-resets-warning-title = 现在提高图形设置？
+ui-options-gpu-resets-warning-text = 显卡在过去几分钟内被重置了两次，因此 Aurora 已切换到安全图形（土豆级别）。接下来几分钟内若再重置一次，Aurora 将关闭。提高图形设置前请等待几分钟或重启 Aurora。
+ui-options-gpu-resets-warning-keep = 保持安全图形
+ui-options-gpu-resets-warning-raise = 仍然提高
 ui-options-ray-tracing-needs-shadows = 需要开启阴影
 ui-options-ray-tracing-needs-ssr = 需要开启屏幕空间反射
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = 环境光遮蔽、反射（水体、镜面、探针）、屏幕空间反射
@@ -8058,6 +8079,7 @@ ui-options-page-was-reset = { $page }：默认设置
 ui-options-all-were-reset = 所有设置已恢复默认
 ui-options-modified-were-reset = 已修改的设置已恢复默认
 ui-options-changes-apply-immediately = 更改立即生效
+ui-options-cache-folder-at-restart = 缓存文件夹会在重启 Aurora 时更改
 ui-options-search-settings = 搜索设置…
 ui-options-search-title = 搜索
 ui-options-search-found = { $count ->
@@ -8297,6 +8319,10 @@ login-safe-graphics-use = 使用安全图形
 login-safe-graphics-keep = 保留我的设置
 login-safe-graphics-active-title = 安全图形已开启
 login-safe-graphics-active = 由于显卡之前未响应，Aurora 目前正以低负载（安全图形）模式运行。一旦问题解决（例如更新驱动程序、关闭屏幕叠加层），您即可恢复原有的自定义设置。
+login-safe-graphics-asked = Aurora 已按 --safe 的要求以安全图形（极低）启动。你自己的设置已另行保留：原因修复后（更新驱动、关闭叠加层）可在此恢复。
+login-safe-graphics-older = Aurora 正以安全图形（极低）运行，但无法另行保留你当前的设置。“恢复我的图形设置”会恢复之前另行保留的较旧设置。
+login-safe-graphics-unread = 无法读取另行保留的设置，因此未做更改。请稍后再次尝试“恢复我的图形设置”（可能有其他程序占用该文件），或选择“保持安全图形”以放弃它们。
+login-safe-graphics-not-kept = Aurora 正以安全图形（极低）运行，但无法另行保留你的设置，因此没有可恢复的内容。原因修复后（更新驱动、关闭叠加层），请在“偏好设置 › 图形”中重新选择级别。
 login-safe-graphics-restore = 恢复我的图形设置
 login-safe-graphics-stay = 保持安全图形
 login-photo-quality-off-title = 照片级画质已关闭
@@ -8405,6 +8431,9 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除缓存
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 缓存所在的文件夹。新文件夹在下次启动时生效；旧文件夹中的缓存随后被删除，并按需重新下载。
+ui-options-cache-move-text = 重启 Aurora 后缓存将被移到 { $path }。注意：这会清空缓存，之后会按需重新下载。
+ui-options-cache-move-title = 缓存将被移动
+ui-options-cache-folder-pending = 重启 Aurora 时移到此位置。在此之前缓存保留在 { $path }
 ui-options-change-folder = 更改文件夹
 ui-options-default-folder = 默认文件夹
 ui-profile-real-life = 现实生活
@@ -8535,6 +8564,8 @@ common-blank = 空白
 demo-purple = 紫色
 ui-context-visit-link = 访问链接
 ui-context-visit-anyway = 仍然访问
+ui-context-open-in-your-web-browser = 在网页浏览器中打开？
+ui-context-a-web-page-wants-to-open-this-address-in-your = 网页希望在浏览器中打开此地址。从未知来源打开网页可能给电脑带来风险。
 ui-options-show-glow = 显示光晕
 ui-options-show-shadow-cascades = 显示阴影级联
 ui-options-shadow-cascade-each-pixel-reads-instead-of-the-image = 阴影级联：各像素改为显示其读取的级联而非图像（红、绿、蓝取自最近的级联），处于阴影处更暗
@@ -9288,6 +9319,21 @@ photo-saved = 已保存：{ $name }
 photo-saved-title = 照片已保存
 photo-failed = 照片未能保存：{ $error }
 photo-draw-failed = 无法绘制照片。
+photo-draw-why-memory =
+    { $failed }
+    显存不足。
+photo-draw-why-lost =
+    { $failed }
+    显卡被重置。
+photo-draw-why-late =
+    { $failed }
+    未能及时就绪。
+photo-draw-why-nothing =
+    { $failed }
+    未返回画面。
+photo-draw-why-360 =
+    { $failed }
+    正在生成 360° 快照。
 photo-open = 打开
 photo-exit-full-frame = 按 Esc 退出全画幅
 photo-guide-thirds = 三分法
@@ -10111,7 +10157,7 @@ hud-move-locked = 锁定快速移动
 hud-local-scale-reset = 重置为 100%
 hud-local-scale-forget = 清除已保存的大小
 hud-local-scale-help = 按住 HUD 键：左键拖动可移动，滚轮可调整大小，Shift 进行更精细的步进。大小按名称和创造者保存在此电脑上，仅对应此账号。编辑 HUD 时，不按此键的滚轮会缩放所有 HUD 的视图。
-cli-usage = { "Aurora Viewer\u000A\u000A用法：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   为窗口命名（\"Aurora Viewer <version> - <text>\"）并命名其日志\u000A                   文件（aurora-<text>.log，演示模式下为 aurora-demo-<text>.log）\u000A  --fps-limit <fps>  将本进程限制在 1..500 FPS，不保存偏好设置\u000A  --language <code>  覆盖本进程的界面语言（" }{ $languages }{ "）\u000A  --grid <name>    以 agni、aditi、已保存的服务器名或登录 URI 启动（亦可用 --loginuri <uri>）\u000A  --login <first> <last>  使用此账号记住的密码立即登录\u000A  <slurl>, --url <slurl>  以此地点启动；其后的参数不再读取。若已有查看器在运行，则由它接收\u000A  --vr             世界显示后进入 VR（需已连接头显）\u000A  -V, --version   显示编译的查看器版本后退出\u000A  --uninstall      移除 Aurora 在其文件夹之外登记的内容（链接处理程序、\u000A                   凭据存储、Blender 插件），列出这些内容与剩余的文件夹，然后退出\u000A  -h, --help       显示此帮助\u000A\u000A测试开关为环境变量（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000A参见 README.md。" }
+cli-usage-text = { "Aurora Viewer\u000A\u000A用法：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   为窗口命名（\"Aurora Viewer <version> - <text>\"）并命名其日志\u000A                   文件（aurora-<text>.log，演示模式下为 aurora-demo-<text>.log）\u000A  --fps-limit <fps>  将本进程限制在 1..500 FPS，不保存偏好设置\u000A  --language <code>  覆盖本进程的界面语言（" }{ $languages }{ "）\u000A  --grid <name>    以 agni、aditi、已保存的服务器名或登录 URI 启动（亦可用 --loginuri <uri>）\u000A  --login <first> <last>  使用此账号记住的密码立即登录\u000A  <slurl>, --url <slurl>  以此地点启动；其后的参数不再读取。若已有查看器在运行，则由它接收\u000A  --vr             世界显示后进入 VR（需已连接头显）\u000A  --safe           以安全图形（土豆级别）启动，你的设置另行保留，\u000A                   供登录界面恢复\u000A  -V, --version   显示编译的查看器版本后退出\u000A  --uninstall      移除 Aurora 在其文件夹之外登记的内容（链接处理程序、\u000A                   凭据存储、Blender 插件），列出这些内容与剩余的文件夹，然后退出\u000A  -h, --help       显示此帮助\u000A\u000A测试开关为环境变量（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000A参见 README.md。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>广场影院</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>影院</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隔壁地块</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隔壁</h1></body></html>" }
@@ -10299,6 +10345,7 @@ monitor-fps-shown = { $fps } FPS / 显示 { $shown }
 fg-tag = 帧生成
 fg-tag-tip = 帧生成显示这些帧：DLSS 在查看器绘制的每两帧之间生成一帧。
 fg-tag-tip-fsr = 帧生成功能显示的帧数：FSR 会在客户端每渲染的两帧之间插入一帧。
+fg-tag-tip-metalfx = 帧生成显示这些帧：MetalFX 在查看器绘制的每两帧之间生成一帧。
 monitor-unit-ms-frame = 毫秒/帧
 monitor-tile-gpu-sub = 阴影 { $shadows } · 物件 { $objects }
 monitor-peak = 峰值 { $value }
@@ -10505,6 +10552,13 @@ monitor-palettes-sent = 已写入骨架调色板
 monitor-cull-sent = 已写入剔除表
 monitor-journal = 渲染线程日志
 monitor-per-frame = 每帧 { $value }
+monitor-network-circuits = { $circuits ->
+    [one] 1 条 UDP 连接
+   *[other] { $circuits } 条 UDP 连接
+    }
+monitor-network-scope = 入站流量包含模拟主机 UDP 及受监控的 HTTP 响应体，在请求完成时计入。出站流量仅统计模拟主机 UDP。
+monitor-asset-queue = { $count } 个等待下载的资源
+monitor-asset-downloads = 资源下载
 monitor-network-sub = { $circuits ->
     [one] 1 条 UDP 线路
    *[other] { $circuits } 条 UDP 线路
@@ -17694,6 +17748,7 @@ import-lod-short-sloppy = 快速
 import-lod-short-reliable = 稳定
 import-lod-short-above = 同上级
 import-lod-same-as = 与 { $level } 相同的网格模型
+import-lod-file-floor = { $file } 文件有 { $has } 个三角面，少于 { $level } 为保留所有材质所需的 { $needed } 个。{ $level } 请使用上一级别，或为 { $file } 加载其他文件。
 import-model-card = 模型
 import-tile-drag-help = 左右拖动以修改数值，双击恢复为文件中的值
 import-tile-textures-on = { $count ->
@@ -17730,7 +17785,7 @@ import-view-tiled = 平铺
 import-view-alpha = Alpha
 import-view-alpha-none = 此图像没有可显示的透明度
 import-view-shown-on = 单独显示图像，或由预览身体穿戴显示
-import-view-weights-unrigged = 只有带绑骨权重上传的网格模型才有权重可显示
+import-view-weights-unrigged = 只有带蒙皮权重上传的网格模型才有权重可显示
 import-card-size = 尺寸
 import-card-size-note = 文件为 { $width } × { $height }
 import-card-transparency = 透明度
@@ -17830,7 +17885,8 @@ import-check-silence-start-detail = 开头 { $seconds } 秒为静音，因此播
 import-check-silence-end = 结尾有静音
 import-check-silence-end-detail = 在 { $seconds } 秒之后为静音。
 import-check-silence-fix = 裁剪静音
-import-check-silence-done = 静音已裁剪
+import-check-silence-start-done = 开头静音已裁剪
+import-check-silence-end-done = 结尾静音已裁剪
 import-check-silence-done-detail = 磁盘上的文件不会被更改。
 import-check-too-long = 单个声音过长
 import-check-too-long-detail = Second Life 每个声音最多播放 { $limit } 秒。切成片段后可作为多个声音上传。
