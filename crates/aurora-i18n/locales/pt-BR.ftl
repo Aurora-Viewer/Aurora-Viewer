@@ -14183,10 +14183,7 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identificador de objeto ao vivo inválido ou duplicado.
 blender-live-connection = Conexão
 blender-live-objects = Objetos
-blender-live-plugins = Plug-ins
-blender-shape-send = Adicionar um esqueleto com minha forma
 import-preview-bend = Curvatura de teste (°)
-blender-shape-apply = Aplicar minha forma ao esqueleto selecionado
 blender-shape-missing = A forma vestida e seus direitos de inventário devem ser carregados primeiro.
 blender-shape-no-modify = Esta forma não pode ser modificada em Second Life. A transferência não está disponível.
 blender-shape-sending = Transferindo forma…
@@ -14194,9 +14191,7 @@ blender-shape-changed = A forma vestida ou seus direitos de modificação foram 
 blender-shape-failed = Falha na transferência da forma: { $error }
 blender-shape-invalid = Esta forma não contém uma definição de avatar válida e utilizável.
 blender-shape-too-large = Esta forma excede o limite de transferência de 8 MiB.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Procurar o Blender
-blender-live-choose-blender = Instalar no Blender…
 blender-live-choose-executable = Escolha o executável Blender para instalar o plug-in
 blender-live-choosing = Escolha o executável Blender…
 blender-live-checking = Verificando o Blender selecionado…
@@ -14221,7 +14216,6 @@ blender-live-invalid-executable = Escolha o executável Blender (blender.exe no 
 blender-live-installer-timeout = O Blender não terminou a tempo. Tente a operação novamente. É feito um backup dos arquivos anteriores durante a instalação.
 blender-live-installer-no-report = Blender não pôde concluir esta operação. Verifique se este executável inicia normalmente e tente novamente.
 blender-live-empty = Nenhum objeto nesta visualização.
-blender-live-visible = Mostrar este objeto no meu avatar
 blender-live-upload = Importar
 blender-live-restore = Restaurar objetos removidos
 blender-live-upload-frozen = Instantâneo do LiveMesh. Outras edições ao vivo não alteram este rascunho. Use Importar novamente para um novo instantâneo.
@@ -14248,7 +14242,6 @@ blender-live-invalid-color = Superfície vazia ou cor de material inválida.
 blender-live-invalid-weights = Vértice sem peso, normal inválida ou índice de junta inválido.
 blender-live-invalid-revision = As revisões devem aumentar dentro de uma conexão.
 blender-live-port = Porta
-blender-live-addon-outdated = O complemento do Blender está desatualizado e não consegue se conectar. Atualize-o na aba Plugins e reinicie o Blender.
 blender-live-stopped = Visualização desativada
 blender-live-start = Habilitar visualização
 blender-live-stop = Parar e remover
@@ -14261,7 +14254,6 @@ blender-live-counts =
         [one] { $triangles } triângulo
        *[other] { $triangles } triângulos
     }
-blender-live-revision = Revisão { $revision }
 blender-live-error = Visualização: { $error }
 blender-live-no-avatar = Seu avatar ainda não está disponível. Envie novamente depois que aparecer.
 blender-live-instructions = Em Blender, instale Aurora LiveMesh, selecione suas malhas e abra Barra lateral › Aurora › Conectar ao Aurora.
@@ -14325,17 +14317,6 @@ blender-live-invalid-link = Hierarquia (parenting) de objeto ao vivo inválida.
 blender-object-root = { $name } (raiz)
 blender-object-child = { $name } — vinculado a { $root }
 blender-object-child-frame = Posição e rotação em relação à raiz: { $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objeto
-       *[other] { $objects } objetos
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triângulo
-       *[other] { $triangles } triângulos
-    }
 blender-object-linkset = { $name } — raiz #1 · { $prims } prims
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = Permissões em massa

@@ -1749,7 +1749,7 @@ Maya), `capture.py` reads meshes and skinClusters through OpenMaya,
 `materials.py` reads shaders and file textures, `lods.py` prepares the Import / LOD bundle (existing or `polyReduce` levels), `shape.py` builds the skeleton and reference body of a shape transfer (its checks in `shape_rules.py`, with the bundled `avatar_skeleton.xml`), `build.py` holds the undoable skeleton/skinned-mesh/weight builders, `rigs.py` finds SL rigs, `rig.py` creates a rig and its display layers (rules in `rig_rules.py`), `weights.py` the weight tools, `controls.py` IK, Root/COG and look-at controls, `mayastar.py` and `shape_apply.py` apply a shape (through MayaStar, or by moving joints and rest geometry; `bindinfo.py` records the shape's bind), `session.py` tracks changes
 with dirty-plug callbacks and a Qt timer, `ui.py` is its window. It ships with
 the Blender plug-in's `client.py` (no Blender import) and a drag-and-drop
-`install.mel`; `blender_live/addon.rs` bundles it for Plugins › Maya.
+`install.mel`; `blender_live/addon.rs` bundles it for Setup › Maya.
 For packed peers, capture reads RNA weights once, ranks/normalizes the strongest
 four in NumPy and creates detached immutable geometry buffers directly, avoiding
 per-corner dictionaries and a second Python packing loop. Legacy export/LOD
@@ -1795,20 +1795,27 @@ Preparation never requests a quote or upload; the normal review, quote and
 confirmed upload workflow follows. Preview-only
 elbow/knee flexion inspects skinning without altering the uploaded mesh.
 Hidden/removed sources keep receiving edits, with no simulator traffic.
-The LiveMesh floater (`blender_live/ui.rs`) is built like the Director's
-window, with its widgets (`widgets::wrapping_tabs`, `collapsing`, `form_row`):
-a status line above five tabs, retained across reopening with separate scroll
-positions. Objects holds one card per source (linksets unfold to their prims;
-each card's time comes from a per-source digest made on the transport thread,
+The LiveMesh floater (`blender_live/ui.rs`, a compact window of the Inspect
+family: `board::surface_shape` cards, `widgets::count_tabs_marked`) has a
+summary card (the program the plug-in named in its features control,
+`Status::program`, parsed and bounded by `Program::parse`; the revision, the
+counts, Enable preview or Stop) above three tabs, retained across reopening
+with separate scroll positions, one file each under `blender_live/ui/`.
+Objects (`ui/objects.rs`) holds the search and its View sheet
+(`ui::ListView`: sort, filter, Hide all / Show all), then one row per source
+(linksets fold to their prims; each row's time comes from a per-source digest
+made on the transport thread,
 `PreparedSource::digest`; its live thumbnail, `blender_live/thumbnail.rs`, is
 an unskinned `aurora_render::preview::Model` capped at 20,000 triangles and
 128-pixel textures, built on the job pool once the digest has settled, and
 shown larger in Quick look, with a sweep while `Thumbnails::updating`; a
 rigged part is skinned as a change from the skeleton's rest, so Quick look
-bends it with `thumbnail::bent_pose` without rebuilding it) and
-the folded Connection section; Place the selected static object's placement
-(a Derez, Detach, Drop or Attach keeps the previous placements of the root
-and its prims in `objects::Undo`, for the Undo toast under the status line); Avatar the elbow and knee bend
+bends it with `thumbnail::bent_pose` without rebuilding it). A row opens in
+place (`Live::quick_look`): its Quick look, a static object's placement (a
+Derez, Detach, Drop or Attach keeps the previous placements of the root and
+its prims in `objects::Undo`, for the Undo toast under the summary card), its
+figures and Import, which hands the object to the mesh importer
+(`Live::upload_requested`). Avatar (`ui/avatar.rs`) the elbow and knee bend
 (`scene::anim::PreviewBend`, applied to our avatar's local pose after the
 animations, drawn only), the Fit lab (`blender_live/fit_lab.rs`: which
 mannequins and what they play; `world/mannequins.rs` makes them like the
@@ -1823,12 +1830,13 @@ lowest-priority pelvis anchor as local animations; its clipping map,
 garments' faces and the other skinned faces of those avatars as two CPU
 lists like the poser part's, draws the garment's outer faces (both sides of a double-sided material) to a depth of
 its own and the visible body to a mask after post, and composites where
-the garment lies within reach behind the body) and the shape transfer; Import the frozen import and
-its prepared LOD triangles; Plugins the installation, progress, completion and
-manual ZIP export.
+the garment lies within reach behind the body) and the shape transfer; Setup
+(`ui/setup.rs`) Get started, the installation, progress, completion, the Maya
+plug-in, the manual ZIP export and the folded Connection (port, Remove
+meshes).
 Each source row requests its own fresh LOD bundle;
 visibility and bulk removal remain independent of import selection.
-Plugins lists detected Blender versions and installed plug-in versions, with a
+Setup lists detected Blender versions and installed plug-in versions, with a
 per-installation Install/Update/Enable/Reinstall action. Manual ZIP export remains
 available in a collapsed section.
 `shape.rs` / `app/blender_shape.rs` authorize an explicit worn-shape transfer

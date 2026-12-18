@@ -197,15 +197,6 @@ pub(in crate::imports::ui) fn card_face(p: &Palette) -> egui::Color32 {
     p.panel.lerp_to_gamma(p.raised, 0.7)
 }
 
-/// A well cut into `surface` for the buttons it holds (the type strip, the
-/// answered tips): about ten steps under it, toward the bar, where the
-/// near-black field was seventeen and too harsh, and the frosted tries the
-/// glass's own tone (human request, round 14 grid test, measured on
-/// captures: glass 41 44 54, field 24 27 35).
-pub(in crate::imports::ui) fn recess(p: &Palette, surface: egui::Color32) -> egui::Color32 {
-    surface.lerp_to_gamma(p.bar, 0.45)
-}
-
 /// The hairline round each card (round 14, board 2 "A"); in high contrast
 /// the light border every island takes (`widgets::border_stroke`).
 pub(in crate::imports::ui) fn card_stroke(p: &Palette) -> egui::Stroke {
@@ -1011,12 +1002,12 @@ pub(super) fn tip_text_button(ui: &mut egui::Ui, p: &Palette, label: &str) -> eg
 }
 
 /// The tips answered, as one group: single lines in a recess of the card
-/// (`recess`, no longer the near-black field: human request, round 14 grid
+/// (`widgets::recess`, no longer the near-black field: human request, round 14 grid
 /// test), each lifted back to the card's own face, thin gaps between them.
 fn settled_group(ui: &mut egui::Ui, p: &Palette, rows: impl FnOnce(&mut egui::Ui)) {
     let width = ui.available_width();
     egui::Frame::new()
-        .fill(recess(p, card_face(p)))
+        .fill(widgets::recess(p, card_face(p)))
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {

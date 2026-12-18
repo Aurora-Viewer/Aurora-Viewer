@@ -4408,7 +4408,9 @@ To check with these scenarios:
 | `AURORA_DEMO_AO=<mode>` | Offline AO manager, compact toolbar controls and movement scenarios |
 | `AURORA_DEMO_ANIMESH=1` | Animated objects (animesh); `points`: a bar rigged to an attachment point the animation turns; `far`: an animesh carried far by its animation and one worn far from its point |
 | `AURORA_DEMO_BLENDER_LIVE=1\|objects\|static\|static-hud\|static-attached\|static-detached\|static-linked\|static-linked-child\|static-linked-hud\|static-linked-attached\|static-linked-detached\|static-derez-closed\|static-repaint\|warnings\|static-linked-menu\|static-linked-hud-menu\|upload\|lods\|sleeves\|fit-lab\|fit-lab-walk\|fit-lab-sit\|fit-lab-sit-stand\|fit-lab-clip\|fit-lab-range\|fit-lab-pose-<name>\|shape\|shape-readonly\|shape-apply\|plugins\|installer-choose\|installer-check\|installer-install\|installer-done\|installer-error` | Local Blender bridge, static object placement, LOD import, shape transfer and installer feedback |
-| `AURORA_DEMO_BLENDER_LIVE_TAB=place\|avatar\|import\|plugins\|quick-look\|sweep` | Opens the LiveMesh window of the Blender demo on that tab, Quick look, or a card's update sweep |
+| `AURORA_DEMO_BLENDER_LIVE_TAB=avatar\|setup\|quick-look\|sweep` | Opens the LiveMesh window of the Blender demo on that tab, the selected row opened, or a row's update sweep |
+| `AURORA_DEMO_BLENDER_LIVE_PROGRAM=blender\|maya\|unnamed` | The LiveMesh demo's plug-in connected, naming Blender 4.5 or Maya 2025, or an older plug-in that names nothing |
+| `AURORA_DEMO_BLENDER_LIVE_SIZE=<width>,<height>` | The LiveMesh window of the Blender demo at that size, for the captures of a narrow or short window |
 | `AURORA_DEMO_BLENDER_PORT=<1024..65535>` | Private loopback port for the Blender demo; use the same `--port` in the native bridge script to avoid already-open Blender clients |
 | `AURORA_DEMO_ANIMESH_TRIS=<n>` | Triangles added to the demo's rigged mesh |
 | `AURORA_DEMO_IK_EDIT=<mode>` | Local pose and animation editor (IK Edit, Poser, native animation creation) |
@@ -4440,15 +4442,30 @@ native object menu on the child, preserving whole-linkset selection;
 `static-linked-hud-menu` exercises the worn local menu. `static-derez-closed` closes the window and turns the camera to the green object at frame 450, then derezzes it at frame 700 through the world menu's command: the object goes and the Undo toast shows over the world, above the toolbar; Undo brings it back. `static-repaint` gives the green object a base colour texture (its surface colour white, as the plug-in sends a textured surface), then at frame 600 Blender repaints that texture violet and changes nothing else: the object, its card's thumbnail and its "changed … ago" time follow, while the purple shell's card keeps its time. `warnings` sends the green object with a textures warning and names two objects Blender could not send (over the transfer limit, unsupported bones): the green card has an amber line with Blender's reason, and each unsent object has its own "Not in the preview" card. Check the single root,
 indented prim numbers and object/prim counts. The Edit linked checkbox belongs to
 the native build tools and context menu; it is absent from the LiveMesh
-window. `AURORA_DEMO_BLENDER_LIVE_TAB` opens the window on its Place, Avatar,
-Import or Plugins tab instead of Objects (with `static-linked`, Place shows
-the selected root's placement); `quick-look` opens Quick look on the selected
-object, under the Objects cards and their live thumbnails (with
+window. `AURORA_DEMO_BLENDER_LIVE_TAB` opens the window on its Avatar or
+Setup tab instead of Objects (`plugins`, the old name, opens Setup);
+`quick-look` opens the selected object's row in place: its Quick look, where
+it is with its position, rotation and size (with `static-linked`, the
+selected root's placement), its figures and Import (`place` and `import`,
+the old tabs' names, do the same; with
 `AURORA_DEMO_BLENDER_LIVE=sleeves`, a rigged object of arm and leg tubes,
 and the Avatar tab's bend set to 90° elbows and 60° knees, so the bend shows
 on the avatar and in Quick look); `sweep` has
 Blender send the selected object again every eight frames from frame 400, as
-during a drag, so its card's update sweep keeps running.
+during a drag, so its row's update sweep keeps running.
+`AURORA_DEMO_BLENDER_LIVE_PROGRAM` marks the demo's preview as connected, as
+a plug-in's features control does: `blender` shows the Blender mark and
+"Blender 4.5 connected" on the summary card, `maya` the plug and "Maya 2025
+connected", `unnamed` the plug and "Plugin connected", for a plug-in older
+than Blender 0.17.1 or Maya 0.5.2, which does not name its program. Without
+it the demo's card says it waits for Blender or Maya.
+`AURORA_DEMO_BLENDER_LIVE_SIZE=360,760` opens the LiveMesh window at that size
+(no smaller than its 360 by 380 minimum), once, beside the Build window the
+`static` scenarios open: at 360 wide, with `static` and `quick-look`, the
+position, rotation and size labels stand above their fields, the values
+("X 133.789") show whole and Import stays in sight; on the Avatar tab the
+shape rows keep their text beside short Add and Apply buttons, and on the
+Setup tab the Maya row puts Save plugin under its text.
 `AURORA_DEMO_BLENDER_LIVE=fit-lab` sends the same sleeves and opens the Avatar
 tab with the Fit lab on: three mannequins (Slim, Curvy, Full figure) stand
 2.2 m in front of the avatar, facing it, each dressed as it is, sleeves
@@ -4498,19 +4515,19 @@ without the root. Selection highlights, the selected count, synchronization
 chain icons, root-first ordering and Group/Ungroup/Make root must remain usable
 in English and French without changing Blender's 3D selection.
 `objects` adds a belt and neck band, starts the belt hidden and the band
-removed. Toggle the belt and clear the objects; no restore button should
-appear. Each row's Import button opens that object's
-ordinary mesh importer without selecting it first. Check the Connection and
-Plugins tabs, and the truncated object names beside their Import
-buttons. `upload` opens the importer directly with a frozen shell draft.
-Connection contains status, port, shape and object controls; Plugins contains
-installation and manual ZIP export. `plugins` opens the idle Plugins tab.
+removed. Toggle the belt and clear the objects (Setup › Connection › Remove
+meshes); no restore button should appear. Each row's menu and its opened
+row's Import button open that object's ordinary mesh importer. Check the
+truncated object names of the rows. `upload` opens the importer directly with
+a frozen shell draft. Setup holds the installation, the Maya plug-in, the
+manual ZIP and the folded Connection (port, Remove meshes). `plugins` opens
+the idle Setup tab.
 Check readable 16-point body/control text, including paths, hints, tabs and
 manual-install labels, in EN/FR/JA and narrow windows. Switching tabs or reopening
 must preserve the preview, selection and installer state. Port, address and
 start/stop can wrap at narrow widths. Each tab retains its own scroll position.
 Opening LiveMesh must not discover Blender installations or launch Blender probes.
-In Plugins, Search for Blender explicitly detects installed executables on a worker
+In Setup, Search for Blender explicitly detects installed executables on a worker
 and rescans on subsequent clicks. Check that paths and per-version plug-in
 statuses/actions are readable. Install in Blender opens an executable picker;
 choosing one file checks and installs only that executable, even without a prior

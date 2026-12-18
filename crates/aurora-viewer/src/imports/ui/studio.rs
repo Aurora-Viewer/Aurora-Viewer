@@ -2079,10 +2079,10 @@ fn category_switch(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::unique("import_category_strip"), bar));
     let radius = ui.visuals().widgets.inactive.corner_radius;
-    // a recess of the glass (`type_cards::recess`), no longer the
+    // a recess of the glass (`widgets::recess`), no longer the
     // near-black field (human request, round 14 grid test), the chosen type
     // on the theme's button face, as Add files
-    ui.painter().rect_filled(bar, radius, super::type_cards::recess(p, p.panel));
+    ui.painter().rect_filled(bar, radius, widgets::recess(p, p.panel));
     let inner = bar.shrink(2.0);
     let width = inner.width() / options.len() as f32;
     let selected = options.iter().position(|(c, ..)| *c == current).unwrap_or(0);
