@@ -236,6 +236,9 @@ pub struct SystemIsland {
     pub fps: bool,
     /// Media, music and volume.
     pub media: bool,
+    /// Aurora Weather's weather at a glance (Aurora's own): off by
+    /// default.
+    pub weather: bool,
     /// The time the bars' clock shows; a left click on it switches to the
     /// other (#453, `ui/bars/clock.rs`).
     #[serde(deserialize_with = "clock_zone_or_slt")]
@@ -263,6 +266,7 @@ impl Default for SystemIsland {
             ping: true,
             fps: true,
             media: true,
+            weather: false,
             clock_zone: ClockZone::Slt,
             clock_seconds: true,
             clock_format: ClockFormat::Auto,

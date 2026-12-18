@@ -3,10 +3,10 @@
 //! from its center, scaled to the tile, in the roles of the palette.
 
 use super::paint::{self, mix, polar};
-use super::{View, range, speed_label, widget_label};
+use super::{View, range, sea_state_label, speed_label, widget_label};
 use crate::theme::Palette;
 use crate::ui::widgets;
-use crate::vehicle_hud::{Contact, FEET, LOOK_AHEAD, Mode, Reading, SpeedUnit, Steady, UNDERWAY, Widget, figure_decimals, turn};
+use crate::vehicle_hud::{Contact, FEET, LOOK_AHEAD, Mode, Reading, SeaState, SpeedUnit, Steady, UNDERWAY, Widget, figure_decimals, turn};
 use egui::{Align2, Color32, FontFamily, FontId, Pos2, Rect, Shape, Stroke, pos2, vec2};
 use std::time::Duration;
 
@@ -78,6 +78,7 @@ impl<'a> Tile<'a> {
         match widget {
             Widget::Speed => self.speed(),
             Widget::Wind => self.wind(),
+            Widget::Sea => self.sea(),
             Widget::Depth => self.depth(),
             Widget::Attitude if self.view.mode == Mode::Boating => self.heel(),
             Widget::Attitude => self.horizon(),
@@ -327,6 +328,50 @@ impl<'a> Tile<'a> {
             (&aurora_i18n::tr!("vehicle-wind-felt", speed = self.speed_text(felt.speed)), p.amber),
         );
         self.aside(speed_label(self.unit()), p.muted_dim);
+    }
+
+    /// The waves drawn (Aurora's, enhanced water): their height, the sea
+    /// state's word, where the swell comes from around a dial whose top is
+    /// our bow, how often it comes, and whether the wind rises or eases
+    /// within the hour (the auto weather's forecast).
+    fn sea(&self) {
+        let (p, s) = (self.p, self.scale);
+        let (c, r) = (self.at(0.0, 2.0), 52.0);
+        self.arc(c, r, [0.0, 360.0], self.track());
+        self.north(c, r);
+        let Some(sea) = self.r.sea else {
+            self.text((0.0, 2.0), aurora_i18n::tr!("vehicle-sea-flat"), 11.0, p.muted, 2.0 * r - 16.0);
+            return;
+        };
+        let height = sea.height();
+        let state = SeaState::of(height);
+        // calm to moderate, rough, high and over (docs/BRANDING.md,
+        // "Vehicle instruments")
+        let color = match state {
+            SeaState::Calm | SeaState::Smooth | SeaState::Slight | SeaState::Moderate => p.violet_light,
+            SeaState::Rough | SeaState::VeryRough => p.amber,
+            _ => p.danger,
+        };
+        if sea.swell > 0.05 {
+            // where it comes from, rolling toward us
+            let from = turn(sea.swell_from, self.r.attitude.heading);
+            let mark = paint::turned(polar(c, r * s, from), s, from, &[(-8.5, -8.5), (8.5, -8.5), (0.0, 10.5)]);
+            self.painter.add(Shape::convex_polygon(mark, color, self.stroke(2.0, p.panel)));
+        }
+        self.figure(-6.0, &self.length(height, 1), 30.0, p.ink);
+        self.text((0.0, 16.0), self.length_unit(), 11.0, p.muted, 40.0);
+        self.text((0.0, 31.0), sea_state_label(state), 11.0, color, 2.0 * r - 20.0);
+        let swell = if sea.swell > 0.05 && sea.period > 0.5 {
+            aurora_i18n::tr!("vehicle-sea-swell", seconds = format!("{:.0}", sea.period)).to_string()
+        } else {
+            String::new()
+        };
+        let (trend, trend_color) = match self.r.wind_trend {
+            Some(t) if t > 0.05 => (aurora_i18n::tr!("vehicle-wind-rising"), p.amber),
+            Some(t) if t < -0.05 => (aurora_i18n::tr!("vehicle-wind-easing"), p.teal),
+            _ => ("", p.muted),
+        };
+        self.feet((&swell, p.muted), (trend, trend_color));
     }
 
     /// The bottom, from here to where we are in ten seconds.

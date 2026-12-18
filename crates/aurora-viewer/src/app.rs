@@ -7921,7 +7921,9 @@ impl App {
             // (EEP haze runs 0..4 or so; 0.7 is the default sky's)
             sky_haze: (haze / 2.0).clamp(0.0, 1.0),
             arrived: std::mem::take(&mut self.auto_weather_arrived),
-            forecast_wanted: self.env_ui.weather_page_open(),
+            // (the Forecast card, the weather tile's graph and days, the
+            // bars' readout's next hours)
+            forecast_wanted: self.env_ui.weather_page_open() || self.weather_tile_shown() || self.system_island().weather,
         };
         self.auto_weather.update(on, &chosen.auto, chosen, &inputs, dt);
     }
@@ -20969,6 +20971,8 @@ impl App {
             clock_zone: demo.clock_zone.unwrap_or(s.clock_zone),
             clock_seconds: demo.clock_seconds.unwrap_or(s.clock_seconds),
             clock_format: demo.clock_format.unwrap_or(s.clock_format),
+            // AURORA_DEMO_WEATHER_TILE shows the weather readout too
+            weather: s.weather || ui::vehicle_hud::weather_demo_size().is_some(),
             ..s
         }
     }
@@ -21805,6 +21809,16 @@ impl App {
                     recent: if classic_bars { Vec::new() } else { self.recent_places() },
                     favorites: &favorites,
                     system_island: self.system_island(),
+                    weather: self.system_island().weather.then(|| {
+                        let g = self.weather_glance(&p);
+                        ui::bars::BarWeather {
+                            icon: g.now.icon,
+                            text: g
+                                .temperature
+                                .map_or_else(|| g.now.title.to_owned(), |t| ui::weather_window::degrees(t, g.fahrenheit)),
+                            tip: ui::weather_window::glance_tip(&g, self.auto_weather.forecast()),
+                        }
+                    }),
                     net_stats: if self.demo {
                         ui::bars::demo::get().net_stats.unwrap_or(self.settings.show_net_stats)
                     } else {
