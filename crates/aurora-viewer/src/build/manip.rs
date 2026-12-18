@@ -8,6 +8,8 @@
 //   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, pivot point controls) and Kitty
+//     Barnett (RLVa:KB, duplicate check)
 //   [Alchemy] newview/llselectmgr.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

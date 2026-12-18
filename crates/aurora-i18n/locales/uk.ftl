@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Ukrainian localization, translated from English.
 
 language-name = Українська
@@ -2513,16 +2521,14 @@ splash-update-installing = Встановлення оновлення…
 splash-update-cache = Очищення кешу…
 splash-update-launching = Запуск нової версії…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: не вдалося ініціалізувати Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     У відеокарти не лишилося відеопам'яті для Aurora Viewer: її займає інша програма.
 
     Що спробувати:
     • закрийте програми, які використовують відеокарту (інший переглядач, гру, відео- або 3D-редактор), і знову запустіть Aurora Viewer;
     • на ноутбуці з двома відеокартами перевірте, на якій із них працює Aurora Viewer.
-
-    Журнал цього запуску: { $log }
 app-graphics-start-failed-title = Aurora Viewer не може запуститися
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer не вдалося відкрити відеокарту, щоб малювати своє вікно.
 
     Що спробувати:
@@ -2532,8 +2538,7 @@ app-graphics-start-failed =
     • перезавантажте ПК.
 
     Подробиці: { $e }
-
-    Журнал цього запуску: { $log }
+app-graphics-start-log = Журнал цього запуску: { $log }
 app-gpu-stall-title = Aurora Viewer: відеокарта не відповідає
 app-gpu-stall =
     Відеокарта вже { $seconds } с не може завершити зображення. Aurora працює далі (світ, звук і чат тривають), але нічого не можна намалювати, доки карта знову не відповість.
@@ -7636,7 +7641,6 @@ login-camera-limits-title = Обмеження камери знову ввім�
 login-camera-limits = Як і в класичному переглядачі, камера знову тримається в межах дальності промальовування й зупиняється перед стінами та об'єктами. Щоб знову вимкнути це: Налаштування › Камера › Поведінка, «Камера без обмежень» і «Вимкнути зіткнення камери».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Налаштування камери
-ui-perf-downloaded = Завантажено
 common-teleport-2 = Телепорт
 common-teleport-accepted = Телепорт прийнято…
 world-mod-teleporting = Телепортація…
@@ -7729,7 +7733,6 @@ common-empty-trash = Очистити Кошик
 ui-options-clear-cache = Очистити кеш
 ui-options-cache-folder = Розташування
 ui-options-cache-folder-help = Папка кешу. Нова папка застосовується під час наступного запуску; кеш у старій папці тоді видаляється й завантажується знову за потреби.
-ui-options-cache-folder-next-start = Під час наступного запуску: { $path } (поточний кеш буде видалено)
 ui-options-change-folder = Змінити папку
 ui-options-default-folder = Папка за замовчуванням
 ui-profile-real-life = Реальне життя
@@ -8928,7 +8931,6 @@ ui-bars-conversations-open = Відкрити розмови
 ui-bars-conversations-no-nearby-flash = Не блимати для чату поблизу
 ui-bars-unread = { $value0 }{ " (непрочитаних: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Виявлено відеопам'яті: " }{ $value0 }{ " МБ" }
-ui-perf-active-queued = { "активні: " }{ $value0 }{ " · у черзі: " }{ $value1 }
 ui-environment-skies-waters-day-cycles = { "небо: " }{ $value0 }{ " · вода: " }{ $value1 }{ " · добові цикли: " }{ $value2 }
 ui-land-access-entries-imported = { "Імпортовано записів: " }{ $value0 }{ "." }
 build-mod-object-s-sent-to-trash = { "Переміщено в Кошик об'єктів: " }{ $value0 }

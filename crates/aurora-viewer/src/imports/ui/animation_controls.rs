@@ -82,7 +82,16 @@ pub(super) fn model_menu(
     let chosen = choice(prefs, model);
     let (icon, name) = choice_face(chosen, prefs, model);
     let ink = if model.error.is_some() { p.danger } else { p.ink };
-    let response = menu_pill(ui, p, icon, name, ink, wide, model.pending);
+    let response = menu_pill(
+        ui,
+        p,
+        aurora_i18n::tr!("import-animation-model"),
+        icon,
+        name,
+        ink,
+        wide,
+        model.pending,
+    );
     let rect = response.rect;
     let mut tip = aurora_i18n::tr!("import-animation-model-help").to_owned();
     if chosen == Choice::Own && !possible {
@@ -168,10 +177,21 @@ pub(super) fn model_menu(
 
 /// A menu's face over the stage, as the preview model's: the choice's
 /// icon on a violet tile, its name and a chevron (a spinner while
-/// `pending`); as wide as the row when `wide`.
-fn menu_pill(ui: &mut egui::Ui, p: &Palette, icon: &str, name: String, ink: egui::Color32, wide: bool, pending: bool) -> egui::Response {
+/// `pending`); as wide as the row when `wide`. A screen reader hears it as
+/// a menu named `title` whose value is `name`.
+#[allow(clippy::too_many_arguments)]
+fn menu_pill(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    title: &str,
+    icon: &str,
+    name: String,
+    ink: egui::Color32,
+    wide: bool,
+    pending: bool,
+) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(name, font, ink);
+    let galley = ui.painter().layout_no_wrap(name.clone(), font, ink);
     let height = if wide { 30.0 } else { 28.0 };
     let width = if wide { ui.available_width() } else { pill_width(galley.size().x) };
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), egui::Sense::click());
@@ -199,6 +219,11 @@ fn menu_pill(ui: &mut egui::Ui, p: &Palette, icon: &str, name: String, ink: egui
     } else {
         widgets::paint_glyph(ui.painter(), "chevron-down", end, 14.0, p.muted);
     }
+    let enabled = ui.is_enabled();
+    response.widget_info(|| egui::WidgetInfo {
+        current_text_value: Some(name.clone()),
+        ..egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, title)
+    });
     response
 }
 
@@ -381,15 +406,24 @@ pub(super) fn transport(
         handles.extend([Handle::LoopIn, Handle::LoopOut]);
     }
     // the diamonds where they are drawn (ramps that cross meet halfway),
-    // each still reachable on its own side of the meeting point
+    // each still reachable on its own side of the meeting point, and so
+    // are two that meet or nearly meet (the times shown stay)
     let (ease_a, ease_b) = {
         let (a, b) = (x_of(timing.ease_in), x_of(duration - timing.ease_out));
-        if a > b {
+        if b - a < 10.0 {
             let middle = (a + b) * 0.5;
-            (middle - 5.0, middle + 5.0)
+            (a.min(middle - 5.0), b.max(middle + 5.0))
         } else {
             (a, b)
         }
+    };
+    // a looping clip's ramps stop where the Playback card stops them
+    // (`MAX_LOOP_FADE_INPUT`), as the earlier editor did; a value the file
+    // brought is kept until a handle moves
+    let fade_limit = if animation.looping {
+        super::super::animation::MAX_LOOP_FADE_INPUT.min(duration)
+    } else {
+        duration
     };
     // the loop's ends the same way: typed to one time, they stand at one
     // place, and each is grabbed on its own side of it (the times shown stay)
@@ -429,8 +463,8 @@ pub(super) fn transport(
                 None => (t * 100.0).round() / 100.0,
             };
             match handle {
-                Handle::EaseIn => timing.ease_in = t.clamp(0.0, duration),
-                Handle::EaseOut => timing.ease_out = (duration - t).clamp(0.0, duration),
+                Handle::EaseIn => timing.ease_in = t.clamp(0.0, fade_limit),
+                Handle::EaseOut => timing.ease_out = (duration - t).clamp(0.0, fade_limit),
                 Handle::LoopIn => timing.loop_in = t.clamp(0.0, (timing.loop_out - one).max(0.0)),
                 Handle::LoopOut => timing.loop_out = t.clamp((timing.loop_in + one).min(duration), duration),
             }
@@ -672,7 +706,17 @@ pub(super) fn bases(ui: &mut egui::Ui, p: &Palette, player: &mut super::super::a
             .on_hover_text(tip);
     } else {
         let index = player.base.min(names.len() - 1);
-        let response = menu_pill(ui, p, ICONS[index], names[index].to_owned(), p.ink, false, false).on_hover_text(tip);
+        let response = menu_pill(
+            ui,
+            p,
+            aurora_i18n::tr!("import-animation-base"),
+            ICONS[index],
+            names[index].to_owned(),
+            p.ink,
+            false,
+            false,
+        )
+        .on_hover_text(tip);
         #[cfg(test)]
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique("animation_base_menu"), response.rect));

@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Turkish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Türkçe
@@ -2460,16 +2467,14 @@ splash-update-installing = Güncelleme kuruluyor…
 splash-update-cache = Önbellek temizleniyor…
 splash-update-launching = Yeni sürüm başlatılıyor…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: Metal başlatılamadı: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Grafik kartında Aurora Viewer için video belleği kalmadı: başka bir program onu tutuyor.
 
     Deneyebilecekleriniz:
     • grafik kartını kullanan programları (başka bir görüntüleyici, bir oyun, bir video veya 3D düzenleyici) kapatın, ardından Aurora Viewer'ı yeniden başlatın;
     • iki grafik kartlı bir dizüstü bilgisayarda Aurora Viewer'ın hangisinde çalıştığını kontrol edin.
-
-    Bu başlatmanın günlüğü: { $log }
 app-graphics-start-failed-title = Aurora Viewer başlatılamıyor
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer penceresini çizmek için bir grafik kartı açamadı.
 
     Deneyebilecekleriniz:
@@ -2479,8 +2484,7 @@ app-graphics-start-failed =
     • bilgisayarı yeniden başlatın.
 
     Ayrıntılar: { $e }
-
-    Bu başlatmanın günlüğü: { $log }
+app-graphics-start-log = Bu başlatmanın günlüğü: { $log }
 app-gpu-stall-title = Aurora Viewer: grafik kartı yanıt vermiyor
 app-gpu-stall =
     Grafik kartı { $seconds } saniyedir bir görüntüyü bitiremedi. Aurora hâlâ çalışıyor (dünya, ses ve sohbet devam ediyor) ama kart yeniden yanıt verene kadar hiçbir şey çizilemez.
@@ -7522,7 +7526,6 @@ login-camera-limits-title = Kamera sınırları yeniden açık
 login-camera-limits = Legacy Viewer'daki gibi kamera yeniden çizme mesafesi içinde kalır ve duvarların ve nesnelerin önünde durur. Bunu yeniden kapatmak için: Tercihler › Kamera › Davranış, “Kısıtsız kamera” ve “Kamera çarpışmalarını kapat”.
 login-camera-limits-ok = Tamam
 login-camera-limits-preferences = Kamera tercihleri
-ui-perf-downloaded = İndirildi
 common-teleport-2 = Işınla
 common-teleport-accepted = Işınlama kabul edildi…
 world-mod-teleporting = Işınlanılıyor…
@@ -7615,7 +7618,6 @@ common-empty-trash = Çöpü Boşalt
 ui-options-clear-cache = Önbelleği temizle
 ui-options-cache-folder = Konum
 ui-options-cache-folder-help = Önbelleğin klasörü. Yeni bir klasör bir sonraki başlatmada uygulanır; eski klasördeki önbellek o zaman kaldırılır ve gerektikçe yeniden indirilir.
-ui-options-cache-folder-next-start = Bir sonraki başlatmada: { $path } (geçerli önbellek kaldırılacak)
 ui-options-change-folder = Klasörü Değiştir
 ui-options-default-folder = Varsayılan klasör
 ui-profile-real-life = Gerçek Hayat
@@ -8806,7 +8808,6 @@ ui-bars-conversations-open = Açık sohbetler
 ui-bars-conversations-no-nearby-flash = Yakındaki sohbet için yanıp sönme
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " okunmamış)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB video belleği tespit edildi" }
-ui-perf-active-queued = { $value0 }{ " aktif · " }{ $value1 }{ " kuyrukta" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " gökyüzü · " }{ $value1 }{ " su · " }{ $value2 }{ " gün döngüsü" }
 ui-land-access-entries-imported = { $value0 }{ " kayıt içeri aktarıldı." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " nesne Çöp'e gönderildi" }

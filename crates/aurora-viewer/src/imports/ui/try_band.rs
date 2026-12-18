@@ -60,19 +60,10 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
         let text_at = egui::pos2(dot.x + 12.0, tile.center().y - galley.size().y / 2.0);
         ui.painter().galley(text_at, galley, p.teal);
         let button = egui::Rect::from_center_size(egui::pos2(tile.right() - 5.0 - 15.0, tile.center().y), Vec2::splat(30.0));
-        let off = ui
-            .interact(button, ui.scope_id().with(("import_try_off", id)), egui::Sense::click())
+        // the shared button, in a child that takes no room from the dock
+        let mut slot = ui.new_child(egui::UiBuilder::new().id_salt(("import_try_off", id)).max_rect(button));
+        let off = crate::ui::widgets::action_button(&mut slot, p, "eye-off", "", crate::ui::widgets::ActionKind::SoftTeal, button.size())
             .on_hover_text(aurora_i18n::tr!("import-try-remove-preview"));
-        if off.hovered() {
-            ui.painter()
-                .rect_filled(button, ui.visuals().widgets.inactive.corner_radius, p.teal.gamma_multiply(0.16));
-        }
-        crate::ui::viewfinder::icon(
-            ui.painter(),
-            "eye-off",
-            egui::Rect::from_center_size(button.center(), Vec2::splat(16.0)),
-            p.teal,
-        );
         if off.clicked() {
             actions.push(Action::TakeOff(id));
         }
@@ -169,13 +160,23 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, id: Uu
     if !entry.from_live {
         // a row of the queue has no watch until it is asked for
         let on = entry.local_live && entry.watch.is_some();
-        if tool_lit(&mut right, p, false, "refresh", aurora_i18n::tr!("import-try-refresh"), on) {
+        let pressed = tool_lit(&mut right, p, false, "refresh", aurora_i18n::tr!("import-try-refresh"), on);
+        #[cfg(test)]
+        right
+            .ctx()
+            .data_mut(|data| data.insert_temp(egui::Id::unique("import_try_refresh"), right.min_rect()));
+        if pressed {
             entry.local_live = !on;
             if entry.local_live {
                 // its maps and level files too, as a local preview watches
                 // them, as its source reads them now
                 if entry.watch.is_none() {
-                    entry.watch = Some(crate::imports::local::Watch::new(crate::imports::files::watch_paths(entry)));
+                    // from the stamps of its read, so a save made since
+                    // is loaded at the first check
+                    entry.watch = Some(crate::imports::local::Watch::new(
+                        crate::imports::files::watch_paths(entry),
+                        &entry.read_stamp,
+                    ));
                 } else {
                     crate::imports::files::rewatch(entry, &Vec::new());
                 }
@@ -528,6 +529,32 @@ pub(super) mod tests {
             f.click(aurora_i18n::tr!("import-try-on"))
                 .iter()
                 .any(|a| matches!(a, Action::TryOn(row) if *row == id))
+        );
+    }
+
+    /// Refresh turned on for a row of the queue watches its files from the
+    /// stamps of their read, not as they are now: a version saved since the
+    /// read is loaded at the first check. Asked of the disk, the save would
+    /// look like what the row already shows.
+    #[test]
+    fn refresh_turned_on_watches_from_the_read_not_from_the_disk() {
+        let mut f = Fixture::new();
+        let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+        let path = f.imports.entries[0].path.clone();
+        f.imports.entries[0].read_stamp = vec![(path.clone(), Some((read_at, 7)))];
+        f.frame(Vec::new());
+        let button = f
+            .ctx
+            .data(|data| data.get_temp::<egui::Rect>(egui::Id::unique("import_try_refresh")))
+            .expect("Refresh in the dock");
+        f.click_at(button.center());
+        let entry = &f.imports.entries[0];
+        assert!(entry.local_live, "on");
+        let watch = entry.watch.as_ref().expect("watched");
+        assert_eq!(
+            watch.stamp.iter().find(|(watched, _)| *watched == path).map(|(_, value)| *value),
+            Some(Some((read_at, 7))),
+            "the stamp of the read"
         );
     }
 }

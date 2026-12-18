@@ -6,6 +6,7 @@
 //   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders)
 //   newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -1326,6 +1327,10 @@ pub(super) fn execute(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
+    // a command chosen from a menu is the user's choice of the selection
+    // it acts on: a copied folder still waiting is not selected over it
+    // (`PendingSelect`)
+    st.drop_copied();
     let mut submit = |plan: Result<Mutation, String>| match plan {
         Ok(m) => actions.push(InvAction::Edit(m)),
         Err(reason) => {

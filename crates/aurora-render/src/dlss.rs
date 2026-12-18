@@ -2711,19 +2711,26 @@ mod imp {
     }
 
     /// The folder the viewer looks in for the user's two files.
-    /// `AURORA_DLSS_DIR`, else `$XDG_DATA_HOME/aurora-dlss` (Linux) or
-    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    /// `AURORA_DLSS_DIR`, else [`default_folder`].
     pub(crate) fn folder_named() -> Option<String> {
-        std::env::var("AURORA_DLSS_DIR").ok().filter(|d| !d.is_empty()).or_else(|| {
-            #[cfg(target_os = "linux")]
-            let data = std::env::var("XDG_DATA_HOME")
-                .ok()
-                .filter(|d| !d.is_empty())
-                .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
-            #[cfg(windows)]
-            let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
-            Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
-        })
+        std::env::var("AURORA_DLSS_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(default_folder)
+    }
+
+    /// The folder the viewer creates for them when `AURORA_DLSS_DIR` names
+    /// none: `$XDG_DATA_HOME/aurora-dlss` (Linux) or
+    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    pub(crate) fn default_folder() -> Option<String> {
+        #[cfg(target_os = "linux")]
+        let data = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
+        #[cfg(windows)]
+        let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
+        Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
     }
 
     /// The jitter's sign given to DLSS: where the image moved, as FSR takes
@@ -3890,6 +3897,7 @@ mod imp {
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor,
         limits: wgpu::Limits,
+        fault: &crate::gpu_diagnostics::vulkan::Plan,
     ) -> Option<(wgpu::Device, wgpu::Queue)> {
         // (what the last device had for the presenter is not this one's)
         #[cfg(target_os = "linux")]
@@ -3913,7 +3921,7 @@ mod imp {
         // `with_fg` (Linux): sl-ngx's presenter's queue and extensions too
         // ([`presenter_device_extensions`]); `fg` comes back with what was
         // added for it ([`PRESENTER_DEVICE`]).
-        let open = |with_rr: bool, with_fg: bool| {
+        let open = |with_rr: bool, with_fg: bool, fault: &crate::gpu_diagnostics::vulkan::Plan| {
             let mut added = Err(String::from("the device was opened without asking"));
             let mut rr = false;
             #[cfg(target_os = "linux")]
@@ -3929,17 +3937,22 @@ mod imp {
             let present_id = &mut present_id;
             #[cfg(not(target_os = "linux"))]
             let _ = with_fg;
+            // the driver's fault report, where it is offered (gpu_diagnostics)
+            let mut fault_feature = fault.feature();
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
             // device, and only adds extensions, queues and features the
-            // device supports, the feature structure outliving the call
-            let opened = unsafe {
+            // device supports, the feature structure outliving the call;
+            // a refusal is wgpu-hal's panic, taken as the error while the
+            // fault report is asked for (gpu_diagnostics::refusal_as_error)
+            let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
                 raw_adapter.open_with_callback(
                     desc.required_features,
                     &limits,
                     &desc.memory_hints,
                     Some(Box::new(|args| {
+                        fault.add(args.extensions, args.create_info, &mut fault_feature);
                         added = device_extensions(lib, &raw_adapter).map(|mut wanted| {
                             if with_rr && let Some(extra) = rr_device_extensions(lib, &raw_adapter, &wanted) {
                                 wanted.extend(extra);
@@ -3967,27 +3980,42 @@ mod imp {
                         });
                     })),
                 )
-            };
+            });
             (opened, added, rr, fg)
         };
         // (an instance without Ray Reconstruction's extensions opens its
         // devices for super resolution alone: `RR_INSTANCE`)
         let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
         let with_fg = cfg!(target_os = "linux");
-        let (mut opened, mut added, mut rr, mut fg) = open(with_rr, with_fg);
+        // each way below asks for the driver's fault report again, and one
+        // refused with it opens that way without it, all else kept
+        // (gpu_diagnostics reads the device's own extension list)
+        let attempt = |with_rr: bool, with_fg: bool| {
+            let tried = open(with_rr, with_fg, fault);
+            match &tried.0 {
+                Err(e) if fault.enabled => {
+                    log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
+                    let mut without = *fault;
+                    without.disable();
+                    open(with_rr, with_fg, &without)
+                }
+                _ => tried,
+            }
+        };
+        let (mut opened, mut added, mut rr, mut fg) = attempt(with_rr, with_fg);
         // refused with the presenter's queue and extensions: without them,
         // and frame generation presents the prototype's way
         if fg != 0
             && let Err(e) = &opened
         {
             log::error!("DLSS: device with frame generation's presenter queue failed: {e}: opening it without");
-            (opened, added, rr, fg) = open(with_rr, false);
+            (opened, added, rr, fg) = attempt(with_rr, false);
         }
         // refused with Ray Reconstruction's extensions: super resolution's
         // alone before the usual way, so DLSS is not lost for it
         if rr && let Err(e) = &opened {
             log::error!("DLSS: device with Ray Reconstruction's extensions failed: {e}: opening it with super resolution's alone");
-            (opened, added, rr, fg) = open(false, false);
+            (opened, added, rr, fg) = attempt(false, false);
         }
         drop(held);
         let opened = match (opened, added) {
@@ -8444,6 +8472,10 @@ mod imp {
         None
     }
 
+    pub(crate) fn default_folder() -> Option<String> {
+        None
+    }
+
     pub(crate) fn instance(_: &wgpu::InstanceDescriptor) -> Option<wgpu::Instance> {
         None
     }
@@ -8461,7 +8493,12 @@ mod imp {
         Ok(false)
     }
 
-    pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(crate) fn request_device(
+        _: &wgpu::Adapter,
+        _: &wgpu::DeviceDescriptor,
+        _: wgpu::Limits,
+        _: &crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
     }
 
@@ -8681,13 +8718,40 @@ struct FgReading {
     then: u64,
 }
 
-/// The last reading ([`fg_memory`]); None without one.
-static FG_READING: std::sync::Mutex<Option<FgReading>> = std::sync::Mutex::new(None);
+/// What the main thread last published for the gate ([`fg_memory`]).
+#[derive(Clone, Copy, Debug)]
+struct FgMemory {
+    /// the last reading; None without one
+    reading: Option<FgReading>,
+    /// since when there has been no reading: the sampler's first query,
+    /// begun with the device, has not answered yet. None once a reading
+    /// came, and in a build that sends none
+    no_reading_since: Option<std::time::Instant>,
+}
 
-/// Since when the main thread has had no reading ([`fg_memory`]): the
-/// sampler's first query, begun with the device, has not answered yet.
-/// None once a reading came, and in a build that sends none.
-static FG_NO_READING_SINCE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+impl FgMemory {
+    /// Nothing published yet.
+    const NONE: Self = Self {
+        reading: None,
+        no_reading_since: None,
+    };
+
+    /// The reading of a frame at `now`, or none: waited for from the first
+    /// frame without one, never moved by what is made, so a sampler that
+    /// never answers holds frame generation only that long.
+    fn publish(&mut self, reading: Option<FgReading>, now: std::time::Instant) {
+        self.no_reading_since = match reading {
+            None => self.no_reading_since.or(Some(now)),
+            Some(_) => None,
+        };
+        self.reading = reading;
+    }
+}
+
+/// The reading and its wait under one lock: the render thread never sees
+/// the wait ended without the reading that ended it, which would be no
+/// reading to wait for ([`FgRoom::Unknown`]).
+static FG_MEMORY: std::sync::Mutex<FgMemory> = std::sync::Mutex::new(FgMemory::NONE);
 
 /// When render targets, a DLSS feature or frame generation's images were
 /// last made ([`fg_allocated`]): the driver's usage counts them only from
@@ -8712,22 +8776,16 @@ const FG_SAMPLE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
     allow(dead_code, reason = "builds with DLSS only")
 )]
 pub(crate) fn fg_memory(reading: Option<(u64, u64, std::time::Instant, u64)>) {
-    // (from the first frame without one, never moved by what is made, so
-    // a sampler that never answers holds frame generation only that long)
-    let mut since = FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    match reading {
-        None => {
-            since.get_or_insert_with(std::time::Instant::now);
-        }
-        Some(_) => *since = None,
-    }
-    drop(since);
-    *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = reading.map(|(budget, usage, began, then)| FgReading {
+    let reading = reading.map(|(budget, usage, began, then)| FgReading {
         began,
         budget,
         usage,
         then,
     });
+    FG_MEMORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .publish(reading, std::time::Instant::now());
 }
 
 /// Render targets, a DLSS feature or frame generation's images were made
@@ -9060,10 +9118,15 @@ fn fg_room_now(budget: u64, usage: u64, allocated: u64, then: u64) -> i64 {
     allow(dead_code, reason = "builds with DLSS only")
 )]
 fn fg_room(device: &wgpu::Device) -> FgRoom {
-    let reading = *FG_READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let memory = *FG_MEMORY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let made_at = *FG_MADE_AT.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let since = *FG_NO_READING_SINCE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    fg_room_at(reading, made_at, since, std::time::Instant::now(), crate::vram::allocated(device))
+    fg_room_at(
+        memory.reading,
+        made_at,
+        memory.no_reading_since,
+        std::time::Instant::now(),
+        crate::vram::allocated(device),
+    )
 }
 
 /// The video memory frame generation's feature takes at a display size,
@@ -9426,11 +9489,12 @@ fn scaled(room: i64, pixels: u64, of: u64) -> i64 {
 }
 
 pub(crate) use imp::{
-    Dlss, closing, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory, fg_wanted,
-    folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here,
-    refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry,
-    rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins, snapshot_draws, snapshot_ends,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support, support_on, wanted,
+    Dlss, closing, default_folder, fg_dropped, fg_held_for_memory, fg_let_go, fg_ready, fg_restart, fg_unavailable, fg_waiting_for_memory,
+    fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size, reflex_ready, reflex_restart, reflex_wanted,
+    refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe, rr_ready, rr_ready_on,
+    rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start, snapshot_begins,
+    snapshot_draws, snapshot_ends, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, snapshot_rr_waits, support,
+    support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
@@ -10065,7 +10129,7 @@ mod snapshot_rr_tests {
 #[cfg(test)]
 mod tests {
     use super::{
-        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
+        Answers, DlssExposure, FG_RESIZED, FG_RETRY, FG_SAMPLE_WAIT, FgMemory, FgReading, FgRoom, SL_NGX_COMMIT, SimMarks, features_loaded,
         fg_fail_range, fg_fits, fg_hold_kept, fg_made_after, fg_need, fg_retry_due, fg_room_at, fg_room_now, lock_within, refused,
         render_size, unavailable_of,
     };
@@ -10203,6 +10267,44 @@ mod tests {
             fg_room_at(reading(at(0)), None, None, at(1), 2_000 * MB),
             FgRoom::Free(800 * MB as i64)
         );
+    }
+
+    /// What the main thread publishes always holds a reading or since when
+    /// one is waited for, so the gate never takes it for a build without a
+    /// sampler: at the first reading, and at the first after they stopped
+    /// (a new device, whose sampler has not answered yet).
+    #[test]
+    fn a_published_reading_ends_its_wait_and_none_starts_it() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        let room = |m: &FgMemory, now| fg_room_at(m.reading, None, m.no_reading_since, now, 2_000 * MB);
+        let reading = |began| FgReading {
+            began,
+            budget: 10_000 * MB,
+            usage: 9_200 * MB,
+            then: 2_000 * MB,
+        };
+        let free = FgRoom::Free(800 * MB as i64);
+        let mut memory = FgMemory::NONE;
+        // nothing published: no sampler to wait for
+        assert_eq!(room(&memory, at(0)), FgRoom::Unknown);
+        // waited for from the first frame without one, not from the last
+        memory.publish(None, at(0));
+        memory.publish(None, at(16));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(0))));
+        assert_eq!(room(&memory, at(16)), FgRoom::Waiting);
+        assert_eq!(room(&memory, at(0) + FG_SAMPLE_WAIT), FgRoom::Unknown);
+        // the first reading ends the wait and decides
+        memory.publish(Some(reading(at(20))), at(32));
+        assert_eq!((memory.reading, memory.no_reading_since), (Some(reading(at(20))), None));
+        assert_eq!(room(&memory, at(32)), free);
+        // readings stopped: a wait of its own, then the next one decides
+        memory.publish(None, at(5_000));
+        assert_eq!((memory.reading, memory.no_reading_since), (None, Some(at(5_000))));
+        assert_eq!(room(&memory, at(5_016)), FgRoom::Waiting);
+        memory.publish(Some(reading(at(5_020))), at(5_032));
+        assert_eq!(room(&memory, at(5_032)), free);
     }
 
     #[test]

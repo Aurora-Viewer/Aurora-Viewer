@@ -65,6 +65,9 @@ pub(super) fn show(
     };
     let caption = caption.unwrap_or_default();
     let play_request = imports.play_request;
+    // the row whose bind is still running holds no request yet: Stop
+    // cancels it all the same
+    let binding = imports.play_request.and(imports.play_owner);
     let possible = imports.own_stage_possible;
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("import_preview_inner").max_rect(full));
     match &entry.source {
@@ -76,7 +79,7 @@ pub(super) fn show(
             sound_panel::preview(&mut child, p, entry.id, source, &mut entry.sound, full, actions);
         }
         Some(Source::Animation { .. }) => {
-            let active = entry.player.request.is_some() && entry.player.request == play_request;
+            let active = entry.player.request.is_some() && entry.player.request == play_request || binding == Some(entry.id);
             let own = OwnStage {
                 stage: &mut imports.own_stage,
                 wanted: &mut imports.own_stage_wanted,
@@ -183,32 +186,59 @@ fn caption_top(rect: egui::Rect, height: f32) -> f32 {
     rect.bottom() - EDGE - STAGE_BAR - if height > 0.0 { height + 8.0 } else { 0.0 }
 }
 
-/// The lowest point of a model, for the studio's floor; kept for the last
-/// model shown, under one key, so a replaced model leaves nothing behind.
-/// The entry holds the model weakly, so its address is never another
-/// model's while the entry lives.
-fn floor(ui: &egui::Ui, model: &Arc<aurora_render::preview::Model>) -> f32 {
-    type Kept = (std::sync::Weak<aurora_render::preview::Model>, f32);
-    let key = egui::Id::unique("import_stage_floor");
-    if let Some((kept, floor)) = ui.data(|data| data.get_temp::<Kept>(key))
-        && std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model))
-        && kept.strong_count() > 0
-    {
-        return floor;
-    }
+/// The floors of the models alive, each held weakly (its address is never
+/// another model's while it lives, and its geometry goes with its last
+/// strong holder): the preview worker measures a model's floor as it makes
+/// it (`lowest`, `remember_floor`), so switching between rows, however
+/// many, never scans their vertices on the frame loop.
+type Floors = Vec<(std::sync::Weak<aurora_render::preview::Model>, f32)>;
+
+fn floors_key() -> egui::Id {
+    egui::Id::unique("import_stage_floors")
+}
+
+/// The lowest point of a model, for the studio's floor: its vertices'
+/// lowest height, or the foot of its bounds when it has none. Measured on
+/// the preview worker.
+pub(in crate::imports) fn lowest(model: &aurora_render::preview::Model) -> f32 {
     let lowest = model
         .parts
         .iter()
         .flat_map(|part| part.vertices.iter())
         .map(|vertex| vertex.position[2])
         .fold(f32::INFINITY, f32::min);
-    let floor = if lowest.is_finite() {
+    if lowest.is_finite() {
         lowest
     } else {
         model.center.z - model.radius
-    };
-    ui.data_mut(|data| data.insert_temp::<Kept>(key, (Arc::downgrade(model), floor)));
-    floor
+    }
+}
+
+/// Keeps `floor` as the floor of `model`, dropping the models freed since.
+pub(in crate::imports) fn remember_floor(ctx: &egui::Context, model: &Arc<aurora_render::preview::Model>, floor: f32) {
+    ctx.data_mut(|data| {
+        let floors = data.get_temp_mut_or_default::<Floors>(floors_key());
+        floors.retain(|(kept, _)| kept.strong_count() > 0 && !std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model)));
+        floors.push((Arc::downgrade(model), floor));
+    });
+}
+
+/// A model's floor: the one its worker measured, or measured here once for
+/// a model made elsewhere (a saved preview model).
+fn floor(ui: &egui::Ui, model: &Arc<aurora_render::preview::Model>) -> f32 {
+    let known = ui.data(|data| {
+        data.get_temp::<Floors>(floors_key()).and_then(|floors| {
+            floors
+                .iter()
+                .find(|(kept, _)| std::ptr::eq(kept.as_ptr(), Arc::as_ptr(model)) && kept.strong_count() > 0)
+                .map(|(_, floor)| *floor)
+        })
+    });
+    known.unwrap_or_else(|| {
+        let floor = lowest(model);
+        remember_floor(ui.ctx(), model, floor);
+        floor
+    })
 }
 
 /// The 3D stage over `rect`: dragged to turn (right or Shift to move), the
@@ -423,11 +453,14 @@ fn texture_preview(
         apply_preview_colors(&mut entry.view, p, prefs);
         let caption = caption_top(rect, CAPTION);
         let failed = entry.preview_error.is_some() && !entry.preview_pending;
+        // the model is the body part the texture was last shown on: kept
+        // while the next part's job runs, but a failed job does not show
+        // the previous part as its result (the stage says nothing turns)
         let response = stage(
             ui,
             p,
             ("texture_preview", id),
-            entry.model.as_ref(),
+            entry.model.as_ref().filter(|_| !failed),
             &mut entry.view,
             None,
             rect,
@@ -693,7 +726,10 @@ fn animation_preview(
             let _ = own.stage.show(ui, p, rect, TOOLS_ROOM, Default::default(), spoken, &|_| None);
             own_drawn = true;
         } else {
-            // (the copy and its outfit are being made)
+            // the copy and its outfit being made turn the spinner; a stage
+            // that came back with nothing to draw (or that RLVa hides) shows
+            // its icon alone, as a failed preview does
+            let waiting = matches!(own.stage.stage.model(), Err(crate::object_stage::Absent::Loading));
             stage(
                 ui,
                 p,
@@ -706,7 +742,7 @@ fn animation_preview(
                 true,
                 false,
                 "user",
-                false,
+                !waiting,
             );
         }
     } else {
@@ -903,9 +939,12 @@ fn mesh_preview(ui: &mut egui::Ui, p: &Palette, entry: &mut Entry, prefs: &mut P
     let inner = bar.shrink(2.0);
     let width = inner.width() / 4.0;
     let slot = 3 - draft.preview_lod.min(3);
+    // no slide with Reduce animations (`theme::apply_motion` sets the
+    // style's animation time to zero)
+    let slide = if ui.style().animation_time <= 0.0 { 0.0 } else { 0.18 };
     let x = ui
         .ctx()
-        .animate_value_with_time(ui.scope_id().with("import_lod_pill"), slot as f32, 0.18);
+        .animate_value_with_time(ui.scope_id().with("import_lod_pill"), slot as f32, slide);
     ui.painter().rect_filled(
         egui::Rect::from_min_size(egui::pos2(inner.left() + x * width, inner.top()), Vec2::new(width, inner.height())),
         radius,
@@ -978,5 +1017,44 @@ mod tests {
             made.push(next);
         };
         crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| assert_eq!(floor(ui, &next), 8.0)));
+    }
+
+    /// The floor the worker measured is the one used, for each model shown
+    /// in turn, however many: none is measured again on the frame loop.
+    #[test]
+    fn floors_measured_by_the_worker_stay_for_each_model_shown() {
+        let ctx = egui::Context::default();
+        let model = |z: f32| {
+            Arc::new(aurora_render::preview::Model {
+                parts: Vec::new(),
+                center: glam::Vec3::new(0.0, 0.0, z),
+                radius: 1.0,
+            })
+        };
+        let (a, b) = (model(5.0), model(9.0));
+        assert_eq!(lowest(&a), 4.0, "the foot of the bounds without vertices");
+        // what the worker measured (here unlike the bounds, so it shows)
+        remember_floor(&ctx, &a, -1.0);
+        remember_floor(&ctx, &b, -2.0);
+        // however many models are shown after them, the live ones keep
+        // the floors their worker measured
+        let others: Vec<_> = (0..40).map(|i| model(i as f32)).collect();
+        for (i, other) in others.iter().enumerate() {
+            remember_floor(&ctx, other, -10.0 - i as f32);
+        }
+        // a freed model leaves the table
+        let freed = model(1.0);
+        remember_floor(&ctx, &freed, 0.0);
+        drop(freed);
+        remember_floor(&ctx, &others[0], -10.0);
+        let kept = ctx.data(|data| data.get_temp::<Floors>(floors_key()).map_or(0, |floors| floors.len()));
+        assert_eq!(kept, 2 + others.len(), "every live model, the freed one dropped");
+        for _ in 0..2 {
+            crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                assert_eq!(floor(ui, &a), -1.0);
+                assert_eq!(floor(ui, &b), -2.0);
+                assert_eq!(floor(ui, &others[39]), -49.0);
+            }));
+        }
     }
 }

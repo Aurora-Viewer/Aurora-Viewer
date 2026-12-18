@@ -33,6 +33,13 @@
 //   newview/app_settings/shaders/class1/environment/waterFogF.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   boxIntersect in newview/app_settings/shaders/class3/deferred/
+//   reflectionProbeF.glsl, from seblagarde.wordpress.com
+//     by Sebastien Lagarde (parallax-corrected cubemaps)
+//     no licence stated
+//   sphereIntersect in the same file, from scratchapixel.com
+//     by Scratchapixel (ray-sphere intersection)
+//     no licence stated
 //   llimagej2coj/llimagej2coj.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

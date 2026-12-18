@@ -6,6 +6,9 @@
 //   newview/app_settings/shaders/class1/deferred/materialV.glsl
 //     Copyright (C) 2007-2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -309,6 +312,8 @@ pub enum JobResult {
     },
     TextureFailed {
         id: Uuid,
+        /// A failed retry records the source before the frame gets the result.
+        rejection: Option<super::textures::RejectedSource>,
     },
     /// A derived normal, fully prepared and staged on the worker. Its slot
     /// stays stable across progressive updates; epoch rejects old source jobs.
@@ -329,6 +334,12 @@ pub enum JobResult {
         complete: bool,
         /// The transcoded cache says BC7 would harm this texture.
         keep_rgba: bool,
+    },
+    /// The guarded read skipped a BC7 level already on the GPU and
+    /// found no JPEG. The renderer may have been reset in the meantime.
+    TextureCacheResident {
+        id: Uuid,
+        discard: u8,
     },
     /// A texture read back from the transcoded disk cache
     /// (`texture_cache.rs`), staged as a decode job would have: `texture`
@@ -361,7 +372,7 @@ pub enum JobResult {
 /// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
 /// below normal priority, and off the cores kept for the frame
 /// (sys_probe/cores.rs).
-fn background_pool_thread() {
+pub(crate) fn background_pool_thread() {
     below_normal_priority();
     crate::sys_probe::cores::register_background_thread();
 }
@@ -463,6 +474,9 @@ pub struct Jobs {
     /// Free slots for queued and running picking hierarchies. Shared by
     /// support and hover rays, including every clone of this pool.
     pub(super) pick_slots: Arc<AtomicUsize>,
+    /// With just one worker a batch of disk writes would still stop every
+    /// decode. In that case alone give kept batches their own thread.
+    save_pool: Arc<rayon::ThreadPool>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
     /// Every job queued or running, any kind, a batch's dispatcher included:
@@ -571,12 +585,13 @@ fn start_trash_thread() -> Sender<Box<dyn Send>> {
 
 impl Jobs {
     pub fn new() -> (Jobs, Receiver<JobResult>) {
-        let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Self::with_parallelism(threads)
+    }
+
+    fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
-        // with this pool's idle threads: each thread tells it where the pool
-        // counts its jobs)
         let closing = Arc::new(AtomicBool::new(false));
         let mesh_pool = MeshPool {
             in_flight: in_flight.clone(),
@@ -592,7 +607,6 @@ impl Jobs {
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
                 background_pool_thread();
-                aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
                 MESH_POOL.set(Some(mesh_pool.clone()));
             })
             .panic_handler(job_stopped)
@@ -610,6 +624,18 @@ impl Jobs {
                         .expect("one-thread pool"),
                 )
             });
+        let save_pool = if pool.current_num_threads() == 1 {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "aurora-saves".into())
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .map(Arc::new)
+                .unwrap_or_else(|_| pool.clone())
+        } else {
+            pool.clone()
+        };
         (
             Jobs {
                 tx,
@@ -618,6 +644,7 @@ impl Jobs {
                 // a burst of new faces. Even a one-worker pool can progress.
                 pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
                 pool,
+                save_pool,
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),
                 closing,
@@ -638,6 +665,10 @@ impl Jobs {
     /// for a result. `in_flight` is given back either way.
     pub fn spawn_or(&self, f: impl FnOnce() -> JobResult + Send + 'static, failed: impl FnOnce() -> JobResult + Send + 'static) {
         self.spawn_job(f, failed, false);
+    }
+
+    pub(super) fn workers(&self) -> usize {
+        self.pool.current_num_threads()
     }
 
     /// The result jobs that write to the disk cache, or remove from it: run
@@ -741,7 +772,8 @@ impl Jobs {
         // dropped its own `f`, which can hold the staging memory; each item
         // is counted before it is queued, so the count never falls to zero
         // in between)
-        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+        let pool = if kept { &self.save_pool } else { &self.pool };
+        pool.spawn(counted(Busy::new(&self.busy), move || {
             for item in items {
                 let (f, tx, n, closing) = (f.clone(), tx.clone(), n.clone(), closing.clone());
                 // (on a pool thread: queued in this pool)
@@ -865,10 +897,14 @@ impl<T: Send + 'static> Trash<T> {
 
 /// Classify texture alpha: fully opaque, binary (mask) or smooth (blend).
 pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
+    classify_texture_alpha(rgba, true).0
+}
+
+#[cfg(test)]
+fn reference_texture_alpha(rgba: &[u8]) -> (AlphaKind, bool) {
     let mut transparent = 0usize;
     let mut partial = 0usize;
     let mut i = 3;
-    let mut n = 0usize;
     while i < rgba.len() {
         let a = rgba[i];
         if a < 250 {
@@ -877,15 +913,57 @@ pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
                 partial += 1;
             }
         }
-        n += 1;
         i += 4;
     }
-    if transparent == 0 || n == 0 {
+    let alpha = if transparent == 0 {
         AlphaKind::Opaque
-    } else if partial * 20 < transparent.max(1) && partial * 50 < n {
+    } else if partial * 20 < transparent && partial * 50 < rgba.len() / 4 {
         AlphaKind::Mask
     } else {
         AlphaKind::Blend
+    };
+    let keep = alpha != AlphaKind::Opaque || rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
+    (alpha, keep)
+}
+
+/// Return the render class and whether BC7 must encode alpha. An alpha of
+/// 250..=254 is classed opaque, but a Mask material with cutoff 255 still
+/// discards it (#2276). Firestorm's LLVolumeGeometryManager::registerFace
+/// (indra/newview/llvovolume.cpp) divides the material cutoff by 255.
+/// The RGB encoder cannot preserve that distinction. Track it in the same pass.
+pub(super) fn classify_texture_alpha(rgba: &[u8], alpha_channel: bool) -> (AlphaKind, bool) {
+    if !alpha_channel {
+        return (AlphaKind::Opaque, false);
+    }
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut transparent = 0usize;
+    let mut partial = 0usize;
+    let mut alpha_and = 255u32;
+    let blend_at = pixels.len().div_ceil(50);
+    // Keep counters in 32-bit lanes and only check for early exit between blocks.
+    for block in pixels.chunks(4096) {
+        let mut block_transparent = 0u32;
+        let mut block_partial = 0u32;
+        for pixel in block {
+            // Load whole RGBA words so the compiler can vectorize across pixels.
+            let a = u32::from_le_bytes(*pixel) >> 24;
+            block_transparent += u32::from(a < 250);
+            block_partial += u32::from((13..243).contains(&a));
+            alpha_and &= a;
+        }
+        transparent += block_transparent as usize;
+        partial += block_partial as usize;
+        // Once at least 2% of the whole image is partial, it cannot be a mask.
+        if partial >= blend_at {
+            return (AlphaKind::Blend, true);
+        }
+    }
+    if transparent == 0 {
+        (AlphaKind::Opaque, alpha_and != 255)
+    } else if partial * 20 < transparent {
+        (AlphaKind::Mask, true)
+    } else {
+        (AlphaKind::Blend, true)
     }
 }
 
@@ -963,8 +1041,8 @@ pub fn foliage_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<(Vec<u8>, u32, u32)
     aurora_render::bc7::decode_level(data, w, h).map(|px| (px, w, h))
 }
 
-/// Expand 1-4 component pixels to RGBA8.
-pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+#[cfg(test)]
+fn reference_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
     let c = components.max(1) as usize;
     let mut out = Vec::with_capacity(pixels * 4);
     for p in 0..pixels {
@@ -979,6 +1057,37 @@ pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
         out.extend_from_slice(&px);
     }
     out
+}
+
+/// Expand 1-4 component pixels to RGBA8.
+pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+    // Match the format once, then write whole RGBA pixels. Flattening
+    // the arrays reuses the allocation. A missing pixel stays grey.
+    const MISSING: [u8; 4] = [128, 128, 128, 255];
+    let mut out: Vec<[u8; 4]> = match components {
+        0 | 1 => data.iter().take(pixels).map(|&l| [l, l, l, 255]).collect(),
+        2 => data.as_chunks::<2>().0.iter().take(pixels).map(|&[l, a]| [l, l, l, a]).collect(),
+        3 => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(pixels)
+            .map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        4 => data.as_chunks::<4>().0.iter().take(pixels).copied().collect(),
+        // Keep the first four channels even for a short final pixel.
+        n => data
+            .chunks(usize::from(n))
+            .take(pixels)
+            .map(|p| p.first_chunk::<4>().copied().unwrap_or(MISSING))
+            .collect(),
+    };
+    if out.len() < pixels {
+        // A truncated last pixel should not double a large allocation.
+        out.reserve_exact(pixels - out.len());
+        out.resize(pixels, MISSING);
+    }
+    out.into_flattened()
 }
 
 /// Convert prim/sculpt volume faces into GPU vertex data.
@@ -1663,6 +1772,60 @@ mod tests {
     }
 
     #[test]
+    fn alpha_class_thresholds_are_strict_across_blocks() {
+        let classify = |total, transparent, partial| {
+            let mut px = [0, 0, 0, 255u8].repeat(total);
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().rev().take(transparent).enumerate() {
+                p[3] = if i < partial { 13 } else { 12 };
+            }
+            classify_alpha(&px)
+        };
+        // At least 2% of all pixels, or at least 5% of the transparent ones.
+        assert_eq!(classify(50, 21, 1), AlphaKind::Blend);
+        assert_eq!(classify(51, 21, 1), AlphaKind::Mask);
+        assert_eq!(classify(51, 20, 1), AlphaKind::Blend);
+        assert_eq!(classify(8193, 8193, 163), AlphaKind::Mask);
+        assert_eq!(classify(8193, 8193, 164), AlphaKind::Blend);
+        for (a, class) in [(242, AlphaKind::Blend), (243, AlphaKind::Mask), (249, AlphaKind::Mask)] {
+            assert_eq!(classify_alpha(&[0, 0, 0, a]), class);
+        }
+        let mut px = [0, 0, 0, 255u8].repeat(4097);
+        *px.last_mut().unwrap() = 254;
+        assert_eq!(classify_texture_alpha(&px, true), (AlphaKind::Opaque, true));
+    }
+
+    #[test]
+    fn channel_expansion_and_alpha_match_the_scalar_reference() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for channels in 0..=6 {
+            for len in 0..=bytes.len() {
+                let src = &bytes[..len];
+                assert_eq!(to_rgba(channels, src, 31), reference_rgba(channels, src, 31));
+            }
+        }
+        for alpha in 0..=255 {
+            let mut px = [0, 0, 0, 255u8].repeat(4097);
+            px[3] = alpha;
+            assert_eq!(classify_texture_alpha(&px, true), reference_texture_alpha(&px));
+            assert_eq!(classify_texture_alpha(&px[..7], true), reference_texture_alpha(&px[..7]));
+        }
+    }
+
+    #[test]
+    fn rgb_expansion_handles_short_and_extra_pixels() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert!(to_rgba(3, &data, 0).is_empty());
+        assert_eq!(to_rgba(3, &data, 2), [1, 2, 3, 255, 4, 5, 6, 255]);
+        for len in 3..6 {
+            assert_eq!(to_rgba(3, &data[..len], 2), [1, 2, 3, 255, 128, 128, 128, 255]);
+        }
+        assert_eq!(to_rgba(0, &data, 1), [1, 1, 1, 255]);
+        assert_eq!(to_rgba(2, &data[..3], 2), [1, 1, 1, 2, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(4, &data[..7], 2), [1, 2, 3, 4, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(5, &data, 2), [1, 2, 3, 4, 6, 7, 8, 9]);
+    }
+
+    #[test]
     fn rgba_expand() {
         assert_eq!(to_rgba(1, &[10, 20], 2), vec![10, 10, 10, 255, 20, 20, 20, 255]);
         assert_eq!(to_rgba(3, &[1, 2, 3], 1), vec![1, 2, 3, 255]);
@@ -1706,6 +1869,27 @@ mod tests {
         assert_eq!(elsewhere.load(Ordering::Relaxed), 0, "jobs ran outside the background pool");
     }
 
+    #[test]
+    fn one_decode_worker_can_make_progress_while_a_kept_save_waits() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        assert_eq!(jobs.workers(), 1);
+        let wait = std::time::Duration::from_secs(10);
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (resume, paused) = crossbeam_channel::bounded(1);
+        jobs.kept().spawn_many(vec![()], move |()| {
+            started.send(()).unwrap();
+            let _ = paused.recv();
+            JobResult::Done
+        });
+        ready.recv_timeout(wait).unwrap();
+        let id = Uuid::from_u128(42);
+        jobs.spawn(move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
+        resume.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+    }
+
     /// A job that panics leaves the viewer running: its result is its
     /// failure (or `Done`), `in_flight` is given back, and the pool goes on
     /// with the next jobs.
@@ -1714,8 +1898,8 @@ mod tests {
         let (jobs, results) = Jobs::new();
         let id = Uuid::from_u128(7);
         let wait = std::time::Duration::from_secs(30);
-        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id });
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got }) if got == id));
+        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
         jobs.spawn(|| panic!("decoder bug"));
         assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
         // in a batch: the item that panics comes back as `Done`, the others
@@ -1726,6 +1910,7 @@ mod tests {
             }
             JobResult::TextureFailed {
                 id: Uuid::from_u128(i.into()),
+                rejection: None,
             }
         });
         let (mut done, mut others) = (0, 0);

@@ -12,12 +12,15 @@
 //   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
+//     with changes by PanteraPolnocy (contact set icons option)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (friend list name options)
 //   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
+//     with changes by PanteraPolnocy (friend colours by contact set)
 //   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
 //   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
 //   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
@@ -29,6 +32,8 @@
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning and teleport offer
+//     rejection)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

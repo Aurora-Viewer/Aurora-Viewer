@@ -6,6 +6,7 @@
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, contents locks and previews)
 //   newview/skins/default/xui/en/floater_tools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

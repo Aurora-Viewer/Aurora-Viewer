@@ -1597,6 +1597,187 @@ fn rule(v:vec4<f32>)->f32 {{
     }
 }
 
+/// An impostor card in the mesh normals' target, through its production
+/// fragment and write mask: where its picture covers a pixel and nothing
+/// is nearer, the pixel has no motion of its own any more, and keeps its
+/// normal.
+#[test]
+fn an_impostor_card_clears_the_motion_behind_it_and_keeps_the_normal_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(false)) else {
+        return;
+    };
+    assert_eq!(
+        pixel[0],
+        [CARD_SURFACE[0], CARD_SURFACE[1], 0, 0],
+        "under a card: the surface's normal, no motion"
+    );
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// DLSS super resolution, the MetalFX upscaler and MetalFX's frame
+/// interpolation take a pixel for drawn by the prepass, and its stored
+/// motion for its own, a 0 included, when its normal is not 0
+/// (dlss_motion.wgsl `motion_of`): a card that cleared the motion alone, in
+/// front of a surface, read there as a thing that moves with the camera,
+/// and tore in the frames made between two drawn ones. For them the card
+/// clears the normal too, and the pixel is moved by the camera through the
+/// card's depth.
+#[test]
+fn an_impostor_card_leaves_no_drawn_pixel_where_the_normal_tells_one_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(true)) else {
+        return;
+    };
+    assert_eq!(pixel[0], [0; 4], "under a card: not drawn, no motion");
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// The surface the prepass drew under the cards of `card_motion_pixels`
+/// (half floats: 0.25, 0.75, 0.5, -0.5).
+const CARD_SURFACE: [u16; 4] = [0x3400, 0x3a00, 0x3800, 0xb800];
+
+/// Four pixels of the mesh normals' target after three impostor cards, one
+/// a column, were drawn with `write_mask` through their production
+/// fragment over a moving surface: nearer and covered, nearer and clear,
+/// behind and covered; the fourth column has no card. None without a GPU.
+fn card_motion_pixels(write_mask: wgpu::ColorWrites) -> Option<[[u16; 4]; 4]> {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let source = format!(
+        "struct SpriteOut {{@builtin(position) clip:vec4<f32>,@location(0) alpha:f32}};
+fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alpha);}}
+@fragment {still}
+// one card a column: nearer and covered, nearer and clear, behind and covered
+@vertex fn vs(@builtin(vertex_index) vertex:u32,@builtin(instance_index) card:u32)->SpriteOut {{
+    let positions=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
+    return SpriteOut(vec4<f32>(positions[vertex],select(0.5,0.125,card==2u),1.0),select(1.0,0.0,card==1u));
+}}",
+        still = shader_function(&object, "fs_impostor_still", &[]),
+    );
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+        return None;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("card motion GPU device");
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("production impostor card motion"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let format = crate::gtao::NORMAL_FORMAT;
+    let (texture, view) = crate::renderer::make_view(
+        &device,
+        "card motion pixels",
+        4,
+        1,
+        format,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    );
+    let (_depth, depth_view) = crate::renderer::make_view(
+        &device,
+        "card motion depth",
+        4,
+        1,
+        wgpu::TextureFormat::Depth32Float,
+        1,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some("impostor cards motion"),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: wgpu::TextureFormat::Depth32Float,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_impostor_still"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("card motion readback"),
+        size: crate::readback::readback_size(256),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        // a moving surface drawn by the prepass, behind the first two cards
+        // and in front of the third (reverse-Z)
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.25,
+                        g: 0.75,
+                        b: 0.5,
+                        a: -0.5,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.25),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        for card in 0..3 {
+            pass.set_viewport(card as f32, 0.0, 1.0, 1.0, 0.0, 1.0);
+            pass.draw(0..3, card..card + 1);
+        }
+    }
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(256),
+                rows_per_image: None,
+            },
+        },
+        texture.size(),
+    );
+    queue.submit([encoder.finish()]);
+    readback.map_async(wgpu::MapMode::Read, .., |r| r.expect("card motion readback"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("card motion completion");
+    let pixels = readback.get_mapped_range(..).expect("card motion pixels");
+    Some(std::array::from_fn(|column| {
+        bytemuck::pod_read_unaligned(&pixels[column * 8..column * 8 + 8])
+    }))
+}
+
 /// A layer of clouds hung some metres before the backdrop of a sky dome,
 /// hundreds of metres off, lies on that backdrop as the sun's rays and the
 /// shading hold it to (rt_view.wgsl `lies_on`, common.wgsl

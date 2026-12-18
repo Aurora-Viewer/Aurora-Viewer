@@ -55,6 +55,11 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
 //   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
@@ -74,6 +79,8 @@
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -357,6 +364,8 @@ pub(crate) struct Shared {
     pub viewer_stats_posts: Arc<crate::viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees (`NetClient::set_seen_avatars`).
     pub seen_avatars: Arc<Mutex<Vec<crate::render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`NetClient::cancel_login`).
+    pub login_cancel: Arc<crate::login_cancel::LoginCancel>,
 }
 
 /// How long one appearance request may hold the queue.
@@ -645,7 +654,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -655,14 +664,26 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     );
     // The proxy first (LLStartUp::startLLProxy, before the login): a proxy
     // that cannot be used stops here, before any request leaves.
-    let mut association = match proxy::start(sh).await {
+    // Both waits stop on a cancel by hand (#5035): nothing has been sent to
+    // the grid's simulators yet, and dropping the request ends it.
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
+        log::info!("login cancelled while starting the proxy");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let mut association = match proxy {
         Ok(association) => association,
         Err(error) => {
             emit(sh, login_failed(error));
             return;
         }
     };
-    let login = match login::login(&sh.login_http, &req).await {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
+        log::info!("login cancelled while waiting for the login server");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
@@ -2187,7 +2208,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -7938,6 +7963,7 @@ mod event_queue_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -9022,6 +9048,7 @@ mod script_dialog_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -9956,5 +9983,77 @@ mod interest_list_tests {
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);
+    }
+}
+
+#[cfg(test)]
+mod login_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A login stuck on a server that never answers ends at once on a
+    /// cancel by hand (#5035): `LoginCanceled`, the request dropped, no
+    /// `LoginFailed` and no 90-second wait.
+    #[tokio::test]
+    async fn a_login_waiting_for_the_server_ends_on_a_cancel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sh = super::script_dialog_tests::test_shared(tx);
+        let req = LoginRequest {
+            login_uri: url,
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: login::StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: Default::default(),
+            platform: Default::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
+        let cancel = async {
+            // the request has reached the server: the session waits for it
+            let mut socket = held_rx.recv().await.expect("the login reached the server");
+            sh.login_cancel.cancel();
+            // the dropped request closes its connection
+            let mut buf = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(session, cancel) })
+            .await
+            .expect("the cancel ends the session and its request");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let events: Vec<NetEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert!(matches!(events.last(), Some(NetEvent::LoginCanceled)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NetEvent::LoginFailed { .. } | NetEvent::LoggedIn(_))),
+            "{events:?}"
+        );
     }
 }

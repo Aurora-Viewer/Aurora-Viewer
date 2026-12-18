@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 language-name = English (US)
 avatar-studio-title = Avatar Studio
 avatar-studio-pose = Pose
@@ -1147,6 +1154,7 @@ import-animation-model-remove = Remove { $name } from list
 import-animation-model-kept = The previous preview is kept.
 import-animation-model-help = Add local rigged DAE, glTF or GLB models once, then select them from this saved list. The choice applies to every queued animation and is remembered for future imports. Models must use Second Life joints, including Bento. Removing an entry keeps its file. Models are used only for previews and are not uploaded.
 import-animation-model-rigged = Choose a model weighted to the Second Life skeleton.
+import-animation-base = Base pose
 import-animation-base-help = Choose the animation played on the preview mannequin alongside the selected file. This choice does not modify the imported file.
 import-lod-preview-help = Display this level in the preview.
 import-no-source-file = No file selected
@@ -2532,6 +2540,12 @@ ui-options-fsr-fg-needs = FSR frame generation needs TAA or FSR 3.1 in Anti-alia
 ui-options-metalfx-reactive = MetalFX reactive mask
 ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
 ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
+ui-options-frame-generation = Frame generation
+ui-options-metalfx-fg = MetalFX frame interpolation
+ui-options-metalfx-fg-help = Use Apple MetalFX frame interpolation to show up to twice as many frames on screen: it makes one between each two the viewer draws. It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
+ui-options-metalfx-fg-no-device = This Mac's graphics or its version of macOS has no MetalFX frame interpolation: it needs macOS 26 or later.
+ui-options-metalfx-fg-failed = MetalFX could not interpolate frames at this window size. The log says why.
+ui-options-metalfx-fg-power-saving = Paused while Low Power Mode or the computer's heat limits the frame rate. It starts again by itself when the limit ends.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calm the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free.
 ui-options-transparency = Transparency
@@ -2812,16 +2826,14 @@ splash-update-installing = Installing the update…
 splash-update-cache = Clearing the cache…
 splash-update-launching = Starting the new version…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: could not initialize Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     The graphics card has no video memory left for Aurora Viewer: another program holds it.
 
     What to try:
     • close the programs that use the graphics card (another viewer, a game, a video or 3D editor), then start Aurora Viewer again;
     • on a laptop with two graphics cards, check which one Aurora Viewer runs on.
-
-    The log of this start: { $log }
 app-graphics-start-failed-title = Could not start Aurora Viewer
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer could not open a graphics card to draw its window.
 
     What to try:
@@ -2831,8 +2843,41 @@ app-graphics-start-failed =
     • restart the PC.
 
     Details: { $e }
+app-graphics-start-log = The log of this start: { $log }
+app-graphics-start-log-session = Aurora Viewer could not write its log. This start's lines are in a copy that may be deleted once this message is closed: { $log }
+app-graphics-start-no-log = Aurora Viewer could not write a log of this start: its logs folder may be read-only, or the disk full.
+app-graphics-start-lacks =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
 
-    The log of this start: { $log }
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update can be older, or lack what Aurora Viewer needs;
+    • restart the PC.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+app-graphics-start-lacks-other =
+    Aurora Viewer found { $gpu }, but can't use it: { $why }
+
+    What to try:
+    • update the graphics driver: on Linux, a recent Mesa for Intel and AMD cards, or NVIDIA's own driver for an NVIDIA card;
+    • restart the computer.
+
+    If the newest driver still lacks it, this card is too old for Aurora Viewer.
+app-graphics-start-lacks-dozen =
+    Aurora Viewer can't use { $gpu }: { $why }
+
+    At this start, Vulkan reached the card only through Windows' compatibility layer (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”), not through a driver from the card's maker, and that layer lacks what Aurora Viewer needs.
+
+    What to try:
+    • install the graphics driver from the card maker's website (intel.com, amd.com or nvidia.com): the driver from the computer's maker or from Windows Update may come without Vulkan;
+    • restart the PC.
+app-graphics-start-lacks-dozen-beside =
+    Aurora Viewer can't use { $gpu } through Windows' compatibility layer for Vulkan (Dozen, from Microsoft's “OpenCL, OpenGL, and Vulkan Compatibility Pack”): { $why }
+
+    Vulkan also sees another graphics driver on this PC, but Aurora Viewer couldn't start with it either.
+
+    What to try:
+    • install the newest driver for this card from its maker's website (intel.com, amd.com or nvidia.com);
+    • restart the PC.
 app-gpu-stall-title = Aurora Viewer: the graphics card is not responding
 app-gpu-stall =
     The graphics card has not finished an image for { $seconds } seconds. Aurora still works (the world, the sound, the chat go on) but nothing can be drawn until the card answers again.
@@ -3935,9 +3980,13 @@ uninstall-kind-settings = Settings
 uninstall-kind-cache = Cache
 uninstall-kind-chosen-cache = Cache (folder you chose)
 uninstall-kind-logs = Logs
+uninstall-kind-instances = Status files of the running viewers
 uninstall-kind-media-plugins = Media plugins
+uninstall-kind-ffmpeg-pack = ffmpeg downloaded for the Director’s recording
 uninstall-kind-transcripts = Chat history (folder you chose)
 uninstall-kind-blender-backups = Blender preference backups made by the add-on’s installer
+uninstall-kind-blender-live = LiveMesh connection keys (Blender and Maya)
+uninstall-kind-dlss = NVIDIA DLSS files
 uninstall-kind-menu-entry = Desktop menu entry
 uninstall-kind-viewer = The viewer
 uninstall-open-folder = Open folder
@@ -5065,6 +5114,12 @@ ui-inventory-controls-keep-by-default = Keep by default
 ui-login-stored-in-windows-credential-manager-as-the-hash-sent = Stored in Windows Credential Manager as the hash sent at login (never in plain text); anyone using your Windows session can log in
 ui-login-stored-in-the-macos-keychain-as-the-hash-sent = Stored in the macOS keychain as the hash sent at login (never in plain text); anyone using your macOS session can log in
 ui-login-stored-in-the-secret-service-as-the-hash-sent = Stored in your desktop wallet (the Secret Service: KWallet, GNOME Keyring, KeePassXC…) as the hash sent at login (never in plain text); anyone using your session while it is unlocked can log in. Without a wallet the password is not remembered
+ui-login-store-waiting = Reading the remembered password from the system credential store. If your system asks, unlock it.
+ui-login-store-refused = The system credential store did not give the remembered password: it is locked, refused access or is not running. Unlock it and try again, or type your password.
+ui-login-store-retry = Try again
+ui-login-store-waiting-mfa = Reading your remembered 2FA authorization from the system credential store. If your system asks, unlock it, or type a code from your authenticator app.
+ui-login-store-mfa-code = Use a code
+ui-login-store-refused-mfa = The system credential store did not give your remembered 2FA authorization: it is locked, refused access or is not running. Unlock it and try again, or type a code when asked.
 ui-options-left-right-strafe-instead-of-turning-shift-reverses-this = Left/right strafe instead of turning (Shift reverses this)
 ui-context-freeze = Freeze
 world-inventory-demo-demo-gesture = Demo gesture
@@ -6349,6 +6404,10 @@ ui-options-lod-test-bar-hint = A bar at the bottom of the screen to turn each op
 ui-options-deluxe-rt-warning-title = Enable Deluxe (RT)?
 ui-options-deluxe-rt-warning-text = Deluxe (RT) is High with the shadows and the indirect light traced by the graphics card. It needs a card with hardware ray tracing (NVIDIA RTX, AMD Radeon RX 6000 or later, Intel Arc) and an up-to-date driver, and it costs far more than High: on a mid-range card the frame rate can drop a lot in busy places. Ray tracing is still being tested: if the image looks wrong or the viewer slows down, go back to High. The Ray tracing tab holds its settings.
 ui-options-deluxe-rt-warning-turn-on = Enable
+ui-options-gpu-resets-warning-title = Raise the graphics now?
+ui-options-gpu-resets-warning-text = The graphics card was reset twice in the last few minutes, so Aurora switched to the safe graphics (the Potato level). One more reset in the next few minutes closes Aurora. Wait a few minutes, or restart Aurora, before raising the graphics.
+ui-options-gpu-resets-warning-keep = Keep the safe graphics
+ui-options-gpu-resets-warning-raise = Raise anyway
 ui-options-ray-tracing-needs-shadows = Needs the shadows
 ui-options-ray-tracing-needs-ssr = Needs the screen-space reflections
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = Ambient occlusion, reflections (water, mirrors, probes), screen-space reflections
@@ -8041,6 +8100,7 @@ ui-options-page-was-reset = { $page }: default settings
 ui-options-all-were-reset = Every setting has been reset to its default
 ui-options-modified-were-reset = The modified settings have been reset to their defaults
 ui-options-changes-apply-immediately = Changes apply immediately
+ui-options-cache-folder-at-restart = The cache folder changes when you restart Aurora
 ui-options-search-settings = Search a setting…
 ui-options-search-title = Search
 ui-options-search-found = { $count ->
@@ -8280,6 +8340,10 @@ login-safe-graphics-use = Use the safe graphics
 login-safe-graphics-keep = Keep my settings
 login-safe-graphics-active-title = Safe graphics are on
 login-safe-graphics-active = Aurora runs on the Potato level since the graphics card stopped answering. Once the cause is fixed (driver updated, overlays off), put your own settings back.
+login-safe-graphics-asked = Aurora started on the safe graphics (the Potato level), as --safe asked. Your own settings are kept aside: put them back here once the cause is fixed (driver updated, overlays off).
+login-safe-graphics-older = Aurora runs on the safe graphics (the Potato level), but your current settings could not be kept aside. Restore my graphics puts back older settings, kept aside before.
+login-safe-graphics-unread = Your settings kept aside could not be read, so nothing was changed. Try Restore my graphics again in a moment (another program may hold the file), or choose Keep the safe graphics to drop them.
+login-safe-graphics-not-kept = Aurora runs on the safe graphics (the Potato level), but your settings could not be kept aside, so there is nothing to put back. Once the cause is fixed (driver updated, overlays off), choose your level again in Preferences › Graphics.
 login-safe-graphics-restore = Restore my graphics
 login-safe-graphics-stay = Keep the safe graphics
 login-photo-quality-off-title = Photo quality is off
@@ -8294,7 +8358,6 @@ login-camera-limits-title = Camera limits are back on
 login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behavior.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Camera preferences
-ui-perf-downloaded = Downloaded
 common-teleport-2 = Teleport
 common-teleport-accepted = Teleport accepted…
 world-mod-teleporting = Teleporting…
@@ -8389,7 +8452,9 @@ common-empty-trash = Empty Trash
 ui-options-clear-cache = Clear cache
 ui-options-cache-folder = Location
 ui-options-cache-folder-help = The folder of the cache. A new folder applies at the next start; the cache in the old one is then removed, and downloaded again as needed.
-ui-options-cache-folder-next-start = At the next start: { $path } (the current cache will be removed)
+ui-options-cache-move-text = The cache will be moved to { $path } after you restart Aurora. Note: this will clear the cache, which is then downloaded again as needed.
+ui-options-cache-move-title = The cache will be moved
+ui-options-cache-folder-pending = Moves here when you restart Aurora. Until then the cache stays in { $path }
 ui-options-change-folder = Change folder
 ui-options-default-folder = Default folder
 ui-profile-real-life = Real life
@@ -8520,6 +8585,8 @@ common-blank = Blank
 demo-purple = Purple
 ui-context-visit-link = Visit link
 ui-context-visit-anyway = Visit anyway
+ui-context-open-in-your-web-browser = Open in your web browser?
+ui-context-a-web-page-wants-to-open-this-address-in-your = A web page wants to open this address in your web browser. Opening web pages from an unknown source may put your computer at risk.
 ui-options-show-glow = Show glow
 ui-options-show-shadow-cascades = Show shadow cascades
 ui-options-shadow-cascade-each-pixel-reads-instead-of-the-image = Shadow cascade each pixel reads instead of the image (red, green, blue from the nearest), darker where it is in shadow
@@ -9273,6 +9340,21 @@ photo-saved = { $name } saved
 photo-saved-title = Photo saved
 photo-failed = Could not save the photo: { $error }
 photo-draw-failed = Could not draw the photo.
+photo-draw-why-memory =
+    { $failed }
+    Not enough video memory.
+photo-draw-why-lost =
+    { $failed }
+    The graphics card was reset.
+photo-draw-why-late =
+    { $failed }
+    It was not ready in time.
+photo-draw-why-nothing =
+    { $failed }
+    No picture came back.
+photo-draw-why-360 =
+    { $failed }
+    A 360° snapshot is under way.
 photo-open = Open
 photo-exit-full-frame = Press Esc to exit full frame
 photo-guide-thirds = Rule of thirds
@@ -9666,7 +9748,6 @@ ui-bars-conversations-open = Open conversations
 ui-bars-conversations-no-nearby-flash = Do not flash for nearby chat
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " unread)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB of video memory detected" }
-ui-perf-active-queued = { $value0 }{ " active · " }{ $value1 }{ " queued" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " skies · " }{ $value1 }{ " waters · " }{ $value2 }{ " day cycles" }
 ui-land-access-entries-imported = { $value0 }{ " entries imported." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " object(s) sent to Trash" }
@@ -10098,7 +10179,7 @@ hud-move-locked = Lock quick movement
 hud-local-scale-reset = Reset to 100%
 hud-local-scale-forget = Forget saved size
 hud-local-scale-help = Hold the HUD key: left drag to move, wheel to resize, Shift for finer steps. Size is saved on this computer by name and creator, for this account. While editing a HUD, the wheel without this key zooms the view of all HUDs.
-cli-usage = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last>  Log in at once with this account's remembered password\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
+cli-usage-text = { "Aurora Viewer\u000A\u000AUsage: aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   Name this window (\"Aurora Viewer <version> - <text>\") and its log\u000A                   file (aurora-<text>.log, aurora-demo-<text>.log in demo mode)\u000A  --fps-limit <fps>  Cap this process at 1..500 FPS without saving preferences\u000A  --language <code>  Override this process's UI language (" }{ $languages }{ ")\u000A  --grid <name>    Start on agni, aditi, a saved grid name or a login URI (also --loginuri <uri>)\u000A  --login <first> <last>  Log in at once with this account's remembered password\u000A  <slurl>, --url <slurl>  Start at this place; nothing after it is read. A viewer\u000A                   already running receives it instead\u000A  --vr             Enter VR once the world shows (headset connected)\u000A  --safe           Start on the safe graphics (the Potato level), your settings kept\u000A                   aside for the login screen to restore\u000A  -V, --version   Show the compiled viewer version without starting it\u000A  --uninstall      Remove what Aurora registered outside its folders (link handler,\u000A                   credential store, Blender add-on), print it and the folders left, then exit\u000A  -h, --help       Show this help\u000A\u000ATest switches are environment variables (AURORA_DEMO=1, AURORA_CAPTURE=...):\u000Asee README.md." }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Aurora media</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='Clicked!'\" style='font-size:48px;padding:10px 40px'>Click</button><br><input placeholder='Type here' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>Plaza cinema</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Cinema</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>Parcel next door</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>Next door</h1></body></html>" }
@@ -10290,6 +10371,7 @@ monitor-fps-shown = { $fps } FPS/{ $shown }
 fg-tag = FG
 fg-tag-tip = Frame generation shows these frames: DLSS makes one between each two the viewer draws.
 fg-tag-tip-fsr = Frame generation shows these frames: FSR makes one between each two the viewer draws.
+fg-tag-tip-metalfx = Frame generation shows these frames: MetalFX makes one between each two the viewer draws.
 monitor-unit-ms-frame = ms per frame
 monitor-tile-gpu-sub = Shadows { $shadows } · objects { $objects }
 monitor-peak = peak { $value }
@@ -10496,6 +10578,13 @@ monitor-palettes-sent = Skeleton palettes written
 monitor-cull-sent = Culling tables written
 monitor-journal = Render thread journal
 monitor-per-frame = { $value } per frame
+monitor-network-circuits = { $circuits ->
+    [one] 1 UDP circuit
+   *[other] { $circuits } UDP circuits
+    }
+monitor-network-scope = Incoming includes simulator UDP and monitored HTTP response bodies, credited when requests finish. Outgoing measures simulator UDP.
+monitor-asset-queue = { $count } queued for asset download
+monitor-asset-downloads = Asset downloads
 monitor-network-sub = { $circuits ->
     [one] 1 UDP circuit
    *[other] { $circuits } UDP circuits
@@ -17878,6 +17967,7 @@ import-lod-short-sloppy = Sloppy
 import-lod-short-reliable = Reliable
 import-lod-short-above = Above
 import-lod-same-as = same mesh as { $level }
+import-lod-file-floor = The { $file } file has { $has } triangles, fewer than the { $needed } { $level } needs to keep every material. Use the level above for { $level }, or load another file for { $file }.
 import-model-card = Model
 import-tile-drag-help = Drag sideways to change it, double-click to go back to the file's value
 import-tile-textures-on = { $count ->
@@ -18014,7 +18104,8 @@ import-check-silence-start-detail = The first { $seconds } s are silent, so it w
 import-check-silence-end = Silence at the end
 import-check-silence-end-detail = It is silent after { $seconds } s.
 import-check-silence-fix = Trim the silence
-import-check-silence-done = Silence trimmed
+import-check-silence-start-done = Silence at the start trimmed
+import-check-silence-end-done = Silence at the end trimmed
 import-check-silence-done-detail = The file on disk is not changed.
 import-check-too-long = Too long for one sound
 import-check-too-long-detail = Second Life plays up to { $limit } s per sound. Cut into pieces, it goes up as several sounds.

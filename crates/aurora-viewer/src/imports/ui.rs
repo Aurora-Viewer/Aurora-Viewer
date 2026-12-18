@@ -34,6 +34,7 @@ pub(crate) mod launcher;
 mod live_card;
 pub(crate) mod local_status;
 mod preview_column;
+pub(in crate::imports) use preview_column::{lowest, remember_floor};
 mod source_root;
 mod studio;
 mod try_band;

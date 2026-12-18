@@ -523,6 +523,7 @@ pub(in super::super) fn item(
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
     let (rect, full) = row_rects(ui);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let cols = Columns::new(frame, full);
     #[cfg(test)]
@@ -669,6 +670,7 @@ pub(in super::super) fn folder(
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
     let (rect, full) = row_rects(ui);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let cols = Columns::new(frame, full);
     let caret_center = Pos2::new(rect.left() + 2.0 + CARET / 2.0, rect.center().y);

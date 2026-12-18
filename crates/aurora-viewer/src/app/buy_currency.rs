@@ -16,6 +16,8 @@
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Christopher Colosi (COLOSI, OpenSim multi-currency
+//     support)
 //   newview/llfloaterbuycurrency.cpp, newview/llfloaterbuycurrency.h,
 //   newview/llstartup.cpp, newview/llstartup.h, newview/llstatusbar.cpp,
 //   newview/llstatusbar.h, newview/llviewernetwork.cpp,

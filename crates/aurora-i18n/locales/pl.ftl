@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Polish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Polski
@@ -2514,16 +2521,14 @@ splash-update-installing = Instalowanie aktualizacji…
 splash-update-cache = Czyszczenie pamięci podręcznej…
 splash-update-launching = Uruchamianie nowej wersji…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: nie można zainicjować Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     Na karcie graficznej nie ma już wolnej pamięci wideo dla Aurora Viewer: zajmuje ją inny program.
 
     Co można zrobić:
     • zamknij programy używające karty graficznej (inną przeglądarkę, grę, edytor wideo lub 3D), a następnie uruchom Aurora Viewer ponownie;
     • w laptopie z dwiema kartami graficznymi sprawdź, na której z nich działa Aurora Viewer.
-
-    Dziennik tego uruchomienia: { $log }
 app-graphics-start-failed-title = Aurora Viewer nie może się uruchomić
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Nie udało się otworzyć karty graficznej do rysowania okna Aurora Viewer.
 
     Co można zrobić:
@@ -2533,8 +2538,7 @@ app-graphics-start-failed =
     • uruchom komputer ponownie.
 
     Szczegóły: { $e }
-
-    Dziennik tego uruchomienia: { $log }
+app-graphics-start-log = Dziennik tego uruchomienia: { $log }
 app-gpu-stall-title = Aurora Viewer: karta graficzna nie odpowiada
 app-gpu-stall =
     Karta graficzna nie ukończyła obrazu od { $seconds } s. Aurora nadal działa (świat, dźwięk i czat trwają dalej), ale nic nie może zostać narysowane, dopóki karta znów nie odpowie.
@@ -7644,7 +7648,6 @@ login-camera-limits-title = Limity kamery są znowu włączone
 login-camera-limits = Jak w Legacy Viewer, kamera znowu trzyma się w polu widzenia i zatrzymuje się przed ścianami i obiektami. Aby to ponownie wyłączyć: Ustawienia › Kamera › Zachowanie, „Nieograniczona kamera” i „Wyłącz kolizje kamery”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Ustawienia kamery
-ui-perf-downloaded = Pobrano
 common-teleport-2 = Teleportuj
 common-teleport-accepted = Teleport przyjęty…
 world-mod-teleporting = Teleportowanie…
@@ -7737,7 +7740,6 @@ common-empty-trash = Opróżnij kosz
 ui-options-clear-cache = Wyczyść pamięć podręczną
 ui-options-cache-folder = Lokalizacja
 ui-options-cache-folder-help = Folder pamięci podręcznej. Nowy folder zaczyna działać przy następnym uruchomieniu; pamięć podręczna w starym folderze jest wtedy usuwana i w razie potrzeby pobierana ponownie.
-ui-options-cache-folder-next-start = Przy następnym uruchomieniu: { $path } (obecna pamięć podręczna zostanie usunięta)
 ui-options-change-folder = Zmień folder
 ui-options-default-folder = Folder domyślny
 ui-profile-real-life = Prawdziwe życie
@@ -8936,7 +8938,6 @@ ui-bars-conversations-open = Otwarte rozmowy
 ui-bars-conversations-no-nearby-flash = Nie migaj przy czacie w pobliżu
 ui-bars-unread = { $value0 }{ " (nieprzeczytane: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Wykryta pamięć wideo: " }{ $value0 }{ " MB" }
-ui-perf-active-queued = { "aktywne: " }{ $value0 }{ " · w kolejce: " }{ $value1 }{ "" }
 ui-environment-skies-waters-day-cycles = { "nieba: " }{ $value0 }{ " · wody: " }{ $value1 }{ " · cykle dnia: " }{ $value2 }{ "" }
 ui-land-access-entries-imported = { "Zaimportowane wpisy: " }{ $value0 }{ "." }
 build-mod-object-s-sent-to-trash = { "Obiekty wysłane do Kosza: " }{ $value0 }{ "" }

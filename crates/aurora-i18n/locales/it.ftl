@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Italian localization based on the contribution by 00JackWild00 in Aurora-Viewer/Aurora-Viewer#4259.
 
 language-name = Italiano
@@ -2459,16 +2466,14 @@ splash-update-installing = Installazione dell'aggiornamento…
 splash-update-cache = Pulizia della cache…
 splash-update-launching = Avvio della nuova versione…
 app-aurora-viewer-unable-to-initialize-metal = { "Aurora Viewer: impossibile inizializzare Metal: " }{ $e }
-app-graphics-start-memory-full =
+app-graphics-start-memory-full-advice =
     La scheda grafica non ha più memoria video libera per Aurora Viewer: la occupa un altro programma.
 
     Cosa provare:
     • chiudere i programmi che usano la scheda grafica (un altro viewer, un gioco, un editor video o 3D), poi avviare di nuovo Aurora Viewer;
     • su un portatile con due schede grafiche, verificare su quale delle due viene eseguito Aurora Viewer.
-
-    Il registro di questo avvio: { $log }
 app-graphics-start-failed-title = Aurora Viewer non riesce ad avviarsi
-app-graphics-start-failed =
+app-graphics-start-failed-advice =
     Aurora Viewer non è riuscito ad aprire una scheda grafica per disegnare la sua finestra.
 
     Cosa provare:
@@ -2478,8 +2483,7 @@ app-graphics-start-failed =
     • riavviare il PC.
 
     Dettagli: { $e }
-
-    Il registro di questo avvio: { $log }
+app-graphics-start-log = Il registro di questo avvio: { $log }
 app-gpu-stall-title = Aurora Viewer: la scheda grafica non risponde
 app-gpu-stall =
     La scheda grafica non ha completato un'immagine per { $seconds } secondi. Aurora continua a funzionare (il mondo, l'audio e la chat proseguono) ma non si può disegnare nulla finché la scheda non risponde di nuovo.
@@ -7508,7 +7512,6 @@ login-camera-limits-title = I limiti della camera sono di nuovo attivi
 login-camera-limits = Come nel Legacy Viewer, la camera resta di nuovo entro la distanza di disegno e si ferma davanti a muri e oggetti. Per disattivarli di nuovo: Preferenze › Camera › Comportamento, “Camera senza limiti” e “Disattiva le collisioni della camera”.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferenze della camera
-ui-perf-downloaded = Scaricato
 common-teleport-2 = Teleport
 common-teleport-accepted = Teleport accettato…
 world-mod-teleporting = Teleport in corso…
@@ -7601,7 +7604,6 @@ common-empty-trash = Svuota cestino
 ui-options-clear-cache = Svuota la cache
 ui-options-cache-folder = Posizione
 ui-options-cache-folder-help = La cartella della cache. Una nuova cartella si applica al prossimo avvio; la cache contenuta in quella vecchia viene poi rimossa e, se serve, scaricata di nuovo.
-ui-options-cache-folder-next-start = Al prossimo avvio: { $path } (la cache attuale verrà rimossa)
 ui-options-change-folder = Cambia cartella
 ui-options-default-folder = Cartella predefinita
 ui-profile-real-life = Vita reale
@@ -8792,7 +8794,6 @@ ui-bars-conversations-open = Conversazioni aperte
 ui-bars-conversations-no-nearby-flash = Non lampeggiare per la chat locale
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " non lette)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB di memoria video rilevati" }
-ui-perf-active-queued = { $value0 }{ " attivi · " }{ $value1 }{ " in coda" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " cieli · " }{ $value1 }{ " acque · " }{ $value2 }{ " cicli giornata" }
 ui-land-access-entries-imported = { $value0 }{ " voci importate." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " oggetti spostati nel Cestino" }

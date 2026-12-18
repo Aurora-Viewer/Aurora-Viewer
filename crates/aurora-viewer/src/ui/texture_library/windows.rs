@@ -4,6 +4,8 @@
 //   newview/llpreviewtexture.cpp, newview/llpreviewtexture.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, uploader and
+//     upload date)
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1

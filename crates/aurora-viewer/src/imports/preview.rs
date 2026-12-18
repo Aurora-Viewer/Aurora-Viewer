@@ -176,8 +176,9 @@ pub(crate) fn bounds(parts: &[Part]) -> (Vec3, f32) {
 }
 
 fn classic_morphs(vertices: &mut [Vertex], part: &str, hand: u32, emote: &str) {
-    // Port of LLHandMotion (indra/llcharacter/llhandmotion.cpp) and
-    // LLPolyMorphTarget (indra/newview/llpolymorph.cpp), originally LGPL 2.1.
+    // Port of LLHandMotion (Firestorm, indra/llcharacter/llhandmotion.cpp) and
+    // LLPolyMorphTarget (Firestorm, indra/llappearance/llpolymorph.cpp),
+    // originally LGPL 2.1.
     // Deltas are static between edits; apply them once on the worker.
     const HANDS: [&str; 14] = [
         "",
@@ -793,7 +794,9 @@ impl Imports {
                     if matches!(source, Source::Material { .. }) {
                         let _ = tx.send(Worker::MaterialPreviews(id, generation, material_thumbnails(&source)));
                     }
-                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared));
+                    // its floor measured here, off the frame loop
+                    let floor = super::ui::lowest(&model);
+                    let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared, floor));
                 }
                 Err(error) => {
                     let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
