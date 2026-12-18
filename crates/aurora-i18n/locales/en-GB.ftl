@@ -75,6 +75,10 @@ login-accounts-confirm-mfa = Forget the 30-day 2FA authorisation for { $name }? 
 
 login-accounts-confirm-remove = Remove { $name } from this viewer and forget its saved password and 2FA authorisation?
 
+ui-login-store-waiting-mfa = Reading your remembered 2FA authorisation from the system credential store. If your system asks, unlock it, or type a code from your authenticator app.
+
+ui-login-store-refused-mfa = The system credential store did not give your remembered 2FA authorisation: it is locked, refused access or is not running. Unlock it and try again, or type a code when asked.
+
 import-local-meters = Assume units are metres
 
 import-physics-resolution-help = Adjust the precision of the 3D grid used to analyse the collision shape ({ $voxels } voxels). Higher settings can preserve finer details, but take longer and use more memory.
