@@ -292,7 +292,7 @@ impl App {
             );
         } else if (740..840).contains(&self.frame_count) {
             if mode == "drag-lock-camera" {
-                self.camera_mouse_delta(1.2, -0.7);
+                self.camera_mouse_delta(1.2, -0.7, false);
                 if self.frame_count == 780 {
                     log::info!(
                         "demo HUD locked camera: mode={:?}, hud_drag={}",
