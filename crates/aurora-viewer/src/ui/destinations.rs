@@ -154,8 +154,8 @@ impl DestinationsUi {
         open && self.web.focused && self.web.running()
     }
 
-    pub fn focused_web(&mut self, open: bool) -> Option<&mut aurora_media::MediaPlugin> {
-        self.web_has_focus(open).then(|| self.web.plugin_mut()).flatten()
+    pub fn focused_web(&mut self, open: bool) -> Option<&mut WebView> {
+        (self.web_has_focus(open) && self.web.running()).then_some(&mut self.web)
     }
 
     /// The system id of the guide's browser process, while one runs.

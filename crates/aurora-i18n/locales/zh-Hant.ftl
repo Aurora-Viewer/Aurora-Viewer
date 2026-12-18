@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Unofficial Aurora Viewer translation preview.
 ## Adapted from Aurora Viewer PR #2678 via OpenCC; Taiwan terminology requires review.
 ## Missing messages use the viewer's English catalog.
@@ -7494,7 +7501,6 @@ login-camera-limits-title = 相機限制已恢復
 login-camera-limits = 與傳統檢視器一樣，相機再次限制在繪製距離內，並會在牆壁與物件前停下。若要再次關閉：偏好設定 › 相機 › 行為，“相機無限制”與“停用相機碰撞”。
 login-camera-limits-ok = 確定
 login-camera-limits-preferences = 相機偏好設定
-ui-perf-downloaded = 已下載
 common-teleport-2 = 瞬間傳送
 common-teleport-accepted = 已接受瞬間傳送…
 world-mod-teleporting = 正在瞬間傳送…
@@ -7587,7 +7593,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除快取
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 快取所在的資料夾。新資料夾在下次啟動時生效；舊資料夾中的快取隨後被刪除，並按需重新下載。
-ui-options-cache-folder-next-start = 下次啟動時：{ $path }（目前快取將被刪除）
 ui-options-change-folder = 更改資料夾
 ui-options-default-folder = 預設資料夾
 ui-profile-real-life = 現實生活
@@ -8778,7 +8783,6 @@ ui-bars-conversations-open = 開啟對話
 ui-bars-conversations-no-nearby-flash = 附近聊天不閃爍
 ui-bars-unread = { $value0 }{ "（" }{ $unread }{ " 條未讀）" }
 ui-options-mb-of-video-memory-detected = 偵測到 { $value0 } MB 顯示記憶體
-ui-perf-active-queued = { $value0 } 進行中 · { $value1 } 等待
 ui-environment-skies-waters-day-cycles = { $value0 }{ " 天空 · " }{ $value1 }{ " 水體 · " }{ $value2 }{ " 晝夜循環" }
 ui-land-access-entries-imported = { $value0 }{ " 條項目已匯入。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ " 個物件已送入垃圾桶" }

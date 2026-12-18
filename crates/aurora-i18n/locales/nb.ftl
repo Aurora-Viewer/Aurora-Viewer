@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Norwegian Bokmål localization, translated from English.
 
 language-name = Norsk bokmål
@@ -7505,7 +7513,6 @@ login-camera-limits-title = Kameragrensene er på igjen
 login-camera-limits = Som i Legacy Viewer holder kameraet seg igjen innenfor visningsavstanden og stopper foran vegger og objekter. For å slå dette av igjen: Innstillinger › Kamera › Atferd, «Ubegrenset kamera» og «Slå av kamerakollisjoner».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kamerainnstillinger
-ui-perf-downloaded = Lastet ned
 common-teleport-2 = Teleporter
 common-teleport-accepted = Teleport godtatt…
 world-mod-teleporting = Teleporterer…
@@ -7598,7 +7605,6 @@ common-empty-trash = Tøm papirkurven
 ui-options-clear-cache = Tøm hurtigbufferen
 ui-options-cache-folder = Plassering
 ui-options-cache-folder-help = Mappen for hurtigbufferen. En ny mappe tas i bruk ved neste oppstart; hurtigbufferen i den gamle fjernes da og lastes ned på nytt etter behov.
-ui-options-cache-folder-next-start = Ved neste oppstart: { $path } (den nåværende hurtigbufferen fjernes)
 ui-options-change-folder = Bytt mappe
 ui-options-default-folder = Standardmappe
 ui-profile-real-life = Det virkelige liv
@@ -8789,7 +8795,6 @@ ui-bars-conversations-open = Åpne samtaler
 ui-bars-conversations-no-nearby-flash = Ikke blink for chat i nærheten
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " uleste)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB videominne oppdaget" }
-ui-perf-active-queued = { $value0 }{ " aktive · " }{ $value1 }{ " i kø" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " himler · " }{ $value1 }{ " vann · " }{ $value2 }{ " døgnsykluser" }
 ui-land-access-entries-imported = { $value0 }{ " oppføringer importert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objekt(er) sendt til papirkurven" }

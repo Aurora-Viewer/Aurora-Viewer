@@ -3897,6 +3897,7 @@ mod imp {
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor,
         limits: wgpu::Limits,
+        fault: &crate::gpu_diagnostics::vulkan::Plan,
     ) -> Option<(wgpu::Device, wgpu::Queue)> {
         // (what the last device had for the presenter is not this one's)
         #[cfg(target_os = "linux")]
@@ -3920,7 +3921,7 @@ mod imp {
         // `with_fg` (Linux): sl-ngx's presenter's queue and extensions too
         // ([`presenter_device_extensions`]); `fg` comes back with what was
         // added for it ([`PRESENTER_DEVICE`]).
-        let open = |with_rr: bool, with_fg: bool| {
+        let open = |with_rr: bool, with_fg: bool, fault: &crate::gpu_diagnostics::vulkan::Plan| {
             let mut added = Err(String::from("the device was opened without asking"));
             let mut rr = false;
             #[cfg(target_os = "linux")]
@@ -3936,17 +3937,22 @@ mod imp {
             let present_id = &mut present_id;
             #[cfg(not(target_os = "linux"))]
             let _ = with_fg;
+            // the driver's fault report, where it is offered (gpu_diagnostics)
+            let mut fault_feature = fault.feature();
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
             // device, and only adds extensions, queues and features the
-            // device supports, the feature structure outliving the call
-            let opened = unsafe {
+            // device supports, the feature structure outliving the call;
+            // a refusal is wgpu-hal's panic, taken as the error while the
+            // fault report is asked for (gpu_diagnostics::refusal_as_error)
+            let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
                 raw_adapter.open_with_callback(
                     desc.required_features,
                     &limits,
                     &desc.memory_hints,
                     Some(Box::new(|args| {
+                        fault.add(args.extensions, args.create_info, &mut fault_feature);
                         added = device_extensions(lib, &raw_adapter).map(|mut wanted| {
                             if with_rr && let Some(extra) = rr_device_extensions(lib, &raw_adapter, &wanted) {
                                 wanted.extend(extra);
@@ -3974,27 +3980,42 @@ mod imp {
                         });
                     })),
                 )
-            };
+            });
             (opened, added, rr, fg)
         };
         // (an instance without Ray Reconstruction's extensions opens its
         // devices for super resolution alone: `RR_INSTANCE`)
         let with_rr = rr_forced() != Some(false) && RR_INSTANCE.load(Ordering::Relaxed);
         let with_fg = cfg!(target_os = "linux");
-        let (mut opened, mut added, mut rr, mut fg) = open(with_rr, with_fg);
+        // each way below asks for the driver's fault report again, and one
+        // refused with it opens that way without it, all else kept
+        // (gpu_diagnostics reads the device's own extension list)
+        let attempt = |with_rr: bool, with_fg: bool| {
+            let tried = open(with_rr, with_fg, fault);
+            match &tried.0 {
+                Err(e) if fault.enabled => {
+                    log::warn!("DLSS: device with the driver's fault report failed: {e}: opening it without");
+                    let mut without = *fault;
+                    without.disable();
+                    open(with_rr, with_fg, &without)
+                }
+                _ => tried,
+            }
+        };
+        let (mut opened, mut added, mut rr, mut fg) = attempt(with_rr, with_fg);
         // refused with the presenter's queue and extensions: without them,
         // and frame generation presents the prototype's way
         if fg != 0
             && let Err(e) = &opened
         {
             log::error!("DLSS: device with frame generation's presenter queue failed: {e}: opening it without");
-            (opened, added, rr, fg) = open(with_rr, false);
+            (opened, added, rr, fg) = attempt(with_rr, false);
         }
         // refused with Ray Reconstruction's extensions: super resolution's
         // alone before the usual way, so DLSS is not lost for it
         if rr && let Err(e) = &opened {
             log::error!("DLSS: device with Ray Reconstruction's extensions failed: {e}: opening it with super resolution's alone");
-            (opened, added, rr, fg) = open(false, false);
+            (opened, added, rr, fg) = attempt(false, false);
         }
         drop(held);
         let opened = match (opened, added) {
@@ -8472,7 +8493,12 @@ mod imp {
         Ok(false)
     }
 
-    pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(crate) fn request_device(
+        _: &wgpu::Adapter,
+        _: &wgpu::DeviceDescriptor,
+        _: wgpu::Limits,
+        _: &crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
     }
 

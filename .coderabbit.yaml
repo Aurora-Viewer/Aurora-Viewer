@@ -7,9 +7,9 @@
 # that the tests of check.ps1 cannot see (what a test already enforces is left
 # to the test), plus the workflow security checks a public repository needs.
 #
-# The main ruleset requires every review thread to be resolved: the author's
-# agent answers each finding in its thread (scripts/review-threads.ps1) and
-# talks with CodeRabbit until it resolves the thread itself.
+# Advisory: nothing waits on its review or its threads before a merge. The
+# author's agent answers each finding in its thread (scripts/review-threads.ps1)
+# before its own review, and never resolves the thread itself.
 
 language: en-US
 tone_instructions: >-
