@@ -4,6 +4,12 @@
 //   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Richard Nelson (EXT-3258, asynchronous browser launch in
+//     all three platform implementations; reviewed by Callum), Maestro Linden
+//     (MAINT-536 and MAINT-1913, URL scheme filtering in llwindow.cpp and
+//     llwindowsdl.cpp; reviewed by Callum), and Rye (wide-character URL
+//     conversion in llwindowwin32.cpp and SDL3 browser launch in
+//     llwindowsdl.cpp)
 // Translated to Rust and modified by the Aurora Viewer contributors from
 // October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
 // here under GPL-3.0-or-later.
