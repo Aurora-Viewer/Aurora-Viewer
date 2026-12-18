@@ -12675,7 +12675,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   stay in place. Cancellation and invalid files leave the current contacts intact.
 
 - **`AURORA_DEMO_PEOPLE_FILTER=<text>`**: combine with a People scenario to prefill its search. With `rows` or `legacy`, `tesstouch` and `tesstouch Resident` must find the resident displayed as `Tess ✧`; `TESS` must find the same resident. An empty filter restores all rows; unrelated text shows no matches. This deliberately searches display, legacy and account names regardless of the chosen name format, while retaining contact aliases and RLVa anonymity.
-- **`AURORA_DEMO_PEOPLE=rows|crowd|sheet|legacy|friends|groups|sets|recent|blocked|blocked-empty|blocked-why`**: People › Near you in
+- **`AURORA_DEMO_PEOPLE=rows|crowd|sheet|legacy|friends|groups|sets|recent|blocked|blocked-empty|blocked-why|blocked-legacy`**: People › Near you in
   Aurora's look, with the residents of the People mock-up (names, ranges,
   states, arrivals), alone on screen. `rows`: the rich rows grouped by
   range (whisper 10 m, say 20 m, shout 100 m, beyond), Tess selected with
@@ -12725,7 +12725,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Kael "First seen by Aurora" with a date, the seller "Blocked" with no
   note; right-click › Edit note… opens the editor. `blocked-why` (with
   `AURORA_BLOCK_NOTES=1`) opens the "Why did you block …?" dialog over
-  the same tab, as after a block. The demo's notes stay in memory. Each tab keeps its menu of several people (Ctrl /
+  the same tab, as after a block; `blocked-legacy` shows the Blocked tab
+  of the Legacy layout, with its date and note line under each entry.
+  The demo's notes stay in memory. Each tab keeps its menu of several people (Ctrl /
   Shift) and its sheet; a window too narrow for the six tabs shows the
   ones around the open tab beside "…".
   Append `:<width>` for a responsive check, for example `hover:300`,

@@ -20,7 +20,8 @@
 //! blocked in full, one for voice and text, an object for its sounds;
 //! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer;
 //! with AURORA_BLOCK_NOTES=1 their notes and dates, and `blocked-why` the
-//! "Why?" dialog of a block just made).
+//! "Why?" dialog of a block just made, `blocked-legacy` the same tab in the
+//! Legacy layout).
 
 use super::{DEMO_LOUP, HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use crate::world::radar::{ANIM_AGENT_SIT_GROUND, ANIM_AGENT_TYPE};
@@ -63,7 +64,7 @@ pub fn mode() -> Option<Mode> {
             "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
-            "blocked" | "bloqué" | "blocked-empty" | "blocked-why" => Some(Mode::Blocked),
+            "blocked" | "bloqué" | "blocked-empty" | "blocked-why" | "blocked-legacy" => Some(Mode::Blocked),
             name if name.starts_with("sets-") => Some(Mode::Sets),
             _ => Some(Mode::Rows),
         }
@@ -432,7 +433,12 @@ fn every_badge(state: &mut State) {
 /// `legacy`: Firestorm's table for this run, whatever the preference says.
 pub fn legacy() -> bool {
     // AURORA_DEMO_RADAR_MARKS=legacy shows its marks in the same table
-    mode() == Some(Mode::Legacy) || crate::ui::avatar_marks::demo_legacy()
+    mode() == Some(Mode::Legacy) || blocked_legacy() || crate::ui::avatar_marks::demo_legacy()
+}
+
+/// `blocked-legacy`: the Blocked tab of the Legacy layout, with its notes.
+fn blocked_legacy() -> bool {
+    std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| v.split(':').next().map(str::trim) == Some("blocked-legacy"))
 }
 
 /// The first friend of the demo buddy list (a display name "Nova ♪").
