@@ -129,7 +129,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, state: &mut Interactions, world: &
                     .fill(p.raised)
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(140.0)
                             .min_scrolled_height(140.0)
                             .auto_shrink([false, false])

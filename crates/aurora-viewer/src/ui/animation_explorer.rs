@@ -235,7 +235,7 @@ impl AnimationExplorer {
                 }
             }
         });
-        let out = egui::ScrollArea::vertical()
+        let out = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("animation_rows")
             .auto_shrink([false, false])
             .show_rows(ui, 26.0, shown.len().max(1), |ui, range| {

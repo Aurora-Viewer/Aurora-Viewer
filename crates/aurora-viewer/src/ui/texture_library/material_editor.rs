@@ -119,7 +119,7 @@ impl Editor {
         footer.show(ui, |ui| self.footer(ui, p, item, world, actions));
         let editable = can_edit(world, item);
         let mut value = (*self.draft).clone();
-        let output = egui::ScrollArea::vertical()
+        let output = crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("material_settings")
             .auto_shrink([false; 2])
             .min_scrolled_height(0.0)

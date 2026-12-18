@@ -1084,7 +1084,7 @@ impl TexturePicker {
             let mut menu = (self.source != 1).then(|| super::inventory::picker_menu::Rows::begin(ctx, session));
             let mut menu_open = false;
             let demo_rows = demo_menu_input() || demo_keys_input();
-            let mut scroll = egui::ScrollArea::vertical();
+            let mut scroll = crate::ui::scroll_area::ScrollArea::vertical();
             if self.reveal_selection {
                 let row = if self.source == 1 {
                     locals.iter().position(|(id, _)| Some(**id) == self.selected).map(|index| index + 1)
