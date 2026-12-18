@@ -400,10 +400,10 @@ mod tests {
     }
 
     /// Types `digits` in one media size field showing 2048 for the parcel
-    /// `before`, switches the selection to `after`, then presses Enter.
-    /// Returns the commits seen while typing, then the field's value and
-    /// every commit at the end.
-    fn type_a_size(digits: &str, before: MediaTarget, after: MediaTarget) -> (Vec<i32>, i32, Vec<i32>) {
+    /// `before`, switches the selection to `after` and the parcel's size to
+    /// `refreshed`, then presses Enter. Returns the commits seen while
+    /// typing, then the field's value and every commit at the end.
+    fn type_a_size(digits: &str, before: MediaTarget, after: MediaTarget, refreshed: i32) -> (Vec<i32>, i32, Vec<i32>) {
         use crate::ui::widgets::elide_tests::Frames;
         let mut frames = Frames::new();
         crate::theme::Theme::default().apply(&frames.ctx, 1.0);
@@ -450,6 +450,7 @@ mod tests {
         }
         let typing = commits.clone();
         target.set(after);
+        value = refreshed;
         run(&mut frames, &mut value, &mut commits, vec![]);
         run(&mut frames, &mut value, &mut commits, key(egui::Key::Enter, egui::Modifiers::NONE));
         run(&mut frames, &mut value, &mut commits, vec![]);
@@ -461,7 +462,7 @@ mod tests {
     #[test]
     fn a_typed_size_is_committed_once_on_enter() {
         let here = Some((7, 3));
-        let (typing, value, commits) = type_a_size("600", here, here);
+        let (typing, value, commits) = type_a_size("600", here, here, 2048);
         assert_eq!(typing, Vec::<i32>::new(), "nothing is sent while typing");
         assert_eq!((value, commits), (600, vec![600]), "Enter sends the typed size once");
     }
@@ -471,9 +472,21 @@ mod tests {
     #[test]
     fn a_typed_size_is_dropped_when_the_parcel_changes() {
         for after in [Some((7, 4)), Some((8, 3)), None] {
-            let (_, value, commits) = type_a_size("600", Some((7, 3)), after);
+            let (_, value, commits) = type_a_size("600", Some((7, 3)), after, 2048);
             assert_eq!((value, commits), (2048, vec![]), "nothing sent to {after:?}");
         }
+    }
+
+    /// A parcel update that changes the size being typed drops the draft:
+    /// egui's DragValue discards its text once the value changes under it
+    /// (`EditState`), so Enter sends nothing and the new size shows. The other
+    /// field's draft is kept, and its commit carries this field's new size
+    /// (`media_size_value` sends an untouched field as shown).
+    #[test]
+    fn a_typed_size_is_dropped_when_a_refresh_changes_it() {
+        let here = Some((7, 3));
+        let (_, value, commits) = type_a_size("600", here, here, 512);
+        assert_eq!((value, commits), (512, vec![]), "the refreshed size stays, nothing sent");
     }
 
     #[test]
