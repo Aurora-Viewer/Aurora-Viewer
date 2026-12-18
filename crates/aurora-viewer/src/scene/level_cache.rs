@@ -26,6 +26,7 @@
 //! bytes, so the file stays right while its format, the simplifier and the
 //! error do.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -119,16 +120,18 @@ fn unpack_normal(p: [i16; 2]) -> [f32; 3] {
     if len > 0.0 { [x / len, y / len, z / len] } else { [0.0, 0.0, 1.0] }
 }
 
+fn position_uv_key(f: &MeshFace, i: usize) -> [u32; 5] {
+    let [x, y, z] = f.positions[i].map(f32::to_bits);
+    let [u, v] = f.uvs.get(i).copied().unwrap_or_default().map(f32::to_bits);
+    [x, y, z, u, v]
+}
+
 /// The bits that tell a vertex apart from the others of its face, its
 /// normal aside: the level keeps its source's position, texture
 /// coordinates and skin.
 fn vertex_key(f: &MeshFace, i: usize) -> [u32; 11] {
     let mut key = [0u32; 11];
-    let p = f.positions.get(i).copied().unwrap_or_default();
-    key[..3].copy_from_slice(&p.map(f32::to_bits));
-    if let Some(uv) = f.uvs.get(i) {
-        key[3..5].copy_from_slice(&uv.map(f32::to_bits));
-    }
+    key[..5].copy_from_slice(&position_uv_key(f, i));
     if let (Some(j), Some(w)) = (f.joints.get(i), f.weights.get(i)) {
         key[5] = u32::from_le_bytes(*j);
         key[6..10].copy_from_slice(&w.map(f32::to_bits));
@@ -154,9 +157,23 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
     if faces.len() > MAX_FACES || faces.len() != from.len() {
         return None;
     }
+    // Use one table for the whole mesh, including mixed faces. Without
+    // both skin attributes every key has the same joint and weight bits.
+    let skinned = faces.iter().chain(from).any(|f| !f.joints.is_empty() && !f.weights.is_empty());
+    let raw = if skinned {
+        encode_faces(faces, from, vertex_key)?
+    } else {
+        encode_faces(faces, from, position_uv_key)?
+    };
+    let mut z = flate2::write::DeflateEncoder::new(out, flate2::Compression::fast());
+    z.write_all(&raw).ok()?;
+    z.finish().ok()
+}
+
+fn encode_faces<const N: usize>(faces: &[MeshFace], from: &[MeshFace], key: impl Fn(&MeshFace, usize) -> [u32; N]) -> Option<Vec<u8>> {
     let mut raw = Vec::new();
     raw.extend_from_slice(&(faces.len() as u32).to_le_bytes());
-    let mut numbers: std::collections::HashMap<[u32; 11], Option<u16>> = std::collections::HashMap::new();
+    let mut numbers = HashMap::<[u32; N], Option<u16>>::new();
     for (f, src) in faces.iter().zip(from) {
         let n = f.positions.len();
         if n > MAX_VERTICES || f.indices.len() > MAX_INDICES || src.positions.len() > MAX_VERTICES {
@@ -173,14 +190,14 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
         if n * 2 < src.positions.len() {
             numbers.reserve(n);
             for i in 0..n {
-                numbers.insert(vertex_key(f, i), None);
+                numbers.insert(key(f, i), None);
             }
             let mut missing = numbers.len();
             for i in 0..src.positions.len() {
                 if missing == 0 {
                     break;
                 }
-                if let Some(slot @ None) = numbers.get_mut(&vertex_key(src, i)) {
+                if let Some(slot @ None) = numbers.get_mut(&key(src, i)) {
                     *slot = Some(i as u16);
                     missing -= 1;
                 }
@@ -188,11 +205,11 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
         } else {
             numbers.reserve(src.positions.len());
             for i in 0..src.positions.len() {
-                numbers.entry(vertex_key(src, i)).or_insert(Some(i as u16));
+                numbers.entry(key(src, i)).or_insert(Some(i as u16));
             }
         }
         for i in 0..n {
-            let number = numbers.get(&vertex_key(f, i)).copied().flatten()?;
+            let number = numbers.get(&key(f, i)).copied().flatten()?;
             raw.extend_from_slice(&number.to_le_bytes());
         }
         if normals {
@@ -202,9 +219,7 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
         }
         f.indices.iter().for_each(|i| raw.extend_from_slice(&i.to_le_bytes()));
     }
-    let mut z = flate2::write::DeflateEncoder::new(out, flate2::Compression::fast());
-    z.write_all(&raw).ok()?;
-    z.finish().ok()
+    Some(raw)
 }
 
 /// Reads the bytes of a file, little endian.
@@ -267,31 +282,30 @@ impl Made {
                 [1] => true,
                 _ => return None,
             };
-            let numbers: Vec<usize> = c.u16s(n)?.map(usize::from).collect();
+            let bytes = c.take(n * 2)?.as_chunks::<2>().0;
+            let numbers = || bytes.iter().map(|&b| usize::from(u16::from_le_bytes(b)));
             let len = src.positions.len();
-            if numbers.iter().any(|&i| i >= len) {
+            if numbers().any(|i| i >= len) {
                 return None;
             }
-            let pick = |values: &[_]| -> Vec<_> {
-                if values.len() == len {
-                    numbers.iter().map(|&i| values[i]).collect()
-                } else {
-                    Vec::new()
-                }
-            };
             let mut f = MeshFace {
-                positions: numbers.iter().map(|&i| src.positions[i]).collect(),
-                uvs: pick(&src.uvs),
+                positions: numbers().map(|i| src.positions[i]).collect(),
                 normalized_scale: src.normalized_scale,
                 ..MeshFace::default()
             };
+            if src.uvs.len() == len {
+                f.uvs = numbers().map(|i| src.uvs[i]).collect();
+            }
             if src.joints.len() == len && src.weights.len() == len {
-                f.joints = numbers.iter().map(|&i| src.joints[i]).collect();
-                f.weights = numbers.iter().map(|&i| src.weights[i]).collect();
+                f.joints = numbers().map(|i| src.joints[i]).collect();
+                f.weights = numbers().map(|i| src.weights[i]).collect();
             }
             if normals {
-                let packed: Vec<i16> = c.u16s(n * 2)?.map(|v| v as i16).collect();
-                f.normals = packed.as_chunks::<2>().0.iter().map(|p| unpack_normal(*p)).collect();
+                let packed = c.take(n * 4)?.as_chunks::<4>().0;
+                f.normals = packed
+                    .iter()
+                    .map(|&[a, b, c, d]| unpack_normal([i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])]))
+                    .collect();
             }
             f.indices = c.u16s(indices)?.collect();
             if f.indices.iter().any(|&i| usize::from(i) >= n) {
@@ -365,8 +379,8 @@ mod tests {
 
     #[test]
     fn both_indexing_paths_choose_the_first_matching_source_vertex() {
-        for n in [8, 24] {
-            let mut src = source(n, true);
+        for (n, skin) in [(8, true), (8, false), (24, true), (24, false)] {
+            let mut src = source(n, skin);
             src.positions[7] = src.positions[0];
             src.uvs[7] = src.uvs[0];
             let made = level(&src);
