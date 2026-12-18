@@ -692,10 +692,10 @@ answers.
 
 | Column | Meaning |
 |---|---|
-| Backlog | to do |
-| Todo | sorted, next to take |
-| In Progress | being worked on |
-| Grid check | done, not yet verified on the grid (was 🟡) |
+| Backlog | to do, not sorted yet |
+| Todo | next to take: has a priority |
+| In Progress | being worked on now: an open PR, or its GitHub issue In progress on the board |
+| Grid check | done, not yet verified on the grid (was 🟡), and the QA steps of a task |
 | Done | done, and verified on the grid when it depends on it (was ✅) |
 | Canceled | dropped, with a comment saying why |
 
@@ -704,6 +704,13 @@ answers.
 - **Move it as soon as a step moves forward**: In Progress when your task
   starts; Grid check once merged when it still needs the grid; Done once
   validated. Never Done on a 🟡-like state.
+- **In Progress means someone is on it now.** When you stop without an open
+  PR, move it back: to Todo if work is left, to Grid check if what is left is
+  the grid check. An item left In Progress with no open PR and no board issue
+  In progress is moved by whoever finds it.
+- **QA and grid checks** of a task (what the human or the QA verifies on
+  the grid) are their own AV issues in Grid check, linked to the task
+  (`relates`), not Backlog items.
 - **Its description** says what was done: the rule taken from Firestorm,
   Alchemy or the Second Life viewer, and why that one; options; demo
   variable. It names its GitHub issue(s) and its PR as links.
@@ -712,8 +719,13 @@ answers.
   finished detail may be a subtask (child) of its task.
 - **Priority** comes from the board: when you create or update an AV issue
   linked to a GitHub issue, copy that issue's Priority (the highest, if
-  several). Without a linked issue, leave it empty: the project manager sets
-  priorities, not agents.
+  several). Without one, it takes the priority of the task it belongs to
+  (the AV issue it is a subtask of, or linked to as a leftover or a check).
+  Otherwise leave it empty: the project manager sets priorities, not
+  agents.
+- **Todo** holds what is next: an AV issue whose GitHub issue is Todo or In
+  progress on the board, and Urgent or High work. Nothing enters Todo
+  without a priority.
 - **Initiatives** follow the GitHub epics: an AV issue whose GitHub issue
   sits under an epic goes in that epic's initiative.
 - **Labels**: the area of the work (the repository's area labels, section
