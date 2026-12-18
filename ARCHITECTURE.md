@@ -1539,6 +1539,21 @@ the portals, clearance guards and the posed body cut; choosing subjects or
 leaving photo mode restores live surfaces.
 `app/portals.rs::Journey` carries a single, expiring return intent across the ordinary teleport boundary. Only AgentMovementComplete opens the return; failure, logout, expiry and a different arrival region discard it. Portals request arrival facing away from the return aperture four metres behind the avatar, so held forward movement cannot bounce the traveler back. The return derives a paired UUID from the source (reversing twice restores it) and keeps its expiry; within one region, the portal crossed is itself the way back.
 
+`ui/places.rs` routes Legacy Landmarks folder creation from the toolbar to the
+Landmarks root and from the gear or context menu to the selected folder or
+landmark's parent (the link's own parent for linked landmarks). It reuses
+`places/aurora.rs`'s name dialog and `world/inventory/actions.rs::create_folder`;
+both Places layouts use the shared restricted name field (printable ASCII
+without pipes). The captured parent and the typed name are checked again
+before the Legacy inventory mutation; the parent must allow a child within
+the Landmarks tree's existing row-depth limit. A refused name retains the
+dialog's draft. `app/inventory.rs` keeps its shared mutation lock, undo history
+and server reconciliation, while Places owns the completion feedback for the
+matching request. A rejection is shown in Places and Nearby Chat; the Legacy
+notice clears on switching to the Aurora look. A successful creation in
+Landmarks clears its filter, expands the new folder's ancestors and reveals
+its server-assigned row without changing Inventory's selection.
+
 `ui/places/drag.rs` shares landmark/history cargo and a floating icon/thumbnail preview
 between all Favorites access modes and both Places layouts. Favorite reordering
 consumes only releases inside its visible list; scene releases reuse the inventory
@@ -1734,7 +1749,7 @@ Maya), `capture.py` reads meshes and skinClusters through OpenMaya,
 `materials.py` reads shaders and file textures, `lods.py` prepares the Import / LOD bundle (existing or `polyReduce` levels), `shape.py` builds the skeleton and reference body of a shape transfer (its checks in `shape_rules.py`, with the bundled `avatar_skeleton.xml`), `build.py` holds the undoable skeleton/skinned-mesh/weight builders, `rigs.py` finds SL rigs, `rig.py` creates a rig and its display layers (rules in `rig_rules.py`), `weights.py` the weight tools, `controls.py` IK, Root/COG and look-at controls, `mayastar.py` and `shape_apply.py` apply a shape (through MayaStar, or by moving joints and rest geometry; `bindinfo.py` records the shape's bind), `session.py` tracks changes
 with dirty-plug callbacks and a Qt timer, `ui.py` is its window. It ships with
 the Blender plug-in's `client.py` (no Blender import) and a drag-and-drop
-`install.mel`; `blender_live/addon.rs` bundles it for Plugins › Maya.
+`install.mel`; `blender_live/addon.rs` bundles it for Setup › Maya.
 For packed peers, capture reads RNA weights once, ranks/normalizes the strongest
 four in NumPy and creates detached immutable geometry buffers directly, avoiding
 per-corner dictionaries and a second Python packing loop. Legacy export/LOD
@@ -1780,20 +1795,27 @@ Preparation never requests a quote or upload; the normal review, quote and
 confirmed upload workflow follows. Preview-only
 elbow/knee flexion inspects skinning without altering the uploaded mesh.
 Hidden/removed sources keep receiving edits, with no simulator traffic.
-The LiveMesh floater (`blender_live/ui.rs`) is built like the Director's
-window, with its widgets (`widgets::wrapping_tabs`, `collapsing`, `form_row`):
-a status line above five tabs, retained across reopening with separate scroll
-positions. Objects holds one card per source (linksets unfold to their prims;
-each card's time comes from a per-source digest made on the transport thread,
+The LiveMesh floater (`blender_live/ui.rs`, a compact window of the Inspect
+family: `board::surface_shape` cards, `widgets::count_tabs_marked`) has a
+summary card (the program the plug-in named in its features control,
+`Status::program`, parsed and bounded by `Program::parse`; the revision, the
+counts, Enable preview or Stop) above three tabs, retained across reopening
+with separate scroll positions, one file each under `blender_live/ui/`.
+Objects (`ui/objects.rs`) holds the search and its View sheet
+(`ui::ListView`: sort, filter, Hide all / Show all), then one row per source
+(linksets fold to their prims; each row's time comes from a per-source digest
+made on the transport thread,
 `PreparedSource::digest`; its live thumbnail, `blender_live/thumbnail.rs`, is
 an unskinned `aurora_render::preview::Model` capped at 20,000 triangles and
 128-pixel textures, built on the job pool once the digest has settled, and
 shown larger in Quick look, with a sweep while `Thumbnails::updating`; a
 rigged part is skinned as a change from the skeleton's rest, so Quick look
-bends it with `thumbnail::bent_pose` without rebuilding it) and
-the folded Connection section; Place the selected static object's placement
-(a Derez, Detach, Drop or Attach keeps the previous placements of the root
-and its prims in `objects::Undo`, for the Undo toast under the status line); Avatar the elbow and knee bend
+bends it with `thumbnail::bent_pose` without rebuilding it). A row opens in
+place (`Live::quick_look`): its Quick look, a static object's placement (a
+Derez, Detach, Drop or Attach keeps the previous placements of the root and
+its prims in `objects::Undo`, for the Undo toast under the summary card), its
+figures and Import, which hands the object to the mesh importer
+(`Live::upload_requested`). Avatar (`ui/avatar.rs`) the elbow and knee bend
 (`scene::anim::PreviewBend`, applied to our avatar's local pose after the
 animations, drawn only), the Fit lab (`blender_live/fit_lab.rs`: which
 mannequins and what they play; `world/mannequins.rs` makes them like the
@@ -1808,12 +1830,13 @@ lowest-priority pelvis anchor as local animations; its clipping map,
 garments' faces and the other skinned faces of those avatars as two CPU
 lists like the poser part's, draws the garment's outer faces (both sides of a double-sided material) to a depth of
 its own and the visible body to a mask after post, and composites where
-the garment lies within reach behind the body) and the shape transfer; Import the frozen import and
-its prepared LOD triangles; Plugins the installation, progress, completion and
-manual ZIP export.
+the garment lies within reach behind the body) and the shape transfer; Setup
+(`ui/setup.rs`) Get started, the installation, progress, completion, the Maya
+plug-in, the manual ZIP export and the folded Connection (port, Remove
+meshes).
 Each source row requests its own fresh LOD bundle;
 visibility and bulk removal remain independent of import selection.
-Plugins lists detected Blender versions and installed plug-in versions, with a
+Setup lists detected Blender versions and installed plug-in versions, with a
 per-installation Install/Update/Enable/Reinstall action. Manual ZIP export remains
 available in a collapsed section.
 `shape.rs` / `app/blender_shape.rs` authorize an explicit worn-shape transfer
@@ -2389,7 +2412,7 @@ modern rendering (wgpu on Vulkan, on Metal on macOS), sound, voice, media and in
 
 **Reference behaviour: Firestorm.** Every feature reproduces what Firestorm
 does (and the Linden Lab viewer it derives from): same network messages,
-same rules, same defaults, unless an explicit choice is noted in `TASKS.md`.
+same rules, same defaults, unless an explicit choice is noted in the AV plan.
 The interface, for its part, is Aurora's own (see
 [docs/BRANDING.md](docs/BRANDING.md)). Firestorm is the reference for the
 result, not for the implementation: the rendering must be the same or
@@ -2449,7 +2472,6 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ CLAUDE.md                    points to AGENTS.md
 ├─ HUMANS.md                    guide for humans: PRs, merge, build
 ├─ ARCHITECTURE.md              this file
-├─ TASKS.md                     task tracking: in progress / to do / finished since the last release (older: docs/TASKS_ARCHIVE.md)
 ├─ LICENSE, NOTICE.md           GPLv3, copyright notice, third-party licences, authors of the ported code
 ├─ THIRD-PARTY-LICENSES.md     the Rust crates built in, their licences and notices (generated by `scripts/third-party-licenses.ps1`)
 ├─ TRADEMARKS.md                use of the name and logo by modified versions, official downloads
@@ -3665,7 +3687,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `ui/click_away_focus.rs` | egui plugin installed by `Theme::apply`: a click elsewhere takes the focus from a widget at the end of the pass, as egui 0.36 did, instead of before a `TextEdit` handles its events (egui 0.37 then drops its selection before the button clicked, the field menu's Cut or the notecard toolbar's Bold, can use it); a focus requested back during the pass keeps it. To be removed once egui is fixed |
 | `ui/password_ime.rs` | No input method in a masked password field (LLLineEditor::updateAllowingLanguageInput): the pass's `IMEPurpose::Password` request is dropped before egui-winit applies it, in the viewer's window (`App`) and the windows outside (`outside.rs`), so egui-winit turns the IME off; winit ignores the password purpose on Windows. A password shown in clear keeps the IME |
 | `ui/keyboard_focus.rs` | Shared keyboard-navigation focus outline, installed by `Theme::apply` in every interface context. Observes Tab / Shift+Tab without consuming keys, hides on pointer press, and paints the current focused widget in its own layer and clipped visible rectangle; the theme supplies contrasting colors and rounding. Per-viewport input mode, no focus or navigation changes |
-| `ui/close_key.rs` | Ctrl+W closes the frontmost window, as File › Close Window, and on macOS Command+W does too (both are the keyboard Control mask). Ctrl+Shift+W, and Command+Shift+W on macOS, closes every window, as File › Close All Windows, including the visible mini-map. The mini-map also joins the frontmost list in mouselook. Script prompts kept in the notification list are closed only by Close All (`shown_extra`). Taken at the start of the interface's frame, before a text field reads it (`begin`), only when a window is there; every `widgets::Floater` declares itself (`shown`) and closes as its cross when the key is for it (`take`); the Conversations window takes a single close first for its conversation shown, and Close All closes that window |
+| `ui/close_key.rs` | Ctrl+W closes the window or script prompt the user opened or clicked in last (a window that appears within a second of a click or a shortcut key is theirs, a prompt only once clicked in its card, `prompt_rect`; #6032), else the newest script prompt, else the frontmost window, as File › Close Window, and on macOS Command+W does too (both are the keyboard Control mask). Ctrl+Shift+W, and Command+Shift+W on macOS, closes every window, as File › Close All Windows, including the visible mini-map. The mini-map also joins the frontmost list in mouselook. Script prompts kept in the notification list are closed only by Close All (`shown_extra`). Taken at the start of the interface's frame, before a text field reads it (`begin`), only when a window is there; every `widgets::Floater` declares itself (`shown`) and closes as its cross when the key is for it (`take`); the Conversations window takes a single close first for its conversation shown, and Close All closes that window |
 | `ui/widgets.rs`, `ui/widgets/title_buttons.rs`, `ui/widgets/resize.rs`, `ui/widgets/cascade.rs`, `ui/widgets/demo.rs`, `ui/widgets/scroll_offset.rs`, `ui/widgets/hero.rs` | Shared widgets and floating windows; the head shared by the Aurora avatar and group profiles, a banner as tall as what it holds with the picture, who it is and the actions centred on one line and the tabs along its bottom, laid out again when its height changes (`hero`); Construction and inventory menu customization share organization typography, headings, close controls and drag previews in `ui/widgets/workspace.rs`; a scroll offset decided after a scroll area is shown (rows above that changed height, automatic scrolling) given back to it at its next show, egui keeping the offset private (`scroll_offset`); the capitals of every text field centred on its face, the field keeping its height (`field_text_margin`, used by `theme.rs` for the theme's fields and by the bare fields laid on their own face); Firestorm inventory preview/editor cascades by type and creation order; collapsing by double-clicking the title or by a button, expanded size kept and collapsed bar movable; offline gestures on the real title; the choice of the title bar buttons and the title bar's right-click menu (`title_buttons`: stable keys for the buttons most windows share, every window and one kind of window, a sync switch, published once per change and read by every title bar, edits taken by the app and saved); resize handles bounded before the move, opposite edge fixed, limits of the content and of the visible area; position and size kept by egui; names longer than their space cut with "…" with the whole name on hover (`elided_label`, `paint_elided`) for the lists of residents, groups and conversations |
 | `ui/layout.rs`, `ui/layout/anchor.rs`, `ui/layout/gesture.rs`, `ui/layout/layers.rs` | Interface layout: egui's memory (positions, sizes, collapsed windows) written to `ui_layout.ron` on exit and read back at startup; `layers.rs` drops the layers egui keeps for every tooltip and popup it ever showed (#6602), which egui walks several times a frame: those not shown at the restore, and in the session once 1,024 more have gathered since the last pruning (the file saved holds at most those); work area left by the bars (`work_area`) and common gap `GAP` of the default layout and of snapping (none: the windows touch); `Slot`, through which `widgets::Floater` and the minimap (`widgets::bare_window`) go, records each measured window and its movement room; `anchor.rs` converts existing default positions/sizes and older layouts directly into the closest of eight corresponding perimeter points and its signed offset. A window can supply an explicit first-opening point. Completed moves/resizes recompute the closest pair among four corners and four side midpoints. Its invisible point and signed offset persist across viewer resizing and sessions, including closed windows and migration of older layouts; glued windows share a point chosen from their block bounds. `gesture.rs`: the gestures of the frame (`layout::frame`, `layout::resizing`): window dragged by its title together with those stuck to it, block kept within the screen, snapping proposed then applied on release (under the pointer for a resize), sticking links created, saved with the layout and removed when they no longer hold (window closed, collapsed, moved apart, Alt) |
 | `ui/theme_guard.rs` | Test only: reads the interface sources (`ui/`, `build/ui/`, `imports/ui*`, `crash/window.rs`, `splash/window.rs`, `splash/card.rs`) and fails if a window directly uses an egui widget replaced by a shared widget of `ui/widgets.rs`, or itself writes a radius or a colour instead of those of the theme (AGENTS.md, section 7); list of the rules, of their replacement and of the exceptions (files of `ALLOWED`, lines marked `// theme-guard:`), themselves checked |
@@ -3718,7 +3740,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `world/suitcase.rs` | What stays behind on a Hypergrid trip: the worn items (the Current Outfit's links) outside My Suitcase (folder type 100), which a visited grid using OpenSim's suitcase cannot load; the app asks before such a teleport leaves the home grid |
 | `world/region_messages.rs` | A message to the whole region (an IM to nobody: an estate manager's or a god's, GodMessage): its notification and its line of nearby chat, before the rules of conversations (mute, friends only, automatic responses) |
 | `world/system_messages.rs` | A message of the grid itself (an IM with no sender or from "Second Life"): a notice of the nearby chat instead of a "System" line; a delivered Marketplace purchase links its Received Items folder |
-| `ui/about.rs`, `ui/about/notice.rs`, `ui/about/libraries.rs`, `app/about.rs`, `system_info.rs` | Help › About Aurora Viewer (LLFloaterAbout): the banner with the logo, the version, the build and the project's links; the Info tab's cards (viewer, computer, graphics, location with RLVa @showloc, network), a click on a value copying it alone, and "Copy to clipboard" in English (`ui/about.rs`, the information gathered by `app/about.rs`); the Licences tab, NOTICE.md built into the viewer and read into cards (`ui/about/notice.rs`); the Libraries tab, THIRD-PARTY-LICENSES.md built in and shown as text, only the lines in view laid out (`ui/about/libraries.rs`); the computer (OS, CPU, threads, memory and the viewer's share) read with sysinfo off the frame, shared with the Dev Toolbox's J4 (`system_info.rs`); `AURORA_DEMO_ABOUT` |
+| `ui/about.rs`, `ui/about/credits.rs`, `ui/about/notice.rs`, `ui/about/libraries.rs`, `app/about.rs`, `system_info.rs` | Help › About Aurora Viewer (LLFloaterAbout): the banner with the logo, the version, the build and the project's links; the Info tab's cards (viewer, computer, graphics, location with RLVa @showloc, network), a click on a value copying it alone, and "Copy to clipboard" in English (`ui/about.rs`, the information gathered by `app/about.rs`); the Credits tab, the team written by hand, the authors of the code Aurora follows kept in step with NOTICE.md by its tests, and the Second Life viewer's contributors read from its `doc/contributions.txt` (`assets/credits/`) and shuffled once a launch as its build does (`ui/about/credits.rs`); the Licences tab, NOTICE.md built into the viewer and read into cards (`ui/about/notice.rs`); the Libraries tab, THIRD-PARTY-LICENSES.md built in and shown as text, only the lines in view laid out (`ui/about/libraries.rs`); the computer (OS, CPU, threads, memory and the viewer's share) read with sysinfo off the frame, shared with the Dev Toolbox's J4 (`system_info.rs`); `AURORA_DEMO_ABOUT` |
 | `world/complexity_notice.rs`, `app/render_info.rs` | The avatar complexity notice, port of LLAvatarRenderNotifier: "Your avatar complexity is N" after an outfit change, and how many people around may not see us fully from the regions' `AvatarRenderInfo` answers (the 70 s and 5 min delays, a tenth of change, none in mouselook), shown for Preferences › Graphics › Avatars › Complexity notices seconds (`world/complexity_notice.rs`, pure); the avatars we see handed to the network side every 5 s, our own avatar read every 2 s, the notice as a toast of the notifications and `AURORA_DEMO_RENDER_INFO` (`app/render_info.rs`) |
 | `world/collisions.rs`, `ui/bumps.rs` | Bumps, pushes and hits (MeanCollisionAlert): the last 20, one per resident and kind, newest first, the optional nearby chat line and report to the agent's scripts (`world/collisions.rs`), and the Help menu's "Bumps, pushes & hits" window with its copy and avatar menu (`ui/bumps.rs`, LLFloaterBump) |
 | `ui/voice_controls.rs`, `demo_voice_controls.rs` | The toolbar's Voice controls window (FSFloaterVoiceControls, FSParticipantList): the title by voice channel, our row, the participants joined / invited / left (left ones removed after 10 s), sort by name or recent speakers, Leave call, the RLV restriction |
@@ -3736,6 +3758,8 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `camera/second.rs`, `ui/second_camera.rs`, `app/second_camera.rs`, `aurora-render/src/second_view.rs` | The second camera (View › Second camera, the toolbar's `second_camera` command), Aurora's own; the idea comes from SnowPastel's multi-view-viewer (NOTICE.md). `camera/second.rs`: the framings (`Framing`: Face, Full body, Back), the user's turn and zoom (`Orbit`), the shot that frames our avatar (`shot`, turned with the body, not the head) and its smoothed follow (`SecondCamera::follow`). `app/second_camera.rs`: our avatar as last posed (`Scene::face_world`, the feet's joints), the view asked of the renderer once a frame before the culling (`Renderer::second_view`), whose frustum the CPU culling takes in beside the window's (`CullView::second`: terrain, water, blended faces), and why it pauses: out of the world, mouselook, an RLVa hold on the view (`Rlva::second_camera_blocked`); `AURORA_DEMO_SECOND_CAMERA`. `ui/second_camera.rs`: the window, the picture edge to edge (dragged: the orbit; the wheel: the zoom; a double click: back to the framing) and the framing's choice floating over it while hovered. `second_view.rs`: a second external `Backend`, made as an eye of VR the first time and let go 120 frames after the last request, draws after the window's frame from a copy of its packet (`packet`: the GPU culling's view of the second camera, the blended faces back to front from it by `resort_blend`, no HUD, selection, depth of field nor impostor card) into a texture of its own, which egui shows through a paint callback (`paint`, `replace`) one frame late, with no readback. |
 | `window_display.rs` | Shared monitor identity and placement recovery for the viewer and detached windows: per-PC settings retain display name, geometry, scale and each detached window's position; restore scale-adjusted offsets, preserve reachable title bars and fall back to a reachable display when a monitor disappears. Geometry only; window lifecycle stays in the existing viewer/outside paths. A monitor name is `GetMonitorInfoW` on Windows (winit 0.30.13's `MonitorHandle::name` panics on a stale handle) and winit's `name` on Linux and macOS. |
 | `outside.rs`, `outside/demo.rs`, `outside/carry.rs`, `outside/activation.rs`, `app/outside.rs`, `aurora-render/src/outside.rs` | The windows of the interface outside the viewer's window (#925), Aurora's own. `aurora-render/src/outside.rs`: the render thread's side, one surface per window on the viewer's device, drawn with the interface's renderer from the frames the viewer hands over (`Renderer::open_outside`, `draw_outside`, `close_outside`), never synchronized with its screen where the surface offers another mode. `outside.rs`: the viewer's side (`Outside`): the native windows, each with its own input state and where its events go (`Route`: its own pass, or the pass of a dialog over it), requested by the title-bar button or a title-bar drag past the viewer's edge, and their passes run inside the viewer's pass as egui's immediate viewports; a window is handed to the renderer only when its shapes, its size or a texture changed, and never before the system asked for its first picture (its title bar is drawn by then); the rule of the keys that go on to the viewer (`key_goes_on`), the viewer in front while any of its windows has the focus (`in_front`), and the wish of a window of the interface to be outside, kept with the layout (`wanted`, `ask`, `seen`, `Outside::reconcile`). `app/outside.rs`: the frame's steps and the events of the windows outside in `App` (`outside_frame_start`, `outside_window_event`, `App::in_front`). `outside/demo.rs`: the test window of `AURORA_DEMO_OUTSIDE`. The button and the body outside are `widgets::Floater::goes_outside` (every plain window but the Dev Toolbox) and `show_outside` (`ui/widgets.rs`). `outside/carry.rs`: an item dragged out of one of the viewer's windows stays in hand until a click drops it in another, since a held drag is only sent to the window it began in; the cargo stays egui's, taken by the drag's own code. |
+| `scroll_bars.rs` | Scroll bars for accessibility (Preferences › Accessibility › Scrolling): width (standard, wide, extra wide), the high-visibility `Look` from the palette, arrow buttons, track paging, Shift fine control and middle-click auto-scroll, kept process-wide like the glass; egui's `ScrollStyle` for `widgets::reserved_scroll_style` (the strip's width) and the `Config` the theme installs for `ui/scroll_area.rs`; `AURORA_DEMO_SCROLL_BARS` sets the choices for a demo run |
+| `ui/scroll_area.rs`, `ui/scroll_area/tests.rs` | Aurora's `ScrollArea`: egui's, with the same builder, whose bar it draws and drives on stock egui (egui's bar keeps its strip, painted transparent and hover-only): the look, arrow buttons, gliding track paging, the steady drag, Shift fine drag, middle-click auto-scroll (an egui `Plugin` takes the press that ends it out of the input) and `stop_autoscroll` for widgets that give the middle click a meaning; the offset set before the layout, with an explicit scroll in the same pass so a list stuck to its bottom does not snap back; the tests drive a real egui context. Not every window uses it yet (the AV plan) |
 | `ui/surface_opacity.rs` | Opacity of what lies over the world (Preferences › Appearance › Skin): the focused, unfocused and Conversations window rules (`level`, simpler than the Legacy Viewer's), plus bars, menus, the chat over the world, name tags, the mini-map and the pie menu. `fade_after` fades a layer's surfaces by their palette colour, leaving text and pictures; nothing is walked at 1. Ignored in high contrast and when Disable glass is on |
 | `stream_title.rs`, `ui/stream_title.rs` | World › Stream title (FSFloaterStreamTitle, FSStreamTitleManager): the parcel radio's title now and the titles played before, a new one kept when it differs from the last, at most `audio.stream_title_history` (`stream_title.rs`, fed by `App::update_audio`); the window with the sliding title and its History button, Aurora's text-only look laid over the world and dragged anywhere, and the history window with its selection, copy, Clear and maximum (`ui/stream_title.rs`) |
 | `movement/crouch_toggle.rs` | Crouch as a toggle (FSCrouchToggle): the Down key's latch, let go by a jump or flying |
@@ -3839,7 +3863,7 @@ Scripts use a shared editor (`ui/scripts.rs`, actions in `app/scripts.rs`) for i
 | `scene/mesh_bytes.rs` | What is held of a mesh asset: the parts downloaded or read (its start, then the blocks drawn), each kept as it came and read from the part that holds a block, the disk cache file of those parts (`AMSH`, or a whole asset as it is), and the byte ranges still to download, joined when close |
 | `scene/meshes.rs` (generated levels) | The "Repair poor levels of detail" setting (`Scene::lod_repair`, `MeshStreamer::repair`): a level that `mesh_lod::repair::plan` suspects is built from generated faces, in the job that decodes it. Such a level has two geometries, `GeomKey::Mesh::alt` apart: the one built first follows the setting (and holds the same when built again), the other one is the level the other way; `MeshStreamer::alt_wanted` tells the scene which one the setting asks for now, and `Scene::set_lod_options` has the objects drawn go to it (a geometry is never replaced under its key). The "Lighten dense meshes seen from a distance" setting (`Scene::lod_lighten`) uses the same pair for the high level: its first geometry is always the level as uploaded, the other one the lighter version, and `Scene::mesh_variant` asks for the lighter one for an object at its high level that `scene::high_far` finds small enough on screen (`mesh_inspection::high_lightened`; never a level the inspector forces). A level to rebuild or to compare with the high level waits for its block, asked with its own (`MeshEntry::rebuild_source`); a failed download and a mesh held in memory (import preview, local mesh) are drawn as uploaded. The error given to each level comes from `scene::lod_error_budgets`: 0.4 pixel of the mesh on screen at the distance `lod_for` starts to draw the level from (the largest size `high_far` allows, for the lighter high level). A rigged mesh worn by an avatar (`MeshStreamer::mark_worn`, from `SyncCtx::lod_frame`) takes its level from the size of the avatar: its error is given in metres (`scene::worn_error_budgets`, turned into a fraction of its size as worn by `worn_fraction`), and the lighter version of its high level is drawn from `scene::WORN_NEAR` metres (`worn_far`, through `high_light`), as uploaded closer. `MeshStreamer::repairs` counts the levels rebuilt, rebuilt for their shape, rebuilt for their texture, lightened and kept, the lighter high levels apart, and among all of them those of worn meshes (the `mesh load:` line) |
 | `scene/lod_hold.rs` | When the generated levels of a mesh are made (the settings of "Mesh optimization"), Aurora's own: a mesh is drawn as uploaded first (`MeshStreamer::after_load`: the first geometry of a level is built from its own block, as with the settings off), and the generated geometries, the other variants of `GeomKey::Mesh::alt`, are held back while the scene loads (`MeshStreamer::set_hold`), so that neither the block of the high level a repair downloads nor the simplifier's jobs compete with what arrives. `LodHold::step` decides once a frame: the scene loads while a mesh arrives (`MeshStreamer::loading`: a download that what is shown first waits for, a disk cache read or a parse not kept yet, a first geometry not on the GPU yet) or more than 8 textures download or decode; it is calm after 2 s without either; the levels of a mesh held for 30 s (`AURORA_LOD_AFTER_LOAD=<seconds>`) are let go although it still loads, each mesh after its own wait (`MeshStreamer::release_held_since`), so that those of a long arrival go at the pace the meshes came. What the disk cache kept does not wait: the first geometry of a level takes the repaired level kept (`MeshEntry::takes_kept`), and a lighter version of the high level asked for while the scene loads is tried from the cache alone (`MeshEntry::tries_kept`; its job makes nothing when none is kept, `JobResult::GeometryNotKept`, and `Scene::geometry_not_kept` asks again, held back this time). `Scene::stand_in`: an object that wants a generated geometry not made yet draws the level as uploaded when it has nothing else to draw or when that geometry is held back (`ObjGpu::stand_in`, bound by the sync, waited for by `FrameState::pending_due`), and keeps another level it already draws while the scene is calm; `Scene::geometry_same`: a generated variant that came out as the level uploaded uploads nothing a second time (`JobResult::GeometrySame`). `AURORA_LOD_AFTER_LOAD=off`: the order before |
-| `scene/level_cache.rs` | The generated levels of a mesh kept in the disk cache, one file a level beside the asset (`.lv<level><version>`): a mesh seen again (teleport, relog, a later session) takes them back instead of simplifying again. A generated level only holds vertices of its source, so a file holds each vertex's number in its source face and its normal (octahedral, 16 bits), and the triangles, deflated; the source is decoded again from the asset. Taken back for an error up to a quarter finer than asked, never coarser; a file of another format or simplifier (`mesh_lod::VERSION`) is made again. |
+| `scene/level_cache.rs` | The generated levels of a mesh kept in the disk cache, one file a level beside the asset (`.lv<level><version>`): a mesh seen again (teleport, relog, a later session) takes them back instead of simplifying again. The simplifier passes on the source vertex numbers it used to gather each face. The writer checks those numbers against the positions, texture coordinates and skin weights, then deflates them with the normals (octahedral, 16 bits) and triangles. The viewer decodes the source from the asset on reuse. Taken back for an error up to a quarter finer than asked, never coarser; a file of another format or simplifier (`mesh_lod::VERSION`) is made again. |
 | `app/lod_repair_bar.rs` | AURORA_LOD_REPAIR_BAR: a test bar at the bottom of the screen for the generated levels of detail: a switch for each of the two settings, next to each a button that makes the objects it changes flash (`Scene::lod_repair_objects`, `lod_lightened_objects`, through the overlay of selected faces), and the frame rate and triangles drawn of each combination, measured while it is shown; a switch and a field for the close-up of avatars (`Settings::lod_worn_original`, `lod_worn_distance`, `Scene::worn_near`) |
 | `scene/fetch_priority.rs` | Rank of every asset request in the fetcher's queue (`aurora-net/src/fetch.rs`): an urgent lane first (the sky, animations, sounds, materials, our own bakes and worn meshes, a window's image), then meshes and textures together by their size on screen, what shows nothing yet first; ranks sent again when the view changes them, requests dropped when nothing uses the asset any more |
 | `scene/texture_load.rs` | Measurement of the texture loads: time of the decoding tasks per step (codec, conversion, RGBA, mips, staging memory) and `texture load:` line of the log at the end of each load (duration, decodes per level, bytes downloaded, disk cache) |
@@ -4971,6 +4995,36 @@ It waits only for work already claimed. This avoids a nested Rayon join
 running another asset task on the same stack. Per-mesh limits bound the
 extra temporary storage. The direct path also serves the demo and physics.
 
+`scene/tangent_cache.rs` hashes the decoded face and bind shape, including
+the actual normals of a restored level. Small faces share a 2 MiB cache
+of packed tangents, seam splits and draw order. Positions, UVs and skin
+weights always come from the current job. Large faces store one packed
+byte per original triangle corner in sealed `.tg` files in the mesh
+store through the byte-limited background writer from `cache.rs`.
+When several workers miss the same file at once, they can share the
+calculation after the disk reads. The last user hands the bytes and
+their reservation to the writer. Only weak references to this buffer remain.
+When the 2 MiB cache has room, disk-backed faces can also keep their
+splits and draw order for the session. Each takes at most a quarter of
+the data budget. These entries are first in line for eviction. Before
+evicting anything, Aurora reclaims unused reservations for split vertices.
+When the level itself goes to disk, its normals are quantized. The
+tangent file for a generated level uses the restored normals and is
+therefore written on the first read of that level.
+All of this runs on workers. Picking takes the original index vector
+after staging when possible. A deferred upload or a GPU renumbering
+still needs a separate vector. A late failure cannot evict live geometry.
+
+During the two-second wait for generated levels, `LodHold` can start
+up to four requested static levels after 250 ms idle. The blocks must
+already be in memory and the last completed frame must have used the
+current renderer settings. At least half the pool stays free and a single
+worker runs no early batch. `MeshEntry::early` keeps the uploaded level
+available for display until its replacement arrives. Overlapping static
+high variants in one batch share the decoded source through a weak
+reference. Each variant keeps its own simplification and error budget.
+Queued jobs do not keep the decoded block alive.
+
 Each texture in use holds a slot of the renderer's table (262,144 of them,
 `aurora-render/src/textures.rs`); one that found it full is drawn white
 until a slot frees up, then gets it and loads again, and the objects that
@@ -5845,9 +5899,10 @@ scene picking hierarchy rejecting known solid walls, decks and roofs. A jump
 alone retains its ordinary pose. A fresh descent edge within 450 ms of the jump
 signal arms configured dive clips toward a clear deep-water landing; a second
 edge switches to the optional cannonball. A later descent edge can also arm the cannonball directly
-while airborne above water, including flight, without a previous jump or predicted
-landing. This releases native flight; resuming flight after release, teleports,
-bridge loss, seating, lock and suspension cancel it. No fall force or avatar
+while airborne above water, without a previous jump or predicted landing, but
+never in flight: Down in flight only flies down, as in Firestorm and Alchemy
+(#4476), and a cannonball from the sky starts once flight is left. Flight,
+teleports, bridge loss, seating, lock and suspension cancel any water jump. No fall force or avatar
 relocation is introduced. Bridge protocol 1.25
 adds passive modes 11/12 carrying only height and a bounded action nonce; native
 controls pass through, repeated requests cannot renew an action's deadline,

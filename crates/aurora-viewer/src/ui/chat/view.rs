@@ -1379,7 +1379,7 @@ mod tests {
             let mut last = None;
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
-                crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "resize")
+                crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "resize")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
@@ -1436,7 +1436,7 @@ mod tests {
                 let mut watched = None;
                 frames.run(Vec::new(), |ui| {
                     ui.set_max_width(400.0);
-                    crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("measure", scroll_to))
+                    crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("measure", scroll_to))
                         .stick_to_bottom(true)
                         .animated(false)
                         .auto_shrink([false, false])
@@ -1495,7 +1495,7 @@ mod tests {
             let mut watched = None;
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(width);
-                crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "flicker")
+                crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "flicker")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
@@ -1542,7 +1542,7 @@ mod tests {
         let mut frame = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock, jump: bool| {
             frames.run(Vec::new(), |ui| {
                 ui.set_max_width(400.0);
-                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "latest")
+                let out = crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), "latest")
                     .stick_to_bottom(true)
                     .animated(false)
                     .auto_shrink([false, false])
