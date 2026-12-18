@@ -25355,10 +25355,10 @@ impl ApplicationHandler for App {
                 self.panels.settings = true;
                 self.options_ui.open(ui::options::Page::Protections, 0);
             }
-            // the demo's own profile: Preferences shows the switch on too
-            if crate::demo::dialog_color_emoji() {
-                self.settings.script_dialog_color_emoji = true;
-            }
+            // the demo's own profile, set on each start from
+            // AURORA_DEMO_DIALOG_COLOR (off unless it is 1), so a run after
+            // one with the switch on does not keep it from the saved profile
+            self.settings.script_dialog_color_emoji = crate::demo::dialog_color_emoji();
             if std::env::var_os("AURORA_DEMO_OPTIONS").is_some() {
                 self.panels.settings = true;
                 self.panels.perf = false;

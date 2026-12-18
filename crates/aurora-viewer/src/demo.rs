@@ -1672,9 +1672,32 @@ pub fn recent_emojis_on() -> bool {
 /// Notifications › "Color emoji in script dialogs" on, in the demo's own
 /// profile: script dialogs draw their emoji as chat does, in colour; with
 /// `AURORA_DEMO_DIALOG=symbols` to compare, and
-/// `AURORA_DEMO_OPTIONS=chat/1:script-dialog-color` for its row.
+/// `AURORA_DEMO_OPTIONS=chat/1:script-dialog-color` for its row. Unset or
+/// any other value: off, whatever an earlier demo run saved (each demo
+/// start sets the switch from it; it can still be changed during the run).
 pub fn dialog_color_emoji() -> bool {
-    std::env::var("AURORA_DEMO_DIALOG_COLOR").is_ok_and(|v| v.trim() == "1")
+    dialog_color_on(std::env::var("AURORA_DEMO_DIALOG_COLOR").ok().as_deref())
+}
+
+/// [`dialog_color_emoji`] for a value of the variable (`None`: unset).
+fn dialog_color_on(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim() == "1")
+}
+
+#[cfg(test)]
+mod dialog_color_tests {
+    use super::*;
+
+    /// Only `1` turns the switch on; unset and any other value turn it off,
+    /// so a run after one with the switch on starts with #6693's rule.
+    #[test]
+    fn only_one_turns_the_dialog_color_switch_on() {
+        assert!(dialog_color_on(Some("1")));
+        assert!(dialog_color_on(Some(" 1 ")));
+        for off in [None, Some(""), Some("0"), Some("true"), Some("yes"), Some("11")] {
+            assert!(!dialog_color_on(off), "{off:?}");
+        }
+    }
 }
 
 /// AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off: what turns the recent
