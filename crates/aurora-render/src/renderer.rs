@@ -20161,6 +20161,8 @@ impl Backend {
         }
         water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
+        // (the frame filled `Fsr::before_blend`, below)
+        let fsr_before_blend;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
             // mark for it): its surface whole, after the copy and before
@@ -20186,15 +20188,44 @@ impl Backend {
                 .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
             // (multisampled, that part resolves straight into the copy)
             let into = water_copy.map(|(_, (_, copy))| copy);
-            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
-            bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             // (the mirror rays' image this frame wrote)
             let gbuf_group = self
                 .gbuf_group
                 .as_ref()
                 .map(|g| &g[self.rt.as_ref().map_or(0, |rt| rt.mirror_written())]);
-            if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, gbuf_group) {
+            let reflections = match (self.settings.ssr, ssr_pipe, gbuf_group) {
+                (true, Some(ssr), Some(gbg)) => Some((ssr, gbg)),
+                _ => None,
+            };
+            // FSR's generated reactive mask marks what the water, the
+            // blended faces and the particles changed: where it does, FSR
+            // keeps little of its history. It compared the final colour
+            // with `scene_copy`, taken before the reflections and the wet
+            // ground drawn here: a polished face showing a lamp was marked
+            // like a blended one, so each frame's jitter showed on it, as
+            // sparkles on a grained mirror and a crawl along a reflection's
+            // outline. On a frame that draws them and the mask, the mask's
+            // copy is taken after them (`Fsr::before_blend`: a texture FSR
+            // has free until its own passes).
+            let mask_copy = self.taa.as_ref().and_then(|taa| {
+                let (fsr, _) = taa.fsr.as_ref()?;
+                let dlss = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on());
+                let drawn = match &taa.metalfx {
+                    Some((metalfx, _)) => metalfx.reads_reactive(),
+                    None => crate::fsr::reactive_on(),
+                };
+                let copy = fsr.before_blend();
+                let fits = self.targets.color_msaa.is_none() && copy.size() == self.targets.color_tex.size();
+                // (AURORA_RT_AB's `mask`: the scene copy, as before)
+                let wanted = (reflections.is_some() || rain_wet) && !crate::rt_shadows::ab_mask_off();
+                (drawn && !dlss && fits && wanted).then_some(copy)
+            });
+            fsr_before_blend = mask_copy.is_some();
+            let whole = water_copy.is_none() && mask_copy.is_none();
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && whole, into);
+            bind_mesh(&mut pass, &self.groups.b);
+            if let Some((ssr, gbg)) = reflections {
                 pass.set_pipeline(ssr);
                 pass.set_bind_group(3, gbg, &[]);
                 pass.draw(0..3, 0..1);
@@ -20214,17 +20245,25 @@ impl Backend {
             }
             // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            if let Some((water_group, (copy_tex, _))) = water_copy {
+            if !whole {
                 drop(pass);
-                if self.targets.color_msaa.is_none() {
+                if let Some(copy) = mask_copy {
+                    encoder.copy_texture_to_texture(self.targets.color_tex.as_image_copy(), copy.as_image_copy(), copy.size());
+                }
+                if let Some((_, (copy_tex, _))) = water_copy.filter(|_| self.targets.color_msaa.is_none()) {
                     encoder.copy_texture_to_texture(
                         self.targets.color_tex.as_image_copy(),
                         copy_tex.as_image_copy(),
                         self.targets.scene_copy_tex.size(),
                     );
                 }
-                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
-                bind_mesh(&mut pass, water_group);
+                let label = if water_copy.is_some() {
+                    "scene b, water on"
+                } else {
+                    "scene b, reflections on"
+                };
+                pass = begin_scene_b(&mut encoder, &self.targets, label, last, false);
+                bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
             }
             let (water_pipe, water_unclipped) = match &folded_water {
                 Some(set) => (&set.water, set.unclipped.as_ref()),
@@ -20683,7 +20722,7 @@ impl Backend {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
                         if metalfx.reads_reactive() {
-                            fsr.encode_reactive(&self.queue, &mut encoder);
+                            fsr.encode_reactive(&self.queue, &mut encoder, fsr_before_blend);
                         }
                         let frame = crate::metalfx::Frame {
                             motion_reproj: main.motion_reproj,
@@ -20755,6 +20794,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            before_blend: fsr_before_blend,
                         },
                     );
                 }

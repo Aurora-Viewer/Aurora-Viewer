@@ -6321,7 +6321,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10° |
+| `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
@@ -16112,7 +16112,7 @@ What the inventory must show with these scenarios:
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
 
-  The reflections' name:
+  The reflections' names:
   - `grain`: a normal map whose texels are no larger than a pixel widens
     the roughness the reflections choose their rays by, by the variance of
     its normals within the pixel, read from the map itself at a point the
@@ -16129,6 +16129,16 @@ What the inventory must show with these scenarios:
     at each frame, and a relief seen close, a thin rod or a rim sparkles
     in a still view (the demos of `AURORA_DEMO_GLITTER=close` and
     `rods`).
+  - `mask`: under FSR, the generated reactive mask compares the final
+    colour with the scene taken once the reflections and the wet ground
+    are drawn over the opaque faces (fsr.rs `before_blend`), and marks
+    what the water, the blended faces and the particles changed; then
+    with the scene copy, taken before the reflections, as before: every
+    pixel a reflection brightened was marked like a blended face, FSR
+    kept little of its history there and each frame's jitter showed, as
+    sparkles on a polished grain and a crawl along a lamp's outline in a
+    mirror (the demos of `AURORA_DEMO_GLITTER`, `large` for the
+    outlines). Nothing changes under another anti-aliasing.
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -16842,7 +16852,10 @@ What the inventory must show with these scenarios:
     sphere's highlight shows no checkerboard at 3x zoom.
   - `AURORA_FSR_REACTIVE=0` drops the reactive mask generated from the
     scene before and after the blended faces: glass and particles then
-    leave trails when they move.
+    leave trails when they move. The scene before them has the
+    reflections of its opaque faces and the wet ground (fsr.rs
+    `before_blend`): the mask leaves those to FSR's history
+    (`AURORA_RT_AB=mask` shows it marking them, as it did).
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
     jagged. DLSS frame generation with Ray Reconstruction reads the same
@@ -17952,8 +17965,8 @@ What the inventory must show with these scenarios:
   averages it out nor ghosts it. Under FSR (`AURORA_AA=7`,
   `AURORA_FSR_QUALITY`) the passes and their targets are at the render
   size, before the upscale (the log's `targets` line gives it), FSR's
-  reactive mask compares the scene copy with the composited colour as it
-  does with the sorted order, and the temporal blend stays on (FSR takes
+  reactive mask compares the scene before them with the composited colour
+  as it does with the sorted order, and the temporal blend stays on (FSR takes
   this frame's colour on the blended faces, so a static grain would show,
   enlarged and sharpened): check the 8 panes (as smooth as `AURORA_OIT=0`)
   and the coplanar panes of `AURORA_DEMO_ALPHA_PLANES=2,0.5,0` across

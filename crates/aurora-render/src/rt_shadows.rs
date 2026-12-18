@@ -3151,6 +3151,8 @@ struct Ab {
     grain: bool,
     /// `steady`: the mirror rays' memory where the normal turns fast.
     steady: bool,
+    /// `mask`: what FSR's generated reactive mask makes of the reflections.
+    mask: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3181,6 +3183,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         glow_map: false,
         grain: false,
         steady: false,
+        mask: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3203,6 +3206,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "glowmap" => ab.glow_map = true,
             "grain" => ab.grain = true,
             "steady" => ab.steady = true,
+            "mask" => ab.mask = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3306,6 +3310,14 @@ pub(crate) fn ab_grain_off() -> bool {
 /// (rt_reflect.wgsl `mirror_kept`).
 fn ab_steady_off() -> bool {
     ab_out().is_some_and(|ab| ab.steady)
+}
+
+/// Whether `mask` is taken out this frame: FSR's generated reactive mask
+/// then compares the final colour with the scene copy, taken before the
+/// reflections, and marks them as it marks the blended faces, as it did
+/// (renderer.rs, `Fsr::before_blend`).
+pub(crate) fn ab_mask_off() -> bool {
+    ab_out().is_some_and(|ab| ab.mask)
 }
 
 /// Whether `lying` is taken out this frame: a blended layer lying on the
@@ -10101,6 +10113,7 @@ mod tests {
             glow_map: false,
             grain: false,
             steady: false,
+            mask: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10125,6 +10138,7 @@ mod tests {
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
         assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
         assert_eq!(ab_of("steady"), Ok(Ab { steady: true, ..none }));
+        assert_eq!(ab_of("mask"), Ok(Ab { mask: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -10144,6 +10158,7 @@ mod tests {
                 glow_map: false,
                 grain: false,
                 steady: false,
+                mask: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

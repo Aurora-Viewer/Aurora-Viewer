@@ -134,6 +134,8 @@ enum Glitter {
     Pebble,
     /// `gentle`: the fine grain, its texels tilted under 10°.
     Gentle,
+    /// `large`: the pebbles some thirty pixels wide, each one a mirror.
+    Large,
 }
 
 fn glitter_of(value: &str) -> Option<Glitter> {
@@ -143,6 +145,7 @@ fn glitter_of(value: &str) -> Option<Glitter> {
         "rods" => Some(Glitter::Rods),
         "pebble" => Some(Glitter::Pebble),
         "gentle" => Some(Glitter::Gentle),
+        "large" => Some(Glitter::Large),
         _ => None,
     }
 }
@@ -221,6 +224,9 @@ const GRAIN_REPEATS: f32 = 3.0;
 const GRAIN_REPEATS_CLOSE: f32 = 0.25;
 /// `pebble`: pebbles of 28 mm, about three pixels each.
 const PEBBLE_REPEATS: f32 = 1.0;
+/// `large`: pebbles of 28 cm, about thirty pixels each: every one a mirror
+/// that shows a part of the room, with a lamp's outline here and there.
+const PEBBLE_REPEATS_LARGE: f32 = 0.1;
 
 /// The neon materials: dark faces that send their colour (no light of their
 /// own), as a resident's emissive strip.
@@ -240,6 +246,7 @@ pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     let (map, repeats) = match glitter_variant() {
         Some(Glitter::Close) => (TEX_GRAIN, GRAIN_REPEATS_CLOSE),
         Some(Glitter::Pebble) => (TEX_PEBBLE, PEBBLE_REPEATS),
+        Some(Glitter::Large) => (TEX_PEBBLE, PEBBLE_REPEATS_LARGE),
         Some(Glitter::Gentle) => (TEX_GRAIN_GENTLE, GRAIN_REPEATS),
         _ => (TEX_GRAIN, GRAIN_REPEATS),
     };
@@ -597,6 +604,7 @@ mod tests {
         assert_eq!(glitter_of("rods"), Some(Glitter::Rods));
         assert_eq!(glitter_of("pebble"), Some(Glitter::Pebble));
         assert_eq!(glitter_of("gentle"), Some(Glitter::Gentle));
+        assert_eq!(glitter_of("large"), Some(Glitter::Large));
         assert_eq!(glitter_of("0"), None);
         // the rods stand to the left of the `rods` view, clear of the avatar
         let rods: Vec<_> = glitter.iter().filter(|o| o.scale.z == 1.6).collect();
