@@ -132,8 +132,10 @@ you stop from outside (`Stop-Process`, `Process.Kill`, `taskkill /F`: exit code
 0xFFFFFFFF or 1) is no crash: its crash watcher deletes the session instead of
 opening a crash window, so a harness that starts many test viewers does not
 pile up dialogs. Only a viewer that was healthy until it was stopped is
-treated so: its window answered, it never stopped answering for 5 s or more
-(even if it answered again) and it lost no GPU. A crash (exception code, panic,
+treated so: its window answered, the watchdog saw no freeze (no time it
+stopped answering for 5 s or more, even if it answered again; it looks once
+a second, so a freeze barely longer than that can pass unseen) and it lost no
+GPU. A crash (exception code, panic,
 native or out-of-memory trace), a GPU stall or loss, a freeze, a window that
 never answered, a session whose sign of life (`alive.txt`) is missing, and any
 viewer without the tag or outside the demo, are reported as before.

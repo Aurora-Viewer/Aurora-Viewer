@@ -1024,9 +1024,11 @@ fn note_trouble_with(dir: &Path, write: impl FnOnce(&Path) -> std::io::Result<()
 /// No sign that the viewer had a problem before it ended: no record of its
 /// own ([`own_record`]), its window answered (`responsive` of `alive.txt`; a
 /// viewer that never showed a window is a startup hang, not a test's end),
-/// it never stopped answering for 5 s or more, even if it answered again
-/// (`freezes`, written the moment a freeze begins, and `answered_at` of
-/// `alive.txt`; the stacks of one it came out of in
+/// the watchdog saw no freeze, even one the window came out of (it looks
+/// once a second, so a freeze barely longer than 5 s can pass unseen):
+/// `freezes`, written the moment a freeze begins, in `alive.txt` or a copy
+/// of it not yet in place ([`watchdog::freezes_begun`]), `answered_at` of
+/// `alive.txt`, the stacks of one it came out of in
 /// [`watchdog::FREEZE_ANSWERED`]), its start never waited for its window
 /// ([`watchdog::START_STACKS`]),
 /// no failure was being recorded (`failure.txt`, which [`failure`] writes
@@ -1045,6 +1047,7 @@ fn healthy_until_ended(dir: &Path) -> bool {
         || dir.join(TROUBLE_SEEN).exists()
         || dir.join(watchdog::FREEZE_ANSWERED).exists()
         || dir.join(watchdog::START_STACKS).exists()
+        || watchdog::freezes_begun(dir).is_some()
         || GPU_LOSS_SIGNS.iter().any(|name| dir.join(name).exists())
     {
         return false;
@@ -2194,6 +2197,13 @@ mod tests {
         .unwrap();
         assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "freeze answered just before the end");
         std::fs::write(dir.join("alive.txt"), ALIVE_HEALTHY).unwrap();
+        // a freeze begun whose sign of life was not in place yet: in the
+        // pending copy, or a copy a refused rename left beside
+        for name in ["alive.pending", "alive-3.tmp"] {
+            std::fs::write(dir.join(name), "tick=101\nresponsive=100\nfreezes=1\n").unwrap();
+            assert!(!killed_by_test_harness(&dir, 0xFFFF_FFFF), "{name}");
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
         // the stacks of a freeze it came out of, or of a start that waited
         // for its window (#6628), even with a healthy sign of life
         for name in [watchdog::FREEZE_ANSWERED, watchdog::START_STACKS] {

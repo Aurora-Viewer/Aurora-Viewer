@@ -142,8 +142,9 @@ What each part tells the one who fixes it:
   `[AUTOMATION - DO NOT TOUCH]`) that the test harness stopped from outside
   (exit code 0xFFFFFFFF or 1) is not reported either, when it shows no sign
   of a problem of its own: it was healthy until then (its window answered,
-  it never froze or lost its GPU). A crash, a freeze, a GPU loss or a
-  window that never answered in such a viewer is reported.
+  the watchdog saw no freeze, and it never lost its GPU). A crash, a freeze
+  the watchdog saw, a GPU loss or a window that never answered in such a
+  viewer is reported.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
