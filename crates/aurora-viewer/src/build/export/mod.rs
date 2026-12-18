@@ -4,6 +4,7 @@
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (FS:Beq, single UV map option)
 //   newview/fsexportperms.cpp
 //     Copyright (C) 2013 Cinder Biscuits
 //     Authors: Cinder Biscuits

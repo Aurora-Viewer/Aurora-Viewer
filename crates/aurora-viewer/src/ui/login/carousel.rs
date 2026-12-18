@@ -174,8 +174,11 @@ pub fn show(
     if form.block_reason.is_some() && !form.busy {
         form.transition = None;
     }
-    if let Some(transition) = &mut form.transition {
-        if transition.draw(&ctx, p, progress) && !form.busy {
+    if let Some(mut transition) = form.transition.take() {
+        // (out of the form while it draws: its Cancel writes to the form)
+        let connect = transition.draw(&ctx, p, progress, form);
+        form.transition = Some(transition);
+        if connect && !form.busy {
             return LoginAction::Login;
         }
         return LoginAction::None;
