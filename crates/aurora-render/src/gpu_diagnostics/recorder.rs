@@ -229,7 +229,7 @@ fn read(job: Job) {
             report.markers = MarkerStatus::Unconfirmed;
         }
         if let Some(pass) = report.pass_text() {
-            log::info!("GPU pass at the loss: {pass}");
+            log::info!("GPU pass at the first loss: {pass}");
         }
         if job.recorder.native.is_some() {
             publish(&report, &[]);

@@ -215,7 +215,7 @@ What each part tells the one who fixes it:
   `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
   never into the report. Shown when the card was lost, the report itself
   keeping that the loss happened.
-- **GPU pass at the loss**: only when the viewer ran with
+- **GPU pass at the first loss**: only when the viewer ran with
   `AURORA_GPU_MARKERS=1` (testers chasing a loss; off by default, as the
   markers cost a little every frame). The render pass the card stopped in
   at the first loss of the session, as for the driver's report (the GPU
