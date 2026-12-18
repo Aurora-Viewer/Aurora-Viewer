@@ -105,6 +105,13 @@ impl Heard {
         toward(listener, pos, point, pull)
     }
 
+    /// Forget `voice` without a sound: a tentative `start` whose play
+    /// never reached the mixer leaves its voice ID (and turn) free for the
+    /// next sound, which may play under the same ID.
+    pub fn forget(&mut self, voice: u64) {
+        self.voices.remove(&voice);
+    }
+
     /// Every sound back to where it is (the occlusion turned off).
     pub fn clear(&mut self) {
         self.by_emitter.clear();
@@ -245,5 +252,24 @@ mod tests {
         // heard from where it is again: forgotten for the next one
         heard.set(2, chant, None, now);
         assert_eq!(heard.start(6, chant, ear, radio, now), radio);
+    }
+
+    /// A tentative start whose play was rejected is forgotten: the next
+    /// sound reusing that voice ID does not inherit the turn.
+    #[test]
+    fn a_forgotten_tentative_start_leaves_no_turn_for_the_next_sound() {
+        let mut heard = Heard::default();
+        let (ear, radio, door) = (Vec3::ZERO, Vec3::new(0.0, 10.0, 0.0), Vec3::new(3.0, 0.0, 0.0));
+        let chant = Uuid::from_u128(7);
+        let other = Uuid::from_u128(8);
+        let now = Instant::now();
+        heard.set(1, chant, Some((door, 1.0)), now);
+        heard.start(2, chant, ear, radio, now);
+        heard.forget(2);
+        // another emitter plays under the reused voice ID: from where it is
+        assert_eq!(heard.start(2, other, ear, radio, now), radio);
+        assert_eq!(heard.apparent(2, ear, radio, 1.0), radio);
+        // the chant itself still starts from its turn under a fresh voice
+        assert!(heard.start(3, chant, ear, radio, now).distance(Vec3::new(10.0, 0.0, 0.0)) < 1e-4);
     }
 }

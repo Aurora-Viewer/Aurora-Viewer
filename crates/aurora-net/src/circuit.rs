@@ -1,8 +1,15 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llmessage/llcircuit.cpp, llmessage/llcircuit.h, newview/llstartup.cpp,
-//   newview/llstartup.h, llmessage/message.cpp, llmessage/message.h
+//   [Firestorm] llmessage/llcircuit.cpp, llmessage/llcircuit.h,
+//   newview/llstartup.cpp, newview/llstartup.h, llmessage/message.cpp,
+//   llmessage/message.h
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llcircuit.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -113,6 +120,11 @@ pub struct Circuit {
     next_seq: u32,
     unacked: HashMap<u32, Unacked>,
     pending_acks: Vec<u32>,
+    /// `mAckCreationTime` (llcircuit.cpp): when the first ack still waiting
+    /// was collected, cleared once the acks go out in a PacketAck (acks
+    /// carried on an outgoing packet leave it as it is, as in the Second
+    /// Life viewer). Read by the last pass, [`Circuit::flush_collected_acks`].
+    acks_since: Option<Instant>,
     last_ack_flush: Instant,
     recent: VecDeque<u32>,
     recent_set: HashSet<u32>,
@@ -156,6 +168,7 @@ impl Circuit {
             next_seq: 1,
             unacked: HashMap::new(),
             pending_acks: Vec::new(),
+            acks_since: None,
             last_ack_flush: Instant::now(),
             recent: VecDeque::with_capacity(DEDUPE_WINDOW),
             recent_set: HashSet::with_capacity(DEDUPE_WINDOW),
@@ -285,7 +298,7 @@ impl Circuit {
         // this also survives a simulator resetting its sequence numbers.
         if flags & PacketFlags::RESENT != 0 && self.recent_set.contains(&seq) {
             if flags & PacketFlags::RELIABLE != 0 {
-                self.pending_acks.push(seq);
+                self.collect_ack(seq);
             }
             return false;
         }
@@ -298,7 +311,7 @@ impl Circuit {
     /// simulator resends it instead of it being lost for good.
     pub fn accept(&mut self, flags: u8, seq: u32) {
         if flags & PacketFlags::RELIABLE != 0 {
-            self.pending_acks.push(seq);
+            self.collect_ack(seq);
         }
         if self.recent_set.contains(&seq) {
             return;
@@ -310,6 +323,13 @@ impl Circuit {
         }
         self.recent.push_back(seq);
         self.recent_set.insert(seq);
+    }
+
+    /// LLCircuitData::collectRAck: the ack waits for the next PacketAck or
+    /// outgoing packet; the first one waiting dates the wait.
+    fn collect_ack(&mut self, seq: u32) {
+        self.pending_acks.push(seq);
+        self.acks_since.get_or_insert_with(Instant::now);
     }
 
     /// Reliable packets given up on since the last call.
@@ -388,8 +408,36 @@ impl Circuit {
         }
     }
 
-    pub fn flush_acks(&mut self, sock: &impl DatagramOut, stats: &NetStats) {
+    /// The last ack pass, when the session ends: LLCircuit::sendAcks, which
+    /// LLAppViewer::idleNetwork runs once more in the frame that read the
+    /// LogoutReply (`processAcks(AckCollectTime)`, 0.1 s), sends a
+    /// circuit's acks, all of them, only once the first of them has waited
+    /// longer than that, counted from when the circuit's collection began.
+    /// When it began more recently, they go with the circuits (usually the
+    /// LogoutReply's own; LLMessageSystem::sendMessage's piggybacking can
+    /// empty the list and keep `mAckCreationTime`, which collectRAck does
+    /// not reset, and then the fresh ack goes out too): the main loop stops
+    /// on `forceQuit`, and neither
+    /// `end_messaging_system` nor ~LLCircuitData sends anything. True when
+    /// acks were due and the socket took every PacketAck.
+    pub fn flush_collected_acks(&mut self, now: Instant, sock: &impl DatagramOut, stats: &NetStats) -> bool {
+        let waited = self.acks_since.is_some_and(|since| now.duration_since(since) > ACK_FLUSH_INTERVAL);
+        waited && !self.pending_acks.is_empty() && self.flush_acks(sock, stats)
+    }
+
+    /// When the first ack still waiting was collected (tests).
+    #[cfg(test)]
+    pub fn date_acks(&mut self, since: Instant) {
+        self.acks_since = Some(since);
+    }
+
+    /// Sends every pending ack in PacketAck batches and forgets them, each
+    /// batch tried even when the socket refused an earlier one, as
+    /// LLCircuit::sendAcks does. True when the socket took every batch.
+    pub fn flush_acks(&mut self, sock: &impl DatagramOut, stats: &NetStats) -> bool {
         self.last_ack_flush = Instant::now();
+        self.acks_since = None;
+        let mut sent = true;
         while !self.pending_acks.is_empty() {
             let n = self.pending_acks.len().min(250);
             let ids: Vec<u32> = self.pending_acks.drain(..n).collect();
@@ -405,8 +453,9 @@ impl Circuit {
             build_raw(&w.buf, false, seq, false, false, &[], &mut buf);
             crate::probe::message_out(&w.buf, buf.len());
             self.buf = buf;
-            self.raw_send(sock, stats);
+            sent &= self.raw_send(sock, stats);
         }
+        sent
     }
 
     /// Start a ping; returns the ping id and the oldest unacked sequence.
@@ -891,5 +940,61 @@ mod tests {
         assert!(!c.is_unacked(seq), "given up after the third resend's wait");
         assert_eq!(c.take_dropped(), vec![seq]);
         assert_eq!(stats.resent.load(Ordering::Relaxed), 3);
+    }
+
+    /// A socket that refuses the first `refused` datagrams and counts the
+    /// writes tried.
+    struct Refusing {
+        refused: usize,
+        tried: std::cell::Cell<usize>,
+    }
+
+    impl Refusing {
+        fn new(refused: usize) -> Self {
+            Self {
+                refused,
+                tried: Default::default(),
+            }
+        }
+    }
+
+    impl DatagramOut for Refusing {
+        fn try_send_to(&self, buf: &[u8], _: SocketAddr) -> std::io::Result<usize> {
+            let n = self.tried.get();
+            self.tried.set(n + 1);
+            if n < self.refused {
+                Err(std::io::ErrorKind::WouldBlock.into())
+            } else {
+                Ok(buf.len())
+            }
+        }
+    }
+
+    /// The last ack pass says whether the socket took every PacketAck: a
+    /// refused batch makes it false, and the later batches are still tried
+    /// (LLCircuit::sendAcks sends each one), the acks forgotten either way.
+    #[test]
+    fn the_last_ack_pass_reports_a_refused_packet_ack() {
+        let now = Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(1)).expect("uptime");
+        for (refused, expected) in [(0, true), (1, false), (2, false)] {
+            let stats = NetStats::default();
+            let mut c = circuit();
+            (0..300).for_each(|seq| c.collect_ack(seq));
+            c.date_acks(long_ago);
+            let sock = Refusing::new(refused);
+            assert_eq!(c.flush_collected_acks(now, &sock, &stats), expected, "{refused} refused");
+            assert_eq!(sock.tried.get(), 2, "both batches tried");
+            assert_eq!(stats.send_errors.load(Ordering::Relaxed), refused as u64);
+            assert_eq!(c.pending_ack_count(), 0);
+        }
+        // acks collected within the collection time wait for the circuit
+        let stats = NetStats::default();
+        let mut c = circuit();
+        c.collect_ack(1);
+        c.date_acks(now);
+        let sock = Refusing::new(0);
+        assert!(!c.flush_collected_acks(now, &sock, &stats));
+        assert_eq!((sock.tried.get(), c.pending_ack_count()), (0, 1));
     }
 }

@@ -47,7 +47,22 @@ pub const BAKES: [(usize, &str, Uuid); 11] = [
 
 /// Map a "use baked texture" UUID to its texture-entry slot.
 pub fn bake_slot_for(id: &Uuid) -> Option<(usize, &'static str)> {
-    BAKES.iter().find(|(_, _, u)| u == id).map(|(i, n, _)| (*i, *n))
+    // The eleven reserved IDs have distinct first bytes. Most texture
+    // lookups on a worn object can stop there. Check every byte on a hit.
+    const BY_FIRST_BYTE: [u8; 256] = {
+        let mut table = [u8::MAX; 256];
+        let mut i = 0;
+        while i < BAKES.len() {
+            let byte = BAKES[i].2.as_bytes()[0] as usize;
+            assert!(table[byte] == u8::MAX && i < u8::MAX as usize);
+            table[byte] = i as u8;
+            i += 1;
+        }
+        table
+    };
+    let index = BY_FIRST_BYTE[id.as_bytes()[0] as usize];
+    let &(slot, name, actual) = BAKES.get(index as usize)?;
+    (*id == actual).then_some((slot, name))
 }
 
 pub fn bake_name(te_index: usize) -> Option<&'static str> {
@@ -277,10 +292,43 @@ const FILES: &[(&str, &[u8])] = character_files![
     "avatar_eye.llm",
 ];
 
+/// Byte equality for const contexts (`str`'s `PartialEq` is not const yet).
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl AvatarLibrary {
     /// One of the avatar definition files, by its name in `assets/character`.
     pub fn file(name: &str) -> Option<&'static [u8]> {
         FILES.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+    }
+
+    /// `avatar_skeleton.xml`, from its one copy in [`FILES`]: the import
+    /// paths read it from here instead of including the file again (each
+    /// own `include_bytes!` put another copy in the binary; it was there
+    /// six times). Const, so the plug-in file tables can take their
+    /// skeleton entry from it; never inlined, so no other codegen unit
+    /// touches [`FILES`].
+    #[inline(never)]
+    pub const fn skeleton_xml() -> &'static [u8] {
+        let mut i = 0;
+        while i < FILES.len() {
+            if bytes_eq(FILES[i].0.as_bytes(), b"avatar_skeleton.xml") {
+                return FILES[i].1;
+            }
+            i += 1;
+        }
+        panic!("avatar_skeleton.xml is in FILES")
     }
 
     pub fn load() -> AvatarLibrary {
@@ -457,6 +505,14 @@ impl AvatarLibrary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_matching_bake_prefix_never_substitutes_a_regular_texture() {
+        for (slot, name, id) in BAKES {
+            assert_eq!(bake_slot_for(&id), Some((slot, name)));
+            assert_eq!(bake_slot_for(&Uuid::from_u128(id.as_u128() ^ 1)), None);
+        }
+    }
 
     #[test]
     fn first_person_attachment_flags_include_bento_facial_points() {
