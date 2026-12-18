@@ -52,6 +52,7 @@ FIELD = re.compile(r'(\w+): ("(?:[^"\\]|\\.)*"|!\d+|[\w.-]+)')
 # LLVM writes a backslash as \\ and other bytes as \XX
 HEX = re.compile(r'\\(\\|[0-9A-Fa-f]{2})')
 LEGACY_HASH = re.compile(r'17h[0-9a-f]{16}E$')
+META_ID = re.compile(r'^!(\d+) = ')
 
 
 def unquote(value):
@@ -92,11 +93,13 @@ def demangle_legacy(symbol):
 
 
 def strip_generics(name):
+    """`name` without its generic arguments: `f<fn() -> u32>` is `f` (the
+    `>` of a return arrow closes nothing)."""
     out, depth = [], 0
-    for ch in name:
+    for i, ch in enumerate(name):
         if ch == '<':
             depth += 1
-        elif ch == '>' and depth:
+        elif ch == '>' and depth and not (i and name[i - 1] == '-'):
             depth -= 1
         elif not depth:
             out.append(ch)
@@ -114,13 +117,15 @@ def short_path(directory, filename):
     if low.startswith(root):
         return path[len(root):]
     # ~/.cargo/registry/src/<index>/<crate-version>/…, or a remapped
-    # …/registry/<hash>/<crate-version>/…; git checkouts likewise
-    for marker in ('/registry/', '/git/checkouts/'):
-        k = low.find(marker)
-        if k >= 0:
-            parts = path[k + len(marker):].split('/')
-            skip = 2 if parts[0].lower() == 'src' else 1
-            return '/'.join(parts[skip:]) or path
+    # …/registry/<hash>/<crate-version>/…
+    k = low.find('/registry/')
+    if k >= 0:
+        parts = path[k + len('/registry/'):].split('/')
+        skip = 2 if parts[0].lower() == 'src' else 1
+        return '/'.join(parts[skip:]) or path
+    k = low.find('/git/checkouts/')
+    if k >= 0:
+        return git_path(path[k + len('/git/checkouts/'):].split('/')) or path
     k = low.find('/library/')
     if k >= 0 and ('rustc' in low or 'rustlib' in low):
         return 'std:' + path[k + len('/library/'):]
@@ -128,6 +133,22 @@ def short_path(directory, filename):
     if k >= 0:
         return path[k + 1:]
     return path
+
+
+def git_path(parts):
+    """`<repository>-<hash>/<revision>/<crate folder>/src/…` of a Git
+    dependency as `<crate>@<revision>/src/…`: its crate is the folder above
+    `src`, or the repository when the crate is at its root."""
+    if len(parts) < 3:
+        return ''
+    repository = re.sub(r'-[0-9a-f]{16}$', '', parts[0])
+    revision, rest = parts[1], parts[2:]
+    if 'src' in rest:
+        at = rest.index('src')
+    else:
+        at = 1 if len(rest) > 1 else 0  # build.rs and the like, at the crate's root
+    crate = rest[at - 1] if at else repository
+    return f'{crate}@{revision}/' + '/'.join(rest[at:])
 
 
 def origin(path):
@@ -138,15 +159,18 @@ def origin(path):
     if path.startswith('target/'):
         return 'build output'
     head = path.split('/', 1)[0]
+    if '@' in head:
+        return head.split('@', 1)[0]
     m = re.match(r'(.+?)-\d+\.\d+', head)
     return m.group(1) if m else head
 
 
 def parse(path):
     """The definitions of one .ll file (symbol, lines, debug id) and its
-    debug metadata."""
+    debug metadata. Stops the script on a file cut short."""
     funcs, meta = [], {}
     current, start, dbg = None, 0, None
+    flags, last_id, line = False, -1, '\n'
     with open(path, 'r', encoding='utf-8', errors='replace') as f:
         for n, line in enumerate(f):
             if current is not None:
@@ -165,7 +189,33 @@ def parse(path):
                 m = META.match(line)
                 if m:
                     meta[m.group(1)] = (m.group(2), m.group(3))
+                m = META_ID.match(line)
+                if m:
+                    last_id = max(last_id, int(m.group(1)))
+                elif line.startswith('!llvm.module.flags'):
+                    flags = True
+    check_complete(path, funcs, current, flags, last_id, line)
     return funcs, meta
+
+
+def check_complete(path, funcs, current, flags, last_id, last_line):
+    """A module LLVM finished writing ends with its named metadata
+    (`!llvm.module.flags`) and then its numbered nodes, in order: a file cut
+    short (rustc killed, disk full) lacks them, or the subprograms of its
+    functions. Cargo's own exit code cannot tell, it fails at the link
+    anyway."""
+    used = max((int(d) for _, _, d in funcs if d is not None), default=-1)
+    problems = []
+    if current is not None:
+        problems.append(f'{current} cut short')
+    if not flags:
+        problems.append('no !llvm.module.flags')
+    if used > last_id:
+        problems.append(f'debug node !{used} missing, the last one is !{last_id}')
+    if not last_line.endswith('\n'):
+        problems.append('its last line cut short')
+    if problems:
+        sys.exit(f'{path}: incomplete IR (' + '; '.join(problems) + '); the .ll files are kept')
 
 
 def describe(dbg, meta, cache):
@@ -233,6 +283,8 @@ def build(args, profile_dir):
     if not files:
         sys.exit(f'cargo exited with {code} and wrote no .ll file: see its errors above')
     if code:
+        # expected: the link has no objects to link; a rustc that failed
+        # earlier leaves a cut .ll file, which `parse` refuses
         print(f'cargo exited with {code}: expected, the link has no objects to link', flush=True)
     return files, seconds, ' '.join(command)
 
