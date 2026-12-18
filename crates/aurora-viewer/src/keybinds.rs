@@ -1996,20 +1996,6 @@ pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<
     })
 }
 
-/// The auto-repeat of a key held before a modifier (W walking, then Ctrl
-/// for Ctrl+R) is no shortcut press: it keeps its hold, as
-/// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
-/// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
-/// repeats Ctrl instead. The window event handler gives such a repeat to
-/// nothing else, egui included (its Undo, gestures, Close Window): Aurora's
-/// own, since the Second Life viewer and Firestorm do not shield a held key
-/// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
-/// on Windows. A first press, or the repeat of a key the viewer does not
-/// hold (the R of a held Ctrl+R), still reaches the shortcuts.
-pub fn held_repeat(repeat: bool, input: &Input, down: &HashSet<Input>) -> bool {
-    repeat && down.contains(input)
-}
-
 /// Legacy single-key HUD setting, read only to migrate older settings files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoldKey {
@@ -2328,6 +2314,22 @@ impl KeyBindings {
             .map(|(a, _)| *a)
             .collect()
     }
+
+    /// The auto-repeat of a key held before a modifier (W walking, then Ctrl
+    /// for Ctrl+R) is no shortcut press: it keeps its hold, as
+    /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
+    /// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
+    /// repeats Ctrl instead. The window event handler gives such a repeat to
+    /// nothing else, egui included (its Undo, gestures, Close Window): Aurora's
+    /// own, since the Second Life viewer and Firestorm do not shield a held key
+    /// from accelerators on repeat (`mKeyHandledByUI`) and never get that repeat
+    /// on Windows. A first press, or the repeat of a key the viewer does not
+    /// hold (the R of a held Ctrl+R), still reaches the shortcuts. Only a key
+    /// held for a world control counts, not one held only for the HUD drag:
+    /// the viewer holds that key in a text field too, where its repeat types.
+    pub fn held_repeat(&self, repeat: bool, input: &Input, down: &HashSet<Input>) -> bool {
+        repeat && down.contains(input) && self.held_actions_of(input).iter().any(|a| *a != Action::HudDrag)
+    }
 }
 
 #[cfg(test)]
@@ -2336,16 +2338,20 @@ mod tests {
     use crate::build::ui::Shortcut;
 
     /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
-    /// its hold instead of reaching Close Window or a command key.
+    /// its hold instead of reaching Close Window or a command key. A HUD
+    /// drag key held in a text field keeps repeating there.
     #[test]
     fn a_held_key_repeat_is_no_shortcut_press() {
-        let (w, r) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR));
-        let mut down = HashSet::from([w.clone()]);
-        assert!(held_repeat(true, &w, &down), "W repeating while walking");
-        assert!(!held_repeat(false, &w, &down), "a press is no repeat");
-        assert!(!held_repeat(true, &r, &down), "the R of a held Ctrl+R is not held");
+        let mut kb = KeyBindings::default();
+        let (w, r, b) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR), Input::key(KeyCode::KeyB));
+        kb.set(Action::HudDrag, 0, Some(Binding::plain(b.clone())));
+        let mut down = HashSet::from([w.clone(), b.clone()]);
+        assert!(kb.held_repeat(true, &w, &down), "W repeating while walking");
+        assert!(!kb.held_repeat(false, &w, &down), "a press is no repeat");
+        assert!(!kb.held_repeat(true, &r, &down), "the R of a held Ctrl+R is not held");
+        assert!(!kb.held_repeat(true, &b, &down), "B held for the HUD drag types in a text field");
         down.clear();
-        assert!(!held_repeat(true, &w, &down), "a key the viewer does not hold");
+        assert!(!kb.held_repeat(true, &w, &down), "a key the viewer does not hold");
     }
 
     #[test]

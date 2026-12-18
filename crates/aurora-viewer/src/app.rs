@@ -28946,9 +28946,9 @@ impl ApplicationHandler for App {
             _ => None,
         };
         // W held for walking, then Ctrl+R: W's repeat keeps its hold and
-        // reaches neither egui nor a shortcut (keybinds::held_repeat)
+        // reaches neither egui nor a shortcut (KeyBindings::held_repeat)
         let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
-            if bound_key.is_some_and(|code| crate::keybinds::held_repeat(ke.repeat, &Input::key(code), &self.down)));
+            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down)));
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
