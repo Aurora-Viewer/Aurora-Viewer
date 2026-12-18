@@ -335,6 +335,8 @@ struct FrameU {
     photo: [f32; 4],
     /// x: the material textures' mip bias (main view under FSR drawing the
     /// world smaller, [`crate::fsr::mip_bias`]); 0 in every other pass.
+    /// y: 1 when the objects fade at the edge of the draw distance.
+    /// zw: this frame's jitter in pixels, y down (`taa_jitter`).
     tex_lod: [f32; 4],
     /// x: 1 when the shading reads the soft shadows' mask (main view only);
     /// y: the share of the light the sun's shadows let through
@@ -3182,7 +3184,9 @@ pub(crate) struct Backend {
     /// `CullCounts::seq` of the last counts read for the probe's statistics.
     probe_counts_seq: u64,
     groups: FrameGroups,
-    gbuf_group: Option<wgpu::BindGroup>,
+    /// The G-buffer with the traced reflections' images, one for each of the
+    /// mirror rays' two (`ReflectTargets::sharp`).
+    gbuf_group: Option<[wgpu::BindGroup; 2]>,
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
     dummies: Dummies,
     lin_clamp: wgpu::Sampler,
@@ -10855,22 +10859,24 @@ impl Backend {
         self.gbuf_group = self.targets.gbuf.as_ref().map(|g| {
             let traced = self.targets.rt.as_ref().and_then(|t| t.reflect.as_ref());
             let black = &self.dummies.black;
-            let views = [
-                g,
-                traced.map_or(black, |t| &t.sharp),
-                traced.map_or(black, |t| &t.gloss),
-                traced.map_or(black, |t| &t.base),
-            ];
-            let entries = views.map(wgpu::BindingResource::TextureView);
-            let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
-                .into_iter()
-                .zip(0..)
-                .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
-                .collect();
-            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("gbuffer"),
-                layout: &self.gbuf_layout,
-                entries: &entries,
+            [0, 1].map(|which| {
+                let views = [
+                    g,
+                    traced.map_or(black, |t| &t.sharp[which]),
+                    traced.map_or(black, |t| &t.gloss),
+                    traced.map_or(black, |t| &t.base),
+                ];
+                let entries = views.map(wgpu::BindingResource::TextureView);
+                let entries: Vec<wgpu::BindGroupEntry<'_>> = entries
+                    .into_iter()
+                    .zip(0..)
+                    .map(|(resource, binding)| wgpu::BindGroupEntry { binding, resource })
+                    .collect();
+                self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gbuffer"),
+                    layout: &self.gbuf_layout,
+                    entries: &entries,
+                })
             })
         });
         self.ssao_groups = self.targets.ao.as_ref().map(|(raw, _, _, _)| {
@@ -15672,6 +15678,10 @@ impl Backend {
         if self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
         }
+        // where the jitter moved the image, for what must not follow it (the
+        // grain of a normal map, object.wgsl `eval_material_base`)
+        main.tex_lod[2] = self.taa_jitter.x;
+        main.tex_lod[3] = self.taa_jitter.y;
         // the objects fade at the edge of the draw distance: only where the
         // GPU culls them, which says how much of each goes
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
@@ -15905,6 +15915,12 @@ impl Backend {
         // (common.wgsl LAYER_LYING_OFF, object.wgsl `texel_lies`)
         if crate::rt_shadows::ab_lying_off() {
             main.light_sets.mode[3] |= 0x8000;
+        }
+        // `AURORA_RT_AB`'s `grain` taken out: the reflections' roughness is
+        // the material's own on a normal map's grain too, as it was
+        // (common.wgsl GRAIN_OWN_OFF, object.wgsl `eval_material_base`)
+        if crate::rt_shadows::ab_grain_off() {
+            main.light_sets.mode[3] |= 0x10000;
         }
         // the traced reflections take the place of the shading's reflection
         // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
@@ -20147,6 +20163,8 @@ impl Backend {
         }
         water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
+        // (the frame filled `Fsr::before_blend`, below)
+        let fsr_before_blend;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
             // mark for it): its surface whole, after the copy and before
@@ -20172,10 +20190,44 @@ impl Backend {
                 .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
             // (multisampled, that part resolves straight into the copy)
             let into = water_copy.map(|(_, (_, copy))| copy);
-            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
-            bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
-            if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
+            // (the mirror rays' image this frame wrote)
+            let gbuf_group = self
+                .gbuf_group
+                .as_ref()
+                .map(|g| &g[self.rt.as_ref().map_or(0, |rt| rt.mirror_written())]);
+            let reflections = match (self.settings.ssr, ssr_pipe, gbuf_group) {
+                (true, Some(ssr), Some(gbg)) => Some((ssr, gbg)),
+                _ => None,
+            };
+            // FSR's generated reactive mask marks what the water, the
+            // blended faces and the particles changed: where it does, FSR
+            // keeps little of its history. It compared the final colour
+            // with `scene_copy`, taken before the reflections and the wet
+            // ground drawn here: a polished face showing a lamp was marked
+            // like a blended one, so each frame's jitter showed on it, as
+            // sparkles on a grained mirror and a crawl along a reflection's
+            // outline. On a frame that draws them and the mask, the mask's
+            // copy is taken after them (`Fsr::before_blend`: a texture FSR
+            // has free until its own passes).
+            let mask_copy = self.taa.as_ref().and_then(|taa| {
+                let (fsr, _) = taa.fsr.as_ref()?;
+                let dlss = taa.dlss.as_ref().is_some_and(|(dlss, _)| dlss.on());
+                let drawn = match &taa.metalfx {
+                    Some((metalfx, _)) => metalfx.reads_reactive(),
+                    None => crate::fsr::reactive_on(),
+                };
+                let copy = fsr.before_blend();
+                let fits = self.targets.color_msaa.is_none() && copy.size() == self.targets.color_tex.size();
+                // (AURORA_RT_AB's `mask`: the scene copy, as before)
+                let wanted = (reflections.is_some() || rain_wet) && !crate::rt_shadows::ab_mask_off();
+                (drawn && !dlss && fits && wanted).then_some(copy)
+            });
+            fsr_before_blend = mask_copy.is_some();
+            let whole = water_copy.is_none() && mask_copy.is_none();
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && whole, into);
+            bind_mesh(&mut pass, &self.groups.b);
+            if let Some((ssr, gbg)) = reflections {
                 pass.set_pipeline(ssr);
                 pass.set_bind_group(3, gbg, &[]);
                 pass.draw(0..3, 0..1);
@@ -20184,7 +20236,7 @@ impl Backend {
             // things drawn after
             pass_mark(&mut pass, MARK_WET_BEGIN);
             if rain_wet {
-                match (&self.pipelines.rain_wet_g, &self.gbuf_group) {
+                match (&self.pipelines.rain_wet_g, gbuf_group) {
                     (Some(pipe), Some(gbg)) => {
                         pass.set_pipeline(pipe);
                         pass.set_bind_group(3, gbg, &[]);
@@ -20195,17 +20247,25 @@ impl Backend {
             }
             // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            if let Some((water_group, (copy_tex, _))) = water_copy {
+            if !whole {
                 drop(pass);
-                if self.targets.color_msaa.is_none() {
+                if let Some(copy) = mask_copy {
+                    encoder.copy_texture_to_texture(self.targets.color_tex.as_image_copy(), copy.as_image_copy(), copy.size());
+                }
+                if let Some((_, (copy_tex, _))) = water_copy.filter(|_| self.targets.color_msaa.is_none()) {
                     encoder.copy_texture_to_texture(
                         self.targets.color_tex.as_image_copy(),
                         copy_tex.as_image_copy(),
                         self.targets.scene_copy_tex.size(),
                     );
                 }
-                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
-                bind_mesh(&mut pass, water_group);
+                let label = if water_copy.is_some() {
+                    "scene b, water on"
+                } else {
+                    "scene b, reflections on"
+                };
+                pass = begin_scene_b(&mut encoder, &self.targets, label, last, false);
+                bind_mesh(&mut pass, water_copy.map_or(&self.groups.b, |(water_group, _)| water_group));
             }
             let (water_pipe, water_unclipped) = match &folded_water {
                 Some(set) => (&set.water, set.unclipped.as_ref()),
@@ -20664,7 +20724,7 @@ impl Backend {
                     (None, Some((metalfx, _))) => {
                         fsr.encode_depth(&self.queue, &mut encoder);
                         if metalfx.reads_reactive() {
-                            fsr.encode_reactive(&self.queue, &mut encoder);
+                            fsr.encode_reactive(&self.queue, &mut encoder, fsr_before_blend);
                         }
                         let frame = crate::metalfx::Frame {
                             motion_reproj: main.motion_reproj,
@@ -20736,6 +20796,7 @@ impl Backend {
                             reset: reset || was_on,
                             motion_on: taa_motion_now(),
                             sharpness: self.settings.fsr_sharpness,
+                            before_blend: fsr_before_blend,
                         },
                     );
                 }
@@ -24826,6 +24887,63 @@ mod tests {
         // (every kind of face is on screen: well over a tenth of the samples)
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert_eq!(differ, 0, "samples whose scene depth is not the prepass depth, of {drawn} drawn");
+    }
+
+    /// A normal map's grain no larger than a pixel widens the roughness the
+    /// traced reflections choose their rays by; the face's own turn and a
+    /// relief drawn over several pixels do not: a polished grained panel
+    /// takes no mirror ray a pixel, a polished rim and a polished bump keep
+    /// theirs (#5745). The grain is read from the map, a level above the
+    /// one a pixel resolves, at the point the pixel's centre shows without
+    /// the anti-aliasing's jitter: the same answer at every frame of a still
+    /// view. Measured between the frame's jittered samples it changed with
+    /// each, and a polished pebbled frame took a mirror ray on one frame in
+    /// nine: flashes at the jitter's pace. The widened roughness stays one
+    /// the glossy rays take whole: past it the probes' image, which is not
+    /// the room's own, showed a grained panel paler than the dark room
+    /// around it. `AURORA_RT_AB`'s `grain` takes it out again.
+    #[test]
+    fn a_normal_maps_grain_widens_the_roughness_the_reflections_read() {
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
+        assert!(common.contains("const GRAIN_OWN_OFF: u32 = 0x10000u;"));
+        // (a relief drawn over two pixels a texel or more is no grain)
+        assert!(common.contains("const GRAIN_TEXELS_FROM: f32 = 0.5;"));
+        assert!(common.contains("const GRAIN_TEXELS_ALL: f32 = 1.0;"));
+        assert!(common.contains("const GRAIN_LOD: f32 = 1.0;"));
+        // (the grain leaves the face to the glossy rays, which show the room:
+        // no further than the roughness their share is whole to)
+        assert!(common.contains("const GRAIN_ROUGH_MAX: f32 = 0.45;"));
+        assert!(include_str!("shaders/ssr.wgsl").contains("(1.0 - smoothstep(0.45, 0.6, roughness))"));
+        assert!(common.contains("fn frame_jitter() -> vec2<f32> {"));
+        assert!(common.contains("return frame.tex_lod.zw;"));
+        for line in [
+            "if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
+            "let texels = max(length(across * map_size), length(down * map_size));",
+            "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
+            "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
+            "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
+            "let grain = toksvig_variance(length(wide)) * share;",
+            "m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));",
+        ] {
+            assert!(object.contains(line), "object.wgsl lacks `{line}`");
+        }
+        // (nothing of it is measured between two of the frame's samples)
+        assert!(!object.contains("face_turn"));
+        // (the reflections' roughness is set before the highlights' widens
+        // the material's)
+        let own = object
+            .find("m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));")
+            .expect("the grain's line");
+        let highlights = object
+            .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")
+            .expect("the highlights' line");
+        assert!(own < highlights);
+        let renderer = include_str!("renderer.rs");
+        assert!(renderer.contains("if crate::rt_shadows::ab_grain_off() {"));
+        assert!(renderer.contains("main.light_sets.mode[3] |= 0x10000;"));
+        assert!(renderer.contains("main.tex_lod[2] = self.taa_jitter.x;"));
+        assert!(renderer.contains("main.tex_lod[3] = self.taa_jitter.y;"));
     }
 
     /// The traced reflections take the shading's reflection out of the lit

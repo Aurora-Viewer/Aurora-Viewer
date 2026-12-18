@@ -6339,6 +6339,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle\|large` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10°; `large`: the pebbles thirty pixels wide |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
@@ -16157,6 +16158,35 @@ What the inventory must show with these scenarios:
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
 
+  The reflections' names:
+  - `grain`: a normal map whose texels are no larger than a pixel widens
+    the roughness the reflections choose their rays by, by the variance of
+    its normals within the pixel, read from the map itself at a point the
+    anti-aliasing's jitter does not move (object.wgsl
+    `eval_material_base`, `GRAIN_TEXELS_FROM`, `GRAIN_LOD`), no further
+    than the glossy rays take whole (`GRAIN_ROUGH_MAX`); then the
+    material's own, as since #5745: a polished surface with a fine grain
+    sends one mirror ray a pixel and shows bright dots where a few of them
+    meet a lamp (the demos of `AURORA_DEMO_GLITTER=1` and `pebble`).
+  - `steady`: a mirror ray keeps last frame's reflection where the normal
+    turns fast from one pixel to the next (rt_reflect.wgsl `mirror_kept`,
+    `MIRROR_TURN_FROM`); then each frame's ray alone, as before: under an
+    anti-aliasing the frame's sub-pixel offset sends the ray another way
+    at each frame, and a relief seen close, a thin rod or a rim sparkles
+    in a still view (the demos of `AURORA_DEMO_GLITTER=close` and
+    `rods`).
+  - `mask`: under FSR, the generated reactive mask compares the final
+    colour with the scene taken once the reflections and the wet ground
+    are drawn over the opaque faces (fsr.rs `before_blend`), and marks
+    what the water, the blended faces and the particles changed; then
+    with the scene copy, taken before the reflections, as before: every
+    pixel a reflection brightened was marked like a blended face, FSR
+    kept little of its history there and each frame's jitter showed, as
+    sparkles on a polished grain and a crawl along a lamp's outline in a
+    mirror (the demos of `AURORA_DEMO_GLITTER`, `large` for the
+    outlines). MetalFX with its reactive mask takes the same copy and
+    the same switch; nothing changes under another anti-aliasing.
+
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
@@ -16890,7 +16920,10 @@ What the inventory must show with these scenarios:
     sphere's highlight shows no checkerboard at 3x zoom.
   - `AURORA_FSR_REACTIVE=0` drops the reactive mask generated from the
     scene before and after the blended faces: glass and particles then
-    leave trails when they move.
+    leave trails when they move. The scene before them has the
+    reflections of its opaque faces and the wet ground (fsr.rs
+    `before_blend`): the mask leaves those to FSR's history
+    (`AURORA_RT_AB=mask` shows it marking them, as it did).
   - `AURORA_FSR_BLEND_MOTION=0` drops the depth and motion the blended
     faces covered from 10 % give FSR: the edges of a glass panel turn
     jagged. DLSS frame generation with Ray Reconstruction reads the same
@@ -17417,6 +17450,99 @@ What the inventory must show with these scenarios:
   of the two faces does not run into each other in blocks along the edge
   (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
   from the traced pixels of the same facing as well as the same depth).
+- **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
+  the room's south wall, four panels 0.9 m wide with a grain normal map
+  (128 texels a side, each tilted its own way up to 40°, repeated so that
+  a texel is 2.3 mm: under a pixel from the start position; the scene's
+  normal maps take a mip chain, as every texture of the grid). From the
+  right: a metal at a roughness of 0.05, 0.12 and 0.3, then a dark
+  non-metal at 0.05. Before the east wall, three polished rods 1, 2.5
+  and 5 cm across; on the north wall, a thin white emissive strip. Our
+  avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
+  AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` (and the
+  shadows and the reflections on, which the traced reflections need: as
+  saved, or `AURORA_SHADOWS=3 AURORA_SSR=1`), under TAA
+  (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`, with
+  `AURORA_DLSS=0` or `AURORA_METALFX=0` where the saved settings have DLSS
+  or MetalFX on: they would draw in FSR's place): the panels
+  keep the dark room's colours in an even sheen, with no bright dot, and
+  nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady+mask,off` (the switch of
+  the counts below: the three changes taken out) the two most polished
+  ones are strewn with dots, pink and cyan where a pixel's mirror ray
+  meets a neon, that change at every frame. Two counts on the right panel
+  (8,925 pixels). At frame 2500, the pixels more than 25 levels over the
+  median of the 7 × 7 around them: 696 under TAA, 317 under FSR with 88
+  over 50 levels; none without the switch. Over frames 2500 to 2535, the
+  pixels whose brightest level less their darkest passes 16: 2,079 under
+  TAA, 3,484 under FSR with 208 over 80; none without the switch. Under
+  FSR most of it came from its reactive mask, which marked the
+  reflections (the `mask` name of `AURORA_RT_AB`): with
+  `AURORA_RT_AB=grain+steady,off`, the mask right, 79 pixels move there,
+  and 24, 242, 19, 12 and 10 in the scenes below. A grain
+  a pixel cannot resolve is a roughness: the reflections read it as one
+  (object.wgsl `eval_material_base`), from the map itself and at a point
+  the anti-aliasing's jitter does not move, so that a still pixel keeps
+  one roughness. That roughness stops where the glossy rays' share is
+  whole (common.wgsl `GRAIN_ROUGH_MAX`): the panel reflects the room
+  itself, blurred, and its mean colour stays the one of the picture with
+  the switch (36, 23, 29 against 36, 27, 30 on the right panel); left to
+  the probes' image past it, the panels showed a pale grey (50, 47, 47)
+  in the dark room. Check with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps
+  are drawn over many pixels and must mirror as before (the same picture
+  with and without `AURORA_RT_AB=grain,off`), `AURORA_DEMO_SATIN=1` (the
+  same strips: 6 pixels of 80,000 differ by more than 10 levels) and `AURORA_DEMO_CHROME_RIM=1` (the same rim).
+  **`pebble`**: a pebbled map (512 texels a side, smooth pebbles of 16
+  with flat tops and creases between them, about three pixels each from
+  the start position), as a pebbled leather or a hammered metal seen from
+  a few metres. The same counts over frames 2500 to 2535: no pixel of the
+  right panel moves by more than 16 levels, under TAA or under FSR, the
+  relief soft in an even sheen; with the switch
+  1,110 move under TAA, and 2,418 under FSR with 138 over 80. This is the
+  scene of the grain's measure: taken between the frame's samples (the
+  turn of the mapped normal from a pixel to the next), it followed the
+  jitter, a pebble's flat top read as a mirror on one frame of the
+  jitter's cycle and as rough on the others, and the panel kept 39 pixels
+  that flashed every 9 frames under FSR, as a pebbled frame did on the
+  grid. **`gentle`**: the fine grain tilted under 10°, a brushed finish.
+  An 8-bit map cannot tell such a grain from its own rounding (common.wgsl
+  `toksvig_variance`): it keeps its mirror rays, and their memory steadies
+  it. Over the same frames 110 pixels of the right panel move by more than
+  16 levels under TAA (3 by more than 40): a faint shimmer in the lamp's
+  image; 3 under FSR, none by more than 40. With the switch: 906 and
+  5,590, 2,018 of them by more than 80 under FSR.
+  **`close`**: the same grain a quarter of a time across a panel, each
+  texel 28 mm and a dozen pixels wide, as a hammered rim seen from near: a
+  relief the pixels resolve, which keeps its mirror rays. Over frames 2500
+  to 2535 under TAA, no pixel of the right panel moves by more than 40
+  levels and a handful by more than 16 (2 of 8,925); with
+  the switch 529 move by more than 16 and 23 by more
+  than 40, the relief's glints crawling in a still view. Under FSR one
+  moves by more than 16, 620 with the switch (26 by more than 80), and
+  48 with `AURORA_RT_AB=mask,off`, the mask alone as it was.
+  Without an anti-aliasing (`AURORA_AA=0`) nothing moves either way: the
+  frame's offset is what sent each mirror ray elsewhere. **`rods`**: our
+  avatar faces the east wall, the rods to its left, 1, 2.5 and 5 pixels
+  wide. Over the same frames 4 of their pixels move by more than 16 levels
+  under TAA, 170 with the switch; under FSR none, 478 with the switch
+  (200 by more than 40), and 119 with `AURORA_RT_AB=mask,off`.
+  **`large`**: the pebbled map a tenth of a time across a panel, each
+  pebble 28 cm and some thirty pixels wide: every pebble a mirror that
+  shows a part of the room, a lamp's outline here and there, as a
+  polished frame's wrinkles seen from a hand's width. Over the same
+  frames under FSR no pixel of the right panel moves by more than 16
+  levels; 771 with the switch (80 by more than 80) and 140 with
+  `AURORA_RT_AB=mask,off` (3 by more than 80), beads of dots crawling
+  along the lamps' outlines: the scene of the mask's change. Under TAA
+  3 move by more than 16 (none by more than 40), 338 with the switch.
+  Check with
+  them `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole
+  and as sharp, their outlines smoother; no pixel 30 levels from the
+  picture of `AURORA_RT_AB=steady,off`), `AURORA_DEMO_SATIN=1` (the same
+  picture), `AURORA_DEMO_CHROME_RIM=1` (over frames 1200 to 1223, fewer
+  pixels that move), and the view in motion
+  (`AURORA_DEMO_CAMERA=swing,950,440,30` with `close` and with `pebble`,
+  frames 3020 and 3040: the relief as sharp as without the switch, no
+  trail behind its glints, the pebbled panels an even sheen).
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
@@ -17925,8 +18051,8 @@ What the inventory must show with these scenarios:
   averages it out nor ghosts it. Under FSR (`AURORA_AA=7`,
   `AURORA_FSR_QUALITY`) the passes and their targets are at the render
   size, before the upscale (the log's `targets` line gives it), FSR's
-  reactive mask compares the scene copy with the composited colour as it
-  does with the sorted order, and the temporal blend stays on (FSR takes
+  reactive mask compares the scene before them with the composited colour
+  as it does with the sorted order, and the temporal blend stays on (FSR takes
   this frame's colour on the blended faces, so a static grain would show,
   enlarged and sharpened): check the 8 panes (as smooth as `AURORA_OIT=0`)
   and the coplanar panes of `AURORA_DEMO_ALPHA_PLANES=2,0.5,0` across
