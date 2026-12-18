@@ -253,7 +253,7 @@ fn lists() -> &'static Lists {
 /// their roles.
 pub fn show(ui: &mut egui::Ui, p: &Palette, to_end: bool) {
     let lists = lists();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("about_credits")
         .auto_shrink([false, false])
         .show(ui, |ui| {
