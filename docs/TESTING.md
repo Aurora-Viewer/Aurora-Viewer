@@ -16138,7 +16138,8 @@ What the inventory must show with these scenarios:
     kept little of its history there and each frame's jitter showed, as
     sparkles on a polished grain and a crawl along a lamp's outline in a
     mirror (the demos of `AURORA_DEMO_GLITTER`, `large` for the
-    outlines). Nothing changes under another anti-aliasing.
+    outlines). MetalFX with its reactive mask takes the same copy and
+    the same switch; nothing changes under another anti-aliasing.
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -17406,7 +17407,7 @@ What the inventory must show with these scenarios:
   FSR most of it came from its reactive mask, which marked the
   reflections (the `mask` name of `AURORA_RT_AB`): with
   `AURORA_RT_AB=grain+steady,off`, the mask right, 79 pixels move there,
-  and 35, 242, 19, 12 and 14 in the scenes below. A grain
+  and 24, 242, 19, 12 and 10 in the scenes below. A grain
   a pixel cannot resolve is a roughness: the reflections read it as one
   (object.wgsl `eval_material_base`), from the map itself and at a point
   the anti-aliasing's jitter does not move, so that a still pixel keeps
@@ -17425,7 +17426,7 @@ What the inventory must show with these scenarios:
   a few metres. The same counts over frames 2500 to 2535: no pixel of the
   right panel moves by more than 16 levels, under TAA or under FSR, the
   relief soft in an even sheen; with the switch
-  1,130 move under TAA, and 2,403 under FSR with 136 over 80. This is the
+  1,110 move under TAA, and 2,418 under FSR with 138 over 80. This is the
   scene of the grain's measure: taken between the frame's samples (the
   turn of the mapped normal from a pixel to the next), it followed the
   jitter, a pebble's flat top read as a mirror on one frame of the
@@ -17458,10 +17459,10 @@ What the inventory must show with these scenarios:
   shows a part of the room, a lamp's outline here and there, as a
   polished frame's wrinkles seen from a hand's width. Over the same
   frames under FSR no pixel of the right panel moves by more than 16
-  levels; 752 with the switch (66 by more than 80) and 131 with
-  `AURORA_RT_AB=mask,off` (4 by more than 80), beads of dots crawling
+  levels; 771 with the switch (80 by more than 80) and 140 with
+  `AURORA_RT_AB=mask,off` (3 by more than 80), beads of dots crawling
   along the lamps' outlines: the scene of the mask's change. Under TAA
-  8 move by more than 16 (none by more than 40), 295 with the switch.
+  3 move by more than 16 (none by more than 40), 338 with the switch.
   Check with
   them `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole
   and as sharp, their outlines smoother; no pixel 30 levels from the

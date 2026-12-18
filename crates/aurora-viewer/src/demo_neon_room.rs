@@ -301,19 +301,47 @@ pub fn is_normal_map(id: &Uuid) -> bool {
     *id == TEX_GRAIN || *id == TEX_GRAIN_GENTLE || *id == TEX_PEBBLE
 }
 
+/// A texel's two numbers in -1..1, the same at every run.
+fn hash(x: u32, y: u32, salt: u32) -> f32 {
+    let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFFFF) as f32 / 32767.5 - 1.0
+}
+
+/// The pebbles' height at the point (`x`, `y`) of their map, in texels (`y`
+/// down the image): a pebble a cell, its centre anywhere in the cell, flat
+/// (1) inside and falling to the crease, where the two nearest centres are
+/// as far (the map repeats: the cells wrap).
+fn pebble_height(x: f32, y: f32) -> f32 {
+    let cells = PEBBLE / PEBBLE_CELL;
+    let centre = |cx: i32, cy: i32| {
+        let (wx, wy) = (cx.rem_euclid(cells as i32) as u32, cy.rem_euclid(cells as i32) as u32);
+        (cx as f32 + 0.5 + 0.35 * hash(wx, wy, 3), cy as f32 + 0.5 + 0.35 * hash(wx, wy, 4))
+    };
+    let (u, v) = (x / PEBBLE_CELL as f32, y / PEBBLE_CELL as f32);
+    let (mut near, mut next) = (f32::MAX, f32::MAX);
+    for cy in v.floor() as i32 - 1..=v.floor() as i32 + 1 {
+        for cx in u.floor() as i32 - 1..=u.floor() as i32 + 1 {
+            let (px, py) = centre(cx, cy);
+            let d = (px - u).hypot(py - v);
+            if d < near {
+                (near, next) = (d, near);
+            } else if d < next {
+                next = d;
+            }
+        }
+    }
+    let t = ((next - near) / 0.45).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 /// The panels' normal maps (RGBA, width, height). The grain: each texel's
 /// normal tilted its own way, up to 40° as a glitter finish's flakes, or
 /// under 10° (`gentle`). The pebbles: flat tops that slope down to the
 /// creases between them.
 pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
-    // (a texel's two numbers in -1..1, the same at every run)
-    let hash = |x: u32, y: u32, salt: u32| {
-        let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt.wrapping_mul(0xC2B2_AE35);
-        h ^= h >> 15;
-        h = h.wrapping_mul(0x2C1B_3C6D);
-        h ^= h >> 12;
-        (h & 0xFFFF) as f32 / 32767.5 - 1.0
-    };
     let e = |v: f32| ((v * 0.5 + 0.5) * 255.0) as u8;
     let tilt = if *id == TEX_GRAIN {
         Some(GRAIN_TILT)
@@ -335,39 +363,17 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     if *id != TEX_PEBBLE {
         return None;
     }
-    // A pebble a cell, its centre anywhere in the cell: the height is flat
-    // (1) inside and falls to the crease, where the two nearest centres are
-    // as far (the map repeats: the cells wrap).
-    let cells = PEBBLE / PEBBLE_CELL;
-    let centre = |cx: i32, cy: i32| {
-        let (wx, wy) = (cx.rem_euclid(cells as i32) as u32, cy.rem_euclid(cells as i32) as u32);
-        (cx as f32 + 0.5 + 0.35 * hash(wx, wy, 3), cy as f32 + 0.5 + 0.35 * hash(wx, wy, 4))
-    };
-    let height = |x: f32, y: f32| {
-        let (u, v) = (x / PEBBLE_CELL as f32, y / PEBBLE_CELL as f32);
-        let (mut near, mut next) = (f32::MAX, f32::MAX);
-        for cy in v.floor() as i32 - 1..=v.floor() as i32 + 1 {
-            for cx in u.floor() as i32 - 1..=u.floor() as i32 + 1 {
-                let (px, py) = centre(cx, cy);
-                let d = (px - u).hypot(py - v);
-                if d < near {
-                    (near, next) = (d, near);
-                } else if d < next {
-                    next = d;
-                }
-            }
-        }
-        let t = ((next - near) / 0.45).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
-    };
+    let height = pebble_height;
     let mut px = Vec::with_capacity((PEBBLE * PEBBLE * 4) as usize);
     for y in 0..PEBBLE {
         for x in 0..PEBBLE {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let slope = PEBBLE_CELL as f32 * 0.12;
+            // (+Y up the image, rows run down, as SL normal maps: demo.rs,
+            // the bumps' map)
             let n = Vec3::new(
                 (height(fx - 0.5, fy) - height(fx + 0.5, fy)) * slope,
-                (height(fx, fy - 0.5) - height(fx, fy + 0.5)) * slope,
+                (height(fx, fy + 0.5) - height(fx, fy - 0.5)) * slope,
                 1.0,
             )
             .normalize();
@@ -645,6 +651,26 @@ mod tests {
         let inside = mean(&|k| apart((half - 1, k), (half, k)) + apart((k, half - 1), (k, half)));
         let seam = mean(&|k| apart((PEBBLE - 1, k), (0, k)) + apart((k, PEBBLE - 1), (k, 0)));
         assert!(inside > 0.01 && seam < 2.0 * inside, "seam {seam}, inside {inside}");
+        // the relief the height gives, as SL normal maps (+Y up the image,
+        // rows run down): where the height rises to the right the normal
+        // leans left, and where it rises down the image the normal leans up
+        // it (demo.rs, the bumps' map)
+        let (mut right, mut down, mut sloped) = (0, 0, 0);
+        for y in (0..PEBBLE).step_by(3) {
+            for x in (0..PEBBLE).step_by(3) {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let rise_right = pebble_height(fx + 0.5, fy) - pebble_height(fx - 0.5, fy);
+                let rise_down = pebble_height(fx, fy + 0.5) - pebble_height(fx, fy - 0.5);
+                let n = at(x, y);
+                if rise_right.abs() > 0.05 && rise_down.abs() > 0.05 {
+                    sloped += 1;
+                    right += usize::from(n.x * rise_right < 0.0);
+                    down += usize::from(n.y * rise_down > 0.0);
+                }
+            }
+        }
+        assert!(sloped > 1000, "sloped {sloped}");
+        assert_eq!((right, down), (sloped, sloped), "of {sloped} sloped texels");
         assert_eq!(texture(&NEON[0]), None);
         // two emissive materials, sending light, with a dark base
         for (_, m) in materials() {
