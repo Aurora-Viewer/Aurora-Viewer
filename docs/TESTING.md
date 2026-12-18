@@ -8226,7 +8226,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
 | `AURORA_DEMO_DELIVERY=1\|several\|open\|history` | A Marketplace delivery arriving in Received items: its card under the bell, several at once, "Show in inventory", its history entry |
 | `AURORA_DEMO_PRESENCE=<place>` | Friends' online / offline toasts at one of their six places, waiting under the bell's cards and list |
-| `AURORA_DEMO_FRIEND_PROMPT=1\|later` | Friendship offers in the middle of the screen (#465), one waiting behind the other |
+| `AURORA_DEMO_FRIEND_PROMPT=1\|later\|kept` | Friendship offers in the middle of the screen (#465), one waiting behind the other; those left waiting come back at the next run |
 | `AURORA_DEMO_REGION_MESSAGE=1` | Messages to the whole region in the middle of the screen (#1404), one waiting behind the other |
 | `AURORA_DEMO_SIM_VERSION=1\|on` | The region's simulator version changes during the run: no notice by default, one with `on` |
 | `AURORA_DEMO_OBJECT_IM=off\|region\|parcel\|strict[,returns]` | Objects' messages from near and far, with the filter of Preferences › Privacy set for this run; an object returned, its message hidden with `,returns` |
@@ -9720,14 +9720,22 @@ Viewer's upload window.
   `AURORA_WINDOW_SIZE`; capture with `AURORA_FPS_LIMIT=60` at
   `790,1100,1390,1560,1610,2000`. A very low window (`1280,360`) shows only
   the newest toasts that fit.
-- **`AURORA_DEMO_FRIEND_PROMPT=1|later`**: the friendship offer in the
+- **`AURORA_DEMO_FRIEND_PROMPT=1|later|kept`**: the friendship offer in the
   middle of the screen (#465), turned on for this run only (Preferences ›
   Chat › Toasts is not changed). Nova offers friendship with a message at
   frame 700, Tess without one at 760: Nova's card arrives (it rises, the
   picture pops in, rings pulse, hearts rise for four seconds) and says one
   more offer is waiting; neither offer gets a toast, both wait under the
-  bell. With `later`, Nova's offer is put off at 900 and Tess's card
-  arrives. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
+  bell. With `later`, Nova's offer is put off at 900: the conversation
+  with Nova opens on the offer's card (Accept / Decline), and Tess's card
+  arrives. With `AURORA_DEMO_EXIT=quit` as well, the quit at frame 800 is
+  held by the dialog naming the offers still waiting (`quit-anyway`: the
+  quit goes on, as "Quit anyway"). The offers still
+  waiting when the run ends are kept in the demo account's folder
+  (`waiting_friend_offers.json`), and the next run with this variable
+  shows them again once in the world (entry, card in the middle, card in
+  the conversation); `kept` sends no new offer, to see only those. Without
+  the variable the demo neither reads nor writes that file. Capture with `AURORA_FPS_LIMIT=60` at 800 (and 960 with
   `later`), in `--language en` and `fr`; Preferences › Interface › "Reduce
   animations" leaves the card still.
 - **`AURORA_DEMO_REGION_MESSAGE=1`**: messages to the whole region in the
@@ -10037,13 +10045,15 @@ Viewer's upload window.
   minimize (Hyprland, Sway) keeps the window focused, so nothing is shown
   unless the window is moved away from the screen first.
   `AURORA_DEMO_OPTIONS=3:attention` opens the switches.
-- **`AURORA_DEMO_EXIT=1|cancel|logout|quit`**: opens the modal at frame 650.
+- **`AURORA_DEMO_EXIT=1|cancel|logout|quit|quit-anyway`**: opens the modal at frame 650.
   `1` leaves it interactive; the other modes make the choice at frame 800.
   Take screenshots at `740,900` to compare the blurred background then the
   resumed session or the return to the login. `quit` ends the process at
   frame 800 (capture only 740, without `AURORA_CAPTURE_EXIT`). Combine with
   `AURORA_DEMO_LOGIN=empty` for the login screen: Log out is
   disabled. The choices are simulated offline, with no login request.
+  `quit-anyway` quits as "Quit anyway" does when friendship offers wait
+  (with `AURORA_DEMO_FRIEND_PROMPT`: the offers are kept for the next run).
 - **`AURORA_DEMO_VOICE_PREFS=<modes>`**: comma-separated `avatar`, `raw`
   (AGC, AEC and noise suppression off; high-pass remains enabled), `no-lips`,
   `no-indicators`, `no-self`, `no-dot`, `no-call-visuals`, `no-conversation`.

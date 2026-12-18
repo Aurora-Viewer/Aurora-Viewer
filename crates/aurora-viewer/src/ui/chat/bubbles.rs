@@ -213,6 +213,10 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         super::offer_card::draw_card(ui, env, line, offer, PIC + PIC_GAP);
         return;
     }
+    if let ChatKind::FriendOffer(offer) = line.kind {
+        super::friend_card::draw_card(ui, env, line, offer, PIC + PIC_GAP);
+        return;
+    }
     if let ChatKind::Payment(payment) = line.kind {
         super::payment_card::draw_card(ui, env, line, payment, PIC + PIC_GAP);
         return;

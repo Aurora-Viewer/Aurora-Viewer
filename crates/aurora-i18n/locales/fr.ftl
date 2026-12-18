@@ -1918,6 +1918,17 @@ exit-waiting = Déconnexion en cours…
 exit-logout = Déconnecter
 exit-logout-hint = Terminer la session et revenir à l’écran de connexion.
 exit-quit = Quitter
+friend-exit-title = { $count ->
+    [one] Une demande d'amitié attend
+   *[other] { $count } demandes d'amitié attendent
+    }
+friend-exit-body-kept = { $count ->
+    [one] Ce résident vous a proposé son amitié et attend votre réponse. Si vous partez maintenant, la demande reviendra à votre prochaine connexion sur cet ordinateur.
+   *[other] Ces résidents vous ont proposé leur amitié et attendent votre réponse. Si vous partez maintenant, les demandes reviendront à votre prochaine connexion sur cet ordinateur.
+    }
+friend-exit-answer = Répondre maintenant
+friend-exit-quit-anyway = Quitter quand même
+friend-exit-logout-anyway = Déconnecter quand même
 bug-browser-mode = Dans mon navigateur
 bug-direct-mode = Envoyer depuis Aurora
 bug-open-github = Continuer sur GitHub
@@ -4190,7 +4201,8 @@ ui-options-friend-request-prompt-hint = Une grande carte avec la photo du résid
 ui-friend-prompt-wants = vous propose son amitié
 ui-friend-prompt-note = Vous pourrez voir quand l'autre est en ligne.
 ui-friend-prompt-later = Plus tard
-ui-friend-prompt-later-hint = Garder l'offre sous la cloche pour y répondre plus tard
+ui-friend-prompt-later-tip = Garder la demande dans votre conversation avec cette personne et sous la cloche, pour y répondre plus tard
+ui-friend-prompt-later-note-kept = « Plus tard » la garde dans votre conversation avec cette personne et sous la cloche. Si vous vous déconnectez avant, elle reviendra à votre prochaine connexion.
 ui-friend-prompt-more = { $count ->
     [one] Une autre offre d'amitié attend
    *[other] { $count } autres offres d'amitié attendent
@@ -11850,6 +11862,7 @@ ui-chat-today = Aujourd'hui
 ui-chat-yesterday = Hier
 ui-chat-invite-accepted = Accepté
 ui-chat-invite-declined = Refusé
+ui-chat-friend-offer-gone = N'attend plus
 ui-chat-invite-change-and-continue = Modifier et continuer
 ui-chat-offer-kept = Gardé
 ui-chat-offer-rejected = Rejeté

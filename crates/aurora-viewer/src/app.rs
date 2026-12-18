@@ -1012,6 +1012,9 @@ pub struct App {
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
+    /// Friendship offers still waiting hold a quit or a logout until the
+    /// user answers them or chooses to leave (`ui/friend_exit.rs`).
+    friend_exit: ui::friend_exit::FriendExit,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
     /// saves the window layout shortly after it changes (ui/layout.rs)
@@ -2640,6 +2643,7 @@ impl App {
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
+            friend_exit: Default::default(),
             oiia: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
@@ -5389,6 +5393,13 @@ impl App {
                 } else if crate::scene::wind_sound::demo_spec().is_some_and(|(_, fly)| fly) {
                     self.world.agent.flying = true;
                 }
+                // the friendship offers still waiting at the last logout,
+                // shown again once in the world (world/friend_offers.rs)
+                self.world.friend_offers.carried = if !self.demo || crate::demo::friend_prompt::mode().is_some() {
+                    crate::world::friend_offers::load(&crate::settings::account_dir(&l.agent_id).join(crate::world::friend_offers::FILE))
+                } else {
+                    Vec::new()
+                };
                 self.restore_gestures(&l.raw);
                 self.net_profile.reset();
                 self.login_form.transition = None;
@@ -8501,10 +8512,35 @@ impl App {
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {
+        // friendship offers still waiting are dropped by the exit: the user
+        // is asked first (ui/friend_exit.rs), the exit held as it was asked
+        let waiting = if self.in_world() {
+            self.world.waiting_friend_offers().len()
+        } else {
+            0
+        };
+        if self.friend_exit.holds(action, waiting) {
+            log::info!("exit held: {waiting} friendship offer(s) waiting for an answer");
+            self.friend_exit.hold(ui::friend_exit::Held {
+                action,
+                restart: self.restart_after_exit,
+                restart_into_vr: self.restart_into_vr,
+            });
+            // the restart goes with the held exit: "Answer now" leaves none
+            // for a later quit (a VR restart's caller does not reset it)
+            self.restart_after_exit = false;
+            self.restart_into_vr = false;
+            self.exit_prompt.open = false;
+            return;
+        }
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
             self.exit_prompt.open = false;
+            // an editor stopped the exit: no restart waits for a later quit
+            // (one given back by "Quit anyway" included)
+            self.restart_after_exit = false;
+            self.restart_into_vr = false;
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -8520,6 +8556,69 @@ impl App {
             self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
         }
+    }
+
+    /// The exit's questions: the exit prompt, then the friendship offers
+    /// still waiting (ui/friend_exit.rs). Every frame that can take an exit
+    /// draws both, the ones that show the world alone (interface off, the
+    /// Director's playback, the full-frame photo) included: a held exit
+    /// would otherwise wait behind a dialog nobody sees.
+    fn exit_dialogs(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) -> Option<ui::exit::Action> {
+        let mut exit = self.exit_prompt.show(ctx, p, self.in_world());
+        if !self.friend_exit.open() {
+            return exit;
+        }
+        let names: Vec<String> = if self.in_world() {
+            let scope = crate::world::names::NameScope::Roster;
+            self.world
+                .waiting_friend_offers()
+                .into_iter()
+                .map(|from| {
+                    Some(self.world.social.display_name_in(scope, &from))
+                        .filter(|n| n != "…")
+                        .or_else(|| self.world.person_name_in(scope, &from))
+                        .unwrap_or_else(|| from.to_string())
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        match self.friend_exit.show(ctx, p, &names) {
+            Some(ui::friend_exit::Choice::Leave(held)) => {
+                log::info!("exit goes on: the friendship offers waiting are kept for the next login");
+                self.restart_after_exit |= held.restart;
+                self.restart_into_vr |= held.restart_into_vr;
+                self.exit_prompt.request();
+                exit = Some(held.action);
+            }
+            Some(ui::friend_exit::Choice::Answer) => {
+                // the world alone shows no bell nor conversation: the
+                // interface comes back first
+                if self.interface.ui_off {
+                    self.interface.set_ui_off(ctx, false);
+                }
+                // so do the modes that draw the world alone: the Director's
+                // playback stops, and the full-frame photo view (or the
+                // viewfinder, the Aurora photo window) is left
+                if self.director_playing() {
+                    self.director.d.stop();
+                }
+                if self.photo_full_frame() {
+                    self.snapshots.ui.full_frame = false;
+                    if self.viewfinder_on() {
+                        self.panels.snapshot = false;
+                    }
+                }
+                // the offers under the bell, and the first one's card
+                self.notif_ui.open = true;
+                self.notif_ui.center.tab = ui::notification_center::Tab::ToDo;
+                if let Some(first) = self.world.waiting_friend_offers().first().copied() {
+                    self.on_ctx_action(ui::context::CtxAction::Im(first));
+                }
+            }
+            None => {}
+        }
+        exit
     }
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
@@ -8782,6 +8881,14 @@ impl App {
             crate::world::flying_at_exit::save(
                 &crate::settings::account_dir(&self.world.agent_id).join(crate::world::flying_at_exit::FILE),
                 self.world.agent.flying,
+            );
+        }
+        // the friendship offers still waiting come back at the next login
+        // (world/friend_offers.rs; AURORA_DEMO_FRIEND_PROMPT keeps the demo's)
+        if self.in_world() && (!self.demo || crate::demo::friend_prompt::mode().is_some()) {
+            crate::world::friend_offers::save(
+                &crate::settings::account_dir(&self.world.agent_id).join(crate::world::friend_offers::FILE),
+                self.world.kept_friend_offers(),
             );
         }
     }
@@ -12478,6 +12585,12 @@ impl App {
                 "cancel" => self.confirm_exit(ui::exit::Action::Cancel),
                 "logout" => self.confirm_exit(ui::exit::Action::Logout),
                 "quit" => self.confirm_exit(ui::exit::Action::Quit),
+                // the quit as "Quit anyway" lets it through, friendship
+                // offers still waiting (kept for the next run)
+                "quit-anyway" => {
+                    self.friend_exit.let_through();
+                    self.confirm_exit(ui::exit::Action::Quit);
+                }
                 _ => {}
             }
         }
@@ -12931,6 +13044,8 @@ impl App {
                 log::info!("quitting: away for longer than the setting");
                 self.world.status.away_since = None;
                 self.exit_prompt.request();
+                // nobody is there to answer the friendship offers
+                self.friend_exit.let_through();
                 self.confirm_exit(ui::exit::Action::Quit);
             }
             self.world.tick_social();
@@ -16697,8 +16812,11 @@ impl App {
                     self.on_app_event(e);
                 }
             }
-            if mode == "later" && self.frame_count == crate::demo::friend_prompt::LATER_AT {
-                self.friend_prompt.put_off();
+            if mode == "later"
+                && self.frame_count == crate::demo::friend_prompt::LATER_AT
+                && let Some(from) = self.friend_prompt.put_off(&self.world.notifications)
+            {
+                self.on_ctx_action(ui::context::CtxAction::Im(from));
             }
         }
         if self.demo && crate::demo::region_message::enabled() {
@@ -21358,7 +21476,7 @@ impl App {
                     ctx.memory_mut(|m| m.stop_text_input());
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     return a;
@@ -21372,7 +21490,7 @@ impl App {
                     }
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     return a;
@@ -21417,7 +21535,7 @@ impl App {
                         self.env_actions(reset);
                     }
                     // the exit's question still shows over the photo mode
-                    a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    a.exit = self.exit_dialogs(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     return a;
@@ -23965,6 +24083,8 @@ impl App {
                     Some(ui::friend_prompt::PromptAction::Profile(id)) => {
                         self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
                     }
+                    // the offer waits on its card in the conversation
+                    Some(ui::friend_prompt::PromptAction::Later(from)) => self.on_ctx_action(ui::context::CtxAction::Im(from)),
                     None => {}
                 }
                 match region_action {
@@ -24917,7 +25037,7 @@ impl App {
             matches!(self.screen, Screen::Login) && !self.login_form.busy || self.demo,
             self.net.runtime(),
         );
-        a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+        a.exit = self.exit_dialogs(&ctx, &p);
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();

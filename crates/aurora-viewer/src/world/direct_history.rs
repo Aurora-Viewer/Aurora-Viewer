@@ -113,6 +113,11 @@ struct OfferCopy {
     card: Option<ChatKind>,
 }
 
+/// A card's capture kept aside while its conversation is closed
+/// ([`World::direct_offer_kept`]).
+#[derive(Debug, Clone)]
+pub(super) struct KeptCapture(Capture);
+
 impl Capture {
     /// Whether this capture is the one of `line`.
     fn of(&self, line: &ChatLine) -> bool {
@@ -1130,8 +1135,8 @@ impl World {
         }
     }
 
-    /// A resident's offer (a teleport offer or request, an inventory offer)
-    /// just showed as its card `card` in their conversation (#4891): the
+    /// A resident's offer (a teleport offer or request, an inventory or a
+    /// friendship offer) just showed as its card `card` in their conversation (#4891): the
     /// capture of its service copy, the raw body the server keeps on the
     /// receipt clock (the send time offline), as an IM's
     /// ([`World::direct_incoming`]), and the resident's activity. An offer
@@ -1157,6 +1162,39 @@ impl World {
             card: Some(card),
         };
         self.direct_offer_capture(from, line, context, timestamp, now, offer);
+    }
+
+    /// The capture of the card `card` in `id`'s view, kept by its offer
+    /// for when the conversation closes and its view goes
+    /// (`friend_offers.rs`, `World::restore_friend_cards`).
+    pub(super) fn direct_offer_kept(&self, id: Uuid, card: ChatKind) -> Option<KeptCapture> {
+        self.chat_service
+            .views
+            .get(&id)?
+            .captures
+            .iter()
+            .rev()
+            .find(|c| c.offer.as_ref().is_some_and(|o| o.card == Some(card)))
+            .cloned()
+            .map(KeptCapture)
+    }
+
+    /// A card shown again in `id`'s reopened conversation takes its
+    /// capture back, so its service row still pairs with it and the offer
+    /// shows once (#4891); never twice in a view.
+    pub(super) fn direct_offer_restore(&mut self, id: Uuid, kept: &KeptCapture) {
+        self.direct_open(id);
+        let Some(v) = self.chat_service.views.get_mut(&id) else {
+            return;
+        };
+        let card = kept.0.offer.as_ref().and_then(|o| o.card);
+        if v.captures.iter().any(|c| c.offer.as_ref().and_then(|o| o.card) == card) {
+            return;
+        }
+        v.captures.push(kept.0.clone());
+        let excess = v.captures.len().saturating_sub(super::MAX_CHAT);
+        v.captures.drain(..excess);
+        self.chat_service.dirty = true;
     }
 
     /// Our offer to `to` just went out as `raw`, the body the server keeps,

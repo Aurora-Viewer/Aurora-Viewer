@@ -183,6 +183,7 @@ pub mod fit_poses;
 pub mod flying_at_exit;
 pub mod footprints;
 mod friend_join;
+pub mod friend_offers;
 pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
@@ -412,6 +413,9 @@ pub enum ChatKind {
     /// The card of a resident's inventory offer (`inventory_offers.rs`), by
     /// its offer: never written to the transcript either.
     InventoryOffer(u64),
+    /// The card of a resident's friendship offer (`friend_offers.rs`), by
+    /// its offer: never written to the transcript either.
+    FriendOffer(u64),
     /// The card of a resident's direct payment to us (`payments.rs`), by
     /// its payment: its text is written to the transcript by itself.
     Payment(u64),
@@ -442,13 +446,16 @@ impl ChatKind {
     pub fn is_notice(self) -> bool {
         matches!(
             self,
-            ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_)
+            ChatKind::System | ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)
         )
     }
 
     /// A card (an invitation, an offer with their buttons, a payment).
     pub fn is_card(self) -> bool {
-        matches!(self, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_))
+        matches!(
+            self,
+            ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)
+        )
     }
 
     /// The text of a line of this kind, in a conversation that shows the
@@ -565,7 +572,9 @@ impl ChatLine {
     /// hidden in the file already (`World::transcript_text`).
     pub fn wording(&self, names: names::NameScope) -> names::TextScope {
         match (self.origin, self.kind) {
-            (Origin::Live, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::Payment(_)) => self.kind.text_in(names),
+            (Origin::Live, ChatKind::Invite(_) | ChatKind::InventoryOffer(_) | ChatKind::FriendOffer(_) | ChatKind::Payment(_)) => {
+                self.kind.text_in(names)
+            }
             _ => names::TextScope::as_received(names),
         }
     }
@@ -1079,6 +1088,8 @@ pub struct World {
     pub teleport_invites: teleport_invites::TeleportInvites,
     /// Residents' inventory offers, as cards in their conversations.
     pub inventory_offers: inventory_offers::InventoryOffers,
+    /// Residents' friendship offers, as cards in their conversations.
+    pub friend_offers: friend_offers::FriendOffers,
     /// Residents' direct payments, as cards in their conversations.
     pub payments: payments::Payments,
     /// The content rating chosen during the session and its sync with the
@@ -1545,6 +1556,7 @@ impl World {
             notifications: notifications::Notifications::default(),
             teleport_invites: teleport_invites::TeleportInvites::default(),
             inventory_offers: inventory_offers::InventoryOffers::default(),
+            friend_offers: friend_offers::FriendOffers::default(),
             payments: payments::Payments::default(),
             maturity: maturity::MaturityPreference::default(),
             teleport_access: Default::default(),
@@ -6265,6 +6277,10 @@ impl World {
         } else {
             im.from_name.clone()
         };
+        if im.dialog == d::FRIENDSHIP_OFFERED && self.friend_offer_shown_already(im) {
+            log::info!("friendship offer already shown from the last session");
+            return true;
+        }
         let before = self.notifications.last_id();
         let n = &mut self.notifications;
         match im.dialog {
@@ -6276,9 +6292,10 @@ impl World {
             d::LURE_DECLINED => self.on_teleport_offer_answered(im, false),
             d::FRIENDSHIP_OFFERED => {
                 self.ui_sounds.push(UiSound::FriendshipOffer);
-                n.push(
+                let title = aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()).to_owned();
+                let entry = n.push(
                     Kind::Friendship,
-                    aurora_i18n::tr!("world-mod-offers-you-friendship", from = from.to_string()),
+                    title.clone(),
                     im.message.clone(),
                     Data::Friend {
                         from: im.from_agent_id,
@@ -6286,6 +6303,8 @@ impl World {
                         offline: im.offline,
                     },
                 );
+                // its card in the conversation (friend_offers.rs)
+                self.on_friend_offer_card(im, title, entry);
             }
             d::TASK_INVENTORY_OFFERED => {
                 if self.on_task_inventory_offer(im, &from) {
@@ -6959,6 +6978,13 @@ impl World {
             .iter()
             .find(|n| n.id == id && matches!(n.data, notifications::Data::Inventory { task: false, .. }))
             .map(|n| notifications::outcome_of(n, &r));
+        // a friendship offer: its card too (friend_offers.rs)
+        let friend_accepted = self
+            .notifications
+            .list
+            .iter()
+            .find(|n| n.id == id && matches!(n.data, notifications::Data::Friend { .. }))
+            .map(|_| matches!(r, notifications::Response::Accept));
         let mut out = self.notifications.respond(
             id,
             r,
@@ -6972,6 +6998,9 @@ impl World {
         }
         if let Some(outcome) = offer_outcome {
             self.inventory_offer_answered(id, outcome);
+        }
+        if let Some(accepted) = friend_accepted {
+            self.friend_offer_answered(id, accepted);
         }
         if let Some((object, task)) = kept {
             self.reveal_kept_offer(object, task);
@@ -7227,6 +7256,9 @@ impl World {
     pub fn record_notification_history(&mut self) {
         self.notification_history.poll();
         self.close_orphan_inventory_offers();
+        self.close_orphan_friend_offers();
+        self.bring_back_friend_offers();
+        self.restore_friend_cards();
         for e in self.notifications.take_departures() {
             self.notification_history.add(e);
         }

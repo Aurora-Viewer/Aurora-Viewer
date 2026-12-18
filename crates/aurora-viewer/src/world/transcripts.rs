@@ -161,7 +161,7 @@ impl LineClock {
 }
 
 /// Drop the oldest lines over the bound.
-fn trim(lines: &mut std::collections::VecDeque<ChatLine>, clock: &mut LineClock) {
+pub(super) fn trim(lines: &mut std::collections::VecDeque<ChatLine>, clock: &mut LineClock) {
     while lines.len() > MAX_CHAT {
         lines.pop_front();
         clock.popped_front();

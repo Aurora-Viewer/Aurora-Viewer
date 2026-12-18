@@ -1,0 +1,621 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/llnotificationofferhandler.cpp,
+//   newview/llnotificationhandlerutil.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer
+// contributors from December 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Friendship offers (IM_FRIENDSHIP_OFFERED) in the conversation with the
+//! resident who offers, as LLOfferHandler::processNotification does for
+//! OfferFriendship, a log_to_im notification with buttons
+//! (indra/newview/llnotificationofferhandler.cpp, notifications.xml):
+//! spawnIMSession and addNotifPanelToIM open the conversation on a card,
+//! next to the entry of the notification centre. Whichever answers first
+//! (the card, the entry, the friendship prompt in the middle of the screen)
+//! closes the entry and leaves the card with its answer. Firestorm and
+//! Alchemy keep the Second Life viewer's handler as it is, so the three
+//! behave the same.
+//!
+//! The Second Life viewer forgets an offer still waiting when the session
+//! ends: OfferFriendship is not one of the notifications it keeps across a
+//! logout (`persist`, LLPersistentNotificationStorage). Aurora keeps them,
+//! per account on this computer ([`FILE`], never sent anywhere): the exit
+//! dialog names the offers still waiting (`World::waiting_friend_offers`),
+//! and the next login shows them again, entry, prompt and card, answered as
+//! an offline offer is (the AcceptFriendship / DeclineFriendship
+//! capabilities, which name the resident rather than the old session's
+//! transaction).
+
+use super::direct_history::KeptCapture;
+use super::notifications::{Data, Response};
+use super::{ChatKind, ChatLine, World};
+use aurora_net::{InstantMessage, NetCommand};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+use uuid::Uuid;
+
+/// The offers still waiting when the last session of the account ended.
+pub const FILE: &str = "waiting_friend_offers.json";
+/// A kept offer older than this is dropped: the resident has likely
+/// withdrawn or forgotten it (30 days, like the notification history).
+const MAX_KEPT_AGE_SECS: u64 = 30 * 24 * 3600;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Pending,
+    Accepted,
+    Declined,
+    /// Its entry left the list unanswered (a full list, a new session):
+    /// nothing can answer it any more.
+    Gone,
+}
+
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub id: u64,
+    pub from: Uuid,
+    /// The resident's message, as received.
+    pub message: String,
+    pub answer: Answer,
+    /// Its entry in the notification centre.
+    pub notification: u64,
+    /// Its card as the conversation first showed it, for a conversation
+    /// closed and opened again while the offer waits.
+    pub card: Option<ChatLine>,
+    /// Its card's Chat Service capture, given back with the card so that
+    /// the service's copy still pairs with it (#4891).
+    pub(super) capture: Option<KeptCapture>,
+    /// Who offered, as the offer named them.
+    pub name: String,
+    /// The offer's transaction (its IM session).
+    pub tx: Uuid,
+    /// When it was sent (Unix time).
+    pub sent: u32,
+    /// Shown again from the last session ([`FILE`]).
+    pub carried: bool,
+}
+
+/// An offer kept from one session to the next ([`FILE`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept {
+    pub from: Uuid,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub tx: Uuid,
+    #[serde(default)]
+    pub sent: u32,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// The offers kept by the last session of the account, the ones too old
+/// dropped; none when there is no file or it cannot be read.
+pub fn load(path: &Path) -> Vec<Kept> {
+    crate::saves::wait_for(path, crate::saves::BEFORE_READ);
+    let kept = match std::fs::read(path) {
+        Ok(bytes) => serde_json::from_slice::<Vec<Kept>>(&bytes).unwrap_or_else(|e| {
+            log::warn!("cannot read the friendship offers kept at the last logout: {e}");
+            Vec::new()
+        }),
+        Err(e) => {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                log::warn!("cannot read the friendship offers kept at the last logout: {e}");
+            }
+            Vec::new()
+        }
+    };
+    let now = unix_now();
+    kept.into_iter()
+        .filter(|k| !k.from.is_nil() && now.saturating_sub(u64::from(k.sent)) <= MAX_KEPT_AGE_SECS)
+        .collect()
+}
+
+/// Keep the offers still waiting as the session ends, on a save thread
+/// (saves.rs); none waiting removes the file.
+pub fn save(path: &Path, kept: Vec<Kept>) {
+    let path = path.to_path_buf();
+    crate::saves::replace(path.clone(), move || {
+        let result = if kept.is_empty() {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                r => r,
+            }
+        } else {
+            serde_json::to_vec_pretty(&kept).map_err(std::io::Error::other).and_then(|bytes| {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(&path, bytes)
+            })
+        };
+        if let Err(e) = result {
+            log::warn!("cannot keep the friendship offers still waiting at logout: {e}");
+        }
+    });
+}
+
+/// Offers kept once answered, for the conversation cards.
+const MAX_OFFERS: usize = 50;
+
+#[derive(Default)]
+pub struct FriendOffers {
+    pub list: Vec<Offer>,
+    next: u64,
+    /// Kept by the last session, shown again once in the world.
+    pub carried: Vec<Kept>,
+    /// The offer being shown is one of `carried`.
+    carrying: bool,
+}
+
+impl FriendOffers {
+    fn push(&mut self, im: &InstantMessage, notification: u64, carried: bool) -> u64 {
+        self.next += 1;
+        let sent = if im.timestamp != 0 {
+            im.timestamp
+        } else {
+            u32::try_from(unix_now()).unwrap_or(u32::MAX)
+        };
+        self.list.push(Offer {
+            id: self.next,
+            from: im.from_agent_id,
+            message: im.message.clone(),
+            answer: Answer::Pending,
+            notification,
+            card: None,
+            capture: None,
+            name: im.from_name.clone(),
+            tx: im.session_id,
+            sent,
+            carried,
+        });
+        if self.list.len() > MAX_OFFERS
+            && let Some(i) = self.list.iter().position(|v| v.answer != Answer::Pending)
+        {
+            self.list.remove(i);
+        }
+        self.next
+    }
+
+    pub fn get(&self, id: u64) -> Option<&Offer> {
+        self.list.iter().find(|v| v.id == id)
+    }
+}
+
+impl World {
+    /// A friendship offer whose entry `notification` was just listed: its
+    /// card in the conversation with the resident, opened if needed and
+    /// counted as unread (spawnIMSession, addNotifPanelToIM).
+    pub(super) fn on_friend_offer_card(&mut self, im: &InstantMessage, title: String, notification: u64) {
+        let carried = std::mem::take(&mut self.friend_offers.carrying);
+        let offer = self.friend_offers.push(im, notification, carried);
+        let text = if im.message.trim().is_empty() {
+            title
+        } else {
+            format!("{title}\n{}", im.message)
+        };
+        self.add_card(im, ChatKind::FriendOffer(offer), text);
+        let card = self
+            .social
+            .ims
+            .iter()
+            .find(|s| s.other == im.from_agent_id)
+            .and_then(|s| s.lines.iter().rev().find(|l| l.kind == ChatKind::FriendOffer(offer)))
+            .cloned();
+        if let Some(v) = self.friend_offers.list.iter_mut().find(|v| v.id == offer) {
+            v.card = card;
+        }
+        // the service keeps the offer: its copy pairs with the card, so the
+        // offer shows once (#4891)
+        self.direct_offer_received(im, ChatKind::FriendOffer(offer));
+        let capture = self.direct_offer_kept(im.from_agent_id, ChatKind::FriendOffer(offer));
+        if let Some(v) = self.friend_offers.list.iter_mut().find(|v| v.id == offer) {
+            v.capture = capture;
+        }
+    }
+
+    /// Answer an offer from its card: through its entry, as its Accept or
+    /// Decline button would, which closes the entry and leaves the card
+    /// with its answer.
+    pub fn answer_friend_offer(&mut self, offer: u64, accept: bool) -> Vec<NetCommand> {
+        let Some(v) = self.friend_offers.get(offer) else {
+            return Vec::new();
+        };
+        if v.answer != Answer::Pending {
+            return Vec::new();
+        }
+        let notification = v.notification;
+        let r = if accept { Response::Accept } else { Response::Decline };
+        let (out, _) = self.respond_notification(notification, r);
+        self.close_orphan_friend_offers();
+        out
+    }
+
+    /// The entry `notification` of a friendship offer was answered:
+    /// `accepted` only when AcceptFriendship was sent (every other answer,
+    /// closing included, declines it, `Notifications::respond`). Its card
+    /// says so.
+    pub(super) fn friend_offer_answered(&mut self, notification: u64, accepted: bool) {
+        if let Some(v) = self
+            .friend_offers
+            .list
+            .iter_mut()
+            .find(|v| v.notification == notification && v.answer == Answer::Pending)
+        {
+            v.answer = if accepted { Answer::Accepted } else { Answer::Declined };
+        }
+    }
+
+    /// Each frame: a conversation closed while its offer waits drops the
+    /// card with its lines (`World::leave_session`); opened again, from
+    /// anywhere, it shows the card again, at its end and not counted as
+    /// unread (the user opened it). Like the first card, it stays out of
+    /// the transcript. Its Chat Service capture comes back with it, so the
+    /// service's copy of the offer still pairs with the card (#4891).
+    pub(super) fn restore_friend_cards(&mut self) {
+        let mut restored = Vec::new();
+        for v in &self.friend_offers.list {
+            if v.answer != Answer::Pending {
+                continue;
+            }
+            let Some(card) = &v.card else { continue };
+            let Some(s) = self.social.ims.iter_mut().find(|s| s.other == v.from) else {
+                continue;
+            };
+            if s.lines.iter().any(|l| l.kind == ChatKind::FriendOffer(v.id)) {
+                continue;
+            }
+            s.lines.push_back(card.clone());
+            s.clock.pushed_back();
+            super::transcripts::trim(&mut s.lines, &mut s.clock);
+            if let Some(c) = &v.capture {
+                restored.push((v.from, c.clone()));
+            }
+        }
+        for (from, capture) in restored {
+            self.direct_offer_restore(from, &capture);
+        }
+    }
+
+    /// Pending cards whose entry left the list some other way: their
+    /// buttons could answer nothing.
+    pub(super) fn close_orphan_friend_offers(&mut self) {
+        let listed = &self.notifications.list;
+        for v in self.friend_offers.list.iter_mut() {
+            if v.answer == Answer::Pending && !listed.iter().any(|n| n.id == v.notification) {
+                v.answer = Answer::Gone;
+            }
+        }
+    }
+
+    /// Each frame: the offers kept by the last session come back as an
+    /// offline offer does (entry, prompt, card), unless the resident
+    /// offers again meanwhile or is blocked (`World::on_im`).
+    pub(super) fn bring_back_friend_offers(&mut self) {
+        if self.friend_offers.carried.is_empty() {
+            return;
+        }
+        let me = self.agent_id;
+        for k in std::mem::take(&mut self.friend_offers.carried) {
+            if self.friend_offer_waits_from(k.from) {
+                continue;
+            }
+            log::info!("friendship offer kept from the last session shown again");
+            self.friend_offers.carrying = true;
+            self.on_im(InstantMessage {
+                from_agent_id: k.from,
+                from_name: k.name,
+                to_agent_id: me,
+                dialog: super::notifications::im::FRIENDSHIP_OFFERED,
+                session_id: k.tx,
+                message: k.message,
+                offline: true,
+                from_group: false,
+                binary_bucket: Vec::new(),
+                timestamp: k.sent,
+            });
+            self.friend_offers.carrying = false;
+        }
+    }
+
+    /// An offer from `from` still waits for an answer.
+    pub(super) fn friend_offer_waits_from(&self, from: Uuid) -> bool {
+        self.friend_offers
+            .list
+            .iter()
+            .any(|v| v.from == from && v.answer == Answer::Pending)
+    }
+
+    /// `im` offers friendship while the offer kept from the last session
+    /// still waits from the same resident: the same offer delivered again
+    /// (the server's offline copy), shown once.
+    pub(super) fn friend_offer_shown_already(&self, im: &InstantMessage) -> bool {
+        !self.friend_offers.carrying
+            && self
+                .friend_offers
+                .list
+                .iter()
+                .any(|v| v.from == im.from_agent_id && v.carried && v.answer == Answer::Pending)
+    }
+
+    /// The offers still waiting as the session ends, to show again at the
+    /// next login ([`FILE`]).
+    pub fn kept_friend_offers(&self) -> Vec<Kept> {
+        self.friend_offers
+            .list
+            .iter()
+            .filter(|v| v.answer == Answer::Pending)
+            .map(|v| Kept {
+                from: v.from,
+                name: v.name.clone(),
+                message: v.message.clone(),
+                tx: v.tx,
+                sent: v.sent,
+            })
+            .collect()
+    }
+
+    /// The residents whose friendship offer still waits for an answer, in
+    /// the order they came: what the exit dialog names.
+    pub fn waiting_friend_offers(&self) -> Vec<Uuid> {
+        self.notifications
+            .list
+            .iter()
+            .filter_map(|n| match n.data {
+                Data::Friend { from, .. } => Some(from),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::chat_log;
+    use super::super::notifications::im;
+    use super::*;
+    use crate::scene::avatar::AvatarLibrary;
+    use std::sync::Arc;
+
+    const ME: Uuid = Uuid::from_u128(1);
+    const JIN: Uuid = Uuid::from_u128(0x17bb);
+
+    /// A world whose transcripts go to a folder of its own, removed when
+    /// the test ends.
+    struct Fixture {
+        w: World,
+        root: std::path::PathBuf,
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = self.w.chat_log.flush(std::time::Duration::from_secs(10));
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl std::ops::Deref for Fixture {
+        type Target = World;
+        fn deref(&self) -> &World {
+            &self.w
+        }
+    }
+
+    impl std::ops::DerefMut for Fixture {
+        fn deref_mut(&mut self) -> &mut World {
+            &mut self.w
+        }
+    }
+
+    fn world() -> Fixture {
+        let root = std::env::temp_dir().join(format!("aurora-friend-offers-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).expect("temp folder");
+        let mut w = World::new(Arc::new(AvatarLibrary::load()));
+        w.chat_log = chat_log::ChatLog::in_folder(root.clone());
+        w.chat_log.set_grid("agni".into());
+        w.agent_id = ME;
+        w.chat_log.login(ME);
+        Fixture { w, root }
+    }
+
+    fn offer(w: &mut World, tx: u128) {
+        w.on_im(InstantMessage {
+            from_agent_id: JIN,
+            from_name: "Jin Ichibara".into(),
+            to_agent_id: ME,
+            dialog: im::FRIENDSHIP_OFFERED,
+            session_id: Uuid::from_u128(tx),
+            message: "Would you be my friend?".into(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        });
+    }
+
+    fn card(w: &World) -> u64 {
+        let s = w.social.ims.iter().find(|s| s.other == JIN).expect("the conversation opened");
+        s.lines
+            .iter()
+            .find_map(|l| match l.kind {
+                ChatKind::FriendOffer(id) => Some(id),
+                _ => None,
+            })
+            .expect("a friendship card")
+    }
+
+    /// The offer opens the conversation on a card that counts as unread,
+    /// next to its entry under the bell, and is waiting.
+    #[test]
+    fn an_offer_opens_the_conversation_on_a_card() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        let s = w.social.ims.iter().find(|s| s.other == JIN).expect("conversation");
+        assert_eq!(s.unread, 1);
+        assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Pending);
+        assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+    }
+
+    /// The card's Accept answers the entry (AcceptFriendship) and closes it;
+    /// the card keeps its answer.
+    #[test]
+    fn the_card_answers_through_the_entry() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        let out = w.answer_friend_offer(id, true);
+        assert!(
+            out.iter()
+                .any(|c| matches!(c, NetCommand::AcceptFriendship { transaction, .. } if *transaction == Uuid::from_u128(0x10)))
+        );
+        assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Accepted);
+        assert!(w.waiting_friend_offers().is_empty());
+        // a second click sends nothing
+        assert!(w.answer_friend_offer(id, false).is_empty());
+    }
+
+    /// Answered from the bell (or the prompt), the card follows: every
+    /// answer but Accept sends DeclineFriendship, and the card never says
+    /// "accepted" for it (Decline, closing, an Open no friendship
+    /// entry offers).
+    #[test]
+    fn an_answer_from_the_bell_reaches_the_card() {
+        for r in [Response::Decline, Response::Dismiss, Response::Open] {
+            let mut w = world();
+            offer(&mut w, 0x10);
+            let id = card(&w);
+            let entry = w.friend_offers.get(id).expect("kept").notification;
+            let (out, _) = w.respond_notification(entry, r.clone());
+            assert!(out.iter().any(|c| matches!(c, NetCommand::DeclineFriendship { .. })), "{r:?}");
+            assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Declined, "{r:?}");
+        }
+    }
+
+    /// A conversation closed while its offer waits shows the card again
+    /// once opened again: once, not counted as unread; an answered offer
+    /// does not come back.
+    #[test]
+    fn a_reopened_conversation_shows_its_waiting_card_again() {
+        let cards = |w: &World| {
+            w.social
+                .ims
+                .iter()
+                .find(|s| s.other == JIN)
+                .map_or(0, |s| s.lines.iter().filter(|l| matches!(l.kind, ChatKind::FriendOffer(_))).count())
+        };
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        w.leave_session(JIN);
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 0, "closed: no conversation to show it in");
+        w.social.session_mut(JIN);
+        w.restore_friend_cards();
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 1, "opened again: the card, once");
+        assert_eq!(card(&w), id);
+        assert_eq!(w.social.ims.iter().find(|s| s.other == JIN).expect("open").unread, 0);
+        // answered, then closed and opened again: the card stays gone
+        assert!(!w.answer_friend_offer(id, true).is_empty());
+        w.leave_session(JIN);
+        w.social.session_mut(JIN);
+        w.restore_friend_cards();
+        assert_eq!(cards(&w), 0);
+    }
+
+    /// An entry gone without an answer leaves a card that answers nothing.
+    #[test]
+    fn a_card_without_its_entry_is_gone() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let id = card(&w);
+        w.notifications.list.clear();
+        assert!(w.answer_friend_offer(id, true).is_empty());
+        assert_eq!(w.friend_offers.get(id).expect("kept").answer, Answer::Gone);
+    }
+
+    /// The offers still waiting at logout are written to the account's
+    /// file and read back at the next login; an answered one is not kept,
+    /// one older than 30 days is dropped, and none waiting removes the file.
+    #[test]
+    fn waiting_offers_are_kept_for_the_next_login() {
+        let mut w = world();
+        offer(&mut w, 0x10);
+        let kept = w.kept_friend_offers();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].from, JIN);
+        assert_eq!(kept[0].name, "Jin Ichibara");
+        assert_eq!(kept[0].message, "Would you be my friend?");
+        assert_eq!(kept[0].tx, Uuid::from_u128(0x10));
+        let path = w.root.join("account").join(FILE);
+        save(&path, kept.clone());
+        assert_eq!(load(&path), kept);
+        // too old: dropped
+        let old = Kept {
+            sent: 1,
+            ..kept[0].clone()
+        };
+        save(&path, vec![old]);
+        assert!(load(&path).is_empty());
+        // answered: nothing kept, and the file goes
+        let id = card(&w);
+        w.answer_friend_offer(id, false);
+        assert!(w.kept_friend_offers().is_empty());
+        save(&path, w.kept_friend_offers());
+        crate::saves::wait_for(&path, std::time::Duration::from_secs(10));
+        assert!(!path.exists());
+        // a damaged file keeps nothing
+        std::fs::write(&path, b"not a list").expect("write");
+        assert!(load(&path).is_empty());
+    }
+
+    /// An offer kept from the last session comes back once in the world as
+    /// an offline offer (entry, card), answered through the offline path
+    /// (which names the resident), shown once even if the server delivers
+    /// it again, and kept again if the user leaves without answering.
+    #[test]
+    fn a_kept_offer_comes_back_at_login() {
+        let mut w = world();
+        let sent = u32::try_from(unix_now()).expect("time") - 3600;
+        w.friend_offers.carried = vec![Kept {
+            from: JIN,
+            name: "Jin Ichibara".into(),
+            message: "Would you be my friend?".into(),
+            tx: Uuid::from_u128(0x10),
+            sent,
+        }];
+        w.record_notification_history();
+        assert!(w.friend_offers.carried.is_empty());
+        assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+        let id = card(&w);
+        assert!(w.friend_offers.get(id).expect("kept").carried);
+        // the server's copy of the same offer: shown once
+        offer(&mut w, 0x10);
+        assert_eq!(w.waiting_friend_offers(), vec![JIN]);
+        // leaving again keeps it, with its first time
+        let again = w.kept_friend_offers();
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].sent, sent);
+        // answered as an offline offer
+        let out = w.answer_friend_offer(id, true);
+        assert!(
+            out.iter()
+                .any(|c| matches!(c, NetCommand::AnswerOfflineFriendship { from, accept: true, .. } if *from == JIN)),
+            "{out:?}"
+        );
+        assert!(w.kept_friend_offers().is_empty());
+    }
+}

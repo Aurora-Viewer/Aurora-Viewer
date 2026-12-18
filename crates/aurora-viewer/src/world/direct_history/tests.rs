@@ -998,11 +998,12 @@ fn a_received_inventory_offer_and_its_service_row_show_once() {
     assert_eq!(again[2], (given, Origin::Log, ChatKind::System));
 }
 
-/// A friendship offer shows only in the notification centre (logging it
-/// to the conversation is #4891's part C): its row is the conversation's
-/// only trace of it, worded as an offer, live and after a restart.
+/// A friendship offer opens the conversation on its card
+/// (`friend_offers.rs`, the Second Life viewer's addNotifPanelToIM): its
+/// service row pairs with the card live, and reads as an offer after a
+/// restart.
 #[test]
-fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
+fn a_received_friendship_offer_and_its_service_row_show_once() {
     let root = temp();
     let now = u64::from(grid_now());
     archive(
@@ -1011,13 +1012,43 @@ fn a_received_friendship_offer_reads_as_one_in_the_conversation() {
     );
     let mut w = world(&root);
     w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
-    open_jane(&mut w);
     settle(&mut w);
-    let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
-    let worded = format!("{friendship}\nbe my friend");
-    assert_history_notice(&lines(&w), &worded);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "nothing twice, nothing lost: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
     put_away(w);
-    assert_history_notice(&restarted(&root), &worded);
+    let friendship = aurora_i18n::tr!("world-mod-offers-you-friendship", from = agent_link(JANE));
+    assert_history_notice(&restarted(&root), &format!("{friendship}\nbe my friend"));
+}
+
+/// A friendship offer still waiting when its conversation is closed and
+/// opened again: the card comes back with its capture, so the service's
+/// row still pairs with it and the offer shows once, not as a card and a
+/// history notice.
+#[test]
+fn a_reopened_friendship_card_still_pairs_with_its_service_row() {
+    let root = temp();
+    let now = u64::from(grid_now());
+    archive(
+        &root,
+        &[row(1, "from the service"), row_at(now + 3, "be my friend", d::FRIENDSHIP_OFFERED)],
+    );
+    let mut w = world(&root);
+    w.on_im(offer_im(d::FRIENDSHIP_OFFERED, "be my friend"));
+    settle(&mut w);
+    w.leave_session(JANE);
+    settle(&mut w);
+    assert!(!w.chat_service.views.contains_key(&JANE), "the view went with its conversation");
+    open_jane(&mut w);
+    w.restore_friend_cards();
+    w.restore_friend_cards();
+    settle(&mut w);
+    let live = lines(&w);
+    assert_eq!(live.len(), 2, "nothing twice, nothing lost: {live:?}");
+    assert_eq!(live[0].0, "from the service");
+    assert!(matches!(live[1], (_, Origin::Live, ChatKind::FriendOffer(_))), "{live:?}");
+    clean(&w, &root);
 }
 
 #[test]
