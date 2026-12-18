@@ -1,16 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//   [Firestorm] newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentui.cpp,
-//   newview/llagentui.h, newview/llfloaterabout.cpp, newview/llfloaterabout.h,
-//   newview/llfloatergridstatus.cpp, newview/llfloatergridstatus.h,
-//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llfloaterreporter.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentui.cpp, newview/llagentui.h, newview/llfloaterabout.cpp,
+//   newview/llfloaterabout.h, newview/llfloatergridstatus.cpp,
+//   newview/llfloatergridstatus.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterreporter.cpp,
 //   newview/llfloaterreporter.h, newview/llfloaterworldmap.cpp,
 //   newview/llfloaterworldmap.h, newview/lllocationinputctrl.cpp,
 //   newview/lllocationinputctrl.h, newview/llstatusbar.cpp,
@@ -21,14 +22,17 @@
 //     originally LGPL 2.1 only
 //     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
 //     (fly override)
-//   newview/rlvactions.cpp, newview/rlvactions.h
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
-//   newview/skins/default/xui/en/menu_viewer.xml
+//   [Firestorm] newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
 //     (refusal modes, ad-hoc conference options)
+//   [Firestorm] newview/skins/default/xui/en/panel_toolbar_view.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -4157,6 +4161,14 @@ pub(crate) struct Row<'a> {
     pub floating: bool,
 }
 
+/// The separator whose glyph (edit mode, hover) stands at its end rather
+/// than its centre: the classic bottom bar's separator widened for the
+/// conversations' thumbnails, which stand over its middle (#3552). Set by
+/// `bottom_bar` around its `toolbar_row` only.
+fn separator_glyph_at_end() -> egui::Id {
+    egui::Id::unique("toolbar_separator_glyph_at_end")
+}
+
 /// The toolbar's buttons one after the other in `ui` (Firestorm's bar or
 /// the dock, sized by `look`), with their drags and right-click menus, the
 /// Speak button with its panel and the Conversations unread count. Returns
@@ -4249,6 +4261,12 @@ pub(crate) fn toolbar_row(
             let response = ui.interact(rect, tool_button_id(&b.command), egui::Sense::click_and_drag());
             reveal(ui, &b.command, rect);
             if row.editing || response.hovered() {
+                // (at its end when the thumbnails stand over its middle)
+                let at_end = !row.bar.vertical()
+                    && ui
+                        .ctx()
+                        .data(|d| d.get_temp::<String>(separator_glyph_at_end()))
+                        .is_some_and(|command| command == b.command);
                 super::widgets::paint_glyph(
                     ui.painter(),
                     if row.bar.vertical() {
@@ -4256,7 +4274,11 @@ pub(crate) fn toolbar_row(
                     } else {
                         "separator-vertical"
                     },
-                    rect.center(),
+                    if at_end {
+                        egui::pos2(rect.right() - 6.0, rect.center().y)
+                    } else {
+                        rect.center()
+                    },
                     10.0,
                     p.muted,
                 );
@@ -4771,9 +4793,28 @@ pub fn bottom_bar(
                 // the conversations' thumbnails beside the chat bar (#1134);
                 // the toolbar keeps a narrow button per command
                 let size = super::chat::thumbnails::BAR_SIZE;
-                let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0;
+                // The chat as a block of the row (#3552): the thumbnails
+                // never stand before the row, or the chat would move with
+                // every conversation (Firestorm's nearby chat bar keeps its
+                // place beside its chiclets: `chat_bar_layout_panel`,
+                // panel_toolbar_view.xml). They stand after the chat's
+                // block when the row leaves the chat where it is without them
+                // (`sizing::row_beside_chat`), else in the room the row
+                // leaves (`sizing::spare_beside_chat`,
+                // `sizing::room_beside_chat`), else at the top right.
+                let chat_block = buttons.iter().position(|button| button.command == "bar_chat").map(|at| {
+                    let sep = buttons[at..]
+                        .iter()
+                        .position(|button| super::toolbar::structure::is_separator(&button.command))
+                        .map(|sep| at + sep);
+                    (at, sep)
+                });
+                // (beside a chat block they keep a gap and the islands'
+                // padding from the blocks around them)
+                let beside = if chat_block.is_some() { 4.0 + islands::PAD * 2.0 } else { 0.0 };
+                let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0 - beside;
                 let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
-                if thumbs > 0.0 {
+                if thumbs > 0.0 && chat_block.is_none() {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
                     chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
                 }
@@ -4791,32 +4832,50 @@ pub fn bottom_bar(
                 } else {
                     32.0
                 };
-                let mut natural: Vec<f32> = buttons
+                let natural: Vec<f32> = buttons
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
-                // the place's name whole before stretch spaces share the rest
-                // (#5338), on this bar too
-                sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
-                let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
-                let mut widths: Vec<f32> = widths
-                    .into_iter()
-                    .zip(buttons)
-                    .map(|(w, button)| {
-                        if super::toolbar::structure::is_separator(&button.command)
-                            || super::toolbar::structure::is_divider(&button.command)
-                        {
-                            w
-                        } else {
-                            w.max(MIN_BTN)
-                        }
-                    })
-                    .collect();
-                let aligned = sizing::alignment(ui.ctx(), buttons, &mut widths, remaining - 1.0, gap, style);
-                let used = widths.iter().sum::<f32>() + gap * (n - 1.0);
-                let lead = aligned
-                    .unwrap_or_else(|| sizing::place(style.align, 0.0, remaining - 1.0, used))
-                    .max(0.0);
+                let ctx = ui.ctx().clone();
+                // laid out for a given room: the place's name grows whole
+                // before stretch spaces share the rest (#5338) within that
+                // same room, so a narrower layout beside the thumbnails
+                // never reuses a growth made for the full width
+                let layout = |room: f32| {
+                    let mut natural = natural.clone();
+                    sizing::grow_navigation(&ctx, buttons, &mut natural, room, gap);
+                    let widths = sizing::toolbar(&ctx, buttons, &natural, style.sizing, labelled, room, gap, MIN_BTN);
+                    let mut widths: Vec<f32> = widths
+                        .into_iter()
+                        .zip(buttons)
+                        .map(|(w, button)| {
+                            if super::toolbar::structure::is_separator(&button.command)
+                                || super::toolbar::structure::is_divider(&button.command)
+                            {
+                                w
+                            } else {
+                                w.max(MIN_BTN)
+                            }
+                        })
+                        .collect();
+                    let aligned = sizing::alignment(&ctx, buttons, &mut widths, room, gap, style);
+                    let used = widths.iter().sum::<f32>() + gap * (n - 1.0);
+                    let lead = aligned.unwrap_or_else(|| sizing::place(style.align, 0.0, room, used)).max(0.0);
+                    (widths, lead)
+                };
+                let (widths, lead) = match chat_block {
+                    Some((at, sep)) => sizing::row_beside_chat(layout, remaining - 1.0, gap, islands::PAD, at, sep, thumbs),
+                    None => layout(remaining - 1.0),
+                };
+                // the separator after the chat's block, widened for the
+                // thumbnails: its glyph keeps clear of them
+                let widened = chat_block.and_then(|(_, sep)| sep).filter(|sep| {
+                    thumbs > 0.0
+                        && widths
+                            .get(*sep)
+                            .zip(layout(remaining - 1.0).0.get(*sep))
+                            .is_some_and(|(now, whole)| *now > whole + 0.5)
+                });
                 let zone = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(remaining.max(4.0), row_height));
                 let target = ui.interact(zone, egui::Id::unique("toolbar_background"), egui::Sense::click());
                 toolbar.context(&target, p, bar, style, None, toolbar_settings.locked);
@@ -4860,9 +4919,32 @@ pub fn bottom_bar(
                                     ..ButtonLook::bar(w)
                                 }
                             };
+                            if let Some(sep) = widened {
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(separator_glyph_at_end(), buttons[sep].command.clone()));
+                            }
                             rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
+                            ui.ctx().data_mut(|d| d.remove::<String>(separator_glyph_at_end()));
                         });
                     });
+                if let Some((at, sep)) = chat_block.filter(|_| thumbs > 0.0) {
+                    let spans: Vec<(f32, f32)> = rects.iter().map(|rect| (rect.left(), rect.right())).collect();
+                    let gaps: Vec<bool> = buttons
+                        .iter()
+                        .map(|button| super::toolbar::structure::is_separator(&button.command))
+                        .collect();
+                    let spare = sizing::spare_beside_chat(&spans, &gaps, zone.left(), zone.right(), at, sep, gap, islands::PAD);
+                    let middle = rects.get(at).map_or(zone.center().y, |rect| rect.center().y);
+                    let strip = sizing::room_beside_chat(
+                        spare,
+                        |room| chat.thumbnails.bar_width(size, 0.0, room),
+                        |room| chat.thumbnails.lone_plus_n(size, 0.0, room),
+                    )
+                    .map(|(from, width)| egui::Rect::from_min_size(egui::pos2(from, middle - size / 2.0), Vec2::new(width, size)));
+                    if let Some(strip) = strip {
+                        chat.thumbnails.reserve(strip, size, false, Some(ui.layer_id()));
+                    }
+                }
                 toolbar.drop_bar(
                     &target,
                     bar,

@@ -102,6 +102,14 @@ struct Slot {
     layer: Option<egui::LayerId>,
     clip: Option<Rect>,
     vertical: bool,
+    /// The dock's layer, when the strip stands in a gap inside the dock
+    /// (#3552), and whether the dock stands over the strip for now. egui
+    /// raises an area pressed on, so the dock's background would otherwise
+    /// cover the gap after a press on the dock and take the thumbnails'
+    /// clicks; while a toolbar button is dragged, the dock stands over the
+    /// strip instead, so the gap is the dock's drop target even after a
+    /// press on the strip raised it.
+    over: Option<(egui::LayerId, bool)>,
 }
 
 impl Slot {
@@ -173,6 +181,13 @@ impl Thumbnails {
         }
     }
 
+    /// Would the strip in `room` be a lone "+N" (one square for several
+    /// conversations, no arrows)? The rooms beside a chat block skip such a
+    /// room while another shows faces (`sizing::room_beside_chat`, #3552).
+    pub fn lone_plus_n(&self, size: f32, pad: f32, room: f32) -> bool {
+        self.bar_width(size, pad, room) > 0.0 && self.centred_gap_width(size, pad, room) == 0.0
+    }
+
     /// Is the option to scroll the thumbnails with arrows on (`prepare`)?
     pub fn scrolls(&self) -> bool {
         !self.plus_n
@@ -210,7 +225,18 @@ impl Thumbnails {
                 layer,
                 clip: None,
                 vertical: false,
+                over: None,
             });
+        }
+    }
+
+    /// Keeps the reserved strip right above `layer` (the dock's), for a
+    /// strip that stands inside the dock's rect (#3552); right under it
+    /// while a toolbar button is dragged (`yields`), so the drop target,
+    /// which picks the bar under the pointer by its layer, keeps the gap.
+    pub fn stand_over(&mut self, layer: egui::LayerId, yields: bool) {
+        if let Some(slot) = &mut self.slot {
+            slot.over = Some((layer, yields));
         }
     }
 
@@ -278,6 +304,7 @@ pub fn reserve_top(ctx: &egui::Context, rect: Rect, size: f32, island: bool, lay
                     layer,
                     clip: None,
                     vertical: false,
+                    over: None,
                 },
             ),
         )
@@ -298,6 +325,7 @@ pub fn reserve_toolbar(ctx: &egui::Context, rect: Rect, size: f32, layer: egui::
                     layer: Some(layer),
                     clip: Some(clip),
                     vertical,
+                    over: None,
                 },
             ),
         )
@@ -549,6 +577,7 @@ pub fn show(
                 layer: None,
                 clip: None,
                 vertical: false,
+                over: None,
             }
         }
     };
@@ -558,6 +587,11 @@ pub fn show(
     let mut moving = false;
     if slot.island {
         islands::area(&ctx, p, "conversation_thumbnails", slot.rect, |ui| {
+            match slot.over {
+                Some((dock, true)) => ui.ctx().set_sublayer(ui.layer_id(), dock),
+                Some((dock, false)) => ui.ctx().set_sublayer(dock, ui.layer_id()),
+                None => {}
+            }
             if editing {
                 crate::ui::toolbar::edit_mode::preview(ui);
             }
@@ -925,6 +959,7 @@ mod tests {
             layer: None,
             clip: None,
             vertical: true,
+            over: None,
         };
         let (shown, rest) = arrange(&items(&[0, 0, 0, 0, 3, 1]), fit(slot.rect.height(), slot.size, slot.padding()));
         assert_eq!(shown, [0, 4, 5]);
@@ -964,6 +999,7 @@ mod tests {
                 layer: Some(egui::LayerId::background()),
                 clip: Some(rect),
                 vertical: false,
+                over: None,
             }
         };
         let (usual, raised) = (slot(islands::HEIGHT), slot(islands::HEIGHT + 26.0));
@@ -986,6 +1022,7 @@ mod tests {
             layer: Some(egui::LayerId::background()),
             clip: None,
             vertical: false,
+            over: None,
         };
         assert_eq!(legacy.padding(), 0.0);
         assert_eq!(legacy.square(0).top(), legacy.rect.top());
