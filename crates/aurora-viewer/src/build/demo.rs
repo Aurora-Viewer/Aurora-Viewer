@@ -886,6 +886,12 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             .unwrap_or_default(),
         260 | 270 if cycle => vec![Step::Wheel(-1.0)],
         280 if cycle => vec![Step::Wheel(1.0)],
+        // a second round seconds later, so the perf summary's per-second
+        // laps separate the cold traces (first round) from the warm ones;
+        // only the select-traces fixture asks for it, so the other cycle
+        // demos keep their three-step sequence
+        900 | 920 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(-1.0)],
+        940 if cycle && std::env::var_os("AURORA_DEMO_SELECT_TRACES").is_some() => vec![Step::Wheel(1.0)],
         235 if matches!(parts[0], "select" | "select-join") => vec![Step::Cursor(x + dx, y + dy)],
         235 if parts[0].starts_with("invisible-") => vec![Step::CloseView],
         240 if matches!(parts[0], "select" | "select-join") => vec![Step::Release],

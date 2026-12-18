@@ -6317,6 +6317,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SKIRT=1[,plain\|solid\|worn\|pale\|onesided\|sway\|clearance=<m>\|strand=<m>]` | Two long skirts with fringed hems on a pale floor, for the traced indirect light on the ground under a hem |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_FOOT_TRACES=1` | A platform of spheres under the start position (`AURORA_DEMO_POS="x,y"`), for the foot placement traces |
+| `AURORA_DEMO_SELECT_TRACES=1` | A deep stack of torus prims ahead of the start position, for the press/search traces (`AURORA_DEMO_BUILD=cycle,object:98000`) |
 | `AURORA_GROUND_FEET=0` or `1` | Aurora's foot placement for this launch, instead of the setting |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
@@ -7395,6 +7396,19 @@ both open states and the selection count. Capture at frame 620.
   at `AURORA_GROUND_FEET=0` and `1` in the same place. Getting out of a
   vehicle with many triangles did the same at 50 ms a frame on the
   grid; the traces now go through the faces' hierarchies
+  (scene/pick_accel.rs).
+- **`AURORA_DEMO_SELECT_TRACES=1`**: 160 large (6 m) torus prims stacked
+  from the start position (`AURORA_DEMO_POS="132,126"`) toward the plaza
+  centre, along the start view's ray, ids 98000..98159; the front torus
+  is 98000. With `AURORA_DEMO_BUILD=cycle,object:98000` the script
+  wheels over the front torus in two rounds seconds apart; each notch
+  traces the ray down the stack through every torus's triangles (or its
+  hierarchy), and the log's `demo build cycle` lines carry each notch's
+  elapsed time. The first round is cold in both builds (it asks for the
+  hierarchies); the second is warm only where they are asked for.
+  Selecting a
+  many-triangle build on the grid froze on every press (#6478); the
+  press traces now go through the hierarchies too
   (scene/pick_accel.rs).
 - **`AURORA_DEMO_OCCLUSION=edge`**: a tall wall 1.5 m ahead of the start
   view covers its left half, and nine cubes stand in the open right half,
