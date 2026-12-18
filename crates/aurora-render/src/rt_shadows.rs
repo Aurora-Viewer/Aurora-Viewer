@@ -10424,6 +10424,10 @@ mod tests {
             // no memory without a turn, nor with the switch
             "let turn = select(mirror_turn(pixel, depth, n), 0.0, params.ab.y > 0.5);",
             "if (turn > MIRROR_TURN_FROM) {",
+            // a thing a pixel wide, the background on both sides of it,
+            // counts as turning; a flat mirror's edge, with the background
+            // on one side, does not, and shows what moves in it at once
+            "if ((behind & 3u) == 3u || (behind & 12u) == 12u) {",
             "textureStore(out_tex, pixel, vec4<f32>(now.rgb, select(0.0, 1.0 + dist, now.a > 0.0)));",
         ] {
             assert!(shader.contains(line), "{line}");

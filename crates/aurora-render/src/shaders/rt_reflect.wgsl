@@ -527,25 +527,32 @@ const MIRROR_TURN_ALL: f32 = 0.05;
 // The frames it averages at most.
 const MIRROR_HISTORY: f32 = 16.0;
 // How much deeper a neighbour is for it to be another surface behind this
-// one's outline (the reversed depth's ratio): a thin rod has no neighbour
-// of its own across it, and its normal turns all the way within a pixel.
+// one's outline (the reversed depth's ratio).
 const MIRROR_OUTLINE: f32 = 0.03;
 
 // How far the normal `n` of `pixel` turns to its four neighbours' on its
-// own surface; `MIRROR_TURN_ALL` beside its outline.
+// own surface; `MIRROR_TURN_ALL` for a thing a pixel wide, which has no
+// neighbour of its own across it and whose normal turns all the way within
+// the pixel. A flat mirror's edge, with the background on one side alone,
+// turns no more than its face: it shows what moves in it at once.
 fn mirror_turn(pixel: vec2<i32>, depth: f32, n: vec3<f32>) -> f32 {
     let last = vec2<i32>(params.screen.xy) - vec2<i32>(1);
     var turn = 0.0;
-    for (var i = 0; i < 4; i++) {
-        let step = vec2<i32>((i & 1) * 2 - 1, 0);
-        let q = clamp(pixel + select(step, step.yx, i >= 2), vec2<i32>(0), last);
+    // the neighbours behind the outline: left, right, up, down
+    var behind = 0u;
+    for (var i = 0u; i < 4u; i++) {
+        let step = vec2<i32>(i32(i & 1u) * 2 - 1, 0);
+        let q = clamp(pixel + select(step, step.yx, i >= 2u), vec2<i32>(0), last);
         let there = textureLoad(depth_tex, q, 0);
         // (reversed depth: a smaller one is further)
         if (there < depth * (1.0 - MIRROR_OUTLINE)) {
-            turn = max(turn, MIRROR_TURN_ALL);
+            behind |= 1u << i;
         } else if (there <= depth * (1.0 + MIRROR_OUTLINE)) {
             turn = max(turn, length(oct_decode(textureLoad(gbuf_tex, q, 0).xy) - n));
         }
+    }
+    if ((behind & 3u) == 3u || (behind & 12u) == 12u) {
+        turn = max(turn, MIRROR_TURN_ALL);
     }
     return turn;
 }
