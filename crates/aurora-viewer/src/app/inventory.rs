@@ -25,6 +25,12 @@ use crate::world::inventory::actions as rules;
 use std::collections::{HashSet, VecDeque};
 use uuid::Uuid;
 
+/// The dual layout after its shortcut: on when the window was closed (it
+/// opens in that layout), switched when it was open.
+fn dual_after_shortcut(window_open: bool, dual: bool) -> bool {
+    !window_open || !dual
+}
+
 /// What the undo history does with a change (`world::inventory::undo`).
 enum Undo {
     /// Not the user's own (outfits, listings, scripts…): not recorded.
@@ -580,6 +586,21 @@ impl App {
     fn toggle_dual_inventory(&mut self) {
         self.panels.inventory_dual = !self.panels.inventory_dual;
         ui::inventory::resize_for_dual(&self.egui_ctx, self.panels.inventory_dual);
+    }
+
+    /// The dual-panel shortcut (`Action::InventoryDual`): a closed window
+    /// opens in the dual layout, an open one switches the layout as its
+    /// button does.
+    pub(super) fn dual_inventory_shortcut(&mut self) {
+        let open = self.panels.inventory;
+
+        if self.panels.inventory_dual != dual_after_shortcut(open, self.panels.inventory_dual) {
+            self.toggle_dual_inventory();
+        }
+
+        if !open {
+            ui::widgets::toggle_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+        }
     }
 
     /// Demo: the Detach and Delete confirmation's button, then where `item`
@@ -1542,6 +1563,17 @@ fn take_new_folder(
 mod tests {
     use super::*;
     use crate::ui::inventory::{DUAL_PANE, InventoryUi};
+
+    #[test]
+    fn the_dual_shortcut_opens_in_dual_and_switches_an_open_window() {
+        // closed: it opens in the dual layout, whatever the layout was
+        assert!(dual_after_shortcut(false, false));
+        assert!(dual_after_shortcut(false, true));
+
+        // open: the layout switches
+        assert!(dual_after_shortcut(true, false));
+        assert!(!dual_after_shortcut(true, true));
+    }
 
     /// A New Folder's mark is found in its folder window, open, closed
     /// while the Marketplace listings asked about it (the window then gone,

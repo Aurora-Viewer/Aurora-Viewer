@@ -100,7 +100,7 @@ fn can_highlight_transparent(rlva: &crate::world::rlva::Rlva) -> bool {
 /// LLViewHighlightTransparent (llviewermenu.cpp) leaves the highlight off.
 fn refuses_shortcut(rlva: &crate::world::rlva::Rlva, action: Action) -> bool {
     match action {
-        Action::Inventory | Action::NewInventoryWindow => rlva.has("showinv"),
+        Action::Inventory | Action::NewInventoryWindow | Action::InventoryDual => rlva.has("showinv"),
         Action::Minimap => rlva.has("showminimap"),
         Action::WorldMap => rlva.has("showworldmap"),
         Action::ShowTransparency => !can_highlight_transparent(rlva),
@@ -1527,7 +1527,10 @@ mod tests {
         keep_windows_closed(&free, &mut panels);
         assert!(panels.inventory && panels.minimap && panels.world_map);
         for (command, shortcuts) in [
-            ("@showinv=n", &[Action::Inventory, Action::NewInventoryWindow][..]),
+            (
+                "@showinv=n",
+                &[Action::Inventory, Action::NewInventoryWindow, Action::InventoryDual][..],
+            ),
             ("@showminimap=n", &[Action::Minimap][..]),
             ("@showworldmap=n", &[Action::WorldMap][..]),
         ] {
