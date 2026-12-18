@@ -239,7 +239,9 @@ or reuses someone's asset or its id.
   `allowOperationBy`, `get_can_copy_texture`, `canSaveAs`,
   `willObjectAcceptInventory`…). Never looser than any of the Second Life
   viewer, Firestorm and Alchemy (the strictest wins, AGENTS.md section 2);
-  stricter is said in the comment, the AV issue and the PR.
+  stricter is said in the comment, the AV issue and the PR (on an outside
+  contributor's PR, which has no AV issue until it is merged: the comment
+  and the PR).
 - **P2 Asset ids**: never shown, copied to the clipboard, sent in chat or a
   message, or written to an exported or shared file unless the rule allows it
   (full permissions, a built-in texture, one of the user's own local
@@ -339,7 +341,8 @@ or reuses someone's asset or its id.
   Default release sends it; the rendering as that release draws it, or
   better; the features, defaults and behaviour of Firestorm or Alchemy,
   whichever the PR names as the better one, or better; a visible difference
-  is justified in the code and in the AV issue (AGENTS.md section 2). A protocol
+  is justified in the code and in the AV issue (AGENTS.md section 2; on an
+  outside contributor's PR, in the code and in the PR). A protocol
   that follows Firestorm or Alchemy where the Second Life viewer differs is
   a finding, except a third-party viewer protocol (RLVa, the bridge).
   A note "to confirm" when the PR follows those viewers and no difference was

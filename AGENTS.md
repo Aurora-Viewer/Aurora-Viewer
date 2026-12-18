@@ -713,8 +713,9 @@ answers.
   whoever works on it while it is In Progress, or whoever is checking it on
   the grid while it is in Grid check. Clear it when they stop: at the
   merge, when the work stops, when the check is done. Backlog, Todo, Done
-  and Canceled items have no assignee. When you stop without an open PR,
-  move it back: to Grid check if what is left is the grid check; otherwise
+  and Canceled items have no assignee. A grid check that passed moves its
+  item to Done. When the work stops unfinished, without an open PR, move
+  the item back: to Grid check if what is left is the grid check; otherwise
   to Todo if it meets the Todo rule below, to Backlog if it does not.
   Never move an
   In Progress item assigned to someone else: when it looks abandoned (no
@@ -758,9 +759,10 @@ answers.
 - **An AV issue's text follows rule 2 of section 1** like the repository:
   no secret, no personal data, no grid place named.
 - **Without the plan.** Every step of this file that reads, moves or names
-  an AV issue applies only when your tool has the It's a Plan connector and
-  the task has an AV issue; otherwise skip that step, say so to your human
-  and follow this bullet. A contributor, or an agent whose tool has no
+  an AV issue applies only when your tool has the It's a Plan connector:
+  with it, a task that has no AV issue yet gets one from you (first bullet;
+  the exceptions named there have none and skip those steps). Without it,
+  skip those steps, say so to your human and follow this bullet. A contributor, or an agent whose tool has no
   connector, writes what is left under the pull request's
   "Limits and follow-up", one line each, the grid checks included. The
   maintainer who merges it (for a maintainer's own agent, its human) files
