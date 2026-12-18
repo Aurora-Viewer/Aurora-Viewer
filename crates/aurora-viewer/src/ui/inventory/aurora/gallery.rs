@@ -663,6 +663,7 @@ fn tile(
     let opacity = ui.opacity();
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let picture = Rect::from_min_size(rect.min + Vec2::splat(PAD), Vec2::splat(side));
     let name_rect = Rect::from_min_max(
@@ -904,6 +905,7 @@ fn small_tile(
     let opacity = ui.opacity();
     ui.multiply_opacity(clipboard::opacity(inv, st, id));
     st.visible.push(id);
+    st.note_row_rect(ui, id, rect);
     let selected = st.selection.contains(&id);
     let radius = ui.visuals().widgets.inactive.corner_radius;
     let card = style == Style::Card;

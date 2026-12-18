@@ -451,9 +451,13 @@ impl App {
         // inventory panel, its tab and filters kept (#5646);
         // getActiveInventoryPanel takes the window in front, or opens the
         // inventory (auto_open) unless RLVa forbids it
-        let main = self
-            .inventory_ui
-            .show_copied_folder_in_front(&self.egui_ctx, &self.world.inventory, &self.settings.inventory, folder);
+        let main = self.inventory_ui.show_copied_folder_in_front(
+            &self.egui_ctx,
+            &self.world.inventory,
+            &self.settings.inventory,
+            folder,
+            self.panels.inventory,
+        );
         if main && !self.world.rlva.has("showinv") {
             ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
         }
