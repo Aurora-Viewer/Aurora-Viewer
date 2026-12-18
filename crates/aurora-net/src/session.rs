@@ -1378,6 +1378,36 @@ impl Session<'_> {
                 if let Some(sim) = self.sims.get_mut(&addr) {
                     sim.caps_requested = false;
                 }
+                // The seed itself answered 404 to every attempt (the grid
+                // still logging out a previous session of this account,
+                // #956, seen on the grid with a zero-wait variant: the
+                // handshake arrives, no capability is ever seeded, no
+                // other resident sees this avatar and the region stays
+                // blank). LLViewerRegionImpl gives the capabilities up
+                // after these attempts anyway, so ending the login here,
+                // with the same words as a queue closed unanswered,
+                // loses nothing a late answer within the attempts would
+                // not still have saved. Only the agent's region, only
+                // before its login seed proved alive (an event queue
+                // event or SimulatorFeatures), and never beside a logout
+                // already under way.
+                if self.main == Some(addr)
+                    && self.login_seed_unproven
+                    && self.logout_started.is_none()
+                    && matches!(e.as_str(), "status 404" | "status 410")
+                {
+                    log::warn!("seed capability of the agent's region {addr} closed during the login ({e}): disconnecting");
+                    self.send_logout_request();
+                    emit(
+                        self.sh,
+                        NetEvent::Disconnected {
+                            reason: aurora_i18n::tr!("session-login-previous-session-still-closing").into(),
+                            lost: true,
+                        },
+                    );
+                    self.finished = true;
+                    return;
+                }
                 if self.main == Some(addr) {
                     self.sync_inventory_reader(true);
                     emit(
@@ -9704,6 +9734,71 @@ mod script_dialog_tests {
         // generation is stale, whatever the current task's state.
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.on_eq_closed(main_addr, 99, false);
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // The seed capability itself answered 404 to every attempt: the
+        // region never seeds capabilities for this login (the same
+        // previous session still closing, seen on the grid: handshake,
+        // blank region, no avatar to others). The attempts are
+        // exhausted by the time this answer arrives, so the login ends
+        // with the same words instead of staying in a blank region.
+        let seed_of = |session: &mut Session, addr: SocketAddr| {
+            let sim = session.sims.get_mut(&addr).expect("simulator");
+            sim.seed = Some("https://sim.example/seed".into());
+            sim.caps_requested = true;
+        };
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
+        let request = logout_request_from(&main).await;
+        assert_eq!(
+            (request.agent_data.agent_id, request.agent_data.session_id),
+            (Uuid::from_u128(1), Uuid::from_u128(2))
+        );
+        assert!(session.finished);
+        assert!(disconnected(&received));
+
+        // Another status, exhausted the same way, is a region without
+        // capabilities, not a dead seed: the session carries on warned.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_caps(main_addr, "https://sim.example/seed", Err("status 503".into()));
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // Once the login seed proved alive, a later seed answering 404
+        // (a teleport's re-seed) is not this login: it carries on.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_seed_unproven = false;
+        seed_of(&mut session, main_addr);
+        session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A neighbour whose seed was never answered never ends the session.
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let mut session = test_session(
+            &sh,
+            sock.clone(),
+            [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
+            main_addr,
+        );
+        seed_of(&mut session, neighbour_addr);
+        session.on_caps(neighbour_addr, "https://sim.example/seed", Err("status 404".into()));
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A logout under way already sent its request: a seed answering
+        // 404 then does not disconnect twice.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
         no_logout_request(&main).await;
         assert!(!session.finished);
         assert!(!disconnected(&received));
