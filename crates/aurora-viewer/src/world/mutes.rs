@@ -90,8 +90,22 @@ pub enum LoadState {
     Degraded,
 }
 
-/// MuteListLimit.
-pub const MUTE_LIMIT: usize = 1000;
+/// MuteListLimit's default, the same in the Second Life viewer, Firestorm and
+/// Alchemy (app_settings/settings.xml). Also Aurora's floor: a lower limit
+/// would refuse blocks the reference viewers accept.
+pub const MUTE_LIMIT_DEFAULT: usize = 1000;
+/// Aurora's ceiling for MuteListLimit (#6780). The reference viewers take any
+/// value; this one covers the largest lists reported on the grid (about 2000)
+/// with room, and stays well inside the 1 MiB the mute list file download
+/// accepts (`aurora-net` session_social.rs, about 106 bytes for the longest
+/// entry line). Only adding checks the limit: a longer list from the server
+/// still loads in full, as in the reference viewers.
+pub const MUTE_LIMIT_MAX: usize = 5000;
+
+/// MuteListLimit within Aurora's bounds.
+pub fn clamp_limit(limit: usize) -> usize {
+    limit.clamp(MUTE_LIMIT_DEFAULT, MUTE_LIMIT_MAX)
+}
 /// LLMuteList::updateLoadState: wait this long for the server.
 const REQUEST_TIMEOUT_SECS: u64 = 30;
 
@@ -109,6 +123,8 @@ pub struct MuteList {
     /// is only loaded because the user changed it first (updateAdd keeps
     /// MLS_NONE).
     from_server: bool,
+    /// MuteListLimit: adding an entry past it is refused (`set_limit`).
+    limit: usize,
 }
 
 impl Default for MuteList {
@@ -120,6 +136,7 @@ impl Default for MuteList {
             version: 0,
             agent: Uuid::nil(),
             from_server: false,
+            limit: MUTE_LIMIT_DEFAULT,
         }
     }
 }
@@ -129,7 +146,8 @@ impl Default for MuteList {
 pub enum AddError {
     Linden,
     Myself,
-    Limit,
+    /// The list holds this many entries, its limit (MuteLimitReached).
+    Limit(usize),
     Empty,
     Duplicate,
 }
@@ -139,7 +157,7 @@ impl AddError {
         match self {
             AddError::Linden => aurora_i18n::tr!("world-mutes-cannot-block-a-linden-s-chat").into(),
             AddError::Myself => aurora_i18n::tr!("world-mutes-you-cannot-block-yourself").into(),
-            AddError::Limit => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{}", MUTE_LIMIT)),
+            AddError::Limit(limit) => aurora_i18n::tr!("world-mutes-block-list-full-entries", MUTE_LIMIT = format!("{limit}")),
             AddError::Empty => aurora_i18n::tr!("world-mutes-empty-name").into(),
             AddError::Duplicate => aurora_i18n::tr!("world-mutes-already-on-the-block-list").into(),
         }
@@ -161,8 +179,10 @@ pub fn is_linden(name: &str) -> bool {
 
 impl MuteList {
     pub fn reset(&mut self, agent: Uuid) {
+        // the limit is a setting, not the account's
         *self = MuteList {
             agent,
+            limit: self.limit,
             ..Default::default()
         };
     }
@@ -378,6 +398,11 @@ impl MuteList {
         v
     }
 
+    /// The MuteListLimit setting, kept within `clamp_limit`.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = clamp_limit(limit);
+    }
+
     /// LLMuteList::add: `flags` = properties to mute (0 = all). Returns the
     /// message for the server.
     pub fn add(&mut self, mute: Mute, flags: u32) -> Result<NetCommand, AddError> {
@@ -387,8 +412,8 @@ impl MuteList {
         if mute.kind == MuteType::Agent && mute.id == self.agent {
             return Err(AddError::Myself);
         }
-        if self.len() >= MUTE_LIMIT {
-            return Err(AddError::Limit);
+        if self.len() >= self.limit {
+            return Err(AddError::Limit(self.limit));
         }
         if mute.kind == MuteType::ByName {
             if mute.name.is_empty() {
@@ -795,5 +820,66 @@ mod tests {
         )
         .unwrap();
         assert!(!m.sounds_muted(&b));
+    }
+
+    fn agent(n: u128) -> Mute {
+        Mute {
+            id: Uuid::from_u128(n),
+            name: format!("Resident {n}"),
+            kind: MuteType::Agent,
+            flags: 0,
+        }
+    }
+
+    fn fill(m: &mut MuteList, from: u128, count: usize) {
+        for n in from..from + count as u128 {
+            m.add(agent(n), 0).expect("room on the list");
+        }
+    }
+
+    /// MuteListLimit (#6780): the reference viewers' default of 1000, never
+    /// lower; up to Aurora's 5000, never higher.
+    #[test]
+    fn the_limit_stays_between_the_default_and_aurora_s_ceiling() {
+        assert_eq!(clamp_limit(0), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(999), MUTE_LIMIT_DEFAULT);
+        assert_eq!(clamp_limit(1000), 1000);
+        assert_eq!(clamp_limit(2000), 2000);
+        assert_eq!(clamp_limit(5000), MUTE_LIMIT_MAX);
+        assert_eq!(clamp_limit(usize::MAX), MUTE_LIMIT_MAX);
+        let mut m = list();
+        m.set_limit(10);
+        assert_eq!(m.limit, MUTE_LIMIT_DEFAULT);
+        m.set_limit(1_000_000);
+        assert_eq!(m.limit, MUTE_LIMIT_MAX);
+    }
+
+    /// LLMuteList::add: a full list refuses the next entry and names its
+    /// limit; a raised limit lets it in.
+    #[test]
+    fn a_full_list_refuses_until_the_limit_is_raised() {
+        let mut m = list();
+        fill(&mut m, 1000, MUTE_LIMIT_DEFAULT);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
+        assert!(AddError::Limit(1000).message().contains("1000"));
+        m.set_limit(1500);
+        assert!(m.add(agent(5000), 0).is_ok());
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT + 1);
+        // the setting outlives a new login
+        m.reset(Uuid::from_u128(98));
+        assert_eq!(m.limit, 1500);
+    }
+
+    /// Only adding checks the limit: a list from the server longer than it
+    /// loads in full (LLMuteList::loadFromFile has no limit).
+    #[test]
+    fn a_list_longer_than_the_limit_still_loads() {
+        let text: String = (1..=1200u128)
+            .map(|n| format!("1 {} Resident {n}|0\n", Uuid::from_u128(n)))
+            .collect();
+        let mut m = list();
+        m.load_text(&text);
+        assert_eq!(m.len(), 1200);
+        assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
     }
 }

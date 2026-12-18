@@ -12868,6 +12868,7 @@ impl App {
             self.world.groups.mute_all_groups = self.settings.mute_all_groups;
             self.world.groups.mute_when_notices_off = self.settings.mute_groups_without_notices;
             self.world.groups.report_blocks = self.settings.report_blocks;
+            self.world.mutes.set_limit(self.settings.mute_list_limit);
             self.world.groups.show_joined_invitations = self.settings.show_joined_group_invitations;
             self.world.groups.notices_in_chat = crate::world::groups::NoticesInChat {
                 on: self.settings.group_notices_in_chat,
