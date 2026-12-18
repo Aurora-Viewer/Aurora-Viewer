@@ -53,6 +53,7 @@ fn restore_defaults_reunites_information_and_separates_audio_without_an_slurl_to
                 "bar_status",
                 "bar_balance",
                 "bar_clock",
+                "bar_weather",
                 "bar_ping",
                 "bar_fps",
                 "bar_network",
@@ -1958,12 +1959,12 @@ fn toolbar_catalogue_holds_firestorm_commands_and_runs_the_ready_ones() {
     let skin = Layout::default();
     let all = catalogue(&skin);
     // every command but bar_account and bar_system, which stay out of the catalogue
-    assert_eq!(all.len(), 129);
+    assert_eq!(all.len(), 130);
     assert!(
         !all.iter()
             .any(|button| matches!(button.command.as_str(), "bar_account" | "bar_system"))
     );
-    assert_eq!(COMMANDS.len(), 131);
+    assert_eq!(COMMANDS.len(), 132);
     let mut ids: Vec<_> = COMMANDS.iter().map(|c| c.id).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -3335,4 +3336,25 @@ fn the_editor_shows_every_saved_interface() {
         }
         assert!(rects.iter().any(|rect| rect.top() > rects[0].top()), "{screen:?}: the row wraps");
     }
+}
+
+/// A layout made before the weather readout gets it beside its clock when
+/// it is first shown, once; a layout without a clock at the top's end.
+#[test]
+fn the_weather_readout_lands_beside_the_clock_of_a_saved_layout() {
+    let mut settings = ToolbarSettings {
+        composed: true,
+        top: vec![button("bar_status"), button("bar_clock"), button("bar_ping")],
+        ..Default::default()
+    };
+    assert!(settings.place_beside("bar_weather", "bar_clock"));
+    assert_eq!(commands(&settings.top), ["bar_status", "bar_clock", "bar_weather", "bar_ping"]);
+    assert!(!settings.place_beside("bar_weather", "bar_clock"), "once");
+    let mut bare = ToolbarSettings {
+        composed: true,
+        left: vec![button("radar")],
+        ..Default::default()
+    };
+    assert!(bare.place_beside("bar_weather", "bar_clock"));
+    assert_eq!(commands(&bare.top), ["bar_weather"]);
 }

@@ -16938,6 +16938,7 @@ toolbar-block-system = 時計・状態・音声
 toolbar-block-status = オンライン状態
 toolbar-block-balance = 残高
 toolbar-block-clock = 時計
+toolbar-block-weather = 天気
 toolbar-block-ping = リージョンの遅延
 toolbar-block-fps = フレームレート（FPS）
 toolbar-block-network = ネットワーク通信量

@@ -17180,6 +17180,7 @@ toolbar-block-system = Clock, indicators and audio
 toolbar-block-status = Availability status
 toolbar-block-balance = Balance
 toolbar-block-clock = Clock
+toolbar-block-weather = Weather
 toolbar-block-ping = Region latency
 toolbar-block-fps = Frame rate
 toolbar-block-network = Network traffic
