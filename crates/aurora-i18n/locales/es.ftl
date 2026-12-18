@@ -6294,7 +6294,6 @@ ui-options-private-edit-beam = Ocultar haz de edición
 ui-options-private-edit-beam-help = Oculta por completo el haz mientras usted edita o agarra objetos, tanto en su pantalla como para los demás. No afecta a las indicaciones del objetivo ni a los haces al entregar o soltar objetos.
 ui-options-private-look-at-help = Los demás le ven mirando al frente en lugar de hacia donde usted mira
 ui-options-private-local-look-at = No enviar ningún punto, ni siquiera a mí
-ui-options-private-local-look-at-help = La cabeza y los ojos de su avatar miran al frente en lugar de hacia lo que usted mira, también en su propia vista. Con la opción anterior, no se envía nada en absoluto.
 ui-options-limit-look-at-distance = Limitar la distancia desde la cabeza
 ui-options-head-follows-mouse = La cabeza sigue al puntero
 ui-options-head-vertical-range = Ángulo vertical
