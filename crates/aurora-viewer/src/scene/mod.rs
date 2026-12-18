@@ -7383,7 +7383,7 @@ impl Scene {
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
         // All the asset streamers get first use of the job pool.
-        self.hold_generated_levels(Instant::now());
+        self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
         let t = self.parts.lap(Part::Assets, t);
         let dirty = self.skin_binds.take_dirty();
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);

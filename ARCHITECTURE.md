@@ -4988,7 +4988,8 @@ still needs a separate vector. A late failure cannot evict live geometry.
 
 During the two-second wait for generated levels, `LodHold` can start
 up to four requested static levels after 250 ms idle. The blocks must
-already be in memory. At least half the pool stays free and a single
+already be in memory and the last completed frame must have used the
+current renderer settings. At least half the pool stays free and a single
 worker runs no early batch. `MeshEntry::early` keeps the uploaded level
 available for display until its replacement arrives. Overlapping static
 high variants in one batch share the decoded source through a weak
