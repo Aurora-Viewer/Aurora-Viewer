@@ -15727,6 +15727,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` | wgpu validation layers |
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
+| `AURORA_GPU_MARKERS=1` | Writes a marker after each render pass, to name the pass a GPU device loss stopped in (`VK_AMD_buffer_marker`) |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
@@ -16421,6 +16422,20 @@ What the inventory must show with these scenarios:
   `not read: the loss was simulated` where the report was asked for, and
   keeps `not offered by the driver` or `offered by the driver, not asked
   for` otherwise.
+- **`AURORA_GPU_MARKERS=1`**: the window's frame writes a marker after
+  each of its 21 passes (`VK_AMD_buffer_marker`, on NVIDIA's and Mesa's
+  RADV drivers among others), and after a real loss the crash report
+  gets a **GPU pass at the loss** row naming the pass the card stopped in
+  (`after the frame's last pass` for work between frames, as
+  `AURORA_DEMO_GPU_HANG`'s, which runs outside the frame). It costs a
+  little every frame, hence opt-in; unset, the frame is recorded as
+  before. The log says at each start `GPU pass markers: on; no loss`,
+  `asked for; the driver does not offer them` or `asked for; this device
+  opened without them`, and after a loss `GPU pass at the loss: …`. A
+  device that does not open with the markers opens without them and the
+  fault report, the log saying why, before anything else is given up.
+  Not covered: frame generation's present queue, the second camera, the
+  headset's eyes, photos.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash

@@ -88,8 +88,10 @@ impl Plan {
     /// The device did not open with them (`e`): not asked for again, and
     /// the log says why.
     pub(crate) fn refused(&mut self, e: &dyn std::fmt::Display) {
-        if self.markers {
+        if self.markers && self.enabled {
             log::warn!("the GPU device does not open with the driver's fault report and the pass markers ({e}): asked again without them");
+        } else if self.markers {
+            log::warn!("the GPU device does not open with the pass markers ({e}): asked again without them");
         } else {
             log::warn!("the GPU device does not open with the driver's fault report ({e}): asked again without it");
         }
