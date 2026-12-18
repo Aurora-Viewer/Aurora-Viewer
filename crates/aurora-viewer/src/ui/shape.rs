@@ -287,7 +287,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                         .avatar_lib
                         .shape_params
                         .weights_with(world.server_visual_params(), &draft.edited.params);
-                    let shape = world.avatar_lib.shape_params.shape_weights(weights, &world.avatar_lib.rig);
+                    let shape = world.avatar_lib.shape_params.shape_weights(&weights, &world.avatar_lib.rig);
                     let (_, height) = crate::scene::shape::body_size(&world.avatar_lib.rig, &shape.local_pos, &shape.scale);
                     // LLPanelEditWearable::updateTypeSpecificControls adds 0.195 m
                     // to the server collision height for the displayed stature.
@@ -647,7 +647,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         let response = widgets::Modal::new(egui::Id::unique("shape_unsaved")).show(ctx, |ui| {
             ui.set_width(350.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-close-title")).strong().size(17.0));
-            ui.label(aurora_i18n::tr!("shape-close-message"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("shape-close-message"));
             ui.horizontal(|ui| {
                 discard = widgets::flat_button(ui, p, aurora_i18n::tr!("shape-discard")).clicked();
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();

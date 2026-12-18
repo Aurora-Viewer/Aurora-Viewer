@@ -3,6 +3,10 @@
 //   newview/llgroupmgr.cpp, newview/llgroupmgr.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llpanelgrouproles.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, member list export)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -330,7 +334,7 @@ fn confirm_dialog(st: &mut GroupWindow, ctx: &egui::Context, c: &Ctx, v: &View, 
     let mut done: Option<bool> = None;
     let modal = widgets::Modal::new(egui::Id::unique("group_members_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);

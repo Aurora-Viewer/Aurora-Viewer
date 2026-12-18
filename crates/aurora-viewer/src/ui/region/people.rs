@@ -3,6 +3,7 @@
 //   newview/llfloaterregioninfo.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, ban and access lists to CSV)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1007,7 +1008,11 @@ fn ask(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, world: &mut
             });
         });
         ui.add_space(8.0);
-        ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.ink)).wrap());
+        ui.add(
+            egui::Label::new(RichText::new(&text).size(12.5).color(p.ink))
+                .wrap()
+                .selectable(true),
+        );
         if let PeopleAsk::Scope { all, .. } = &mut ask {
             ui.add_space(10.0);
             ui.label(semibold(ui, aurora_i18n::tr!("region-people-applies-to"), 11.5, p.muted));

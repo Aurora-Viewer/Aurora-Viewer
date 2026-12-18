@@ -9,6 +9,7 @@
 //   newview
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by minerjr (FS:MJR, Copy Name menu item)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1110,7 +1111,7 @@ mod tests {
         inv.generation += 1;
         process_deferred(&mut inv, &mut state, &prefs, &Facts::default(), &mut actions);
         assert!(state.pending_cleanup.is_none());
-        assert!(matches!(&state.dialog,Some(EditDialog::Delete(ids,false)) if ids.contains(&broken)));
+        assert!(matches!(&state.dialog,Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.contains(&broken)));
         assert!(actions.is_empty());
     }
 

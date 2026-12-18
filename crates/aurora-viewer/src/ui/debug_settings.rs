@@ -3,6 +3,7 @@
 //   newview/llfloatersettingsdebug.cpp, newview/llfloatersettingsdebug.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, changed-setting marker and filter)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -403,7 +404,7 @@ impl DebugSettingsUi {
             ui.set_width(420.0);
             ui.label(RichText::new(tr!("debug-settings-warning-title")).size(15.0).strong().color(p.ink));
             ui.add_space(6.0);
-            ui.label(RichText::new(tr!("debug-settings-warning-text")).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, RichText::new(tr!("debug-settings-warning-text")).size(12.5).color(p.muted));
             ui.add_space(8.0);
             let mut ignore = settings.debug_settings_warning_ignored;
             if widgets::checkbox(ui, p, &mut ignore, tr!("debug-settings-warning-ignore")).changed() {

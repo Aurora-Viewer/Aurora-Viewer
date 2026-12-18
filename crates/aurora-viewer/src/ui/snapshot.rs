@@ -379,7 +379,7 @@ impl SnapshotUi {
         let before = s.clone();
         // the settings scroll between the preview and the shutter, which
         // stay in sight on a short screen
-        let room = (ui.ctx().content_rect().height() - 470.0).max(150.0);
+        let room = (ui.ctx().content_rect().height() - 490.0).max(150.0);
         egui::ScrollArea::vertical()
             .id_salt("photo_settings")
             .max_height(room)
@@ -551,6 +551,10 @@ impl SnapshotUi {
         });
         if let Some((fraction, what)) = &view.busy {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
+        } else if let Some((text, true)) = view.message {
+            // an error has no button beside it: its reason wraps over as many
+            // lines as it needs, never cut
+            ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap());
         } else if let Some((text, error)) = view.message {
             // the button on the right, the text cut before it (a long file
             // name never widens the window)
@@ -617,12 +621,14 @@ impl SnapshotUi {
             );
         }
         ui.label(RichText::new(aurora_i18n::tr!("photo-email-message")).color(p.ink));
-        let mut message = egui::TextEdit::multiline(&mut form.message)
-            .hint_text(aurora_i18n::tr!("photo-email-default-message"))
-            .char_limit(POSTCARD_MESSAGE_MAX)
-            .desired_rows(3)
-            .desired_width(f32::INFINITY)
-            .show(ui);
+        let mut message = crate::ui::widgets::text_edit_output(
+            ui,
+            egui::TextEdit::multiline(&mut form.message)
+                .hint_text(aurora_i18n::tr!("photo-email-default-message"))
+                .char_limit(POSTCARD_MESSAGE_MAX)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY),
+        );
         // spell checked, as panel_postcard_message.xml
         crate::ui::spelling::field(ui, p, &mut message, &mut form.message, false);
         row(ui, p, aurora_i18n::tr!("photo-jpeg-quality"), None, |ui| {
@@ -732,7 +738,7 @@ impl SnapshotUi {
         // the photo quality lowered for the video memory (the switch is
         // further down, often out of sight): with how the photo is drawn
         if view.quality_reduced && s.quality {
-            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-reduced")).size(11.5).color(p.warn)).wrap());
+            ui.add(egui::Label::new(RichText::new(aurora_i18n::tr!("photo-quality-capped")).size(11.5).color(p.warn)).wrap());
         }
 
         section(ui, p, "send-filled", aurora_i18n::tr!("photo-section-destination"));
@@ -774,12 +780,14 @@ impl SnapshotUi {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-profile-not-ready")).color(p.muted));
                 }
                 ui.label(RichText::new(aurora_i18n::tr!("photo-profile-caption")).color(p.ink));
-                let mut caption = egui::TextEdit::multiline(&mut self.caption)
-                    .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
-                    .char_limit(crate::snapshot::profile::MAX_CAPTION)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .show(ui);
+                let mut caption = crate::ui::widgets::text_edit_output(
+                    ui,
+                    egui::TextEdit::multiline(&mut self.caption)
+                        .hint_text(aurora_i18n::tr!("photo-profile-caption-hint"))
+                        .char_limit(crate::snapshot::profile::MAX_CAPTION)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY),
+                );
                 // spell checked, as panel_snapshot_profile.xml
                 crate::ui::spelling::field(ui, p, &mut caption, &mut self.caption, false);
                 row(ui, p, aurora_i18n::tr!("photo-profile-location"), None, |ui| {
@@ -1020,7 +1028,7 @@ impl SnapshotUi {
                     .color(p.ink),
             );
             ui.add_space(8.0);
-            ui.label(aurora_i18n::tr!("photo-quality-warning-text"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-quality-warning-text"));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let ok = aurora_i18n::tr!("photo-quality-warning-ok");
@@ -1051,7 +1059,7 @@ impl SnapshotUi {
                 ui.set_width(350.0);
                 ui.label(RichText::new(aurora_i18n::tr!("photo-confirm-title")).size(17.0).color(p.ink));
                 ui.add_space(8.0);
-                ui.label(aurora_i18n::tr!("photo-confirm-text", cost = cost));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("photo-confirm-text", cost = cost));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let ok = aurora_i18n::tr!("photo-confirm-ok", cost = cost);
