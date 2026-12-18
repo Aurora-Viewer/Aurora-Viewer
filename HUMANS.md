@@ -731,7 +731,7 @@ for the format of the packages and their policy.
 | What | Where |
 |---|---|
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
-| Task tracking | the AV project on It's a Plan (AGENTS.md section 6); tasks finished before 2026-12-18 in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
+| Task tracking | the AV project on It's a Plan (AGENTS.md section 6); tasks archived at releases before 2026-12-18 in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
 | Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |

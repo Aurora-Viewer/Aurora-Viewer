@@ -683,8 +683,9 @@ Before each significant commit, and always before the PR:
 The team's task list is the **AV** project on It's a Plan (Aurora Hub Plan),
 not a file of the repository. Every maintainer and every agent writes to it;
 agents through the It's a Plan connector. It replaced `TASKS.md` on
-2026-12-18; [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps the tasks
-finished before then, as frozen history.
+2026-12-18; every TASKS.md line was imported then, finished ones included.
+[docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps, as frozen history, the
+tasks archived at earlier releases; they were not imported.
 
 GitHub issues and the "Aurora Team Planning" board (section 15) do not move:
 an AV issue is the work, a GitHub issue is the report or the request it
@@ -704,10 +705,13 @@ answers.
 - **Move it as soon as a step moves forward**: In Progress when your task
   starts; Grid check once merged when it still needs the grid; Done once
   validated. Never Done on a 🟡-like state.
-- **In Progress means someone is on it now.** When you stop without an open
-  PR, move it back: to Todo if work is left, to Grid check if what is left is
-  the grid check. An item left In Progress with no open PR and no board issue
-  In progress is moved by whoever finds it.
+- **In Progress means someone is on it now**, and the AV issue is assigned
+  to them (for an agent, to its human). When you stop without an open PR,
+  move it back: to Grid check if what is left is the grid check; otherwise
+  to Todo if it has a priority, to Backlog if it has none. Never move an
+  In Progress item assigned to someone else: when it looks abandoned (no
+  open PR, no board issue In progress, nothing new for a week), ask its
+  assignee in a comment, and the project manager decides.
 - **QA and grid checks** of a task (what the human or the QA verifies on
   the grid) are their own AV issues in Grid check, linked to the task
   (`relates`), not Backlog items.
@@ -1530,8 +1534,9 @@ both are done:
   to reply on the issue if the problem is still there, so that it is
   reopened (a reporter cannot reopen an issue a maintainer closed). The AV
   issue stays in Grid check for the QA. Keep the issue open while a part is
-  left (an open AV issue, an open PR that names it, a reporter who says it still
-  happens), and do not close an epic this way.
+  left (an AV issue of the task still in Backlog, Todo or In Progress, an
+  open PR that names it, a reporter who says it still happens; an AV issue
+  in Grid check is the validation, not a part left), and do not close an epic this way.
 - **Established duplicate**: explain the link with the reference issue (its
   number in the comment), then close with
   `gh issue close <n> --repo Aurora-Viewer/Aurora-Viewer --duplicate-of <reference-number>`.

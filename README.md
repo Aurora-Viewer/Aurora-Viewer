@@ -773,7 +773,7 @@ Voice is WebRTC only; Vivox is not supported.
 - VR beyond viewing: controllers, menus and moving around in the headset.
 
 The detailed list of what is done, in progress and to do is the team's plan,
-the AV project on It's a Plan; tasks finished before 2026-12-18 are in
+the AV project on It's a Plan; tasks archived at releases before it are in
 [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md).
 
 ## Using Aurora
@@ -1425,8 +1425,9 @@ its own task in its own git worktree:
 - [AGENTS.md](AGENTS.md) — rules for AI agents (testing, safety, PRs, reviews)
 - [HUMANS.md](HUMANS.md) — how the repository works for humans
 - [ARCHITECTURE.md](ARCHITECTURE.md) — scope, crates and file layout
-- [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) — tasks finished before
-  2026-12-18; the work since is in the AV plan (AGENTS.md section 6)
+- [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) — tasks archived at
+  releases before 2026-12-18; everything else, open or finished, is in the
+  AV plan (AGENTS.md section 6)
 - [docs/BRANDING.md](docs/BRANDING.md) — palette, logos, icons and UI rules
 - [docs/TESTING.md](docs/TESTING.md) — test switches (demo scenarios,
   captures, diagnostics) and profiling
