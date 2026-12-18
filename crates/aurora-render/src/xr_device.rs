@@ -108,6 +108,7 @@ impl Graphics {
         let interposer = crate::dlss::xr_entry();
         #[cfg(not(windows))]
         let interposer: Option<ash::Entry> = None;
+        let through_streamline = interposer.is_some();
         let vk_entry = match interposer {
             Some(entry) => entry,
             // SAFETY: ash loads the system Vulkan loader; all handles below belong to it.
@@ -125,12 +126,19 @@ impl Graphics {
             }
         }
         // the validation layer when AURORA_GPU_VALIDATION asks for it, as
-        // wgpu-hal adds it to its own instances (gpu_validation.rs)
-        let validation = crate::gpu_validation::Validation::wanted(&vk_entry, flags);
+        // wgpu-hal adds it to its own instances (gpu_validation.rs); never
+        // through Streamline, whose own messenger crashes on the layer's
+        // messages (dlss.rs)
+        let validation = if through_streamline {
+            None
+        } else {
+            crate::gpu_validation::Validation::wanted(&vk_entry, flags)
+        };
         let create_instance = |names: &[&std::ffi::CStr], validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
             let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
             let layers = validation.map_or_else(Vec::new, crate::gpu_validation::Validation::layers);
             let mut features = validation.and_then(crate::gpu_validation::Validation::features);
+            let mut messenger = validation.and_then(|validation| validation.messenger_info(names));
             let app = vk::ApplicationInfo::default().api_version(api);
             let mut create = vk::InstanceCreateInfo::default()
                 .application_info(&app)
@@ -138,6 +146,9 @@ impl Graphics {
                 .enabled_extension_names(&pointers);
             if let Some(features) = features.as_mut() {
                 create = create.push_next(features);
+            }
+            if let Some(messenger) = messenger.as_mut() {
+                create = create.push_next(messenger);
             }
             // SAFETY: Proc address types have the same Vulkan ABI. Create-info and its pointees
             // remain valid during the synchronous OpenXR call. OpenXR adds its required extensions.
@@ -159,8 +170,9 @@ impl Graphics {
             match create_instance(&enabled, validation) {
                 Ok(raw) => Ok((raw, with_dlss)),
                 Err(e) if with_dlss => {
+                    let raw = create_instance(&instance_extensions, validation)?;
                     log::error!("DLSS: the VR runtime refused the instance with the DLSS extensions ({e}): made without them, FSR draws");
-                    Ok((create_instance(&instance_extensions, validation)?, false))
+                    Ok((raw, false))
                 }
                 Err(e) => Err(e),
             }
@@ -188,8 +200,9 @@ impl Graphics {
         });
         let checked = validation.is_some();
         // SAFETY: the instance was made from `vk_entry` with this
-        // validation and wgpu's desired extensions, which have
-        // VK_EXT_debug_utils under validation
+        // validation and wgpu's desired extensions (which have
+        // VK_EXT_debug_utils under validation), and is destroyed only by
+        // the messenger's drop callback, handed to wgpu-hal below
         let messenger = validation.and_then(|validation| unsafe { validation.messenger(&vk_entry, &raw_instance, &instance_extensions) });
         // SAFETY: The created instance enables wgpu's desired extensions. Ownership moves
         // into HAL, then wgpu (or into the messenger's drop callback, which destroys it
@@ -209,9 +222,15 @@ impl Graphics {
             )?
         };
         let instance = unsafe { wgpu::Instance::from_hal::<hal::api::Vulkan>(hi) };
-        if !checked
-            && let Some(text) = crate::main_thread::validation_unreached(flags, "the VR runtime's Vulkan instance", "start without VR")
-        {
+        let (unchecked, instead) = if through_streamline {
+            (
+                "the VR runtime's Vulkan instance, made through Streamline for DLSS,",
+                "start with AURORA_DLSS=0 or without VR",
+            )
+        } else {
+            ("the VR runtime's Vulkan instance", "start without VR")
+        };
+        if !checked && let Some(text) = crate::main_thread::validation_unreached(flags, unchecked, instead) {
             log::warn!("{text}");
         }
         Ok(Self {

@@ -19088,8 +19088,9 @@ runtime in VR, which wgpu does not create itself: it loads the same layer
 with the same checks, and the layer's messages reach the log in wgpu's
 words (`gpu_validation.rs`). If the runtime refuses the layer, or it is not
 installed, that instance is made without it. On Windows with DLSS, the
-instance made through Streamline (`dlss.rs`) is never given the layer:
-Streamline's own message handler crashes on the layer's messages. Either
+instances made through Streamline (`dlss.rs`, and the VR runtime's when
+DLSS is set up) are never given the layer: Streamline's own message
+handler crashes on the layer's messages. Either
 way the log says so in a warning that starts
 `AURORA_GPU_VALIDATION: … is made without the validation layer`; it names that
 instance only (one that finds no GPU gives way to a plain instance, which is

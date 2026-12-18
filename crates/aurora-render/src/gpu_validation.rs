@@ -1,5 +1,7 @@
 //! `AURORA_GPU_VALIDATION` on the Vulkan instance the viewer makes itself,
-//! outside wgpu-hal, for the VR runtime (`xr_device.rs`). wgpu-hal sets the
+//! outside wgpu-hal, for the VR runtime (`xr_device.rs`; not when it is made
+//! through Streamline for DLSS on Windows, whose own messenger crashes on the
+//! layer's messages, see `dlss.rs`). wgpu-hal sets the
 //! Khronos layer up on its own instances only, and its message logger cannot
 //! be handed to `Instance::from_raw` from outside (its fields are private).
 //! So this instance asks for the same layer and validation features as its
@@ -17,7 +19,9 @@ const LAYER: &CStr = c"VK_LAYER_KHRONOS_validation";
 /// and the validation features the layer offers (wgpu-hal's choice).
 pub(crate) struct Validation {
     features: Vec<vk::ValidationFeatureEnableEXT>,
-    muted: Muted,
+    /// On the heap, where the messengers' callback finds it: the one chained
+    /// on the create info, then the instance's own (wgpu-hal does the same)
+    muted: Box<Muted>,
 }
 
 impl Validation {
@@ -38,13 +42,13 @@ impl Validation {
         });
         Some(Self {
             features: features(offered, gpu),
-            muted: Muted {
+            muted: Box::new(Muted {
                 // (wgpu-hal: these layer versions call a label begun in one
                 // command buffer and ended in another an error)
                 label_range: layer.description_as_c_str() == Ok(c"Khronos Validation Layer")
                     && (vk::make_api_version(0, 1, 3, 240)..=vk::make_api_version(0, 1, 3, 250)).contains(&layer.spec_version),
                 obs: layers.iter().any(|l| l.layer_name_as_c_str() == Ok(c"VK_LAYER_OBS_HOOK")),
-            },
+            }),
         })
     }
 
@@ -59,41 +63,57 @@ impl Validation {
         (!self.features.is_empty()).then(|| vk::ValidationFeaturesEXT::default().enabled_validation_features(&self.features))
     }
 
+    /// The messenger to chain on the create info of an instance made with
+    /// `extensions`, so that the layer's messages while the instance is made
+    /// and destroyed reach the log too (wgpu-hal chains one). `None` without
+    /// `VK_EXT_debug_utils` among them.
+    pub(crate) fn messenger_info(&self, extensions: &[&CStr]) -> Option<vk::DebugUtilsMessengerCreateInfoEXT<'static>> {
+        extensions.contains(&ext::debug_utils::NAME).then(|| {
+            vk::DebugUtilsMessengerCreateInfoEXT::default()
+                .message_severity(severity(log::max_level()))
+                .message_type(
+                    vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
+                        | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
+                        | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
+                )
+                .user_data(std::ptr::from_ref::<Muted>(&self.muted).cast_mut().cast())
+                .pfn_user_callback(Some(logged))
+        })
+    }
+
     /// The messenger that logs the layer's messages for `instance`, made
-    /// from `entry` with `extensions`. `None`, said in the log, if it cannot
-    /// be made (no `VK_EXT_debug_utils` among them, which wgpu-hal's desired
-    /// extensions have under validation when the loader offers it): the
+    /// from `entry` with `extensions`, and keeps what the messengers'
+    /// callback reads alive until the instance is destroyed. `None`, said in
+    /// the log, without `VK_EXT_debug_utils` among them (wgpu-hal's desired
+    /// extensions have it under validation when the loader offers it): the
     /// layer then writes to the standard output instead.
     ///
     /// # Safety
     ///
     /// `instance` is live, made from `entry` with this validation and
-    /// `extensions`.
+    /// `extensions`, and destroyed only through the returned messenger's
+    /// [`Messenger::drop_callback`].
     pub(crate) unsafe fn messenger(self, entry: &ash::Entry, instance: &ash::Instance, extensions: &[&CStr]) -> Option<Messenger> {
-        if !extensions.contains(&ext::debug_utils::NAME) {
+        let Some(info) = self.messenger_info(extensions) else {
             log::warn!("AURORA_GPU_VALIDATION: no VK_EXT_debug_utils, so the validation layer's messages are not in the log");
             return None;
-        }
+        };
         let utils = ext::debug_utils::Instance::new(entry, instance);
-        let muted = Box::new(self.muted);
-        let info = vk::DebugUtilsMessengerCreateInfoEXT::default()
-            .message_severity(severity(log::max_level()))
-            .message_type(
-                vk::DebugUtilsMessageTypeFlagsEXT::GENERAL
-                    | vk::DebugUtilsMessageTypeFlagsEXT::VALIDATION
-                    | vk::DebugUtilsMessageTypeFlagsEXT::PERFORMANCE,
-            )
-            .user_data(std::ptr::from_ref::<Muted>(&muted).cast_mut().cast())
-            .pfn_user_callback(Some(logged));
         // SAFETY: the create info lives through the call; `muted` is on the
-        // heap, owned by the messenger until it is destroyed
-        match unsafe { utils.create_debug_utils_messenger(&info, None) } {
-            Ok(raw) => Some(Messenger { utils, raw, muted }),
+        // heap, owned by the messenger until after the instance is destroyed
+        let raw = match unsafe { utils.create_debug_utils_messenger(&info, None) } {
+            Ok(raw) => Some(raw),
             Err(e) => {
                 log::warn!("AURORA_GPU_VALIDATION: the validation layer's messages could not be routed to the log ({e})");
                 None
             }
-        }
+        };
+        Some(Messenger {
+            entry: entry.clone(),
+            utils,
+            raw,
+            muted: self.muted,
+        })
     }
 }
 
@@ -138,8 +158,11 @@ struct Muted {
 
 /// The layer's messenger on an instance made outside wgpu-hal.
 pub(crate) struct Messenger {
+    /// The loader, kept until the instance is destroyed: wgpu-hal drops its
+    /// own copy before it calls the drop callback
+    entry: ash::Entry,
     utils: ext::debug_utils::Instance,
-    raw: vk::DebugUtilsMessengerEXT,
+    raw: Option<vk::DebugUtilsMessengerEXT>,
     muted: Box<Muted>,
 }
 
@@ -150,12 +173,18 @@ impl Messenger {
         Box::new(move || {
             // SAFETY: wgpu-hal calls this once, after its last use of the
             // instance (`DropGuard`, dropped with the instance's shared
-            // state); the messenger is this instance's
+            // state); the messenger is this instance's, and `entry` keeps
+            // the loader both came from. The messenger chained on the
+            // create info may still call back while the instance is
+            // destroyed, so `muted` goes after it
             unsafe {
-                self.utils.destroy_debug_utils_messenger(self.raw, None);
+                if let Some(raw) = self.raw {
+                    self.utils.destroy_debug_utils_messenger(raw, None);
+                }
                 instance.destroy_instance(None);
             }
             drop(self.muted);
+            drop(self.entry);
         })
     }
 }
@@ -230,7 +259,11 @@ unsafe extern "system" fn logged(
             return String::new();
         }
         let labels = unsafe { std::slice::from_raw_parts(p, n as usize) };
-        let names: Vec<_> = labels.iter().map(|l| text(unsafe { l.label_name_as_c_str() })).collect();
+        // (a label without a name is left out, as wgpu-hal does)
+        let names: Vec<_> = labels
+            .iter()
+            .filter_map(|l| unsafe { l.label_name_as_c_str() }.map(|s| s.to_string_lossy().into_owned()))
+            .collect();
         names.join(", ")
     };
     let queues = labels(data.p_queue_labels, data.queue_label_count);
