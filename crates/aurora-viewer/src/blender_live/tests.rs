@@ -1926,25 +1926,24 @@ fn blender_live_placement_changes_are_undone_with_their_prims_and_states() {
     assert!(live.undo.is_none());
 }
 
-/// At the window's narrowest width (grid test of 2026-12-18), an object high
-/// in a skybox keeps its position fields and Import inside the window, the
-/// layout of the fields does not change with their values (a value dragged
-/// past 999.999 does not move the fields from under the pointer), and the
-/// shape rows keep room for their text beside their buttons.
-#[test]
-fn blender_live_narrowest_window_keeps_every_control_inside() {
-    let ctx = egui::Context::default();
-    let theme = crate::theme::Theme::default();
-    theme.apply(&ctx, 1.0);
-    crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
-    let palette = theme.palette();
+/// A LiveMesh window with one static object 3000 m up, its row opened, drawn
+/// at `size` by `frame`, the way the narrow-width tests below need it.
+fn narrow_live(z: f32) -> (Live, Uuid) {
     let mut live = Live {
         open: true,
         ..Default::default()
     };
     live.receive(prepare(&static_triangle()).expect("source"));
     let source = live.selected.expect("selected");
-    let placement = |z: f32| objects::Placement {
+    live.placements.insert(source, narrow_placement(z));
+    live.instances.insert((source, 0), Uuid::new_v4());
+    live.attach_choices = vec![(6, false, "Right hand".into())];
+    live.open_quick_look(source);
+    (live, source)
+}
+
+fn narrow_placement(z: f32) -> objects::Placement {
+    objects::Placement {
         parent: None,
         offset: glam::Vec3::ZERO,
         location: objects::Location::World,
@@ -1953,18 +1952,38 @@ fn blender_live_narrowest_window_keeps_every_control_inside() {
         scale: glam::Vec3::ONE,
         size: glam::Vec3::ONE,
         center: glam::Vec3::ZERO,
-    };
-    live.placements.insert(source, placement(3000.5));
-    live.instances.insert((source, 0), Uuid::new_v4());
-    live.attach_choices = vec![(6, false, "Right hand".into())];
-    live.open_quick_look(source);
-    let mut time = 0.0;
-    let mut frame = |live: &mut Live| {
-        time += 1.0 / 60.0;
-        let mut out = ctx.run_ui(
+    }
+}
+
+/// One egui context drawing the LiveMesh window, at a text size.
+struct NarrowFrames {
+    ctx: egui::Context,
+    palette: crate::theme::Palette,
+    time: f64,
+}
+
+impl NarrowFrames {
+    fn new(text_scale: f32) -> Self {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+        crate::ui::fonts::set_scale(&ctx, text_scale);
+        Self {
+            ctx,
+            palette: theme.palette(),
+            time: 0.0,
+        }
+    }
+
+    fn run(&mut self, live: &mut Live, events: Vec<egui::Event>) -> egui::FullOutput {
+        self.time += 1.0 / 60.0;
+        let palette = self.palette;
+        let mut out = self.ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0))),
-                time: Some(time),
+                time: Some(self.time),
+                events,
                 ..Default::default()
             },
             |ui| {
@@ -1973,89 +1992,361 @@ fn blender_live_narrowest_window_keeps_every_control_inside() {
         );
         out.textures_delta.clear();
         out
-    };
-    let texts = |out: &egui::FullOutput| -> Vec<(String, egui::Rect)> {
-        out.shapes
-            .iter()
-            .filter_map(|shape| match &shape.shape {
-                egui::Shape::Text(text) => Some((
-                    text.galley.text().to_owned(),
-                    egui::Rect::from_min_size(text.pos, text.galley.size()),
-                )),
-                _ => None,
-            })
-            .collect()
-    };
-    let find = |texts: &[(String, egui::Rect)], label: &str| {
-        texts
-            .iter()
-            .find(|(text, _)| text == label)
-            .map(|(_, rect)| *rect)
-            .unwrap_or_else(|| panic!("missing {label}"))
-    };
-    let settle = |live: &mut Live, width: f32, frame: &mut dyn FnMut(&mut Live) -> egui::FullOutput| {
-        frame(live);
-        super::ui::demo_size(&ctx, egui::vec2(width, 1150.0));
-        for _ in 0..6 {
-            frame(live);
-        }
-        let out = frame(live);
-        let window = ctx
-            .memory(|memory| memory.area_rect(egui::Id::unique("blender_live")))
-            .expect("the LiveMesh window");
-        (texts(&out), window)
-    };
-
-    let (shown, window) = settle(&mut live, 360.0, &mut frame);
-    assert!(window.width() <= 362.0, "the window is at its narrowest: {window:?}");
-    let fields: Vec<_> = shown
-        .iter()
-        .filter(|(text, _)| ["X ", "Y ", "Z "].iter().any(|axis| text.starts_with(axis)))
-        .collect();
-    assert_eq!(fields.len(), 9, "position, rotation and size, three each: {fields:?}");
-    for (text, rect) in &fields {
-        assert!(
-            rect.right() <= window.right(),
-            "{text} ends at {} past the window's {}",
-            rect.right(),
-            window.right()
-        );
     }
-    let import = find(&shown, aurora_i18n::tr!("blender-live-upload"));
-    assert!(
-        import.right() <= window.right(),
-        "Import ends at {} past the window's {}",
-        import.right(),
-        window.right()
-    );
 
-    // the same layout for a small value and a large one, where a layout that
-    // measured the values would put the labels beside the small ones only
-    let position_label = aurora_i18n::tr!("build-ui-object-position-meters");
-    let layout = |live: &mut Live, z: f32, frame: &mut dyn FnMut(&mut Live) -> egui::FullOutput| {
-        live.placements.insert(source, placement(z));
-        live.placements.get_mut(&source).expect("placement").position = glam::Vec3::new(0.5, 0.5, z);
-        let (shown, _) = settle(live, 470.0, frame);
-        let label = find(&shown, position_label);
-        let x = shown
+    /// The window at `size`, settled.
+    fn settle(&mut self, live: &mut Live, size: egui::Vec2) -> (egui::FullOutput, egui::Rect) {
+        self.run(live, vec![]);
+        super::ui::demo_size(&self.ctx, size);
+        for _ in 0..6 {
+            self.run(live, vec![]);
+        }
+        let out = self.run(live, vec![]);
+        (out, self.window())
+    }
+
+    fn window(&self) -> egui::Rect {
+        self.ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("blender_live")))
+            .expect("the LiveMesh window")
+    }
+
+    /// The bottom of the scrolling body, read from the controls it cuts at
+    /// the bottom, or `None` when the tab fits without scrolling.
+    fn body_bottom(&self) -> Option<f32> {
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("blender_live"));
+        self.ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .get_layer(layer)
+                .filter(|w| w.rect.bottom() > w.interact_rect.bottom() + 1.0)
+                .map(|w| w.interact_rect.bottom())
+                .max_by(f32::total_cmp)
+        })
+    }
+
+    /// The window's buttons and fields cut on the left or the right by what
+    /// clips them, among those whole in height (one the scroll cuts at the
+    /// top or the bottom is checked once it is in view).
+    fn cut(&self) -> Vec<String> {
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("blender_live"));
+        self.ctx.viewport(|viewport| {
+            viewport
+                .prev_pass
+                .widgets
+                .get_layer(layer)
+                .filter(|w| w.enabled && (w.sense.senses_click() || w.sense.senses_drag()))
+                .filter(|w| {
+                    w.interact_rect.height() > 0.0
+                        && w.rect.top() >= w.interact_rect.top() - 1.0
+                        && w.rect.bottom() <= w.interact_rect.bottom() + 1.0
+                })
+                .filter(|w| w.rect.right() > w.interact_rect.right() + 1.0 || w.rect.left() < w.interact_rect.left() - 1.0)
+                .map(|w| format!("{:?} {:?} shown {:?}", w.id, w.rect, w.interact_rect))
+                .collect()
+        })
+    }
+}
+
+/// The texts cut by what clips them, among those whole in height. A text may
+/// reach a few points past the scrolling body's clip (up to 4.2 pt seen, in
+/// French at text ×2, labels that wrap at the body's width): 5 pt are allowed,
+/// less than a letter. An icon's name is left out: drawn as text when the
+/// icon table is not loaded (tests), never in the viewer.
+fn cut_texts(out: &egui::FullOutput) -> Vec<String> {
+    out.shapes
+        .iter()
+        .filter_map(|shape| {
+            let egui::Shape::Text(text) = &shape.shape else {
+                return None;
+            };
+            let name = text.galley.text();
+            if name.contains('-') && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-') {
+                return None;
+            }
+            let rect = egui::Rect::from_min_size(text.pos, text.galley.size());
+            let clip = shape.clip_rect;
+            let whole = rect.top() >= clip.top() - 1.0 && rect.bottom() <= clip.bottom() + 1.0;
+            let over = (rect.right() - clip.right()).max(clip.left() - rect.left());
+            (whole && over > 5.0).then(|| format!("{name:?} {over:.1} pt past {clip:?}"))
+        })
+        .collect()
+}
+
+fn text_rects(out: &egui::FullOutput) -> Vec<(String, egui::Rect)> {
+    out.shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+fn text_rect(texts: &[(String, egui::Rect)], label: &str) -> egui::Rect {
+    texts
+        .iter()
+        .find(|(text, _)| text == label)
+        .map(|(_, rect)| *rect)
+        .unwrap_or_else(|| panic!("missing {label}"))
+}
+
+/// At the window's narrowest size (grid test of 2026-12-18), in English and
+/// in French, at the default and the largest text size, no button or field
+/// of any tab is cut by the window's edge: an object 3000 m up keeps its
+/// position fields whole and Import in sight, and a long button label goes
+/// under its row.
+#[test]
+fn blender_live_narrowest_window_keeps_every_control_inside() {
+    // Fluent's language is process-wide: run alone, as the scales test above.
+    const ALONE: &str = "AURORA_TEST_LIVEMESH_NARROW_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let path = concat!(module_path!(), "::blender_live_narrowest_window_keeps_every_control_inside");
+        let (_, name) = path.split_once("::").expect("test module path");
+        let result = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([name, "--exact", "--test-threads=1"])
+            .env(ALONE, "1")
+            .output()
+            .expect("the isolated UI test starts");
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+    for language in ["en", "fr"] {
+        aurora_i18n::select(language, None);
+        assert_eq!(aurora_i18n::language(), language);
+        for scale in [1.0, 2.0] {
+            for tab in [Tab::Objects, Tab::Avatar, Tab::Setup] {
+                let case = format!("{language}, text ×{scale}, {tab:?}");
+                let mut frames = NarrowFrames::new(scale);
+                let (mut live, _) = narrow_live(3000.5);
+                live.tab = tab;
+                let (mut out, window) = frames.settle(&mut live, egui::vec2(360.0, 380.0));
+                assert!(window.width() <= 362.0, "{case}: the window is at its narrowest: {window:?}");
+                // through the whole tab, in wheel steps over its body (the
+                // summary, the tabs and the search take the window's top),
+                // until it stops moving
+                let scrolls = frames.body_bottom();
+                let over_body = egui::pos2(window.center().x, scrolls.unwrap_or(window.bottom()) - 12.0);
+                let mut last = None;
+                let mut moved = 0;
+                let mut seen = HashSet::new();
+                for step in 0..80 {
+                    seen.extend(text_rects(&out).into_iter().map(|(text, _)| text));
+                    let (cut, texts) = (frames.cut(), cut_texts(&out));
+                    assert!(
+                        cut.is_empty() && texts.is_empty(),
+                        "{case}, step {step}: cut controls {cut:#?}, cut texts {texts:#?}, window {window:?}"
+                    );
+                    let wheel = egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -60.0),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        modifiers: Default::default(),
+                    };
+                    frames.run(&mut live, vec![egui::Event::PointerMoved(over_body), wheel]);
+                    out = frames.run(&mut live, vec![]);
+                    let now: Vec<_> = text_rects(&out).into_iter().map(|(_, rect)| rect.min).collect();
+                    if last.as_ref() == Some(&now) {
+                        break;
+                    }
+                    moved += usize::from(last.is_some());
+                    last = Some(now);
+                }
+                assert!(scrolls.is_none() || moved > 0, "{case}: the wheel scrolls the tab");
+                // a button too wide for the room under its row's text goes
+                // under the whole row, with its whole label
+                if tab == Tab::Setup {
+                    let label = aurora_i18n::tr!("livemesh-save-plugin");
+                    assert!(seen.contains(label), "{case}: the Maya card's button shows {label:?} whole");
+                }
+            }
+        }
+    }
+}
+
+/// The position fields' layout follows the window's width only, never their
+/// values, and holds while a field is dragged even when the width changes
+/// under it (the list's scroll bar shows or hides): the drag goes on. The
+/// shape rows keep room for their text beside Add and Apply.
+#[test]
+fn blender_live_narrow_layouts_hold_steady() {
+    let position = aurora_i18n::tr!("build-ui-object-position-meters");
+    // the first X field and its row's label
+    let x_field = |texts: &[(String, egui::Rect)]| {
+        texts
             .iter()
             .find(|(text, _)| text.starts_with("X "))
             .map(|(_, rect)| *rect)
-            .expect("the X field");
-        x.min - label.min
+            .expect("the X field")
     };
-    assert_eq!(layout(&mut live, 0.5, &mut frame), layout(&mut live, 3000.5, &mut frame));
+    let offset = |z: f32, width: f32| {
+        let mut frames = NarrowFrames::new(1.0);
+        let (mut live, source) = narrow_live(z);
+        live.placements.get_mut(&source).expect("placement").position = glam::Vec3::new(0.5, 0.5, z);
+        let (out, _) = frames.settle(&mut live, egui::vec2(width, 1150.0));
+        let texts = text_rects(&out);
+        x_field(&texts).min - text_rect(&texts, position).min
+    };
+    // at every width, wherever the fonts put the threshold
+    for width in (420..=700).step_by(10) {
+        let width = width as f32;
+        assert_eq!(
+            offset(0.5, width),
+            offset(65000.5, width),
+            "at {width} px a large value does not change the layout"
+        );
+    }
+
+    // at 360 px and the default text size, the three position fields of an
+    // object high in a skybox share one line (grid test of 2026-12-18)
+    let mut frames = NarrowFrames::new(1.0);
+    let (mut live, _) = narrow_live(3000.5);
+    let (out, _) = frames.settle(&mut live, egui::vec2(360.0, 1150.0));
+    let texts = text_rects(&out);
+    let label = text_rect(&texts, position);
+    let line: Vec<f32> = texts
+        .iter()
+        .filter(|(text, rect)| ["X ", "Y ", "Z "].iter().any(|axis| text.starts_with(axis)) && rect.top() > label.bottom())
+        .take(3)
+        .map(|(_, rect)| rect.center().y)
+        .collect();
+    assert!(
+        line.len() == 3 && line.iter().all(|y| (y - line[0]).abs() < 1.0),
+        "one line: {line:?}"
+    );
+
+    // beside at 640 px; a drag on X goes on while the window narrows to 400
+    let mut frames = NarrowFrames::new(1.0);
+    let (mut live, _) = narrow_live(20.0);
+    let (out, _) = frames.settle(&mut live, egui::vec2(640.0, 1150.0));
+    let texts = text_rects(&out);
+    let beside = |texts: &[(String, egui::Rect)]| (x_field(texts).center().y - text_rect(texts, position).center().y).abs() < 6.0;
+    assert!(beside(&texts), "the labels stand beside their fields at 640 px");
+    let start = x_field(&texts).center();
+    let press = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frames.run(&mut live, vec![egui::Event::PointerMoved(start), press(start, true)]);
+    for step in 1..=4 {
+        frames.run(
+            &mut live,
+            vec![egui::Event::PointerMoved(start + egui::vec2(4.0 * step as f32, 0.0))],
+        );
+    }
+    let dragged = frames.ctx.dragged_id().expect("the X field is dragged");
+    super::ui::demo_size(&frames.ctx, egui::vec2(400.0, 1150.0));
+    let mut out = None;
+    for step in 5..=10 {
+        out = Some(frames.run(
+            &mut live,
+            vec![egui::Event::PointerMoved(start + egui::vec2(4.0 * step as f32, 0.0))],
+        ));
+    }
+    let texts = text_rects(&out.expect("frames"));
+    assert_eq!(frames.ctx.dragged_id(), Some(dragged), "the drag goes on while the width changes");
+    assert!(beside(&texts), "the layout holds while its field is dragged");
+    let end = start + egui::vec2(40.0, 0.0);
+    frames.run(&mut live, vec![press(end, false)]);
+    frames.run(&mut live, vec![]);
+    let texts = text_rects(&frames.run(&mut live, vec![]));
+    assert!(!beside(&texts), "once released, the labels go above their fields at 400 px");
 
     // the shape rows' titles keep a readable width beside Add and Apply
+    let mut frames = NarrowFrames::new(1.0);
+    let (mut live, _) = narrow_live(20.0);
     live.tab = Tab::Avatar;
-    let (shown, _) = settle(&mut live, 360.0, &mut frame);
+    let (out, _) = frames.settle(&mut live, egui::vec2(360.0, 1150.0));
     // the narrowest text that reads as the title: a button that repeated it
     // would be found too
-    let title = shown
-        .iter()
+    let title = text_rects(&out)
+        .into_iter()
         .filter(|(text, _)| text == aurora_i18n::tr!("livemesh-shape-create-title"))
-        .map(|(_, rect)| *rect)
+        .map(|(_, rect)| rect)
         .min_by(|a, b| a.width().total_cmp(&b.width()))
         .expect("the shape row's title");
     assert!(title.width() >= 150.0, "the title is squeezed to {} px", title.width());
+}
+
+/// A row's button too wide for the room under its text (a long translation
+/// at a large text size) goes under the whole row, tile included, with its
+/// whole label, instead of being shortened beside the tile.
+#[test]
+fn blender_live_action_row_puts_a_long_button_under_the_whole_row() {
+    let mut frames = NarrowFrames::new(1.0);
+    let palette = frames.palette;
+    let label = "Save the plugin for every version of Maya";
+    let mut row_left = 0.0;
+    let mut out = None;
+    for _ in 0..3 {
+        frames.time += 1.0 / 60.0;
+        let mut frame = frames.ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0))),
+                time: Some(frames.time),
+                ..Default::default()
+            },
+            |ui| {
+                let fit = crate::ui::widgets::action_button_fit(ui, "download-filled", label);
+                // wider than the room beside the tile (row - 8 × 2 - 30 - 10),
+                // narrower than the row
+                ui.allocate_ui(egui::vec2(fit + 36.0, 300.0), |ui| {
+                    row_left = ui.max_rect().left();
+                    super::ui::action_row(
+                        ui,
+                        &palette,
+                        "package",
+                        "Maya",
+                        "A detail",
+                        Some(("download-filled", label, crate::ui::widgets::ActionKind::Flat, true)),
+                        None,
+                    );
+                });
+            },
+        );
+        frame.textures_delta.clear();
+        out = Some(frame);
+    }
+    let texts = text_rects(&out.expect("frames"));
+    let rect = text_rect(&texts, label);
+    assert!(
+        rect.left() < row_left + 60.0,
+        "the button starts under the tile: label at {rect:?}, row from {row_left}"
+    );
+}
+
+/// The wells that hold the window's buttons take the light edge of high
+/// contrast, where the well and the panels are both black, and none in the
+/// usual palette.
+#[test]
+fn blender_live_wells_take_the_high_contrast_edge() {
+    let frames = NarrowFrames::new(1.0);
+    let usual = frames.palette;
+    let contrast = crate::theme::Palette {
+        high_contrast: true,
+        ..usual
+    };
+    let mut strokes = None;
+    let mut out = frames.ctx.run_ui(egui::RawInput::default(), |ui| {
+        strokes = Some((super::ui::well(ui, &usual).stroke, super::ui::well(ui, &contrast).stroke));
+    });
+    out.textures_delta.clear();
+    let (usual_edge, contrast_edge) = strokes.expect("a frame");
+    assert_eq!(usual_edge, egui::Stroke::NONE);
+    assert!(
+        contrast_edge.width >= 1.0 && contrast_edge.color == contrast.muted_dim,
+        "{contrast_edge:?}"
+    );
 }

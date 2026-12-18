@@ -857,81 +857,77 @@ fn placement(live: &mut Live, ui: &mut egui::Ui, p: &Palette, source: &protocol:
             }),
     };
     // a well, so its buttons stand out from it (the opened row is frosted)
-    egui::Frame::new()
-        .fill(widgets::recess(p, p.panel))
-        .corner_radius(ui.visuals().window_corner_radius)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                let (at, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                crate::ui::sheet::icon_at(ui, "map-pin-filled", at.center(), 14.0, p.violet_light);
-                ui.label(RichText::new(aurora_i18n::tr!("blender-live-where")).size(11.5).color(p.muted));
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(status)
-                            .size(12.5)
-                            .family(crate::ui::fonts::semibold(ui.ctx()))
-                            .color(p.ink),
-                    )
-                    .truncate(),
-                );
-            });
-            if let Some(link) = source.link {
-                let root = live
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.sources.iter().find(|s| s.id == link.parent))
-                    .map_or("", |s| s.name.as_str());
-                note(ui, p, &aurora_i18n::tr!("blender-object-child-frame", root = root));
-            }
-            {
-                // a prim's actions move its whole linkset (the app acts on
-                // the root), as the old Place tab did; Edit picks the prim
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                    // what can be done where it is: Edit always, the rest
-                    // only where it applies
-                    for (action_, label, shown, enabled) in [
-                        (
-                            Action::Edit,
-                            aurora_i18n::tr!("blender-object-edit"),
-                            true,
-                            present && live.root(source.id).is_some(),
-                        ),
-                        (Action::Rez, aurora_i18n::tr!("blender-object-rez"), !present, true),
-                        (Action::Derez, aurora_i18n::tr!("blender-object-derez"), present && !attached, true),
-                        (Action::Drop, aurora_i18n::tr!("blender-object-drop"), present, true),
-                        (Action::Detach, aurora_i18n::tr!("common-detach"), attached, true),
-                    ] {
-                        if shown && ui.add_enabled_ui(enabled, |ui| widgets::flat_button(ui, p, label)).inner.clicked() {
-                            live.object_action = Some((source.id, action_));
-                        }
-                    }
-                    for hud in [false, true] {
-                        let label = if hud {
-                            aurora_i18n::tr!("common-attach-to-hud")
-                        } else {
-                            aurora_i18n::tr!("common-attach-to")
-                        };
-                        // a flat button like its neighbours, its menu under it
-                        let response = widgets::flat_button(ui, p, label);
-                        menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
-                            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                                for (point, is_hud, name) in &live.attach_choices {
-                                    if *is_hud == hud && menu::item(ui, p, if hud { "device-desktop-filled" } else { "man-filled" }, name) {
-                                        live.object_action = Some((source.id, Action::Attach(*point)));
-                                    }
-                                }
-                            });
-                        });
-                    }
-                });
-            }
-            transform(live, ui, p, source, placement, present);
+    super::well(ui, p).inner_margin(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let (at, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+            crate::ui::sheet::icon_at(ui, "map-pin-filled", at.center(), 14.0, p.violet_light);
+            ui.label(RichText::new(aurora_i18n::tr!("blender-live-where")).size(11.5).color(p.muted));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(status)
+                        .size(12.5)
+                        .family(crate::ui::fonts::semibold(ui.ctx()))
+                        .color(p.ink),
+                )
+                .truncate(),
+            );
         });
+        if let Some(link) = source.link {
+            let root = live
+                .snapshot
+                .as_ref()
+                .and_then(|s| s.sources.iter().find(|s| s.id == link.parent))
+                .map_or("", |s| s.name.as_str());
+            note(ui, p, &aurora_i18n::tr!("blender-object-child-frame", root = root));
+        }
+        {
+            // a prim's actions move its whole linkset (the app acts on
+            // the root), as the old Place tab did; Edit picks the prim
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                // what can be done where it is: Edit always, the rest
+                // only where it applies
+                for (action_, label, shown, enabled) in [
+                    (
+                        Action::Edit,
+                        aurora_i18n::tr!("blender-object-edit"),
+                        true,
+                        present && live.root(source.id).is_some(),
+                    ),
+                    (Action::Rez, aurora_i18n::tr!("blender-object-rez"), !present, true),
+                    (Action::Derez, aurora_i18n::tr!("blender-object-derez"), present && !attached, true),
+                    (Action::Drop, aurora_i18n::tr!("blender-object-drop"), present, true),
+                    (Action::Detach, aurora_i18n::tr!("common-detach"), attached, true),
+                ] {
+                    if shown && ui.add_enabled_ui(enabled, |ui| widgets::flat_button(ui, p, label)).inner.clicked() {
+                        live.object_action = Some((source.id, action_));
+                    }
+                }
+                for hud in [false, true] {
+                    let label = if hud {
+                        aurora_i18n::tr!("common-attach-to-hud")
+                    } else {
+                        aurora_i18n::tr!("common-attach-to")
+                    };
+                    // a flat button like its neighbours, its menu under it
+                    let response = widgets::flat_button(ui, p, label);
+                    menu::dropdown(&response, p, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                            for (point, is_hud, name) in &live.attach_choices {
+                                if *is_hud == hud && menu::item(ui, p, if hud { "device-desktop-filled" } else { "man-filled" }, name) {
+                                    live.object_action = Some((source.id, Action::Attach(*point)));
+                                }
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        transform(live, ui, p, source, placement, present);
+    });
 }
 
 /// The position, rotation and size of a placed object, X Y Z each.
@@ -967,50 +963,89 @@ fn transform(
             ),
             (aurora_i18n::tr!("build-ui-object-size-meters"), &mut size, 0.01, 0.01..=64.0),
         ];
-        // the widest value a field can show, an altitude of 4096 m with three
-        // decimals, never the values of the moment: a layout that followed
-        // them would flip while a value is dragged past 99.999 or typed, and
-        // move the field from under the pointer. Where a label and three such
-        // fields do not fit side by side, the labels go above their fields,
-        // which then share the whole width, instead of the fields pushing the
-        // row out of the window
-        let value_font = egui::TextStyle::Button.resolve(ui.style());
-        let field =
-            ui.painter().layout_no_wrap("X -0000.000".to_owned(), value_font, p.ink).size().x + ui.spacing().button_padding.x * 2.0 + 6.0;
+        // a field's width for a value, as the field shows it: in this
+        // language's number format, with two decimals (a drag of 0.01) to
+        // three
+        let value_font = ui.style().drag_value_text_style.resolve(ui.style());
+        let padding = ui.spacing().button_padding.x * 2.0 + 6.0;
+        let width_of = |value: f64| {
+            let text = format!("X {}", ui.style().number_formatter.format(value, 2..=3));
+            ui.painter().layout_no_wrap(text, value_font.clone(), p.ink).size().x + padding
+        };
         let label_font = widgets::control_font(ui, 12.5);
         let label = rows
             .iter()
             .map(|row| ui.painter().layout_no_wrap(row.0.to_owned(), label_font.clone(), p.ink).size().x)
             .fold(widgets::FORM_LABEL_W, f32::max);
-        let gaps = 4.0 * 2.0;
-        let stacked = label + ui.spacing().item_spacing.x + 3.0 * field + gaps > ui.available_width();
+        const GAP: f32 = 4.0;
+        // whether the labels stand beside their fields or above them follows
+        // the width only: the widest value a field accepts must fit beside
+        // them. Above, the fields share the whole width, as many on a line as
+        // the values shown fit, instead of pushing the row out of the window
+        let widest = width_of(-65536.0);
+        let shown = rows
+            .iter()
+            .flat_map(|row| row.1.iter())
+            .map(|value| width_of(f64::from(*value)))
+            .fold(0.0, f32::max);
+        // the layout is kept while one of its fields is dragged or typed in:
+        // the width can change under them (the list's scroll bar shows or
+        // hides when a toast ends or a row arrives), and so can the values,
+        // and a field that moved is a new widget, which would end the drag
+        // and drop what was typed
+        let memory = egui::Id::unique(("livemesh-transform", source.id));
+        let held: Option<(bool, usize, Vec<egui::Id>)> = ui.data(|data| data.get_temp(memory));
+        let busy = held.as_ref().is_some_and(|(.., ids)| {
+            ids.iter()
+                .any(|id| ui.ctx().is_being_dragged(*id) || ui.memory(|memory| memory.has_focus(*id)))
+        });
+        let (stacked, per_line) = match held {
+            Some((stacked, per_line, _)) if busy => (stacked, per_line),
+            _ => {
+                let stacked = label + ui.spacing().item_spacing.x + 3.0 * widest + 2.0 * GAP > ui.available_width();
+                let fit = ((ui.available_width() + GAP) / (shown + GAP)).floor() as usize;
+                (stacked, if stacked { fit.clamp(1, 3) } else { 3 })
+            }
+        };
+        let mut ids = Vec::with_capacity(9);
         for (label, values, speed, range) in rows {
-            let mut fields = |ui: &mut egui::Ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                // stacked, the three share the width; side by side, each is as
-                // wide as the widest value, up to 90 px where there is room
-                let share = (ui.available_width() - gaps) / 3.0;
-                let width = if stacked { share } else { share.min(field.max(90.0)) };
-                for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(values.iter_mut()) {
-                    changed |= ui
-                        .add_sized(
-                            Vec2::new(width, ui.spacing().interact_size.y),
-                            egui::DragValue::new(value)
-                                .prefix(axis)
-                                .speed(speed)
-                                .range(range.clone())
-                                .max_decimals(3),
-                        )
-                        .changed();
-                }
+            let mut add = |ui: &mut egui::Ui, width: f32, axis: &str, value: &mut f32| {
+                let response = ui.add_sized(
+                    Vec2::new(width, ui.spacing().interact_size.y),
+                    egui::DragValue::new(value)
+                        .prefix(axis)
+                        .speed(speed)
+                        .range(range.clone())
+                        .max_decimals(3),
+                );
+                changed |= response.changed();
+                ids.push(response.id);
             };
+            let mut axes = ["X ", "Y ", "Z "].into_iter().zip(values.iter_mut()).peekable();
             if stacked {
                 ui.label(RichText::new(label).font(label_font.clone()).color(p.ink));
-                ui.horizontal(|ui| fields(ui));
+                let width = (ui.available_width() - GAP * (per_line - 1) as f32) / per_line as f32;
+                while axes.peek().is_some() {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = GAP;
+                        for (axis, value) in axes.by_ref().take(per_line) {
+                            add(ui, width, axis, value);
+                        }
+                    });
+                }
             } else {
-                widgets::form_row(ui, p, label, |ui| fields(ui));
+                widgets::form_row(ui, p, label, |ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    // each as wide as the widest value, up to 90 px where
+                    // there is room
+                    let width = ((ui.available_width() - 2.0 * GAP) / 3.0).min(widest.max(90.0));
+                    for (axis, value) in axes {
+                        add(ui, width, axis, value);
+                    }
+                });
             }
         }
+        ui.data_mut(|data| data.insert_temp(memory, (stacked, per_line, ids)));
         note(ui, p, aurora_i18n::tr!("blender-live-size-note"));
         if changed {
             let mut position = Vec3::from_array(position);

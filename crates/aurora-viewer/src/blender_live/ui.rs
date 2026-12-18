@@ -385,6 +385,17 @@ pub(super) fn figures(ui: &mut egui::Ui, p: &Palette, items: &[(String, &str)]) 
 /// enabled.
 pub(super) type RowButton<'a> = (&'a str, &'a str, widgets::ActionKind, bool);
 
+/// A well under the window's surface for a block of buttons
+/// (`widgets::recess`), so their faces stand out. In high contrast the well
+/// and the panels are both black: it takes the light edge of the other islands
+/// there (`widgets::border_stroke`).
+pub(super) fn well(ui: &egui::Ui, p: &Palette) -> egui::Frame {
+    egui::Frame::new()
+        .fill(widgets::recess(p, p.panel))
+        .stroke(widgets::border_stroke(p, egui::Stroke::NONE))
+        .corner_radius(ui.visuals().window_corner_radius)
+}
+
 /// A row of an action inside a card: its icon on an accent tile, a title and
 /// a line under it, the button at its right end. True when the button is
 /// clicked.
@@ -429,40 +440,50 @@ pub(super) fn action_row(
             clicked = response.clicked();
         }
     };
-    egui::Frame::new()
-        .fill(widgets::recess(p, p.panel))
-        .corner_radius(ui.visuals().window_corner_radius)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let button_width = button.map_or(0.0, |(icon, label, ..)| widgets::action_button_fit(ui, icon, label) + GAP);
-            let stacked = button.is_some() && ui.available_width() - TILE - GAP - button_width < MIN_TEXT;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = GAP;
-                let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::hover());
-                ui.painter()
-                    .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
-                crate::ui::sheet::icon_at(ui, icon, tile.center(), 15.0, p.violet_light);
-                if stacked {
-                    ui.vertical(|ui| {
-                        text(ui);
+    well(ui, p).inner_margin(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let button_width = button.map_or(0.0, |(icon, label, ..)| widgets::action_button_fit(ui, icon, label) + GAP);
+        let room = ui.available_width() - TILE - GAP;
+        let stacked = button.is_some() && room - button_width < MIN_TEXT;
+        // a button wider than the room under the text goes under the tile
+        // too, at the row's whole width (a long label at a large text size)
+        let below = stacked && button_width - GAP > room;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let (tile, _) = ui.allocate_exact_size(Vec2::splat(TILE), Sense::hover());
+            ui.painter()
+                .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
+            crate::ui::sheet::icon_at(ui, icon, tile.center(), 15.0, p.violet_light);
+            if stacked {
+                ui.vertical(|ui| {
+                    text(ui);
+                    if !below {
                         ui.add_space(6.0);
                         press(ui);
-                    });
-                } else {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        press(ui);
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
-                    });
-                }
-            });
+                    }
+                });
+            } else {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    press(ui);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), text);
+                });
+            }
         });
+        if below {
+            ui.add_space(6.0);
+            press(ui);
+        }
+    });
     clicked
 }
 
 /// A button with its icon, as wide as its label.
 pub(super) fn action(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, kind: widgets::ActionKind, enabled: bool) -> egui::Response {
-    let size = Vec2::new(widgets::action_button_fit(ui, icon, label), ui.spacing().interact_size.y.max(26.0));
+    // as wide as its label, never wider than the room it has: a label longer
+    // than the window (a large text size) is shortened by the button, with
+    // its tooltip, instead of the window cutting the button
+    let width = widgets::action_button_fit(ui, icon, label).min(ui.available_width());
+    let size = Vec2::new(width, ui.spacing().interact_size.y.max(26.0));
     widgets::action_button_if(ui, p, icon, label, kind, size, enabled)
 }
 

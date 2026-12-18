@@ -138,7 +138,8 @@ pub(super) fn section(fit: &mut FitLab, ui: &mut egui::Ui, p: &Palette, primary:
     let any = fit.bodies.iter().any(|on| *on);
     let height = ui.spacing().interact_size.y.max(26.0);
     let button = |ui: &mut egui::Ui, icon: &str, label: &str, kind: ActionKind, enabled: bool| {
-        let size = Vec2::new(widgets::action_button_fit(ui, icon, label), height);
+        // never wider than the room it has (`super::ui::action`)
+        let size = Vec2::new(widgets::action_button_fit(ui, icon, label).min(ui.available_width()), height);
         widgets::action_button_if(ui, p, icon, label, kind, size, enabled)
     };
     if !fit.shown {
@@ -157,9 +158,7 @@ pub(super) fn section(fit: &mut FitLab, ui: &mut egui::Ui, p: &Palette, primary:
         return;
     }
     let standing = fit.wanted().len();
-    egui::Frame::new()
-        .fill(widgets::recess(p, p.panel))
-        .corner_radius(ui.visuals().window_corner_radius)
+    super::ui::well(ui, p)
         .inner_margin(egui::Margin {
             left: 10,
             right: 6,

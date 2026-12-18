@@ -62,44 +62,40 @@ fn get_started(live: &mut Live, ui: &mut egui::Ui, p: &Palette) {
 /// button. True when the button is clicked.
 fn step(ui: &mut egui::Ui, p: &Palette, number: &str, title: &str, detail: &str, button: Option<(&str, &str, bool)>) -> bool {
     let mut clicked = false;
-    egui::Frame::new()
-        .fill(widgets::recess(p, p.panel))
-        .corner_radius(ui.visuals().window_corner_radius)
-        .inner_margin(8)
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
-                ui.painter().text(
-                    tile.center(),
-                    egui::Align2::CENTER_CENTER,
-                    number,
-                    egui::FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx())),
-                    p.violet_light,
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if let Some((icon, label, enabled)) = button {
-                        clicked = action(ui, p, icon, label, widgets::ActionKind::Flat, enabled).clicked();
-                    }
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(title)
-                                    .size(12.5)
-                                    .family(crate::ui::fonts::semibold(ui.ctx()))
-                                    .color(p.ink),
-                            )
-                            .wrap(),
-                        );
-                        ui.add(egui::Label::new(RichText::new(detail).size(11.0).color(p.muted)).wrap());
-                    });
+    super::well(ui, p).inner_margin(8).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let (tile, _) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::hover());
+            ui.painter()
+                .rect_filled(tile, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.16));
+            ui.painter().text(
+                tile.center(),
+                egui::Align2::CENTER_CENTER,
+                number,
+                egui::FontId::new(13.0, crate::ui::fonts::semibold(ui.ctx())),
+                p.violet_light,
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some((icon, label, enabled)) = button {
+                    clicked = action(ui, p, icon, label, widgets::ActionKind::Flat, enabled).clicked();
+                }
+                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(title)
+                                .size(12.5)
+                                .family(crate::ui::fonts::semibold(ui.ctx()))
+                                .color(p.ink),
+                        )
+                        .wrap(),
+                    );
+                    ui.add(egui::Label::new(RichText::new(detail).size(11.0).color(p.muted)).wrap());
                 });
             });
         });
+    });
     clicked
 }
 
@@ -158,9 +154,7 @@ fn blender(live: &mut Live, ui: &mut egui::Ui, p: &Palette, first: bool) {
             let mut target = None;
             for installation in &installer.installations {
                 ui.push_id(&installation.executable, |ui| {
-                    egui::Frame::new()
-                        .fill(widgets::recess(p, p.panel))
-                        .corner_radius(ui.visuals().window_corner_radius)
+                    super::well(ui, p)
                         .inner_margin(egui::Margin {
                             left: 10,
                             right: 8,
