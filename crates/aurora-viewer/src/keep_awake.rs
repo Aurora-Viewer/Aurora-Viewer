@@ -281,6 +281,9 @@ mod imp {
     const PATH: &str = "/org/freedesktop/ScreenSaver";
     /// How often a held inhibit is checked: one GetNameOwner on the bus.
     const CHECK: Duration = Duration::from_secs(30);
+    /// The longest a bus call waits for its reply: one that never comes
+    /// fails like any other, and does not hold the thread for good.
+    const CALL_TIMEOUT: Duration = Duration::from_secs(5);
 
     /// The inhibit goes through the session bus on a thread of its own: a
     /// slow bus never holds a frame. The service ends an inhibit when the
@@ -370,12 +373,17 @@ mod imp {
                 if let Some(proxy) = &bus
                     && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
                 {
-                    log::warn!("keep awake: UnInhibit failed ({e})");
+                    // (closing the connection ends the inhibit instead)
+                    log::warn!("keep awake: UnInhibit failed ({e}); closing the bus connection");
+                    bus = None;
                 }
                 continue;
             }
             if bus.is_none() {
-                match zbus::blocking::Connection::session().and_then(|c| zbus::blocking::Proxy::new_owned(c, DEST, PATH, DEST)) {
+                let connection = zbus::blocking::connection::Builder::session()
+                    .map(|b| b.method_timeout(CALL_TIMEOUT))
+                    .and_then(|b| b.build());
+                match connection.and_then(|c| zbus::blocking::Proxy::new_owned(c, DEST, PATH, DEST)) {
                     Ok(p) => bus = Some(p),
                     Err(e) => {
                         log::warn!("keep awake: no session bus ({e})");
