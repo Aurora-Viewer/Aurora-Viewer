@@ -50,10 +50,12 @@ pub struct ProfileGroup {
 /// (LLClientView.SendAvatarGroupsReply), where Second Life sends the UDP
 /// message; the fields are the template's, read as
 /// LLAvatarPropertiesProcessor::processAvatarGroupsReply reads them
-/// (indra/newview/llavatarpropertiesprocessor.cpp). None without an avatar id.
+/// (indra/newview/llavatarpropertiesprocessor.cpp). None without an avatar id
+/// or without a group list: only a list that is there, even empty, may
+/// replace the groups known.
 pub fn parse_avatar_groups(body: &Llsd) -> Option<(Uuid, Vec<ProfileGroup>)> {
     let avatar = body["AgentData"][0]["AvatarID"].as_uuid();
-    if avatar.is_nil() {
+    if avatar.is_nil() || !matches!(body["GroupData"], Llsd::Array(_)) {
         return None;
     }
     let groups = body["GroupData"]
@@ -518,6 +520,9 @@ mod tests {
         let none = llsd_map! { "AgentData" => agent(), "GroupData" => Llsd::Array(Vec::new()) };
         assert_eq!(parse_avatar_groups(&none), Some((avatar, Vec::new())));
         assert_eq!(parse_avatar_groups(&llsd_map! { "GroupData" => Llsd::Array(Vec::new()) }), None);
+        // no list, or one that is not a list: not an empty one
+        assert_eq!(parse_avatar_groups(&llsd_map! { "AgentData" => agent() }), None);
+        assert_eq!(parse_avatar_groups(&llsd_map! { "AgentData" => agent(), "GroupData" => "" }), None);
     }
 
     #[test]
