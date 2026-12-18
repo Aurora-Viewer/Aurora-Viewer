@@ -319,13 +319,21 @@ fn open_recent(path: &Path) -> std::io::Result<std::fs::File> {
 
 /// Read a cache file and mark it as used.
 pub fn read_touch(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    read_touch_if(path.as_ref(), |_| true)
+}
+
+/// Validate before giving LRU credit. Keep the handle open throughout so
+/// a concurrent replacement cannot receive the old file's timestamp.
+pub fn read_touch_if(path: &Path, accept: impl FnOnce(&[u8]) -> bool) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
-    let path = path.as_ref();
     let mut file = open_recent(path)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)?;
     crate::disk_io::read(origin_of(path), bytes.len());
     let data = open(bytes, plain_files_read())?;
+    if !accept(&data) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
     let _ = file.set_modified(SystemTime::now());
     Ok(data)
 }
