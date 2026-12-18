@@ -801,6 +801,13 @@ pub(crate) fn chance_text(chance: f32) -> String {
     aurora_i18n::tr!("ui-weather-forecast-chance", chance = format!("{:.0}", chance * 100.0))
 }
 
+/// The whole hour of `unix` in SLT, short ("4 PM"), for the graph's axis.
+fn slt_hour(unix: f64) -> String {
+    let u = unix as i64;
+    let t = (u + crate::ui::bars::clock::offset(crate::settings::ClockZone::Slt, u)).rem_euclid(86_400);
+    crate::ui::bars::clock::hour_short(t / 3600, crate::ui::bars::clock::chat_twelve_hours())
+}
+
 /// The time of `unix` in SLT, as the clock writes hours (12 or 24).
 pub(crate) fn slt_time(unix: f64) -> String {
     let u = unix as i64;
@@ -865,16 +872,18 @@ fn forecast_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, f: &cr
     );
 }
 
-/// About the width of a graph label ("29 km/h", "10 PM") at 100 %.
+/// About the width of a graph's value ("29 km/h") and time ("10 PM",
+/// "22:00") at 100 %, with room between them.
 const LABEL_W: f32 = 46.0;
+const TIME_W: f32 = 52.0;
 
 /// Every how many hours the graph labels its values, and its times (an
-/// even number, from midnight), for `px_per_hour` across and labels
-/// `label_w` wide.
-fn label_strides(px_per_hour: f32, label_w: f32) -> (i64, i64) {
-    let value = (label_w / px_per_hour.max(1.0)).ceil().max(1.0) as i64;
-    let even = value.max(2);
-    (value, even + even % 2)
+/// even number, from midnight), for `px_per_hour` across, values
+/// `label_w` and times `time_w` wide.
+fn label_strides(px_per_hour: f32, label_w: f32, time_w: f32) -> (i64, i64) {
+    let every = |w: f32| (w / px_per_hour.max(1.0)).ceil().max(1.0) as i64;
+    let time = every(time_w).max(2);
+    (every(label_w), time + time % 2)
 }
 
 /// The Forecast card's graph's height.
@@ -971,7 +980,7 @@ pub(crate) fn forecast_graph(
     let font = egui::FontId::proportional(ENDS_SIZE);
     let span_h = ((points[points.len() - 1].unix - points[0].unix) / 3600.0).max(1.0) as f32;
     let label_w = LABEL_W * crate::ui::fonts::scale(ui.ctx());
-    let (value_every, time_every) = label_strides(plot.width() / span_h, label_w);
+    let (value_every, time_every) = label_strides(plot.width() / span_h, label_w, TIME_W * crate::ui::fonts::scale(ui.ctx()));
     for (i, pt) in points.iter().enumerate() {
         if pt.unix.rem_euclid(3600.0) >= 1.0 {
             continue;
@@ -1001,7 +1010,7 @@ pub(crate) fn forecast_graph(
             painter.text(
                 egui::pos2(x, rect.bottom()),
                 egui::Align2::CENTER_BOTTOM,
-                slt_time(pt.unix),
+                slt_hour(pt.unix),
                 font.clone(),
                 p.muted,
             );
@@ -2535,11 +2544,14 @@ mod tests {
     #[test]
     fn the_graph_labels_fewer_hours_in_a_narrow_window() {
         // wide: every hour, times every two
-        assert_eq!(label_strides(60.0, LABEL_W), (1, 2));
+        assert_eq!(label_strides(60.0, LABEL_W, TIME_W), (1, 2));
         // the narrowest window (about 26 px an hour): every second hour
-        assert_eq!(label_strides(26.0, LABEL_W), (2, 2));
-        assert_eq!(label_strides(14.0, LABEL_W), (4, 4));
-        assert_eq!(label_strides(17.0, LABEL_W), (3, 4));
+        assert_eq!(label_strides(26.0, LABEL_W, TIME_W), (2, 2));
+        assert_eq!(label_strides(14.0, LABEL_W, TIME_W), (4, 4));
+        assert_eq!(label_strides(17.0, LABEL_W, TIME_W), (3, 4));
+        // the wide weather tile's graph (about 23 px an hour): times every
+        // fourth hour, not overlapping
+        assert_eq!(label_strides(23.0, LABEL_W, TIME_W), (2, 4));
     }
 
     #[test]

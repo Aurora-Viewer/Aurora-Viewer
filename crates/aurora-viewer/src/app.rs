@@ -22517,6 +22517,16 @@ impl App {
                     t.compose_top();
                     demo_toolbar = Some(t);
                 }
+                // AURORA_DEMO_WEATHER_TILE: the weather readout beside the
+                // clock, on bars of the run's own (a saved layout made before
+                // it has none)
+                if self.demo && ui::vehicle_hud::weather_demo_size().is_some() {
+                    let mut t = demo_toolbar
+                        .take()
+                        .unwrap_or_else(|| self.settings.toolbar.clone().unwrap_or_default());
+                    t.place_beside("bar_weather", "bar_clock");
+                    demo_toolbar = Some(t);
+                }
                 // AURORA_DEMO_ITEM_BUTTONS: inventory items as buttons, on
                 // bars of the run's own
                 if self.demo && toolbar_items::demo() {
