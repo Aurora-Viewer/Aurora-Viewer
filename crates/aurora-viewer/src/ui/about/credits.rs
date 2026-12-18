@@ -9,11 +9,11 @@
 //   [Second Life viewer] newview/skins/default/xui/en/floater_about.xml,
 //   xui/fr/floater_about.xml, xui/ja/floater_about.xml, and
 //   doc/contributions.txt at the root of the sources
-//     no copyright line in their headers: the sources' authors
-//     no licence in their headers: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/skins/default/xui/en/floater_about.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   [Alchemy] newview/skins/default/xui/en/floater_about.xml
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)

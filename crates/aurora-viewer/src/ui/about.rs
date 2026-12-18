@@ -512,6 +512,36 @@ mod tests {
         );
     }
 
+    /// Every tab stays inside the window at its narrowest, with the text up
+    /// to twice as large: the window widens to the row of four tabs (about
+    /// 545 points at 1.4, 670 at 2 in French) rather than hiding one.
+    #[test]
+    fn every_tab_fits_the_narrowest_window() {
+        let labels = ["about-tab-info", "about-tab-credits", "about-tab-licences", "about-tab-libraries"].map(aurora_i18n::text);
+        crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+            WINDOW,
+            &[Vec2::new(440.0, 420.0)],
+            &[(1.0, 1.0), (1.25, 1.0), (1.0, 1.4), (1.0, 2.0)],
+            AboutUi::default,
+            |about, ctx, p| {
+                let view = AboutView {
+                    sections: Vec::new(),
+                    logo: None,
+                };
+                about.show(ctx, p, &view, &mut true);
+            },
+            |_, _, case, window, texts| {
+                for label in labels {
+                    let found: Vec<_> = texts.iter().filter(|t| t.source == label).collect();
+                    assert!(!found.is_empty(), "{case}: {label:?} is drawn");
+                    for t in found {
+                        assert!(t.rect.right() <= window.right(), "{case}: {label:?} at {:?} in {window:?}", t.rect);
+                    }
+                }
+            },
+        );
+    }
+
     #[test]
     fn release_notes_only_for_a_published_version() {
         assert_eq!(
