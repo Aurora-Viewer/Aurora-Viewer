@@ -158,13 +158,29 @@ const FRAME_ROOM: f32 = 2.0 * (4.0 + 1.0);
 
 /// The room a menu has in the window it is drawn in. egui draws a menu in
 /// its window's own pass: it cannot go past the window's edge, as a menu of
-/// the system would.
+/// the system would. In the points the menu lays out in
+/// (`bar_scale::screen`): a menu of the bars, laid out in theirs, is scaled
+/// by their ratio afterwards (`bar_scale::finish`), and a menu as tall as
+/// the window in the windows' points would run past its bottom edge.
 fn window_room(ctx: &egui::Context) -> Vec2 {
-    let mut room = ctx.content_rect().size() - Vec2::splat(FRAME_ROOM);
-    // (the strip of the theme's scroll bar, which `fitted` shows when the
-    // menu is taller than the window)
-    room.x -= super::widgets::reserved_scroll_style().allocated_width();
+    let room = crate::ui::bar_scale::screen(ctx).size() - Vec2::splat(FRAME_ROOM);
     room.max(Vec2::new(MIN_FIT_W, ROW_H))
+}
+
+/// Tag of the `Ui` of a menu's entries in its scroll area ([`fitted`]).
+const SCROLLS_TAG: &str = "aurora_menu_scrolls";
+
+/// The width a row of `ui` has in its window ([`window_room`]), less the
+/// strip of the theme's scroll bar in a menu that has one ([`fitted`]: a
+/// menu taller than the window, any menu of a window outside the viewer's).
+/// A menu of the viewer's window that fits keeps the whole width.
+fn row_window_room(ui: &Ui) -> f32 {
+    let room = window_room(ui.ctx()).x;
+    if ui.stack().iter().any(|level| level.tags().contains(SCROLLS_TAG)) {
+        (room - super::widgets::reserved_scroll_style().allocated_width()).max(MIN_FIT_W)
+    } else {
+        room
+    }
 }
 
 /// Least width a row is cut to: its icon, a few letters and its right end.
@@ -188,12 +204,12 @@ pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) 
     .inner
 }
 
-/// The room a row has: its window's ([`window_room`]), and in a menu of a
-/// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
+/// The room a row has: its window's ([`row_window_room`]), and in a menu of
+/// a set width ([`fixed_width`]) what its `Ui` has left, whose width is the
 /// menu's there (elsewhere it is the menu's last size, which a longer row
 /// is free to widen).
 fn row_room(ui: &Ui) -> f32 {
-    let window = window_room(ui.ctx()).x;
+    let window = row_window_room(ui);
     if ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG)) {
         ui.available_width().clamp(MIN_FIT_W, window)
     } else {
@@ -255,7 +271,10 @@ fn fitted<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
     if arrows {
         ui.add_space(ARROW_H);
     }
-    let out = area.show(ui, body);
+    let out = area.show(ui, |ui| {
+        let info = egui::UiStackInfo::default().with_tag(SCROLLS_TAG);
+        ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), body).inner
+    });
     if arrows {
         ui.add_space(ARROW_H);
     }
@@ -274,9 +293,11 @@ fn fitted<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
         let up = egui::Rect::from_x_y_ranges(x, out.inner_rect.top() - ARROW_H..=out.inner_rect.top());
         let down = egui::Rect::from_x_y_ranges(x, out.inner_rect.bottom()..=out.inner_rect.bottom() + ARROW_H);
         let dt = ctx.input(|i| i.stable_dt);
+        // (a click on an arrow does nothing: it reaches no entry under it,
+        // and a menu that closes on any click stays open for it)
+        note_arrows(ui, [up, down]);
         for (rect, dir, icon) in [(up, -1.0, "chevron-up"), (down, 1.0, "chevron-down")] {
             let can = if dir < 0.0 { offset > 0.5 } else { offset < max - 0.5 };
-            // (a click on an arrow does nothing, and reaches no entry under it)
             let resp = ui.interact(rect, key.with(icon), Sense::click());
             if can && resp.hovered() {
                 next.offset = Some(arrow_scroll(offset, max, dir, dt));
@@ -1234,7 +1255,7 @@ pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
         .painter()
         .layout_no_wrap(title.ui_upper(), FontId::new(10.5, super::fonts::semibold(ui.ctx())), p.muted_dim);
     let w = if ui.is_sizing_pass() {
-        (galley.size().x + PAD * 2.0).max(MIN_W).min(window_room(ui.ctx()).x)
+        (galley.size().x + PAD * 2.0).max(MIN_W).min(row_window_room(ui))
     } else {
         ui.available_width()
     };
@@ -1721,9 +1742,46 @@ fn keep_open_id(layer: LayerId) -> Id {
     Id::unique("aurora_menu_keep_open").with(layer.id)
 }
 
+/// egui temp data: the arrow rows of the menus taller than their window
+/// ([`fitted`]), on the screen, and the frame they were drawn in.
+fn arrows_id() -> Id {
+    Id::unique("aurora_menu_arrows")
+}
+
+/// Notes where the arrow rows of the menu in `ui` are on the screen, for
+/// [`clicks_kept_row`]: one list for every menu, sub-menus included, whose
+/// clicks a menu that closes on any click would otherwise take.
+fn note_arrows(ui: &Ui, rects: [egui::Rect; 2]) {
+    let ctx = ui.ctx();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    // (a menu of the bars is scaled on the screen: `bar_scale::finish`)
+    let to_screen = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default();
+    ctx.data_mut(|d| {
+        let noted = d.get_temp_mut_or_default::<(u64, Vec<egui::Rect>)>(arrows_id());
+        if noted.0 != frame {
+            *noted = (frame, Vec::new());
+        }
+        noted.1.extend(rects.map(|rect| to_screen.mul_rect(rect)));
+    });
+}
+
 /// A click this frame lands on the voice row the menu `popup` drew last
-/// frame: a menu that closes on any click stays open for it.
+/// frame, or on an arrow row of a menu taller than its window: a menu that
+/// closes on any click stays open for it.
 pub(crate) fn clicks_kept_row(ctx: &egui::Context, popup: Id) -> bool {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    let Some(pos) = ctx.input(|i| i.pointer.interact_pos().filter(|_| i.pointer.any_click())) else {
+        return false;
+    };
+    let on_arrow = ctx
+        .data(|d| d.get_temp::<(u64, Vec<egui::Rect>)>(arrows_id()))
+        .is_some_and(|(frame, rects)| frame + 1 >= now && rects.iter().any(|rect| rect.contains(pos)));
+    on_arrow || clicks_voice_row(ctx, popup)
+}
+
+/// A click this frame lands on the voice row the menu `popup` drew last
+/// frame.
+fn clicks_voice_row(ctx: &egui::Context, popup: Id) -> bool {
     let layer = LayerId::new(egui::Order::Foreground, popup);
     let Some((frame, rect)) = ctx.data(|d| d.get_temp::<(u64, egui::Rect)>(keep_open_id(layer))) else {
         return false;
@@ -2720,5 +2778,117 @@ mod tests {
         };
         assert!(width(false) > 320.0, "a set width alone is widened: {}", width(false));
         assert!((width(true) - 300.0).abs() < 0.5, "the menu keeps its width: {}", width(true));
+    }
+
+    /// A menu of the bars, laid out in their points and scaled by their
+    /// ratio afterwards (`bar_scale::finish`), has the window's height in
+    /// their points: twice the bars' scale, half the room, so that the menu
+    /// scaled up still ends at the window's bottom edge.
+    #[test]
+    fn a_menu_of_the_bars_has_the_window_in_their_points() {
+        let ctx = egui::Context::default();
+        crate::ui::bar_scale::set_ratio(&ctx, 2.0);
+        let mut rooms = (Vec2::ZERO, Vec2::ZERO);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let ctx = ui.ctx().clone();
+            rooms = (window_room(&ctx), crate::ui::bar_scale::scope(&ctx, || window_room(&ctx)));
+        });
+        out.textures_delta.clear();
+        let (windows, bars) = rooms;
+        assert!((windows.y - (700.0 - FRAME_ROOM)).abs() < 0.5, "the windows' points: {windows:?}");
+        assert!((bars.y - (350.0 - FRAME_ROOM)).abs() < 0.5, "the bars' points: {bars:?}");
+        assert!((bars.x - (500.0 - FRAME_ROOM)).abs() < 0.5, "the bars' points: {bars:?}");
+    }
+
+    /// A menu of the viewer's window that fits has no scroll bar: its rows
+    /// keep the whole width of the window. The rows of a menu that scrolls
+    /// ([`fitted`]) leave the strip of the bar.
+    #[test]
+    fn only_a_menu_that_scrolls_leaves_the_scroll_bar_strip() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let strip = crate::ui::widgets::reserved_scroll_style().allocated_width();
+        assert!(strip > 0.0, "the theme's scroll bar takes a strip");
+        let mut rooms = (0.0, 0.0);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 560.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            let fits = row_window_room(ui);
+            let info = egui::UiStackInfo::default().with_tag(SCROLLS_TAG);
+            let scrolls = ui
+                .scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| row_window_room(ui))
+                .inner;
+            rooms = (fits, scrolls);
+        });
+        out.textures_delta.clear();
+        assert!((rooms.0 - (800.0 - FRAME_ROOM)).abs() < 0.5, "a menu that fits: {}", rooms.0);
+        assert!((rooms.0 - rooms.1 - strip).abs() < 0.5, "a menu that scrolls: {}", rooms.1);
+    }
+
+    /// A click on an arrow of a menu taller than its window leaves open a
+    /// dropdown that closes on any click; a click outside it still closes it.
+    #[test]
+    fn a_click_on_a_menu_arrow_keeps_a_dropdown_open() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 200.0));
+        let mut seen: Option<(egui::Rect, Id)> = None;
+        let mut run = |events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let resp = ui.button("Open");
+                seen = Some((resp.rect, Popup::default_response_id(&resp)));
+                dropdown(&resp, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                    for k in 0..30 {
+                        item(ui, &p, "copy", &format!("Entry {k}"));
+                    }
+                });
+            });
+            out.textures_delta.clear();
+            seen.expect("the button was drawn")
+        };
+        let button = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let click = |run: &mut dyn FnMut(Vec<egui::Event>) -> (egui::Rect, Id), pos: egui::Pos2| {
+            run(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+            run(vec![button(pos, false)]);
+            // (away from the arrows, which scroll while the pointer rests on them)
+            run(vec![egui::Event::PointerGone])
+        };
+        let (open_at, popup) = run(Vec::new());
+        click(&mut run, open_at.center());
+        for _ in 0..3 {
+            run(Vec::new());
+        }
+        assert!(Popup::is_id_open(&ctx, popup), "the dropdown opened");
+        let arrows = ctx
+            .data(|d| d.get_temp::<(u64, Vec<egui::Rect>)>(arrows_id()))
+            .map(|(_, rects)| rects)
+            .unwrap_or_default();
+        assert_eq!(arrows.len(), 2, "a menu taller than the window has its arrows: {arrows:?}");
+        for arrow in arrows {
+            click(&mut run, arrow.center());
+            assert!(
+                Popup::is_id_open(&ctx, popup),
+                "a click on the arrow at {arrow:?} closed the dropdown"
+            );
+        }
+        click(&mut run, egui::pos2(390.0, 190.0));
+        assert!(!Popup::is_id_open(&ctx, popup), "a click outside still closes it");
     }
 }
