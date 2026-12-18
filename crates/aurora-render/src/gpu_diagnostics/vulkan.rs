@@ -544,13 +544,16 @@ impl Markers {
         std::array::from_fn(|i| unsafe { (self.mapped as *const u32).add(i).read_volatile() })
     }
 
-    /// An encoder for one marker.
-    pub(super) fn encoder(&self) -> wgpu::CommandEncoder {
-        self.owner.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("GPU pass marker"),
-        })
+    /// An encoder for one marker, or (`label`) for the frame's work after
+    /// one.
+    pub(super) fn encoder(&self, label: &str) -> wgpu::CommandEncoder {
+        self.owner
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
     }
 }
+
+/// The label of a marker's own encoder.
+pub(super) const MARKER_LABEL: &str = "GPU pass marker";
 
 impl Drop for Markers {
     fn drop(&mut self) {
@@ -796,7 +799,7 @@ mod tests {
             let markers = Markers::new(&device).expect("the device opened with the markers");
             // the first three passes of frame 41, then frame 42's first two
             for (pass, frame) in [(0, 41), (1, 41), (2, 41), (0, 42), (1, 42)] {
-                let mut encoder = markers.encoder();
+                let mut encoder = markers.encoder(MARKER_LABEL);
                 markers.record(&mut encoder, pass, frame);
                 queue.submit([encoder.finish()]);
             }

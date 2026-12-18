@@ -1,6 +1,6 @@
 //! The first loss's fault report and pass markers, read on a thread of
 //! their own.
-use super::model::{MarkerStatus, Report, pass_at_loss};
+use super::model::{MarkerStatus, PASSES, Report, pass_at_loss};
 use super::vulkan;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -147,9 +147,12 @@ impl FrameMarkers {
         let Some(markers) = &self.recorder.markers else {
             return;
         };
-        let mut marker = markers.encoder();
+        let mut marker = markers.encoder(vulkan::MARKER_LABEL);
         markers.record(&mut marker, pass, self.number);
-        let before = std::mem::replace(encoder, markers.encoder());
+        // named for the pass it follows, so the layer's messages and a
+        // capture name the frame's work, not the marker
+        let after = PASSES.get(pass).map_or("?", |(token, _)| token);
+        let before = std::mem::replace(encoder, markers.encoder(&format!("frame after {after}")));
         self.done.borrow_mut().extend([before, marker]);
     }
 
