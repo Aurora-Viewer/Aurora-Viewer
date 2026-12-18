@@ -719,11 +719,10 @@ answers.
   review or is on hold, and work that is dropped closes its PR first. When
   the work stops unfinished, move the item back: to Grid check if what is
   left is the grid check; otherwise to Todo if it meets the Todo rule
-  below, to Backlog if it does not.
-  Never move an
-  In Progress item assigned to someone else: when it looks abandoned (no
-  open PR, no board issue In progress, nothing new for a week), ask its
-  assignee in a comment, and the project manager decides.
+  below, to Backlog if it does not. Never move an In Progress item assigned
+  to someone else: when it looks abandoned (no open PR, no board issue In
+  progress, nothing new for a week), ask its assignee in a comment, and the
+  project manager decides.
 - **QA and grid checks** of a task (what the human or the QA verifies on
   the grid) are their own AV issues in Grid check, linked to the task
   (`relates`), not Backlog items.
@@ -768,12 +767,12 @@ answers.
   an AV issue applies only when your tool has the It's a Plan connector:
   with it, a task that has no AV issue yet gets one from you (first bullet;
   the exceptions named there have none and skip those steps). Without it,
-  skip those steps, say so to your human and follow this bullet. A contributor, or an agent whose tool has no
-  connector, writes what is left under the pull request's
-  "Limits and follow-up", one line each, the grid checks included. The
-  maintainer who merges it (for a maintainer's own agent, its human) files
-  them in AV: the task's AV issue (created
-  if there is none) in Done or Grid check, its `GitHub owner` set to the
+  skip those steps, say so to your human and follow this bullet. A
+  contributor, or an agent whose tool has no connector, writes what is left
+  under the pull request's "Limits and follow-up", one line each, the grid
+  checks included. The maintainer who merges it (for a maintainer's own
+  agent, its human) files them in AV: the task's AV issue (created if there
+  is none) in Done or Grid check, its `GitHub owner` set to the
   pull request's author and no assignee; each grid check as its own AV
   issue in Grid check, and each other line without an `AV-<n>` yet as its
   own AV issue in Backlog, both linked to the task's. A line with an

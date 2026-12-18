@@ -324,9 +324,12 @@ or reuses someone's asset or its id.
   own or the one of the task it belongs to; AGENTS.md section 6), or says
   `No AV issue`. That is accepted only in the cases AGENTS.md section 6
   names: a Dependabot PR, a change with nothing to remember (a typo), or an
-  author who works without the plan (an outside contributor, or a
-  description that says so and lists what is left under "Limits and
-  follow-up"). On a team PR for a feature or a fix that is none of these,
+  author who works without the plan (an outside contributor, or a team
+  description that says so). Such an author lists what is left under
+  "Limits and follow-up", the grid checks included: a part not done or a
+  check left for the grid that the diff or the description shows and that
+  section does not list is a finding, on an outside contributor's PR too.
+  On a team PR for a feature or a fix that is none of these,
   `No AV issue` is a finding. An outside contributor cannot name one, so a
   missing `AV-n` on their PR is a note for the maintainer who merges it,
   never a finding; ARCHITECTURE.md for a new module
