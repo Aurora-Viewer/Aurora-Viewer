@@ -17946,12 +17946,14 @@ What the inventory must show with these scenarios:
   arriving, eight textures or fewer downloading or decoding, for two
   seconds. An idle pool can start a small batch earlier. After 250 ms
   without new geometry, pending visible textures, uploads or other jobs,
-  Aurora checks the first four waiting meshes if the last completed frame
-  used the current renderer settings. Pipeline builds can defer this
-  batch without extending the two-second hold. It can start up to four
-  requested levels of static meshes with all source blocks in memory,
-  using at most half the workers. A pool with one worker skips these
-  batches. No download starts for them. With `AURORA_PROFILE=1`, look for
+  Aurora checks up to four waiting meshes if the last completed frame
+  used the current renderer settings. Each batch resumes where the last
+  one stopped, wrapping at the end without changing the order of release.
+  Pipeline builds can defer a batch without extending the two-second hold.
+  Each batch can start up to four requested levels of static meshes
+  with all source blocks in memory, using at most half the workers.
+  A pool with one worker skips these batches. No download starts for
+  them. With `AURORA_PROFILE=1`, look for
   `generated levels of detail: N started from memory while idle`.
   Loading that starts again holds the remaining work back, and the levels
   of a mesh held for 30 seconds are made although the scene still loads,

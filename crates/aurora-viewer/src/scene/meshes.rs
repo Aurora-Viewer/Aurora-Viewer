@@ -591,6 +591,8 @@ pub struct MeshStreamer {
     /// time its wait began (`MeshEntry::held_since`; an entry that names
     /// another time is of a wait that ended: skipped).
     held: VecDeque<(Uuid, Instant)>,
+    /// Next entry for the idle scan. Releases still start at the oldest.
+    local_cursor: usize,
     /// The time of the frame (`set_hold`): when a wait begins.
     clock: Instant,
     /// The meshes whose generated levels were asked for, or let go, while
@@ -741,6 +743,7 @@ impl MeshStreamer {
         std::mem::forget(std::mem::take(&mut self.by_key));
         self.todo.clear();
         self.held.clear();
+        self.local_cursor = 0;
         self.let_go.clear();
     }
 
@@ -772,6 +775,7 @@ impl MeshStreamer {
             after_load: super::lod_hold::longest().is_some(),
             hold: false,
             held: VecDeque::new(),
+            local_cursor: 0,
             clock: Instant::now(),
             let_go: Vec::new(),
             extra_keys: HashSet::new(),
@@ -905,9 +909,22 @@ impl MeshStreamer {
         let mut meshes = 0;
         while let Some(&(id, since)) = self.held.front().filter(|(_, since)| *since <= limit) {
             self.held.pop_front();
+            self.local_cursor = self.local_cursor.saturating_sub(1);
             meshes += usize::from(self.let_go_of(id, since, false));
         }
         meshes
+    }
+
+    /// A finished wait can be removed at either end in constant time.
+    /// In the middle, leave the stale timestamp for the usual release
+    /// (as in `unwant`) instead of shifting a long queue on the main thread.
+    fn skip_finished(held: &mut VecDeque<(Uuid, Instant)>, index: usize) -> usize {
+        if index == 0 || index + 1 == held.len() {
+            held.remove(index);
+            index
+        } else {
+            index + 1
+        }
     }
 
     /// Start a few generated levels now, without a fetcher or another
@@ -920,13 +937,16 @@ impl MeshStreamer {
         if room == 0 || !self.by_key.is_empty() {
             return 0;
         }
-        let (mut index, mut started) = (0, 0);
-        for _ in 0..super::lod_hold::LOCAL_BATCH {
-            let Some(&(id, since)) = self.held.get(index) else {
-                break;
-            };
+        let mut started = 0;
+        let mut index = self.local_cursor;
+        // Visit each entry at most once, even when wrapping a short queue.
+        for _ in 0..self.held.len().min(super::lod_hold::LOCAL_BATCH) {
+            if index == self.held.len() {
+                index = 0;
+            }
+            let (id, since) = self.held[index];
             let Some(e) = self.entries.get_mut(&id).filter(|e| e.held_since == Some(since)) else {
-                self.held.remove(index);
+                index = Self::skip_finished(&mut self.held, index);
                 continue;
             };
             if e.stage != Stage::Known
@@ -952,8 +972,8 @@ impl MeshStreamer {
                 started += 1;
             }
             if e.held.is_empty() {
-                self.held.remove(index);
                 e.held_since = None;
+                index = Self::skip_finished(&mut self.held, index);
             } else {
                 index += 1;
             }
@@ -975,6 +995,7 @@ impl MeshStreamer {
                 break;
             }
         }
+        self.local_cursor = index;
         started
     }
 
@@ -983,6 +1004,7 @@ impl MeshStreamer {
     /// let go.
     pub fn release_held(&mut self) -> usize {
         let mut meshes = 0;
+        self.local_cursor = 0;
         for (id, since) in std::mem::take(&mut self.held) {
             meshes += usize::from(self.let_go_of(id, since, true));
         }
@@ -3574,6 +3596,77 @@ mod tests {
         drop((a, b));
         assert!(weak.upgrade().is_none());
         assert!(shared.decode(&[]).is_err());
+    }
+
+    #[test]
+    fn local_work_resumes_past_skinned_meshes_and_preserves_release_order() {
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let asset = Arc::new(asset);
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let at = Instant::now();
+        let ids = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        for (i, id) in ids.into_iter().enumerate() {
+            s.set_hold(true, at + Duration::from_millis(i as u64));
+            known_mesh(&mut s, id, &header);
+            let e = s.entries.get_mut(&id).unwrap();
+            e.bytes = MeshBytes::whole(asset.clone());
+            e.made[made_slot(2, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+            s.want_variant(id, 2, 1);
+            if i < 4 {
+                s.entries.get_mut(&id).unwrap().skin = Some(Arc::new(SkinInfo::default()));
+            }
+        }
+        let order = s.held.clone();
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0, "only four checks per batch");
+        assert_eq!(s.held, order);
+        assert_eq!(s.build_held_local(&jobs, &rig, 0), 0);
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1, "resume at the fifth mesh");
+        assert_eq!(s.entries[&ids[4]].building.len(), 1);
+        assert!(s.entries[&ids[5]].building.is_empty());
+        assert_eq!(s.held_since(), Some(at));
+        assert_eq!(s.release_held_since(at), 1);
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1, "the front moved");
+        assert_eq!(s.entries[&ids[5]].building.len(), 1);
+        assert_eq!(s.release_held(), 3);
+        assert_eq!(s.todo, ids[..4]);
+        assert_eq!(s.requests, 0);
+        for _ in 0..2 {
+            assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        }
+    }
+
+    #[test]
+    fn local_work_wraps_past_a_cancelled_wait_and_resets_after_release() {
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let at = Instant::now();
+        s.set_hold(true, at);
+        let ids = [1, 2, 3, 4, 5].map(Uuid::from_u128);
+        for id in ids {
+            known_mesh(&mut s, id, &header);
+            s.entries[&id].made[made_slot(2, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+            s.want_variant(id, 2, 1);
+        }
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
+        // The last wait was cancelled. A block for the oldest mesh
+        // arrived in the meantime, so the scan has to wrap around.
+        s.unwant(&ids[4]);
+        s.entries.get_mut(&ids[0]).unwrap().bytes = MeshBytes::whole(Arc::new(asset));
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
+        assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
+        assert_eq!(s.release_held(), 3);
+        assert_eq!(s.todo, ids[1..4]);
+        assert_eq!(s.local_cursor, 0);
+        assert_eq!(s.requests, 0);
     }
 
     #[test]
