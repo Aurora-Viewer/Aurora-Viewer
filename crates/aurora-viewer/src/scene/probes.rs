@@ -1038,6 +1038,18 @@ impl ProbeManager {
             }
         }
         self.probes = next;
+        // a capture whose probe this reconciliation dropped goes with it,
+        // here, not at its next validation: at a low paced rate the
+        // budget can skip that validation for several frames, and a probe
+        // back under the same key by then (a manual probe's object) would
+        // resume the dropped capture at its next face, with the dropped
+        // probe's pinned geometry, and be marked complete on a cube that
+        // is partly its predecessor's. A retired automatic probe stays
+        // in `next`, so its capture is untouched (`retire` cancels it
+        // when the probe is forgotten).
+        if self.updating.is_some_and(|u| u.key.is_some_and(|k| !self.probes.contains_key(&k))) {
+            self.updating = None;
+        }
     }
 }
 
@@ -1923,6 +1935,75 @@ mod tests {
         m.retire(0.5, now);
         assert!(!m.probes.contains_key(&cell_key(0)));
         assert!(m.updating.is_none());
+    }
+
+    #[test]
+    fn a_dropped_probe_takes_its_capture_in_progress_with_it() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let now = Instant::now();
+        let mut m = ProbeManager::default();
+        let id = Uuid::from_u128(13);
+        let key = Key::Object(id);
+        let manual = |x: f32| Probe {
+            kind: 1.0,
+            ..cell_probe(Vec3::new(x, 0.0, 0.0), 5.0, false)
+        };
+        m.probes.insert(
+            key,
+            Probe {
+                complete: true,
+                slot: Some(2),
+                fade: 1.0,
+                last_update: Some(now),
+                ..manual(0.0)
+            },
+        );
+        // a refresh one face in, from the origin
+        m.updating = Some(Updating::start(Some(key), false, false, Vec3::ZERO, 5.0, 1.0).next());
+        // a scan no longer finds it: dropped at once (a manual probe is
+        // not retired), and its capture goes with it here, not at the
+        // next validation a low paced rate may skip for several frames
+        m.commit(ScanPass::default(), &world, now);
+        assert!(!m.probes.contains_key(&key));
+        assert!(m.updating.is_none());
+        // returned under the same key in a new place: a fresh capture
+        // from its first face there, not a resume of its predecessor's
+        // at the second face from the origin
+        m.probes.insert(
+            key,
+            Probe {
+                slot: Some(2),
+                ..manual(3.0)
+            },
+        );
+        m.default_complete = true;
+        m.default_last = Some(now);
+        let c = m
+            .next_capture(&[key], Vec3::ZERO, now, 1.0)
+            .expect("the returned probe, captured afresh");
+        assert_eq!(c.face, 0);
+        assert_eq!(c.origin, Vec3::new(3.0, 0.0, 0.0));
+    }
+
+    #[test]
+    fn a_retired_probes_capture_is_not_cancelled_by_the_scan_that_retires_it() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let now = Instant::now();
+        let mut m = ProbeManager::default();
+        let key = cell_key(0);
+        m.probes.insert(
+            key,
+            Probe {
+                slot: Some(2),
+                ..cell_probe(Vec3::ZERO, 50.0, true)
+            },
+        );
+        m.updating = Some(Updating::start(Some(key), false, false, Vec3::ZERO, 50.0, 1.0).next());
+        // gone from the scan: retired and kept shown, capture untouched
+        // (it goes when `retire` forgets the probe, not here)
+        m.commit(ScanPass::default(), &world, now);
+        assert_eq!(m.probes[&key].retired, Some(now));
+        assert_eq!(m.updating.map(|u| u.face), Some(1));
     }
 
     #[test]
