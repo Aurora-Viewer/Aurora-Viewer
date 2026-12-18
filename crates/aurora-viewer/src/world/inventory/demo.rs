@@ -1294,11 +1294,14 @@ impl FetchSource {
     }
 }
 
-/// `AURORA_DEMO_INVENTORY_FAULT=transient[=<n>][,too-big][,limit=<n>]`: the
-/// intended failures of the `fetch` demo. Ignored without a `fetch` mode.
+/// `AURORA_DEMO_INVENTORY_FAULT=transient[=<n>][,fatal[=<n>]][,too-big][,limit=<n>]`:
+/// the intended failures of the `fetch` demo. Ignored without a `fetch` mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Faults {
     pub transient_left: u32,
+    /// Reads refused for good (no background retry): what the Inventory's
+    /// Retry loading action reads again.
+    pub fatal_left: u32,
     pub too_big: bool,
     pub limit: usize,
     pub over_limit: Option<Uuid>,
@@ -1308,6 +1311,7 @@ impl Default for Faults {
     fn default() -> Self {
         Faults {
             transient_left: 0,
+            fatal_left: 0,
             too_big: false,
             limit: Self::DEFAULT_LIMIT,
             over_limit: None,
@@ -1332,8 +1336,10 @@ impl Faults {
         for part in mode.split(',') {
             match part.split_once('=') {
                 None if part == "transient" => faults.transient_left = 1,
+                None if part == "fatal" => faults.fatal_left = 1,
                 None if part == "too-big" => faults.too_big = true,
                 Some(("transient", n)) => faults.transient_left = n.parse().unwrap_or(1),
+                Some(("fatal", n)) => faults.fatal_left = n.parse().unwrap_or(1),
                 Some(("limit", n)) => faults.limit = n.parse().unwrap_or(Self::DEFAULT_LIMIT).max(1),
                 _ => log::warn!("AURORA_DEMO_INVENTORY_FAULT: unknown option {part}"),
             }
@@ -1386,6 +1392,10 @@ fn fault_for(inv: &Inventory, targets: &[Uuid], depth: i32, tree: bool, faults: 
     if tree && faults.transient_left > 0 {
         faults.transient_left -= 1;
         return Some(FetchError::new(FetchFailure::Transient, Some(503)));
+    }
+    if tree && faults.fatal_left > 0 {
+        faults.fatal_left -= 1;
+        return Some(FetchError::new(FetchFailure::Fatal, Some(500)));
     }
     None
 }
@@ -1824,8 +1834,10 @@ mod tests {
 
     #[test]
     fn fault_modes_are_read_and_armed() {
-        let mut faults = Faults::parse("transient=2,too-big,limit=5000");
+        let mut faults = Faults::parse("transient=2,fatal=3,too-big,limit=5000");
         assert_eq!(faults.transient_left, 2);
+        assert_eq!(faults.fatal_left, 3);
+        assert_eq!(Faults::parse("fatal").fatal_left, 1);
         assert!(faults.too_big);
         assert_eq!(faults.limit, 5_000);
         assert_eq!(faults.over_limit, None);
