@@ -53,6 +53,7 @@ FIELD = re.compile(r'(\w+): ("(?:[^"\\]|\\.)*"|!\d+|[\w.-]+)')
 HEX = re.compile(r'\\(\\|[0-9A-Fa-f]{2})')
 LEGACY_HASH = re.compile(r'17h[0-9a-f]{16}E$')
 META_ID = re.compile(r'^!(\d+) = ')
+REF = re.compile(r'!(\d+)')
 
 
 def unquote(value):
@@ -170,7 +171,7 @@ def parse(path):
     debug metadata. Stops the script on a file cut short."""
     funcs, meta = [], {}
     current, start, dbg = None, 0, None
-    flags, last_id, line = False, -1, '\n'
+    flags, last_id, used, line = False, -1, -1, '\n'
     with open(path, 'r', encoding='utf-8', errors='replace') as f:
         for n, line in enumerate(f):
             if current is not None:
@@ -189,29 +190,34 @@ def parse(path):
                 m = META.match(line)
                 if m:
                     meta[m.group(1)] = (m.group(2), m.group(3))
+                    # the nodes the report reads point forward too (a
+                    # subprogram to its file and scope)
+                    used = max(used, max(map(int, REF.findall(m.group(3))), default=-1))
                 m = META_ID.match(line)
                 if m:
                     last_id = max(last_id, int(m.group(1)))
                 elif line.startswith('!llvm.module.flags'):
                     flags = True
-    check_complete(path, funcs, current, flags, last_id, line)
+    used = max(used, max((int(d) for _, _, d in funcs if d is not None), default=-1))
+    check_complete(path, current, flags, last_id, used, line)
     return funcs, meta
 
 
-def check_complete(path, funcs, current, flags, last_id, last_line):
+def check_complete(path, current, flags, last_id, used, last_line):
     """A module LLVM finished writing ends with its named metadata
     (`!llvm.module.flags`) and then its numbered nodes, in order: a file cut
-    short (rustc killed, disk full) lacks them, or the subprograms of its
-    functions. Cargo's own exit code cannot tell, it fails at the link
-    anyway."""
-    used = max((int(d) for _, _, d in funcs if d is not None), default=-1)
+    short (rustc killed, disk full) lacks them, or some of the nodes its
+    functions point to (`used`, the highest one the report reads: a
+    function's subprogram, and the file and scopes that subprogram points
+    to, which may come after it). Cargo's own exit code cannot tell, it fails
+    at the link anyway."""
     problems = []
     if current is not None:
         problems.append(f'{current} cut short')
     if not flags:
         problems.append('no !llvm.module.flags')
     if used > last_id:
-        problems.append(f'debug node !{used} missing, the last one is !{last_id}')
+        problems.append(f'metadata node !{used} missing, the last one is !{last_id}')
     if not last_line.endswith('\n'):
         problems.append('its last line cut short')
     if problems:
