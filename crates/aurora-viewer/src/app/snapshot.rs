@@ -1920,7 +1920,7 @@ impl App {
             }
             Asker::Photo => {
                 self.snapshots.notice = Some(text.clone());
-                self.snapshots.message = Some((text, error));
+                self.snapshots.say(text, error);
             }
             Asker::Director => self.director.looks.note = Some(text),
             Asker::World => self.snapshots.world_ui.looks.note = Some(text),
