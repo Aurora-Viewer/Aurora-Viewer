@@ -16,6 +16,9 @@ pub(crate) struct Graphics {
     /// The instance carries the DLSS extensions (a build with DLSS whose
     /// files are set up, dlss.rs): the device is then asked for DLSS's too.
     with_dlss: bool,
+    /// The runtime is Virtual Desktop's (VDXR): a device it made and then
+    /// lost is never destroyed (`Renderer`'s drop, #5440).
+    virtual_desktop: bool,
 }
 /// The OpenXR loader: built in on Windows (the `static` feature), the
 /// distribution's on Linux, which its runtimes install.
@@ -88,14 +91,19 @@ impl Graphics {
             &[],
             &(),
         )?;
-        // Only for the log: a runtime that cannot say its name still works.
-        match xr.properties() {
-            Ok(properties) => log::info!("OpenXR runtime loaded: {}", runtime_class(&properties.runtime_name)),
+        // For the log, and for a lost device (`virtual_desktop`): a runtime
+        // that cannot say its name still works.
+        let virtual_desktop = match xr.properties() {
+            Ok(properties) => {
+                log::info!("OpenXR runtime loaded: {}", runtime_class(&properties.runtime_name));
+                is_virtual_desktop(&properties.runtime_name)
+            }
             Err(e) => {
                 log::info!("OpenXR runtime name unavailable: {e}");
                 log::info!("OpenXR runtime loaded: other OpenXR runtime");
+                false
             }
-        }
+        };
         let system = xr.system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
         let requirements = xr.graphics_requirements::<xr::Vulkan>(system)?;
         let api = vk::API_VERSION_1_3;
@@ -185,7 +193,12 @@ impl Graphics {
             raw_instance,
             physical,
             with_dlss,
+            virtual_desktop,
         })
+    }
+    /// The runtime is Virtual Desktop's (VDXR).
+    pub(crate) fn virtual_desktop(&self) -> bool {
+        self.virtual_desktop
     }
     pub fn open(&self, adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
         let Self {
@@ -288,13 +301,20 @@ impl Graphics {
     }
 }
 
+/// Virtual Desktop's runtime, by its name: "VirtualDesktopXR", which the
+/// reports of #5440 logged as "other OpenXR runtime" before this matched it.
+fn is_virtual_desktop(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.contains("virtual desktop") || name.contains("virtualdesktop") || name.contains("vdxr")
+}
+
 fn runtime_class(name: &str) -> &'static str {
     let name = name.to_ascii_lowercase();
     if name.contains("steamvr") || name.contains("steam vr") {
         "SteamVR"
     } else if name.contains("oculus") || name.contains("meta") {
         "Meta"
-    } else if name.contains("virtual desktop") || name.contains("vdxr") {
+    } else if is_virtual_desktop(&name) {
         "Virtual Desktop"
     } else if name.contains("monado") {
         "Monado"
@@ -313,6 +333,7 @@ mod tests {
             ("SteamVR/OpenXR", "SteamVR"),
             ("Oculus runtime", "Meta"),
             ("Virtual Desktop VDXR", "Virtual Desktop"),
+            ("VirtualDesktopXR", "Virtual Desktop"),
             ("Monado", "Monado"),
             ("Vendor private runtime", "other OpenXR runtime"),
         ] {
