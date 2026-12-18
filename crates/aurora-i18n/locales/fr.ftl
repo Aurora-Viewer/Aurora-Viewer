@@ -6293,6 +6293,9 @@ world-mutes-empty-name = Nom vide.
 ui-options-probe-count = Nombre de sondes
 ui-options-probe-range = Portée des sondes
 ui-options-probe-range-help = Jusqu’où autour de vous la scène reçoit des sondes de réflexion, dans la distance d’affichage (plus loin ne coûte pas plus de mémoire vidéo)
+ui-options-probe-refresh = Actualisation des sondes
+ui-options-probe-refresh-help = Combien de faces de sondes sont recapturées par seconde une fois que chaque sonde a sa capture. Plus bas économise du temps graphique ; les reflets suivent plus lentement les changements de la scène. Les nouvelles sondes sont capturées aussitôt, quel que soit le taux.
+ui-options-probe-refresh-suffix = { " /s" }
 ui-options-maximum-pages-videos-loaded-at-once-plugininstancestotal = Nombre maximal de pages / vidéos chargées en même temps (PluginInstancesTotal)
 ui-options-maximum-particles-0-disabled = Nombre maximal de particules (0 = désactivées)
 ui-options-names = Noms
