@@ -1029,6 +1029,23 @@ pub fn classify_foliage(rgba: &[u8], w: u32, h: u32) -> bool {
     hue <= 165.0 || hue >= 350.0
 }
 
+/// The mean colour (sRGB, 0..1) of the solid texels of an RGBA8 image, for
+/// the auto weather's ground (`weather::auto::measure`); None if none is
+/// solid.
+pub fn mean_colour(rgba: &[u8]) -> Option<[f32; 3]> {
+    let mut sum = [0u64; 3];
+    let mut n = 0u64;
+    for px in rgba.as_chunks::<4>().0 {
+        if px[3] >= 128 {
+            for c in 0..3 {
+                sum[c] += u64::from(px[c]);
+            }
+            n += 1;
+        }
+    }
+    (n > 0).then(|| sum.map(|c| (c as f64 / n as f64 / 255.0) as f32))
+}
+
 /// The level of `mips` (RGBA8 or BC7 blocks, told apart by their size) the
 /// foliage classifier reads: the largest of 64 px or less, as RGBA8.
 pub fn foliage_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<(Vec<u8>, u32, u32)> {
@@ -1737,6 +1754,13 @@ mod tests {
         assert!(!classify_foliage(&image([60, 110, 30], |_, _| false), 32, 32));
         // too small or short data
         assert!(!classify_foliage(&[0; 16], 2, 2));
+    }
+
+    #[test]
+    fn the_mean_colour_leaves_out_the_clear_texels() {
+        let px = [255, 0, 0, 255, 0, 0, 255, 255, 0, 255, 0, 10];
+        assert_eq!(mean_colour(&px), Some([0.5, 0.0, 0.5]));
+        assert_eq!(mean_colour(&[9, 9, 9, 0]), None);
     }
 
     #[test]

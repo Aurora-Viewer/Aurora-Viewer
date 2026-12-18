@@ -123,6 +123,7 @@ fn water_card(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) 
     let head = card::Head {
         on: &mut on,
         tip: aurora_i18n::tr!("water-effects-help"),
+        locked: false,
     };
     card::card(
         ui,
@@ -163,6 +164,7 @@ fn wet_card(ui: &mut egui::Ui, p: &Palette, water: &mut WaterEffectsSettings) {
     let head = card::Head {
         on: &mut on,
         tip: aurora_i18n::tr!("water-effects-wet-avatars-help"),
+        locked: false,
     };
     let enabled = water.enabled;
     card::card(

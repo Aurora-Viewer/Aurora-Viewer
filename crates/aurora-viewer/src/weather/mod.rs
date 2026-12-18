@@ -1,6 +1,7 @@
 //! The weather of this viewer: what the Environment window's "Weather"
 //! section sets, kept in the settings. It is drawn for your view only.
 
+pub mod auto;
 pub mod sea;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
@@ -220,6 +221,9 @@ pub struct WeatherSettings {
     pub debris_pictures_leaves: Vec<std::path::PathBuf>,
     pub debris_pictures_paper: Vec<std::path::PathBuf>,
     pub quality: WeatherQuality,
+    /// "Let Aurora decide the weather for you" (weather/auto): the Auto
+    /// card's switch, what it decides and its limits.
+    pub auto: auto::AutoSettings,
     /// The user's own presets (weather/presets.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved: Vec<SavedWeather>,
@@ -293,6 +297,7 @@ impl Default for WeatherSettings {
             debris_pictures_leaves: Vec::new(),
             debris_pictures_paper: Vec::new(),
             quality: WeatherQuality::High,
+            auto: auto::AutoSettings::default(),
             saved: Vec::new(),
             touched: false,
             former_region_weather: None,
@@ -345,6 +350,10 @@ impl WeatherSettings {
         }
         if !w.touched && env_northern_lights().is_some_and(|l| l.on) {
             w.enabled = true;
+        }
+        if !w.touched && auto::env_on() {
+            w.enabled = true;
+            w.auto.on = true;
         }
         if !w.touched && fog::env_fog().is_some() {
             w.enabled = true;
@@ -489,6 +498,12 @@ impl WeatherSettings {
         }
         if self.precipitation == before.precipitation && before.snowing() {
             self.precipitation = Precipitation::Snow;
+        }
+        // `AURORA_AUTO_WEATHER`'s auto mode stays on, unless its switch or
+        // the main one was just used
+        if auto::env_on() && !self.auto.switched && self.enabled == before.enabled {
+            self.enabled = true;
+            self.auto.on = true;
         }
         // and what they made fall stays on, unless a switch was just used
         if (env_rain().is_some() || env_snow().is_some())
@@ -668,7 +683,7 @@ impl WeatherSettings {
 }
 
 /// The wind of the Wind sliders at their strongest (m/s, a gale).
-const WIND_MAX: f32 = 18.0;
+pub const WIND_MAX: f32 = 18.0;
 
 /// The weather's wind: wandering between the lulls and the gusts of the
 /// Wind sliders, blowing the region's way or the one chosen. `drift` is how

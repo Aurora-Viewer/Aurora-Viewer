@@ -1092,6 +1092,24 @@ pub struct App {
     /// The weather in effect this frame: the settings (`update_weather_now`;
     /// the demo's snow spin may change it after).
     weather_now: crate::weather::WeatherSettings,
+    /// "Let Aurora decide the weather for you" (weather/auto): the weather
+    /// it eases in, the climates measured, frame to frame.
+    auto_weather: crate::weather::auto::AutoWeather,
+    /// The sky drawn last frame, before the auto weather's clouds: its
+    /// sun's height, `cloud_shadow` and haze (the auto weather's inputs).
+    auto_sky_seen: (f32, f32, f32),
+    /// A teleport to another region just ended: the auto weather takes the
+    /// new place's weather at once.
+    auto_weather_arrived: bool,
+    /// When the auto weather last ran, and last measured the climate; when
+    /// it started (`AURORA_AUTO_WEATHER_AT`'s clock).
+    auto_weather_last: Option<Instant>,
+    auto_climate_at: Option<Instant>,
+    /// What the main region's ground was last measured from (handle, land
+    /// revision, water height, layers' looks): measured again only when it
+    /// changes.
+    auto_ground_key: Option<(u64, u64, u32, [Option<crate::weather::auto::climate::GroundLook>; 4])>,
+    auto_weather_started: Instant,
     /// The weather's thunder and lightning.
     thunder: crate::scene::thunder::Thunder,
     /// AURORA_THUNDER_AT's strike is done.
@@ -2676,6 +2694,13 @@ impl App {
             lying_sand: false,
             fog_drift: Default::default(),
             weather_now: Default::default(),
+            auto_weather: Default::default(),
+            auto_sky_seen: (0.5, 0.2, 0.3),
+            auto_weather_arrived: false,
+            auto_weather_last: None,
+            auto_climate_at: None,
+            auto_ground_key: None,
+            auto_weather_started: Instant::now(),
             thunder: Default::default(),
             thunder_demo_done: false,
             stuck_watch: None,
@@ -4319,6 +4344,11 @@ impl App {
         }
         // Autotune ends with the session too, the user's values back
         self.autotune_stop();
+        // the auto weather's climates belong to the grid left (another
+        // grid reuses the same region handles)
+        self.auto_weather = Default::default();
+        self.auto_ground_key = None;
+        self.auto_climate_at = None;
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
@@ -5609,9 +5639,18 @@ impl App {
                     // Aurora Weather (#3664): what the weather left on the
                     // ground belongs to the place left
                     if self.world.arrived_in_another_region {
-                        let clean = crate::weather::clean_on_arrival(&self.weather_now);
+                        // (the auto weather's: the new place's own comes,
+                        // its snow laid if it is a snowy place)
+                        let auto = &self.weather_now.auto;
+                        let clean =
+                            crate::weather::clean_on_arrival(&self.weather_now) || self.weather_now.enabled && auto.on && auto.falling;
                         log::info!("weather: arrival in another region, ground cleaned up {clean}");
                         self.env_ui.weather_clean |= clean;
+                        // the auto weather takes the new place's at once,
+                        // behind the teleport screen, measured from the
+                        // first frame
+                        self.auto_weather_arrived = true;
+                        self.auto_climate_at = None;
                     }
                     // a teleport to another place (TELEPORT_MOVING), not the
                     // login nor a teleport inside the region (TELEPORT_LOCAL)
@@ -7882,8 +7921,153 @@ impl App {
     /// experience policy; AGENTS.md, "No data of our own in shared places").
     fn update_weather_now(&mut self) {
         // what the window's switches turn off is not drawn
-        let chosen = self.settings.weather.in_effect();
-        rlva::rlva_hold_weather(&mut self.weather_now, chosen, self.world.rlva.has("setenv"));
+        let mut chosen = self.settings.weather.in_effect();
+        // the auto weather over it, for what the user lets it decide
+        self.update_auto_weather(&chosen);
+        self.auto_weather.apply(&mut chosen);
+        let held = self.world.rlva.has("setenv");
+        rlva::rlva_hold_weather(&mut self.weather_now, chosen, held);
+        // arrived at a snowy place: its snow lies at once (not while @setenv
+        // holds the weather: the hold decides what lies)
+        if self.auto_weather.take_fill() && !held && self.weather_now.snow_settles {
+            log::info!("auto weather: a snowy place, its snow laid");
+            self.env_ui.weather_fill = true;
+        }
+    }
+
+    /// The auto weather moves on (weather/auto): the grid's time, where
+    /// the avatar is, the sky's day and sun, and the place's climate.
+    fn update_auto_weather(&mut self, chosen: &crate::weather::WeatherSettings) {
+        use crate::weather::auto;
+        let now = Instant::now();
+        let dt = self
+            .auto_weather_last
+            .replace(now)
+            .map_or(0.0, |t| now.duration_since(t).as_secs_f32().min(1.0));
+        let on = chosen.enabled && chosen.auto.on;
+        if on {
+            self.measure_climate(now);
+        }
+        let unix = match auto::env_clock() {
+            Some((at, speed)) => at + self.auto_weather_started.elapsed().as_secs_f64() * speed,
+            None => crate::ui::bars::clock::grid_time(std::time::SystemTime::now())
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64()),
+        };
+        let place = self.world.main_region.and_then(|handle| {
+            let region = self.world.regions.get(&handle)?;
+            let water = region.info.as_ref().map_or(20.0, |i| i.water_height);
+            let p = self.world.agent.position;
+            let ground = region.heightmap.sample(p.x, p.y) - water;
+            let (x, y) = aurora_net::handle_to_origin(handle);
+            Some((
+                handle,
+                auto::model::Place {
+                    grid_km: [(f64::from(x) + f64::from(p.x)) / 1000.0, (f64::from(y) + f64::from(p.y)) / 1000.0],
+                    ground_m: if ground.is_finite() { ground } else { 0.0 },
+                },
+            ))
+        });
+        let (length_s, offset_s) = self.world.eep.day_timing();
+        let (sun_height, mut shadow, mut haze) = self.auto_sky_seen;
+        if self.world.eep.has_local() {
+            // a personal sky is the user's look, not the place's: the
+            // place's clouds and haze count as the default sky's
+            // (eep.rs's cloud shadow and haze density)
+            (shadow, haze) = (0.27, 0.7);
+        }
+        let inputs = auto::Inputs {
+            unix,
+            day: auto::model::SkyDay { length_s, offset_s },
+            sun_height,
+            place,
+            sky_cover: auto::cover_of_shadow(shadow),
+            // (EEP haze runs 0..4 or so; 0.7 is the default sky's)
+            sky_haze: (haze / 2.0).clamp(0.0, 1.0),
+            arrived: std::mem::take(&mut self.auto_weather_arrived),
+            // (the Forecast card, the weather tile's graph and days, the
+            // bars' readout's next hours)
+            forecast_wanted: self.env_ui.weather_page_open()
+                || self.weather_tile_shown()
+                || self.system_island().weather
+                || self.sea_instrument_shown(),
+        };
+        self.auto_weather.update(on, &chosen.auto, chosen, &inputs, dt);
+    }
+
+    /// The climate of the region the avatar is in, measured again every few
+    /// seconds while the auto weather runs (weather/auto/measure.rs): its
+    /// ground once its land and textures came, the particles near.
+    fn measure_climate(&mut self, now: Instant) {
+        use crate::weather::auto::measure;
+        if self.auto_climate_at.is_some_and(|t| now.duration_since(t).as_secs_f32() < 5.0) {
+            return;
+        }
+        self.auto_climate_at = Some(now);
+        // the sky day's sun, from the day where the avatar stands: the
+        // model's clock (sped up for a demo) and its forecast take it
+        let table: Option<Vec<f32>> = (0..crate::weather::auto::SUN_TABLE)
+            .map(|i| {
+                let pos = i as f32 / crate::weather::auto::SUN_TABLE as f32;
+                self.world.eep.rlva_daytime_sky(pos).map(|sky| sky.sun_direction().z)
+            })
+            .collect();
+        self.auto_weather.set_sun_table(table.unwrap_or_default());
+        let Some(handle) = self.world.main_region else { return };
+        let known = self.auto_weather.climate_of(handle).copied();
+        let mut ground_known = true;
+        let mut climate = match crate::weather::auto::env_climate() {
+            Some(c) => c,
+            None => {
+                let Some(region) = self.world.regions.get(&handle) else { return };
+                let Some(info) = region.info.as_ref() else { return };
+                let looks = self.scene.ground_looks(handle);
+                let key = (handle, region.terrain_revision, info.water_height.to_bits(), looks);
+                if self.auto_ground_key == Some(key) {
+                    known.unwrap_or_default()
+                } else {
+                    let comp = crate::world::terrain::Composition {
+                        start_height: info.terrain_start_height,
+                        height_range: info.terrain_height_range,
+                        origin_x: (handle >> 32) as f64,
+                        origin_y: (handle & 0xffff_ffff) as f64,
+                    };
+                    let ground = measure::ground(&region.heightmap, &comp, info.water_height, looks);
+                    if ground.is_some() {
+                        self.auto_ground_key = Some(key);
+                    }
+                    ground_known = ground.is_some() || self.auto_weather.ground_of(handle);
+                    ground.or(known).unwrap_or_default()
+                }
+            }
+        };
+        let (snow, rain) = self.scene.particles.falling_near(self.world.agent.position, 48.0);
+        (climate.particle_snow, climate.particle_rain) = measure::particles_score(snow, rain);
+        if known.is_none_or(|k| k.traits() != climate.traits()) {
+            log::info!("auto weather: the region's climate {:?} ({climate:?})", climate.traits());
+        }
+        self.auto_weather.set_climate(handle, climate, ground_known);
+    }
+
+    /// The auto weather's clouds and gloom on the frame (weather/auto):
+    /// thicker clouds than the region's sky has when it rains, darker
+    /// clouds, light and sky. Not while @setenv holds the environment
+    /// (RlvEnvironment) nor over a sky the user chose for themselves.
+    fn auto_sky(&self, fp: &mut FrameParams) {
+        if self.world.rlva.has("setenv") || self.world.eep.has_local() {
+            return;
+        }
+        self.auto_weather.sky(&self.weather_now, &mut fp.sky);
+        let d = self.auto_weather.darkness(&self.weather_now);
+        if d <= 0.001 {
+            return;
+        }
+        let grey = crate::weather::auto::grey;
+        fp.sun_color *= 1.0 - 0.6 * d;
+        fp.sky_zenith = grey(fp.sky_zenith, 0.5 * d) * (1.0 - 0.35 * d);
+        fp.sky_horizon = grey(fp.sky_horizon, 0.5 * d) * (1.0 - 0.25 * d);
+        fp.ground_color *= 1.0 - 0.3 * d;
+        fp.fog_color = grey(fp.fog_color, 0.4 * d);
     }
 
     /// How much of what falls a camera at `eye` sees (`weather::fall_seen`):
@@ -13112,7 +13296,7 @@ impl App {
         self.update_native_movelock();
         self.update_movement();
         let weather_was_on = self.weather_now.enabled;
-        self.update_weather_now();
+        timed!("auto_weather", self.update_weather_now());
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
@@ -14544,6 +14728,8 @@ impl App {
         }
         self.probes.set_crossfading(self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
+        // (the auto weather's inputs: the sky before its own clouds)
+        self.auto_sky_seen = (sky_frame.sun_direction().z, sky_frame.cloud_shadow, sky_frame.haze_density);
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
             moon: sky_frame.moon_id,
@@ -15199,6 +15385,8 @@ impl App {
             // stage, which has its own lighting; nor while the 3D drawing is
             // paused: the sky drawn behind the notice flashed with it)
             if !fp.scene_paused {
+                // the auto weather's clouds first, the flash lights them
+                self.auto_sky(&mut fp);
                 self.thunder_light(&mut fp);
             }
         }
@@ -19245,13 +19433,7 @@ impl App {
             }
             BarAction::SharedEnvironment => self.world.eep.clear_local(),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
-            BarAction::AuroraWeather => {
-                if self.rlva_environment_windows_locked() {
-                    self.env_ui.weather_open = false;
-                } else {
-                    ui::widgets::open_floater(&self.egui_ctx, "aurora_weather", &mut self.env_ui.weather_open);
-                }
-            }
+            BarAction::AuroraWeather => self.open_aurora_weather(),
             BarAction::NewEnvironment(kind) => self.open_new_environment(kind),
             BarAction::TeleportHistory => self.toggle_teleport_history(),
             BarAction::CreateLandmark => self.open_create_landmark(None),
@@ -19310,7 +19492,20 @@ impl App {
                 tips.all_objects = menu.all_objects;
                 self.settings.save();
             }
-            BarAction::SystemIsland(shown) => {
+            BarAction::SystemIsland(mut shown) => {
+                if self.demo && ui::vehicle_hud::weather_demo_size().is_some() {
+                    // AURORA_DEMO_WEATHER_TILE shows the readout for the run
+                    // only: the saved choice stays (`system_island`)
+                    shown.weather = self.settings.system_island.weather;
+                }
+                if shown.weather
+                    && !self.settings.system_island.weather
+                    && let Some(toolbar) = self.settings.toolbar.as_mut()
+                {
+                    // a layout made before the weather readout had none:
+                    // beside the clock, as a new one has it
+                    toolbar.place_beside("bar_weather", "bar_clock");
+                }
                 self.settings.system_island = shown;
                 self.settings.save();
             }
@@ -20968,6 +21163,17 @@ impl App {
 
     /// The bars' clock settings, with the demo's (`AURORA_DEMO_BARS`) for
     /// the run.
+    /// World › Environment › Aurora Weather, the weather tile's and the
+    /// readout's click: its window, unless RLVa's @setenv holds the
+    /// environment windows.
+    fn open_aurora_weather(&mut self) {
+        if self.rlva_environment_windows_locked() {
+            self.env_ui.weather_open = false;
+        } else {
+            ui::widgets::open_floater(&self.egui_ctx, "aurora_weather", &mut self.env_ui.weather_open);
+        }
+    }
+
     fn system_island(&self) -> crate::settings::SystemIsland {
         let s = self.settings.system_island;
         if !self.demo {
@@ -20978,6 +21184,8 @@ impl App {
             clock_zone: demo.clock_zone.unwrap_or(s.clock_zone),
             clock_seconds: demo.clock_seconds.unwrap_or(s.clock_seconds),
             clock_format: demo.clock_format.unwrap_or(s.clock_format),
+            // AURORA_DEMO_WEATHER_TILE shows the weather readout too
+            weather: s.weather || ui::vehicle_hud::weather_demo_size().is_some(),
             ..s
         }
     }
@@ -21814,6 +22022,16 @@ impl App {
                     recent: if classic_bars { Vec::new() } else { self.recent_places() },
                     favorites: &favorites,
                     system_island: self.system_island(),
+                    weather: self.system_island().weather.then(|| {
+                        let g = self.weather_glance(&p);
+                        ui::bars::BarWeather {
+                            icon: g.now.icon,
+                            text: g
+                                .temperature
+                                .map_or_else(|| g.now.title.to_owned(), |t| ui::weather_window::degrees(t, g.fahrenheit)),
+                            tip: ui::weather_window::glance_tip(&g, self.auto_weather.forecast()),
+                        }
+                    }),
                     net_stats: if self.demo {
                         ui::bars::demo::get().net_stats.unwrap_or(self.settings.show_net_stats)
                     } else {
@@ -21964,6 +22182,12 @@ impl App {
                     current_toolbar.top.retain(|button| button.command != "report_bug");
                 }
                 toolbar_migrated |= current_toolbar.set_bug_visible(layout, self.settings.show_bug_report);
+                // the weather readout shown: its control beside the clock,
+                // whatever layout came since (an account's interface, a
+                // preset, an import, an undo)
+                if self.settings.system_island.weather {
+                    toolbar_migrated |= current_toolbar.place_beside("bar_weather", "bar_clock");
+                }
                 let mut demo_toolbar = None;
                 // AURORA_DEMO_TOOLBAR=custom|side|labels|right: the mockup's
                 // side bar, for this run only
@@ -21976,6 +22200,16 @@ impl App {
                     let mut t = self.settings.toolbar.clone().unwrap_or_default();
                     ui::toolbar::demo_settings(&mut t, layout);
                     t.compose_top();
+                    demo_toolbar = Some(t);
+                }
+                // AURORA_DEMO_WEATHER_TILE: the weather readout beside the
+                // clock, on bars of the run's own (a saved layout made before
+                // it has none)
+                if self.demo && ui::vehicle_hud::weather_demo_size().is_some() {
+                    let mut t = demo_toolbar
+                        .take()
+                        .unwrap_or_else(|| self.settings.toolbar.clone().unwrap_or_default());
+                    t.place_beside("bar_weather", "bar_clock");
                     demo_toolbar = Some(t);
                 }
                 // AURORA_DEMO_ITEM_BUTTONS: inventory items as buttons, on
@@ -24771,6 +25005,8 @@ impl App {
                     &mut self.settings.water_effects,
                     // the sea drawn now, for the Sea page's preview
                     &self.scene.lists.water_sea,
+                    // the auto weather, for the Weather page's Auto card
+                    &self.auto_weather,
                 );
                 // applied (to the renderer too) and saved as a change of
                 // Preferences

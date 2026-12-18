@@ -214,6 +214,7 @@ impl EnvironmentUi {
         sea: &mut crate::weather::sea::SeaSettings,
         water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
+        auto: &crate::weather::auto::AutoWeather,
     ) -> Vec<EnvAction> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -255,7 +256,7 @@ impl EnvironmentUi {
             }
         }
         let mut weather_open = self.weather_open;
-        self.show_weather(ctx, p, weather, sea, water, sea_now, &mut weather_open);
+        self.show_weather(ctx, p, weather, sea, water, sea_now, auto, &mut weather_open);
         self.weather_open = weather_open;
         out
     }
@@ -263,6 +264,12 @@ impl EnvironmentUi {
     /// Show the Aurora Weather window's Sea page (the water demo's panel).
     pub fn open_sea_page(&mut self) {
         self.weather_tab = 1;
+    }
+
+    /// The Aurora Weather window shows its Weather page (its Forecast card;
+    /// not the Sea page).
+    pub fn weather_page_open(&self) -> bool {
+        self.weather_open && self.weather_tab == 0
     }
 
     /// "Aurora Weather": the weather drawn for this viewer, beside the
@@ -275,6 +282,7 @@ impl EnvironmentUi {
         sea: &mut crate::weather::sea::SeaSettings,
         water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
+        auto: &crate::weather::auto::AutoWeather,
         open: &mut bool,
     ) {
         if !*open {
@@ -313,7 +321,7 @@ impl EnvironmentUi {
                 });
                 return None;
             }
-            Some(super::weather_window::body(ui, p, weather))
+            Some(super::weather_window::body(ui, p, weather, auto))
         });
         if let Some(actions) = actions.flatten() {
             self.weather_clean |= actions.clean;
