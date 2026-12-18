@@ -1128,6 +1128,10 @@ pub struct App {
     screen_rate: crate::screen_rate::ScreenRate,
     /// The window has the keyboard focus (background frame cap).
     focused: bool,
+    /// A `Focused(true)` came for the main window: `focused` starts `true`
+    /// before any, and Windows sends none to a window that opens behind
+    /// another (keep_awake::main_in_front).
+    focus_heard: bool,
     /// The display kept awake while a viewer window is in front (#5698).
     keep_awake: crate::keep_awake::KeepAwake,
     /// Autotune while it runs or holds its values (app/autotune.rs).
@@ -2712,6 +2716,7 @@ impl App {
             named_teleport: Default::default(),
             screen_rate: Default::default(),
             focused: true,
+            focus_heard: false,
             keep_awake: Default::default(),
             autotune: Default::default(),
             backdrop,
@@ -29090,6 +29095,7 @@ impl ApplicationHandler for App {
                 // the window's first focus, at its start, is not a return
                 let returned = !self.focused;
                 self.focused = true;
+                self.focus_heard = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
@@ -29669,7 +29675,9 @@ impl ApplicationHandler for App {
         }
         self.record_window_geometry(event_loop);
         self.attention_window();
-        self.keep_awake.update(self.in_front(), Instant::now());
+        let main_in_front = crate::keep_awake::main_in_front(self.focus_heard, self.focused);
+        self.keep_awake
+            .update(crate::outside::in_front(main_in_front, self.outside.focused()), Instant::now());
         self.external_links();
         self.game_control_dispatch(event_loop);
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {

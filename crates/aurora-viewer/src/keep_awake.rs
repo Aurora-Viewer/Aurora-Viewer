@@ -89,6 +89,14 @@ impl<H: Hold> KeepAwake<H> {
     }
 }
 
+/// Whether the main window counts as in front: `App::focused` starts `true`
+/// before any focus event (the first focus at the start is not a return),
+/// and Windows sends no `Focused(false)` to a window that opens behind
+/// another, so only a focus the window was told of counts.
+pub(crate) fn main_in_front(focus_heard: bool, focused: bool) -> bool {
+    focus_heard && focused
+}
+
 /// What to ask the system: `Some(true)` to keep the display awake,
 /// `Some(false)` to let it sleep, `None` when nothing is to ask. A hold
 /// asked for but not held (`holding` false) is asked again once its retry
@@ -427,5 +435,13 @@ mod tests {
         assert_eq!(ask(true, true, false, false), None);
         assert_eq!(ask(true, true, true, true), None);
         assert_eq!(ask(false, false, false, true), None);
+    }
+
+    #[test]
+    fn the_main_window_is_in_front_only_once_its_focus_was_heard() {
+        assert!(!main_in_front(false, true), "the start's presumed focus does not count");
+        assert!(main_in_front(true, true));
+        assert!(!main_in_front(true, false));
+        assert!(!main_in_front(false, false));
     }
 }
