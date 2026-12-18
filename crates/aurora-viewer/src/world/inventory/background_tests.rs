@@ -470,6 +470,52 @@ fn marketplace_listings_are_left_to_their_window() {
         },
     );
     assert_eq!(unfetched(&inv), [id(11), id(12)]);
+    assert_eq!(listings_detail(&inv, 2), " [not read yet in Marketplace Listings: 2]");
+}
+
+#[test]
+fn listings_detail_keeps_other_unread_and_unavailable_folders_visible() {
+    let mut inv = skeleton(&[
+        (10, 1, MARKETPLACE_LISTINGS),
+        (11, 10, -1),
+        (12, 11, -1),
+        (13, 10, -1),
+        (14, 10, -1),
+        (15, 10, -1),
+        (16, 1, -1),
+    ]);
+    inv.folders.get_mut(&id(1)).unwrap().state = FetchState::Fetched;
+    inv.folders.get_mut(&id(10)).unwrap().state = FetchState::Fetched;
+    inv.folders.get_mut(&id(13)).unwrap().state = FetchState::Failed;
+    inv.folders.get_mut(&id(14)).unwrap().state = FetchState::Fetching;
+    inv.too_big.insert(id(15));
+    let fetch = BackgroundFetch::default();
+    let report = fetch.report(&inv, Instant::now());
+    assert!(
+        report.contains(
+            "8 known, 2 read, 1 reading, 1 failed, 3 not read yet, 1 over the server's limit [not read yet in Marketplace Listings: 2]"
+        ),
+        "{report}"
+    );
+    for n in [11, 12] {
+        inv.folders.get_mut(&id(n)).unwrap().state = FetchState::Fetched;
+    }
+    assert!(!fetch.report(&inv, Instant::now()).contains("Marketplace Listings"));
+}
+
+#[test]
+fn listings_detail_ignores_library_duplicates_and_inconsistent_edges() {
+    let mut inv = skeleton(&[(10, 1, MARKETPLACE_LISTINGS), (11, 10, -1), (12, 1, -1), (13, 99, -1)]);
+    inv.add_folders(vec![record(14, 10, MARKETPLACE_LISTINGS)], true);
+    inv.folders
+        .get_mut(&id(10))
+        .unwrap()
+        .children
+        .extend([id(11), id(12), id(13), id(99)]);
+    inv.folders.get_mut(&id(11)).unwrap().children.push(id(10));
+    assert_eq!(listings_detail(&inv, 7), " [not read yet in Marketplace Listings: 2]");
+    inv.folders.get_mut(&id(10)).unwrap().info.parent = id(11);
+    assert!(listings_detail(&inv, 7).is_empty());
 }
 
 #[test]
@@ -687,6 +733,7 @@ fn without_ais_marketplace_listings_are_left_to_their_window() {
     let mut inv = skeleton(&tree);
     run_with(legacy_fetch(), &mut inv, &legacy_server(&tree));
     assert_eq!(unfetched(&inv), [id(11), id(12)]);
+    assert_eq!(listings_detail(&inv, 2), " [not read yet in Marketplace Listings: 2]");
 }
 
 #[test]

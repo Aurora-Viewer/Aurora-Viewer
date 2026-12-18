@@ -71,6 +71,12 @@ How to read a copy:
 - The first line names the build and the tool:
   `Aurora 0.7.2+12.g1a2b3c · J2 · target: nearest avatar · names hidden`.
   Look at that commit's code, not at `main`.
+- In N4, if the walk is idle and 3 folders are `not read yet`, including 2
+  in Marketplace Listings, check the remaining folder separately. Listings
+  load on demand. Open **Marketplace Listings**, let it load and copy N4
+  again. The Listings count disappears at zero. Check failed and over-limit
+  reads separately. The idle log also counts Library folders and includes
+  all unfetched states in `folders left`, so its total can differ from N4.
 - J1 / J2 write, for each prim of the target, every face: drawn ones as
   `[face tex … rgba … legacy/glTF alpha mode cutoff … tex alpha … -> Pass]`,
   the others as `left out:` with the reason (texture-entry alpha 0, no
@@ -162,7 +168,7 @@ text in Send a diagnostic), **live** (a text kept up to date there),
 | O10 | Avatar hitboxes | toggle | The avatars' hitboxes with Legacy Viewer parity, on the avatars within 32 m |
 | N1 | Network graph | window | Performance › Network |
 | N2 | Region summary | copy | Simulator version, time dilation, frame rates, counts, connected simulators, ping, losses |
-| N4 | Inventory loading | copy | Folders known, read, reading, failed, not read yet and over the server's limit; items, link originals unreadable and confirmed gone; the lost-items request's state; the background walk's reads in flight (and the oldest's age), queue, retries and their next time, the last answer, the freed unanswered reads, watchdog restarts and failed rounds. No names: for an inventory that stops loading |
+| N4 | Inventory loading | copy | Folders known, read, reading, failed, not read yet and over the server's limit. When present, the Marketplace Listings count is part of "not read yet". The report also covers items, link originals unreadable and confirmed gone; the lost-items request's state; the background walk's reads in flight (and the oldest's age), queue, retries and their next time, the last answer, the freed unanswered reads, watchdog restarts and failed rounds. No names: for an inventory that stops loading |
 | P1 | Performance | window | The compact Performance window |
 | P2 | Resource monitor | window | Performance's full view |
 | P3 | Slow frames | toggle | `slow sync:` lines for the frames whose scene sync takes over 30 ms |
