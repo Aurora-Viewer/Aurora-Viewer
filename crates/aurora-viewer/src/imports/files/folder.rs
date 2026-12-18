@@ -1,4 +1,5 @@
-//! Folder imports retain mesh families and separately selectable glTF materials.
+//! Folder imports retain mesh families, separately selectable glTF materials,
+//! and materials made from loose map images (loose_material).
 use super::*;
 
 pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import_texture::Options, sound_limit: u32) -> Vec<Entry> {
@@ -14,8 +15,16 @@ pub(in crate::imports) fn load(root: &Path, prefs: &Preferences, options: import
         Err(reason) => return vec![Entry::new(root.to_owned(), Err(reason), options)],
     };
     let paths: Vec<_> = discovered.iter().map(|(path, _)| path.clone()).collect();
-    let mut consumed = HashSet::new();
+    let (materials, mut consumed) = super::loose_material::extract(&paths, options);
+    let mut consumed: HashSet<_> = consumed.drain().map(|path| lods::identity(&path)).collect();
     let mut loaded_rows = Vec::new();
+    // each material in the place of its first map
+    for (first, mut entry) in materials {
+        if let Some(index) = discovered.iter().position(|(path, _)| *path == first) {
+            entry.source_folders.clone_from(&discovered[index].1);
+            loaded_rows.push((index, vec![entry]));
+        }
+    }
     for index in lods::order(&paths, prefs) {
         let (path, relative) = &discovered[index];
         if consumed.contains(&lods::identity(path)) {
