@@ -268,6 +268,16 @@ fn start_inner() -> anyhow::Result<()> {
         dir: dir.clone(),
         panic_file,
     });
+    // the driver's fault report (aurora-render gpu_diagnostics): written
+    // when a device opens and once read after the first loss
+    aurora_render::gpu_diagnostics::set_sink(|report, private| {
+        save_gpu_fault(report);
+        if !private.is_empty()
+            && let Some(session) = SESSION.get()
+        {
+            let _ = std::fs::write(session.dir.join(GPU_FAULT_PRIVATE), private);
+        }
+    });
     if record.demo && std::env::var("AURORA_DEMO_CRASH").as_deref() == Ok("recovery") {
         return Ok(());
     }
@@ -507,6 +517,38 @@ fn in_the_same_run(last: Option<std::time::Instant>, now: std::time::Instant) ->
 /// may recover from. Keep only the first loss snapshot for this session.
 pub fn gpu_loss_snapshot() {
     crate::overlay_hooks::loss_snapshot();
+    // the fault report as it stands: pending if the driver has not given
+    // it yet, which its reader writes over once it has
+    if let Some(report) = aurora_render::gpu_diagnostics::first_loss() {
+        save_gpu_fault(&report);
+    }
+}
+
+/// The public part of the driver's fault report, numbers only
+/// (`Report::encode_public`), read back into the crash report's row.
+pub(crate) const GPU_FAULT: &str = "gpu-fault.txt";
+
+/// Its addresses and the driver's texts: kept on the PC, never read into
+/// the crash report.
+const GPU_FAULT_PRIVATE: &str = "gpu-device-fault-private.txt";
+
+fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
+    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let Ok(_write) = WRITE.lock() else {
+        return;
+    };
+    // the newest after the lock: a snapshot taken while the report was
+    // pending never writes over the report read since
+    let newest = aurora_render::gpu_diagnostics::first_loss();
+    let report = newest.as_ref().unwrap_or(report);
+    // written beside it, then renamed over it (as `save`): a failed write
+    // leaves the report written before it whole
+    if let Some(session) = SESSION.get() {
+        let pending = session.dir.join("gpu-fault.pending");
+        if std::fs::write(&pending, report.encode_public()).is_ok() {
+            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
+        }
+    }
 }
 
 #[cfg(windows)]

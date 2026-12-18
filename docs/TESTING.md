@@ -15726,6 +15726,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` | wgpu validation layers |
+| `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
@@ -16402,6 +16403,24 @@ What the inventory must show with these scenarios:
   dedicated card that cannot present). The list of that choice comes from
   the renderer's own list as soon as it is created, so the login screen has
   it too.
+- **`AURORA_GPU_DEVICE_FAULT=0`**: the card is opened without the
+  driver's fault report, which is otherwise asked for wherever the driver
+  offers `VK_EXT_device_fault` and its `deviceFault` feature (never the
+  vendor's binary dump). The log says which at each start (`Driver fault
+  report: asked for; no loss`, `not offered by the driver`, `offered by the
+  driver, not asked for`, or `asked for; not readable after a loss` when
+  the fence that confirms a loss could not be made). A device that does not open with it opens
+  without it, the log saying why, before anything else is given up (frame
+  generation's second queue, DLSS in VR, ray queries). After a real loss
+  (`AURORA_DEMO_GPU_HANG`, which resets the GPU for every program: run it
+  where nothing else uses the card) the log has `Driver fault report after
+  the loss: …`, the crash report a **Driver fault report** row, and, once
+  the report was asked for and read, the session's crash folder
+  `gpu-device-fault-private.txt` with the addresses and the driver's text.
+  A simulated loss (`AURORA_DEMO_GPU_LOST`) reads nothing: the row says
+  `not read: the loss was simulated` where the report was asked for, and
+  keeps `not offered by the driver` or `offered by the driver, not asked
+  for` otherwise.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash

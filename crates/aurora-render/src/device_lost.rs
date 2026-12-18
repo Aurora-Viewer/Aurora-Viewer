@@ -255,6 +255,10 @@ pub struct DeviceLost {
     /// The renderer it belongs to, in the order they started
     /// ([`DeviceLost::for_new_renderer`]).
     generation: u64,
+    /// Reads the driver's fault report at the loss (gpu_diagnostics). Weak:
+    /// the device keeps its loss callback, which keeps a clone of this, and
+    /// the recorder keeps the device.
+    fault_report: Option<std::sync::Weak<crate::gpu_diagnostics::Recorder>>,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -460,6 +464,13 @@ impl DeviceLost {
         }
     }
 
+    /// The fault report of this renderer's device is read at its loss
+    /// ([`DeviceLost::set_by`]); set before the handle is cloned.
+    pub(crate) fn with_fault_report(mut self, recorder: &std::sync::Arc<crate::gpu_diagnostics::Recorder>) -> Self {
+        self.fault_report = Some(std::sync::Arc::downgrade(recorder));
+        self
+    }
+
     /// This handle's renderer is the running one, not one replaced since.
     pub(crate) fn is_current(&self) -> bool {
         generation_of(RECORD.load(Ordering::Relaxed)) == self.generation
@@ -474,6 +485,10 @@ impl DeviceLost {
             (generation_of(r) == self.generation && r & 0xff == 0).then_some(r | index)
         });
         self.lost.store(true, Ordering::Release);
+        // a simulated loss reads no report: Vulkan has not lost the device
+        if let Some(recorder) = self.fault_report.as_ref().and_then(std::sync::Weak::upgrade) {
+            recorder.lost(!matches!(by, "demo" | "start"));
+        }
     }
 
     /// The reason wgpu gave and the class of its message, for the running
