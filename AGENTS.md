@@ -683,9 +683,18 @@ Before each significant commit, and always before the PR:
 The team's task list is the **AV** project on It's a Plan (Aurora Hub Plan),
 not a file of the repository. Every maintainer and every agent writes to it;
 agents through the It's a Plan connector. It replaced `TASKS.md` on
-2026-12-18; every TASKS.md line was imported then, finished ones included.
+2026-12-18; every line `main` had then was imported, finished ones included.
 [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps, as frozen history, the
 tasks archived at earlier releases; they were not imported.
+
+**A pull request opened before 2026-12-18** still carries an edit of
+`TASKS.md`, which was not imported. When you rebase or merge `main` into it,
+the file conflicts (changed in the PR, deleted on `main`): drop the edit
+(`git rm TASKS.md`). First read what that edit said is left, the follow-ups
+and the grid checks, and write it under the PR's "Limits and follow-up", one
+line each: that section is what gets filed in AV when the PR merges
+("Without the plan", below). With the connector, name or create the task's
+AV issue as for any task.
 
 GitHub issues and the "Aurora Team Planning" board (section 15) do not move:
 an AV issue is the work, a GitHub issue is the report or the request it
