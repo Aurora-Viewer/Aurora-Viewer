@@ -75,6 +75,7 @@ fn row_text(ui: &mut egui::Ui, icons: &Icons, icon: Option<&str>, text: &str, co
 
 pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sidebar_visible: bool, form: &mut LoginForm) -> LoginAction {
     let mut action = LoginAction::None;
+    let screen = ctx.content_rect();
     if form.safe_graphics.is_some()
         || form.photo_quality_off
         || form.vr_start_off
@@ -126,38 +127,66 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                     .color(p.muted),
             );
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                super::link_button(ui, p, "brand-discord-filled", "Discord", crate::links::DISCORD);
-                super::link_button(ui, p, "brand-github-filled", "GitHub", crate::links::GITHUB);
-                super::link_button(ui, p, "world-filled", aurora_i18n::tr!("ui-login-website"), crate::links::WEBSITE);
-                let bug = widgets::action_button(
-                    ui,
-                    p,
-                    "bug-filled",
-                    aurora_i18n::tr!("bug-title"),
-                    ActionKind::Caution,
-                    Vec2::new(0.0, 30.0),
-                );
-                if bug.clicked() {
-                    action = LoginAction::ReportBug;
-                } else if bug.secondary_clicked() {
-                    action = LoginAction::CopyVersion;
-                }
-                if !sidebar_visible
-                    && widgets::action_button(
-                        ui,
-                        p,
-                        "article-filled",
-                        aurora_i18n::tr!("ui-login-news"),
-                        ActionKind::Flat,
-                        Vec2::new(0.0, 30.0),
-                    )
-                    .clicked()
-                {
-                    form.show_info = true;
-                }
-            });
+            // a narrow window scrolls the links instead of running them under
+            // the Quit row; the wheel moves them without Shift, as the chip
+            // rows do. The whole row is measured (Check for updates and the
+            // update's download stand left of Quit), so a longer translation
+            // keeps its room (#4001)
+            let quit_label = aurora_i18n::tr!("common-quit");
+            let mut reserved = widgets::action_button_fit(ui, "power", quit_label);
+            if info.can_check_updates {
+                reserved += 8.0 + widgets::action_button_fit(ui, "refresh", aurora_i18n::tr!("update-check"));
+            }
+            if matches!(&info.version, VersionState::Available { url, .. } if !url.is_empty()) {
+                reserved += 8.0 + widgets::action_button_fit(ui, "download-filled", aurora_i18n::tr!("ui-login-download-update"));
+            }
+            // no 160-point floor: at 480 in French the full update row leaves
+            // less, and a floor would run the links under it (#4001)
+            let room = (screen.width() - 25.0 - reserved - 14.0 - 25.0).max(0.0);
+            let either_axis = std::mem::replace(&mut ui.style_mut().always_scroll_the_only_direction, true);
+            egui::ScrollArea::horizontal()
+                .id_salt("login_links_scroll")
+                .max_width(room)
+                // egui's 64-point scroll minimum would otherwise keep the
+                // links wider than the room and under the update row (#4001)
+                .min_scrolled_width(0.0)
+                .max_height(30.0)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        super::link_button(ui, p, "brand-discord-filled", "Discord", crate::links::DISCORD);
+                        super::link_button(ui, p, "brand-github-filled", "GitHub", crate::links::GITHUB);
+                        super::link_button(ui, p, "world-filled", aurora_i18n::tr!("ui-login-website"), crate::links::WEBSITE);
+                        let bug = widgets::action_button(
+                            ui,
+                            p,
+                            "bug-filled",
+                            aurora_i18n::tr!("bug-title"),
+                            ActionKind::Caution,
+                            Vec2::new(0.0, 30.0),
+                        );
+                        if bug.clicked() {
+                            action = LoginAction::ReportBug;
+                        } else if bug.secondary_clicked() {
+                            action = LoginAction::CopyVersion;
+                        }
+                        if !sidebar_visible
+                            && widgets::action_button(
+                                ui,
+                                p,
+                                "article-filled",
+                                aurora_i18n::tr!("ui-login-news"),
+                                ActionKind::Flat,
+                                Vec2::new(0.0, 30.0),
+                            )
+                            .clicked()
+                        {
+                            form.show_info = true;
+                        }
+                    });
+                });
+            ui.style_mut().always_scroll_the_only_direction = either_axis;
         });
     // The preferences before login (Firestorm opens them from the menu bar of
     // its login screen, menu_login.xml): one cogwheel in the top right corner.
