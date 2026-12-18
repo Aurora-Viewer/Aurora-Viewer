@@ -1668,13 +1668,13 @@ pub fn recent_emojis_on() -> bool {
     std::env::var_os("AURORA_DEMO_RECENT_EMOJIS").is_some()
 }
 
-/// AURORA_DEMO_DIALOG_COLOR (any value): Preferences › Chat ›
+/// AURORA_DEMO_DIALOG_COLOR=1: Preferences › Chat ›
 /// Notifications › "Color emoji in script dialogs" on, in the demo's own
 /// profile: script dialogs draw their emoji as chat does, in colour; with
 /// `AURORA_DEMO_DIALOG=symbols` to compare, and
 /// `AURORA_DEMO_OPTIONS=chat/1:script-dialog-color` for its row.
 pub fn dialog_color_emoji() -> bool {
-    std::env::var_os("AURORA_DEMO_DIALOG_COLOR").is_some()
+    std::env::var("AURORA_DEMO_DIALOG_COLOR").is_ok_and(|v| v.trim() == "1")
 }
 
 /// AURORA_DEMO_EMOJI_TOGGLE=right-click|arrow|off: what turns the recent
