@@ -6252,7 +6252,6 @@ ui-options-private-edit-beam = 隐藏编辑光束
 ui-options-private-edit-beam-help = 编辑或抓取物体时彻底隐藏编辑光束，自己和其他人都看不到，也不会发送。不影响选择目标提示以及给予或放下物品时的光束。
 ui-options-private-look-at-help = 他人看到您直视前方，而非看您所看之处
 ui-options-private-local-look-at = 完全不发送注视目标，连我自己也不例外
-ui-options-private-local-look-at-help = 在您自己的视图中，化身的头和眼睛也直视前方，而不朝向您注视的对象。配合上方设置，将完全不发送任何注视目标
 ui-options-limit-look-at-distance = 限制距头部距离
 ui-options-head-follows-mouse = 头部跟随鼠标
 ui-options-head-vertical-range = 垂直范围
@@ -13996,10 +13995,7 @@ blender-live-title = 实时模型预览
 blender-live-invalid-source = 实时物件标识符无效或重复。
 blender-live-connection = 连接
 blender-live-objects = 物件
-blender-live-plugins = 插件
-blender-shape-send = 以我的身形添加骨架
 import-preview-bend = 测试弯曲（°）
-blender-shape-apply = 将我的身形应用到所选骨架
 blender-shape-missing = 必须先加载所穿戴的身形及其库存权限。
 blender-shape-no-modify = 此身形在 Second Life 中无法修改。无法传输。
 blender-shape-sending = 正在传输身形…
@@ -14007,9 +14003,7 @@ blender-shape-changed = 所穿戴的身形或其修改权限已改变。传输�
 blender-shape-failed = 身形传输失败：{ $error }
 blender-shape-invalid = 此身形不含有效可用的化身定义。
 blender-shape-too-large = 此身形超出 8 MiB 传输上限。
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = 搜索 Blender
-blender-live-choose-blender = 安装到 Blender…
 blender-live-choose-executable = 选择要安装插件的 Blender 可执行文件
 blender-live-choosing = 正在选择 Blender 可执行文件…
 blender-live-checking = 正在检查所选的 Blender…
@@ -14034,7 +14028,6 @@ blender-live-invalid-executable = 请选择 Blender 可执行文件（Windows �
 blender-live-installer-timeout = Blender 未能及时完成。请重试。安装时之前的文件会被备份。
 blender-live-installer-no-report = Blender 无法完成此操作。请确认该可执行文件能正常启动后重试。
 blender-live-empty = 此预览中没有物件。
-blender-live-visible = 在我的化身上显示此物件
 blender-live-upload = 导入
 blender-live-restore = 恢复已移除的物件
 blender-live-upload-frozen = 实时模型快照。后续实时编辑不会改变此草稿。再次导入可生成新快照。
@@ -14061,7 +14054,6 @@ blender-live-invalid-color = 表面为空或材质颜色无效。
 blender-live-invalid-weights = 顶点未加权、法线无效或关节索引无效。
 blender-live-invalid-revision = 同一次连接内修订号必须递增。
 blender-live-port = 端口
-blender-live-addon-outdated = Blender 插件已过时，无法连接。请在“插件”标签页更新，然后重启 Blender。
 blender-live-stopped = 预览已禁用
 blender-live-start = 启用预览
 blender-live-stop = 停止并移除
@@ -14074,7 +14066,6 @@ blender-live-counts =
         [one] { $triangles } 个三角面
        *[other] { $triangles } 个三角面
     }
-blender-live-revision = 修订 { $revision }
 blender-live-error = 预览：{ $error }
 blender-live-no-avatar = 您的化身尚不可用。请等其出现后重新发送。
 blender-live-instructions = 在 Blender 中安装 Aurora LiveMesh，选择网格模型，然后打开侧边栏 › Aurora › Connect to Aurora。
@@ -14138,17 +14129,6 @@ blender-live-invalid-link = 实时物件的父子关系无效。
 blender-object-root = { $name }（根）
 blender-object-child = { $name } — 联结到 { $root }
 blender-object-child-frame = 相对根部的位置与旋转：{ $root }
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } 个物件
-       *[other] { $objects } 个物件
-    } · { $prims ->
-        [one] { $prims } 个基本体
-       *[other] { $prims } 个基本体
-    } · { $triangles ->
-        [one] { $triangles } 个三角面
-       *[other] { $triangles } 个三角面
-    }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 个基本体
 blender-object-linked-prim = #{ $number } · { $name }
 inventory-bulk-permissions = 批量权限
