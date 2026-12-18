@@ -797,12 +797,14 @@ fn sub_line(p: &Palette, world: &World, id: Uuid, kind: Kind, status: presence::
     if kind == Kind::Private && world.social.is_typing(&id) {
         return (aurora_i18n::tr!("ui-chat-sub-typing").to_owned(), None);
     }
+    // a group's hidden spam is not its last message
+    let spam = super::view::Spam::of(world, id);
     let last = world
         .social
         .ims
         .iter()
         .find(|s| s.other == id)
-        .and_then(|s| s.lines.iter().rev().find(|l| !l.kind.is_card()));
+        .and_then(|s| s.lines.iter().rev().find(|l| !l.kind.is_card() && !spam.hides(l)));
     let last = last
         .map(|l| preview(world, NameScope::Roster, l, kind != Kind::Private))
         .unwrap_or_default();
