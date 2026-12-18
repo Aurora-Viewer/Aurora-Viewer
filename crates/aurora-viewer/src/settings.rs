@@ -1216,9 +1216,17 @@ pub struct Settings {
     pub window_display_recovery: bool,
     /// Start in a borderless window covering the current monitor.
     pub window_fullscreen: bool,
-    /// Legacy single-account authorization, read once for migration only.
+    /// Legacy single-account authorization, read once for migration only,
+    /// and written back to the file alone until the credential store has
+    /// taken it (`file_value`).
     #[serde(skip_serializing)]
     pub mfa_hash: String,
+    /// The account (login URI, user name in lower case) `mfa_hash` belongs
+    /// to: the one the file named when it was read without this field
+    /// (`finished`), kept through account switches so that it goes to that
+    /// account's store entry only (`legacy_mfa_for`).
+    #[serde(default, skip_serializing)]
+    pub mfa_hash_for: Option<(String, String)>,
     pub font: String,
     pub font_scale: f32,
     /// Text size of the conversations, independent of `font_scale`
@@ -3116,6 +3124,7 @@ impl Default for Settings {
             window_display_recovery: true,
             window_fullscreen: false,
             mfa_hash: String::new(),
+            mfa_hash_for: None,
             font: crate::ui::fonts::DEFAULT.into(),
             font_scale: 1.0,
             chat_font_scale: 1.0,
@@ -3859,6 +3868,15 @@ impl Settings {
     /// Migrated and bounded, remembering a newer build's file to save over.
     fn finished(self, newer: Option<(serde_json::Value, Vec<String>)>) -> Settings {
         let mut s = self.sanitized();
+        // the old 2FA value belongs to the account the file names, until a
+        // file written since says which one
+        s.mfa_hash_for = match s.mfa_hash.is_empty() {
+            true => None,
+            false => s
+                .mfa_hash_for
+                .take()
+                .or_else(|| Some((s.login_uri(), s.username.trim().to_lowercase()))),
+        };
         if let Some((theirs, kept)) = newer
             && let Ok(loaded) = serde_json::to_value(&s)
         {
@@ -4806,6 +4824,36 @@ impl Settings {
         self.to_saved().write_saved(path);
     }
 
+    /// `self` as the file holds it: with the old single-account 2FA value
+    /// (`mfa_hash`) while it waits for the credential store to take it
+    /// (`LoginForm::migrate_legacy_mfa`), so that an exit meanwhile does not
+    /// lose it. Only the file: a backup, the settings list and every other
+    /// copy of the settings leave it out (`skip_serializing`).
+    fn file_value(&self) -> serde_json::Result<serde_json::Value> {
+        let mut value = serde_json::to_value(self)?;
+        if !self.mfa_hash.is_empty()
+            && let serde_json::Value::Object(map) = &mut value
+        {
+            map.insert("mfa_hash".to_owned(), serde_json::Value::String(self.mfa_hash.clone()));
+            if let Some(account) = &self.mfa_hash_for {
+                map.insert("mfa_hash_for".to_owned(), serde_json::to_value(account)?);
+            }
+        }
+        Ok(value)
+    }
+
+    /// The old 2FA value is `key`'s: only that account's store entry takes
+    /// it, and only that account's login or forgetting drops it.
+    pub fn legacy_mfa_for(&self, key: &(String, String)) -> bool {
+        !self.mfa_hash.is_empty() && self.mfa_hash_for.as_ref() == Some(key)
+    }
+
+    /// The old 2FA value goes: the store has it, or its account forgot it.
+    pub fn clear_legacy_mfa(&mut self) {
+        self.mfa_hash.clear();
+        self.mfa_hash_for = None;
+    }
+
     /// Write `self`, a copy from `to_saved`, as the file at `path`, once.
     #[cfg(test)]
     fn write_saved(&self, path: &Path) {
@@ -4853,10 +4901,12 @@ impl Settings {
         // Over a newer build's file, write ours over theirs: what this build
         // does not know, and what it could not read and left unchanged, stay.
         let bytes = match &self.newer_file {
-            Some(newer) => serde_json::to_value(self)
+            Some(newer) => self
+                .file_value()
                 .map(|ours| crate::tolerant::merge_over_newer(&newer.theirs, ours, &newer.loaded, &newer.kept))
                 .and_then(|merged| serde_json::to_vec_pretty(&merged)),
-            None => serde_json::to_vec_pretty(self),
+            None if self.mfa_hash.is_empty() => serde_json::to_vec_pretty(self),
+            None => self.file_value().and_then(|value| serde_json::to_vec_pretty(&value)),
         };
         bytes.map_err(|e| log::warn!("cannot serialize settings: {e}")).ok()
     }
@@ -6378,6 +6428,43 @@ mod tests {
         fresh.save_to(&path);
         assert_ne!(std::fs::read(&path).expect("new profile saved"), before);
         assert_eq!(Settings::load_from(&path).draw_distance, fresh.draw_distance);
+    }
+
+    #[test]
+    fn the_old_2fa_value_stays_in_the_file_alone_until_the_store_has_it() {
+        let path = scratch_settings_file();
+        let mut settings = Settings {
+            mfa_hash: "synthetic-legacy-authorization".into(),
+            ..Settings::default()
+        };
+        settings.save_to(&path);
+        assert!(
+            std::fs::read_to_string(&path)
+                .expect("saved")
+                .contains("synthetic-legacy-authorization")
+        );
+        assert_eq!(Settings::load_from(&path).mfa_hash, "synthetic-legacy-authorization");
+        // never in another copy of the settings
+        assert!(serde_json::to_value(&settings).expect("json").get("mfa_hash").is_none());
+        let backup = serde_json::to_string(&backup::Backup::new(&settings, None)).expect("json");
+        assert!(!backup.contains("synthetic-legacy-authorization"));
+        // a file of the version before names no account: the one the file
+        // names, which then stays through an account switch
+        let loaded = Settings::load_from(&path);
+        let first = (loaded.login_uri(), loaded.username.trim().to_lowercase());
+        assert!(loaded.legacy_mfa_for(&first));
+        let mut switched = loaded.clone();
+        switched.username = "synthetic.other-account".into();
+        assert!(!switched.legacy_mfa_for(&(switched.login_uri(), "synthetic.other-account".into())));
+        switched.save_to(&path);
+        let reloaded = Settings::load_from(&path);
+        assert_eq!(reloaded.username, "synthetic.other-account");
+        assert!(reloaded.legacy_mfa_for(&first), "still the first account's");
+        // the store took it: the file no longer holds it
+        settings.clear_legacy_mfa();
+        settings.save_to(&path);
+        assert!(Settings::load_from(&path).mfa_hash.is_empty());
+        assert!(!std::fs::read_to_string(&path).expect("saved").contains("mfa_hash"));
     }
 
     #[test]
@@ -8148,6 +8235,37 @@ mod tests {
         .write_owed(&OWED, &blocked_path);
         assert_eq!(OWED.owed(&blocked_path), None);
         assert!(!blocked_path.exists());
+        OWED.finish();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The old 2FA value waiting for the credential store reaches the file
+    /// through the viewer's own write (`save`'s `write_owed`), and a refused
+    /// write keeps it in the bytes owed, so the retry and the last try at
+    /// exit write it too.
+    #[test]
+    fn the_old_2fa_value_reaches_the_file_through_an_owed_write() {
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-settings-mfa-retry", "settings");
+        let dir = scratch_settings_file().parent().expect("scratch folder").to_owned();
+        let settings = Settings {
+            mfa_hash: "synthetic-legacy-authorization".into(),
+            ..Settings::default()
+        };
+        // written at once
+        let path = dir.join("settings.json");
+        settings.to_saved().write_owed(&OWED, &path);
+        assert_eq!(OWED.owed(&path), None);
+        assert_eq!(Settings::load_from(&path).mfa_hash, "synthetic-legacy-authorization");
+        // refused, then written by the last try at exit
+        let folder = dir.join("profile");
+        std::fs::write(&folder, b"in the way").expect("blocker");
+        let refused = folder.join("settings.json");
+        settings.to_saved().write_owed(&OWED, &refused);
+        let owed = OWED.owed(&refused).expect("kept owed");
+        assert!(String::from_utf8_lossy(&owed).contains("synthetic-legacy-authorization"));
+        std::fs::remove_file(&folder).expect("blocker removed");
+        assert!(finish_owed(&OWED, std::time::Duration::from_secs(10)), "ended within the bound");
+        assert_eq!(Settings::load_from(&refused).mfa_hash, "synthetic-legacy-authorization");
         OWED.finish();
         let _ = std::fs::remove_dir_all(dir);
     }
