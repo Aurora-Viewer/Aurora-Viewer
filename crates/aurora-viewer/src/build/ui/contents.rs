@@ -274,7 +274,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             .map(|index| index + 1);
         let area = crate::ui::widgets::search_scroll_to_row(
             ui,
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .id_salt("task_contents_list")
                 .max_width(ui.available_width())
                 .max_height(height)

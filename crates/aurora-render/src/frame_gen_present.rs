@@ -132,6 +132,7 @@ pub(crate) fn opened() -> bool {
 pub(crate) fn open_with_present_queue(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor,
+    fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     use wgpu::hal;
     if !present_queue() {
@@ -149,9 +150,13 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
+    let mut fault_feature = fault.feature();
     // SAFETY: the callback only raises the first family's queue count to
-    // two, which the family offers; it removes nothing.
-    let opened = unsafe {
+    // two, which the family offers, and adds the driver's fault report
+    // where it is offered (its feature outliving the call); it removes
+    // nothing. A refusal is wgpu-hal's panic, taken as the error while the
+    // fault report is asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,
@@ -159,13 +164,14 @@ pub(crate) fn open_with_present_queue(
             Some(Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs| {
                 let first = args.queue_create_infos[0];
                 args.queue_create_infos[0] = first.queue_priorities(&PRIORITIES);
+                fault.add(args.extensions, args.create_info, &mut fault_feature);
             })),
         )
-    };
+    });
     drop(hal_adapter);
     let opened = match opened {
         Ok(opened) => opened,
-        Err(e) => return Some(Err(format!("{e}"))),
+        Err(e) => return Some(Err(e)),
     };
     // SAFETY: the device was opened from this adapter with its features.
     let device = unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(opened, descriptor) }.map_err(|e| e.to_string());
@@ -180,6 +186,7 @@ pub(crate) fn open_with_present_queue(
 pub(crate) fn open_with_present_queue(
     _adapter: &wgpu::Adapter,
     _descriptor: &wgpu::DeviceDescriptor,
+    _fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     None
 }

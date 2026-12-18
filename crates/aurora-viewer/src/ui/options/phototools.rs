@@ -26,7 +26,7 @@
 //! the worn lights and the exposure. Every other row stays Preferences'.
 //! Closed, all of them are Preferences' rows.
 //!
-//! Left out, with the reason (TASKS.md lists them too). A Legacy row Aurora
+//! Left out, with the reason (the AV plan lists them too). A Legacy row Aurora
 //! has no setting for is not invented here:
 //!
 //! - Obsolete in Aurora's renderer:

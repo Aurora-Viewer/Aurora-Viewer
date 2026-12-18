@@ -1939,6 +1939,15 @@ fn wanted_high_contrast(settings: &Settings) -> bool {
     settings.high_contrast
 }
 
+/// The scroll bars: the preferences', or in demo mode with
+/// `AURORA_DEMO_SCROLL_BARS` over them (a capture's, never saved).
+fn wanted_scroll_bars(settings: &Settings) -> crate::scroll_bars::ScrollBars {
+    if std::env::var_os("AURORA_DEMO").is_some() {
+        return crate::scroll_bars::demo_override(settings.scroll_bars);
+    }
+    settings.scroll_bars
+}
+
 /// Whether the interface skips its glass: the preferences', or in demo
 /// mode `AURORA_DEMO_GLASS` (a capture's, never saved).
 fn wanted_disable_glass(settings: &Settings) -> bool {
@@ -2368,6 +2377,7 @@ impl App {
         crate::high_contrast::set(wanted_high_contrast(&settings));
         crate::disable_glass::set(wanted_disable_glass(&settings));
         crate::interface_colors::set(wanted_interface_colors(&settings));
+        crate::scroll_bars::set(wanted_scroll_bars(&settings));
         ui::surface_opacity::set(wanted_opacity(&settings));
         ui::widgets::title_buttons::publish(&wanted_title_buttons(&settings));
         let skin = Skin::load(&egui_ctx, "aurora", text_scale(&settings));
@@ -12592,6 +12602,9 @@ impl App {
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            // the reload brought egui's motion back: Reduce motion holds
+            // from this pass on (a track press must not glide)
+            crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         }
 
         self.frame_profile.lap(Lap::Start);
@@ -16042,9 +16055,14 @@ impl App {
                 self.cursors.set_palette(&self.palette);
             }
             self.cursors.set_preferences(&self.palette, &self.settings.pointer);
+            // before the theme, which takes the scroll bars from there
+            crate::scroll_bars::set(wanted_scroll_bars(&self.settings));
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
+            // the theme replaced the whole style: Reduce motion again before
+            // the next pass, or a scroll started there would glide
+            crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
             ui::colors::set(&self.settings.colors);
             crate::keywords::set(&self.keyword_settings());
@@ -17796,7 +17814,8 @@ impl App {
             // "ahead": from frame 300 the camera in front of our face, our
             // eyes on a point far to our left (a focus, which never times
             // out), then from frame 500 "no look-at target, even for me":
-            // head and eyes come back straight ahead
+            // the head stops following (the pose shows again), the eyes
+            // come back straight ahead
             if mode == "ahead" {
                 self.demo_look_ahead = self.frame_count >= 500;
                 if (300..500).contains(&self.frame_count)
@@ -24532,6 +24551,11 @@ impl App {
                         }
                         PlacesAction::StopConfirmingTeleports => self.stop_confirming_teleports(),
                         PlacesAction::Edit(change) => self.apply_inventory_action(ui::inventory::InvAction::Edit(change)),
+                        PlacesAction::CreateLegacyFolder(change) => self.edit_places_folder(change),
+                        PlacesAction::Notice(reason) => {
+                            self.places_ui.legacy_folder_notice(reason.clone());
+                            self.apply_inventory_action(ui::inventory::InvAction::Notice(reason));
+                        }
                         PlacesAction::Inventory(request) => {
                             let facts = ui::inventory::Facts::from_world(&self.world, self.appearance_ui.pending.is_some());
                             for action in ui::places::legacy_inventory::execute(

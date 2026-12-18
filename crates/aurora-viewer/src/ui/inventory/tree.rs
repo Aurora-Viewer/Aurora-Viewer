@@ -109,9 +109,9 @@ pub fn frame<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui)
         })
 }
 
-pub fn scroll(ui: &mut egui::Ui, height: f32) -> egui::ScrollArea {
+pub fn scroll(ui: &mut egui::Ui, height: f32) -> crate::ui::scroll_area::ScrollArea {
     // (egui's own salt: the area keeps its saved offset)
-    crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::both(), "scroll_area")
+    crate::ui::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::both(), "scroll_area")
         .auto_shrink([false, false])
         .max_width(ui.available_width())
         .max_height(height)

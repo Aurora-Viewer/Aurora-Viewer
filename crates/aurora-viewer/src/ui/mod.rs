@@ -165,6 +165,7 @@ pub mod rlva;
 pub mod rlva_selftest;
 pub mod script_queue;
 pub mod scripts;
+pub mod scroll_area;
 pub mod search;
 pub mod second_camera;
 pub mod shader_notice;

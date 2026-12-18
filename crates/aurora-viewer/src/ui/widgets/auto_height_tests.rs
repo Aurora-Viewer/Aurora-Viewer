@@ -46,7 +46,7 @@ fn pass(ctx: &egui::Context, p: &crate::theme::Palette, screen: Vec2, kind: Kind
                     });
                 }
                 Body::PlainScroll(content) => {
-                    egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(room).show(ui, |ui| {
                         ui.allocate_exact_size(Vec2::new(300.0, content), Sense::hover());
                     });
                 }

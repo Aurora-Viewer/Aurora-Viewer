@@ -200,10 +200,39 @@ What each part tells the one who fixes it:
   Mesa reports the descriptor it could not get as "out of memory" and the
   card is lost, so the row tells that apart from video memory that ran out
   (#2970). Counts only, never a file name.
+- **Driver fault report**: what the graphics driver itself said about the
+  first loss of the session (Vulkan's `VK_EXT_device_fault`, on drivers
+  that offer it, NVIDIA's and Mesa's RADV among them). The viewer asks for it
+  when the card is opened, which costs nothing until a loss, and reads it
+  once after the loss, on a thread of its own. The row gives how many
+  faulting addresses the driver gave and of which kinds (`read-invalid`,
+  `write-invalid`, `execute-invalid`, `instruction pointer`) and how many
+  vendor records, or why there is nothing (not offered by the driver, not
+  asked for, nothing to read it with because its fence could not be made
+  when the card was opened, the loss simulated, the driver's query failed,
+  or not saved at the loss when the viewer could not write it then). Fixed words and counts only:
+  the addresses themselves and the driver's texts go to
+  `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
+  never into the report. Shown when the card was lost, the report itself
+  keeping that the loss happened.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
   back with the safe graphics. Only shown when the session ended badly later.
+- **Renderer restarts that failed**: the starts of a new renderer that
+  failed, after a graphics card reset or when the viewer reopens without
+  the VR runtime: how many, how many of them gave up (the viewer then
+  closes), and for the first five when in the session, why, and how it
+  went on: the renderer was started again, the viewer gave up, or the
+  session ended in the wait before the next start
+  (`2 (1 gave up): at 310 s, the new device was lost while the renderer
+  started, started again; at 312 s, the renderer's start panicked on the
+  new device, gave up`). The reasons are fixed words: the new device was
+  lost while the renderer started, its start panicked, no new window, no
+  card opened, the card refused the device, the surface was refused, video
+  memory full, a card lacking a feature. The row is there only when a
+  start failed: a recovery whose first start worked has the "GPU
+  recoveries" row alone. The error's own text stays on your PC.
 - **Overlay hooks**: the overlay or capture programs that injected their
   hook into the viewer during the session (Discord, Steam, RivaTuner, OBS
   game capture), named from the viewer's fixed list only (Windows).
