@@ -129,7 +129,7 @@ fn tile(ui: &mut egui::Ui, p: &Palette, g: &Glance, forecast: Option<&Forecast>)
         .allocate_rect(rect, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let (face, graph, days) = parts(rect);
-    Face::new(ui, p, face).draw(g);
+    Face::new(ui, p, face, rect).draw(g);
     match forecast {
         Some(f) => {
             if let Some(graph) = graph {
@@ -184,6 +184,9 @@ fn tile(ui: &mut egui::Ui, p: &Palette, g: &Glance, forecast: Option<&Forecast>)
 /// scaled to it (as an instrument's).
 struct Face<'a> {
     painter: egui::Painter,
+    /// The whole tile's, for the top line beside the name.
+    top: egui::Painter,
+    tile: Rect,
     p: &'a Palette,
     rect: Rect,
     scale: f32,
@@ -191,9 +194,11 @@ struct Face<'a> {
 }
 
 impl<'a> Face<'a> {
-    fn new(ui: &egui::Ui, p: &'a Palette, rect: Rect) -> Face<'a> {
+    fn new(ui: &egui::Ui, p: &'a Palette, rect: Rect, tile: Rect) -> Face<'a> {
         Face {
             painter: ui.painter_at(rect),
+            top: ui.painter_at(tile),
+            tile,
             p,
             rect,
             scale: rect.size().min_elem() / DESIGN,
@@ -205,19 +210,35 @@ impl<'a> Face<'a> {
         self.rect.center() + vec2(x, y) * self.scale
     }
 
-    /// One line, at most `width` points wide (cut past it).
-    fn line(&self, at: Pos2, align: Align2, text: &str, size: f32, family: &FontFamily, color: egui::Color32, width: f32) {
+    /// One line, at most `width` points wide (cut past it); where it went.
+    #[allow(clippy::too_many_arguments)]
+    fn line(&self, at: Pos2, align: Align2, text: &str, size: f32, family: &FontFamily, color: egui::Color32, width: f32) -> Rect {
+        self.line_on(&self.painter, at, align, text, (size, family), color, width)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn line_on(
+        &self,
+        painter: &egui::Painter,
+        at: Pos2,
+        align: Align2,
+        text: &str,
+        (size, family): (f32, &FontFamily),
+        color: egui::Color32,
+        width: f32,
+    ) -> Rect {
         let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::new(size * self.scale, family.clone()), color);
         job.wrap = egui::text::TextWrapping::truncate_at_width(width * self.scale);
-        let galley = self.painter.layout_job(job);
+        let galley = painter.layout_job(job);
         let place = align.anchor_size(at, galley.size());
-        self.painter.galley(place.min, galley, color);
+        painter.galley(place.min, galley, color);
+        place
     }
 
     fn draw(&self, g: &Glance) {
         let (p, s) = (self.p, self.scale);
         let family = FontFamily::Proportional;
-        self.line(
+        let name = self.line(
             self.at(-75.0, -70.0),
             Align2::LEFT_CENTER,
             aurora_i18n::tr!("vehicle-weather"),
@@ -226,6 +247,8 @@ impl<'a> Face<'a> {
             p.muted,
             104.0,
         );
+        // what the top right corner has beside the name
+        let aside = (150.0 - name.width() / s - 8.0).max(40.0);
         let c = self.at(0.0, 8.0);
         match g.temperature {
             Some(t) => {
@@ -263,7 +286,14 @@ impl<'a> Face<'a> {
                     );
                 }
                 if let Some(day) = &g.day {
-                    self.line(self.at(75.0, -70.0), Align2::RIGHT_CENTER, day, 10.0, &family, p.muted, 70.0);
+                    if self.tile.width() > self.rect.width() + 1.0 {
+                        // wider: after the name, across the tile's top
+                        let at = pos2(name.right() + 10.0 * s, name.center().y);
+                        let room = (self.tile.right() - at.x) / s - 6.0;
+                        self.line_on(&self.top, at, Align2::LEFT_CENTER, day, (10.0, &family), p.muted, room);
+                    } else {
+                        self.line(self.at(75.0, -70.0), Align2::RIGHT_CENTER, day, 10.0, &family, p.muted, aside);
+                    }
                 }
             }
             None => {
