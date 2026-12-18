@@ -714,9 +714,12 @@ answers.
   the grid while it is in Grid check. Clear it when they stop: at the
   merge, when the work stops, when the check is done. Backlog, Todo, Done
   and Canceled items have no assignee. A grid check that passed moves its
-  item to Done. When the work stops unfinished, without an open PR, move
-  the item back: to Grid check if what is left is the grid check; otherwise
-  to Todo if it meets the Todo rule below, to Backlog if it does not.
+  item to Done. While the task's PR is open the work has not stopped: the
+  item stays In Progress with its assignee, even when the PR waits for a
+  review or is on hold, and work that is dropped closes its PR first. When
+  the work stops unfinished, move the item back: to Grid check if what is
+  left is the grid check; otherwise to Todo if it meets the Todo rule
+  below, to Backlog if it does not.
   Never move an
   In Progress item assigned to someone else: when it looks abandoned (no
   open PR, no board issue In progress, nothing new for a week), ask its

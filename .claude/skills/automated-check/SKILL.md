@@ -239,9 +239,10 @@ or reuses someone's asset or its id.
   `allowOperationBy`, `get_can_copy_texture`, `canSaveAs`,
   `willObjectAcceptInventory`…). Never looser than any of the Second Life
   viewer, Firestorm and Alchemy (the strictest wins, AGENTS.md section 2);
-  stricter is said in the comment, the AV issue and the PR (on an outside
-  contributor's PR, which has no AV issue until it is merged: the comment
-  and the PR).
+  stricter is said in the comment, the AV issue and the PR (on a PR that
+  rightly says `No AV issue`, Q5: an outside contributor's, or one written
+  without the plan, which has none until it is merged: the comment and the
+  PR).
 - **P2 Asset ids**: never shown, copied to the clipboard, sent in chat or a
   message, or written to an exported or shared file unless the rule allows it
   (full permissions, a built-in texture, one of the user's own local
@@ -321,9 +322,14 @@ or reuses someone's asset or its id.
   its output on (`ui::login::test_output`).
 - **Q5 Docs**: the PR names the AV issue of its feature or fix (`AV-n`, its
   own or the one of the task it belongs to; AGENTS.md section 6), or says
-  `No AV issue`; an outside contributor cannot name one, so a missing
-  `AV-n` on their PR is a note for the maintainer who merges it, never a
-  finding; ARCHITECTURE.md for a new module
+  `No AV issue`. That is accepted only in the cases AGENTS.md section 6
+  names: a Dependabot PR, a change with nothing to remember (a typo), or an
+  author who works without the plan (an outside contributor, or a
+  description that says so and lists what is left under "Limits and
+  follow-up"). On a team PR for a feature or a fix that is none of these,
+  `No AV issue` is a finding. An outside contributor cannot name one, so a
+  missing `AV-n` on their PR is a note for the maintainer who merges it,
+  never a finding; ARCHITECTURE.md for a new module
   or folder; docs/TESTING.md or the README for an `AURORA_*` variable or an
   argument; HUMANS.md for a tool. The PR number, which only exists once the
   PR is open, is a note when missing.
@@ -341,8 +347,8 @@ or reuses someone's asset or its id.
   Default release sends it; the rendering as that release draws it, or
   better; the features, defaults and behaviour of Firestorm or Alchemy,
   whichever the PR names as the better one, or better; a visible difference
-  is justified in the code and in the AV issue (AGENTS.md section 2; on an
-  outside contributor's PR, in the code and in the PR). A protocol
+  is justified in the code and in the AV issue (AGENTS.md section 2; on a
+  PR that rightly says `No AV issue`, Q5, in the code and in the PR). A protocol
   that follows Firestorm or Alchemy where the Second Life viewer differs is
   a finding, except a third-party viewer protocol (RLVa, the bridge).
   A note "to confirm" when the PR follows those viewers and no difference was
