@@ -687,14 +687,17 @@ agents through the It's a Plan connector. It replaced `TASKS.md` on
 [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps, as frozen history, the
 tasks archived at earlier releases; they were not imported.
 
-**A pull request opened before 2026-12-18** still carries an edit of
-`TASKS.md`, which was not imported. When you rebase or merge `main` into it,
-the file conflicts (changed in the PR, deleted on `main`): drop the edit
-(`git rm TASKS.md`). First read what that edit said is left, the follow-ups
-and the grid checks, and write it under the PR's "Limits and follow-up", one
-line each: that section is what gets filed in AV when the PR merges
-("Without the plan", below). With the connector, name or create the task's
-AV issue as for any task.
+**A pull request opened before 2026-12-18 that edits `TASKS.md`** carries
+lines that were not imported. Before you rebase it or merge `main` into it,
+read what its edit says is left as the branch stands
+(`git diff $(git merge-base HEAD origin/main) HEAD -- TASKS.md`): the
+follow-ups and the grid checks. Write them under the PR's "Limits and
+follow-up", one line each: that section is what gets filed in AV when the
+PR merges ("Without the plan", below). Then, at each conflict on the file
+(changed in the PR, deleted on `main`), drop the edit (`git rm TASKS.md`).
+With the connector, name or create the task's AV issue as for any task. A
+PR that never edited the file has nothing to do: Git removes it without a
+conflict.
 
 GitHub issues and the "Aurora Team Planning" board (section 15) do not move:
 an AV issue is the work, a GitHub issue is the report or the request it
