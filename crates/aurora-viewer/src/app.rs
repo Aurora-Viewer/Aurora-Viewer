@@ -22124,7 +22124,8 @@ impl App {
                         self.settings.fps_cap && !renderer.vr_engaged(),
                         self.settings.fps_limit,
                         presents_in_vsync(renderer.present_mode(), renderer.vsync()),
-                        self.screen_rate.hz(),
+                        // a screen with no reported rate gives no vsync target
+                        self.screen_rate.reported_hz().unwrap_or(0.0),
                     ),
                     camera_preset: self.settings.camera.preset,
                     interface_hidden: self.interface.hidden,
