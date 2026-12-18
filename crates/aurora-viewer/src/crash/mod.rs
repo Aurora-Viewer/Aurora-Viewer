@@ -538,8 +538,13 @@ fn save_gpu_fault(report: &aurora_render::gpu_diagnostics::Report) {
     // pending never writes over the report read since
     let newest = aurora_render::gpu_diagnostics::first_loss();
     let report = newest.as_ref().unwrap_or(report);
+    // written beside it, then renamed over it (as `save`): a failed write
+    // leaves the report written before it whole
     if let Some(session) = SESSION.get() {
-        let _ = std::fs::write(session.dir.join(GPU_FAULT), report.encode_public());
+        let pending = session.dir.join("gpu-fault.pending");
+        if std::fs::write(&pending, report.encode_public()).is_ok() {
+            let _ = std::fs::rename(pending, session.dir.join(GPU_FAULT));
+        }
     }
 }
 

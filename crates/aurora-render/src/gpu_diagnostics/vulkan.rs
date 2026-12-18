@@ -152,6 +152,11 @@ fn offered(adapter: &wgpu::Adapter) -> bool {
     fault.device_fault == vk::TRUE
 }
 
+/// How long a loss wgpu reported waits for Vulkan's own word
+/// ([`Native::vulkan_lost`]), on the reader thread, and how often it asks.
+const LOSS_PROBE_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+const LOSS_PROBE_STEP: std::time::Duration = std::time::Duration::from_millis(20);
+
 /// What reads the fault report after a loss: a clone of the device, which
 /// keeps it (and its instance) alive until the read is done, and a fence
 /// never submitted, whose status says whether Vulkan itself has lost the
@@ -191,6 +196,26 @@ impl Native {
         })
     }
 
+    /// Vulkan itself has lost the device. On a lost device one call of
+    /// vkGetFenceStatus may still return any status, repeated calls
+    /// returning SUCCESS or ERROR_DEVICE_LOST in the end (the Vulkan
+    /// specification, `vkGetFenceStatus`): the probe, never submitted,
+    /// says NOT_READY while the device lives, so anything else is a loss,
+    /// and a NOT_READY is asked again for at most [`LOSS_PROBE_WAIT`].
+    fn vulkan_lost(&self) -> bool {
+        let start = std::time::Instant::now();
+        loop {
+            // SAFETY: a live fence of this device, never submitted.
+            match unsafe { self.raw.get_fence_status(self.loss_probe) } {
+                Ok(false) if start.elapsed() < LOSS_PROBE_WAIT => std::thread::sleep(LOSS_PROBE_STEP),
+                Ok(false) => return false,
+                Ok(true) | Err(vk::Result::ERROR_DEVICE_LOST) => return true,
+                // (out of memory: not a word on the loss)
+                Err(_) => return false,
+            }
+        }
+    }
+
     /// Reads the driver's fault report into `report`, its addresses and
     /// texts into `private`. Once, after the first loss, on the reader
     /// thread (recorder.rs): nothing waits for it, so a driver stuck in
@@ -198,8 +223,7 @@ impl Native {
     pub(super) fn collect(&self, report: &mut Report, private: &mut Vec<u8>) {
         // wgpu also calls a device lost for errors of its own; the query
         // is for a device Vulkan lost
-        // SAFETY: a live fence of this device, never submitted.
-        if unsafe { self.raw.get_fence_status(self.loss_probe) } != Err(vk::Result::ERROR_DEVICE_LOST) {
+        if !self.vulkan_lost() {
             report.fault = FaultStatus::Unconfirmed;
             return;
         }

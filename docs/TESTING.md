@@ -16375,10 +16375,13 @@ What the inventory must show with these scenarios:
   generation's second queue, DLSS in VR, ray queries). After a real loss
   (`AURORA_DEMO_GPU_HANG`, which resets the GPU for every program: run it
   where nothing else uses the card) the log has `Driver fault report after
-  the loss: …`, the crash report a **Driver fault report** row, and the
-  session's crash folder `gpu-device-fault-private.txt` with the addresses
-  and the driver's text; a simulated loss (`AURORA_DEMO_GPU_LOST`) reads
-  nothing and says so.
+  the loss: …`, the crash report a **Driver fault report** row, and, once
+  the report was asked for and read, the session's crash folder
+  `gpu-device-fault-private.txt` with the addresses and the driver's text.
+  A simulated loss (`AURORA_DEMO_GPU_LOST`) reads nothing: the row says
+  `not read: the loss was simulated` where the report was asked for, and
+  keeps `not offered by the driver` or `offered by the driver, not asked
+  for` otherwise.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash
