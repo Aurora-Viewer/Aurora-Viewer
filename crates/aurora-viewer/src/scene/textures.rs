@@ -1584,6 +1584,9 @@ pub struct TextureStreamer {
     /// budget reading (texture_budget::lowering_goal); no limit until the
     /// first one.
     to_lower: u64,
+    /// Bytes the pages may hold before uploads that need a new page wait
+    /// (the target of the last budget pass; `texture_budget::holds_new_page`).
+    page_limit: u64,
     /// Bytes the textures would hold one pressure step below, from the
     /// last pass.
     bytes_below: u64,
@@ -2076,6 +2079,7 @@ impl TextureStreamer {
             passes_at_step: 0,
             reductions: Vec::new(),
             to_lower: u64::MAX,
+            page_limit: u64::MAX,
             bytes_below: 0,
             full_resolution: false,
             max_resolution: crate::settings::MAX_TEXTURE_RESOLUTION,
@@ -4620,6 +4624,29 @@ impl TextureStreamer {
             // (a texture without a slot has nowhere to go, and asks for no page)
             let placed = e.slot != NO_SLOT;
             let queued = &self.uploads;
+            // The frame takes ownership of large direct writes. Charge
+            // their original size against the same budget as before.
+            let bytes = match &u.staged {
+                Some(staged) => staged.bytes(),
+                None => u.mips.iter().map(|m| m.2.len() as u64).sum(),
+            };
+            // over the target, an upload that would grow the pages waits for
+            // lowering to free layers (texture_budget::holds_new_page)
+            let essential = e.urgent || e.boosted || e.fixed_px > 0.0 || e.source != TexSource::Asset || self.ui_wanted.contains(&u.id);
+            let held = placed
+                && u.chain().is_some_and(|chain| {
+                    texture_budget::holds_new_page(renderer.textures.page_bytes(), self.page_limit, bytes, essential)
+                        && renderer.textures.needs_new_page(e.slot, chain)
+                });
+            if held {
+                waiting_sizes.extend(u.chain());
+                waiting.push(u);
+                let walk = *walk_started.get_or_insert_with(Instant::now);
+                if waiting_sizes.len() >= PAGE_WAITS || walk.elapsed() >= PAGE_WAIT_WALK {
+                    break;
+                }
+                continue;
+            }
             if placed
                 && let Some(chain) = u.chain()
                 && !renderer.textures.prepare_page(e.slot, chain, queued.queued(chain))
@@ -4632,12 +4659,6 @@ impl TextureStreamer {
                 }
                 continue;
             }
-            // The frame takes ownership of large direct writes. Charge
-            // their original size against the same budget as before.
-            let bytes = match &u.staged {
-                Some(staged) => staged.bytes(),
-                None => u.mips.iter().map(|m| m.2.len() as u64).sum(),
-            };
             let preview_side = if self.outfit_portrait == Some(u.id) { 1024 } else { 256 };
             let (accepted, level0, levels) = match &u.staged {
                 _ if !placed => (false, None, 0),
@@ -5077,6 +5098,7 @@ impl TextureStreamer {
         }
         self.over_budget = crowded || used > target || (step == texture_budget::MAX_PRESSURE && !self.pressure.held());
         self.stats.target_bytes = target;
+        self.page_limit = if self.pressure.held() { u64::MAX } else { target };
         self.stats.pressure = step;
         // (the memory short now, not `Background::paused`: that stays set
         // until the window is in front, and a game starting under gaming

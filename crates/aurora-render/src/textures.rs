@@ -1859,6 +1859,16 @@ impl TextureTable {
         std::mem::take(&mut self.store.work)
     }
 
+    /// Whether an upload of this chain for `slot` would need memory the
+    /// pages do not hold yet: the slot has no layer of that size, and no
+    /// page of it has a free layer or a spare one made. Only then can the
+    /// upload grow `page_bytes`; the caller may hold it back while the
+    /// pages are over their target.
+    pub fn needs_new_page(&self, slot: u32, (format, width, height, levels): (TexelFormat, u32, u32, u32)) -> bool {
+        let key = PageKey::of_chain(format, width, height, levels);
+        !self.store.holds(slot, key) && self.store.has_page_room() && self.store.free_layers(key) + self.store.spare_layers(key) == 0
+    }
+
     /// Before a streamed upload (`replace` / `replace_staged` of a chain of
     /// `levels` levels): true when its texels can be placed now without
     /// creating a page. Otherwise the page is being made by the page thread

@@ -139,6 +139,26 @@ pub fn lowering_goal(used: u64, live: u64, target: u64) -> u64 {
     (used.saturating_sub(goal) as f64 * live as f64 / used.max(1) as f64) as u64
 }
 
+/// Uploads smaller than this may always take a new page: their pages are
+/// small, and holding them back would starve the little textures (names,
+/// icons, distant detail) for little memory.
+const SMALL_UPLOAD_BYTES: u64 = 256 * 1024;
+
+/// Whether an upload that needs a new page waits for the pages to come back
+/// under their target. The pressure steps lower what the pages hold, but
+/// each one waits for the one before to settle, and a dense arrival loads
+/// textures far faster than that: the pages grew 40 % past the target before
+/// step 7, the driver stalled for seconds and the card stopped answering.
+/// Uploads that reuse a free layer are never held (they add nothing), nor
+/// are small ones, nor `essential` ones (the avatar's own bakes, interface
+/// images, textures that nothing can load without). Waiting costs only the
+/// decoded texels in memory: lowering frees layers, the uploads that wait
+/// fill them, and the pages stay at the target instead of past it. Not in
+/// Firestorm or the Second Life viewer, which reduce discard levels only.
+pub fn holds_new_page(used: u64, target: u64, upload_bytes: u64, essential: bool) -> bool {
+    !essential && upload_bytes > SMALL_UPLOAD_BYTES && used >= target
+}
+
 /// Bytes the pages would hold one step below ([`Reading::below`]): the
 /// textures' bytes there (`bytes_below`, each between the level it would be
 /// lowered to and the one it would load) with the free room the pages have
@@ -645,6 +665,29 @@ mod tests {
         // and the card with room again
         assert_eq!(relief.update(7, 2300 * MB, 0), None);
         assert_eq!(relief.update(7, 2300 * MB, 400 * MB), None);
+    }
+
+    #[test]
+    fn new_pages_wait_while_the_pages_are_over_their_target() {
+        let big = 4 * MB;
+        // under the target: nothing waits
+        assert!(!holds_new_page(5000 * MB, 6000 * MB, big, false));
+        // at and over it (the report: 8,126 MB of pages for 5,787 MB): held
+        assert!(holds_new_page(6000 * MB, 6000 * MB, big, false));
+        assert!(holds_new_page(8126 * MB, 5787 * MB, big, false));
+        // little textures and essential ones always go
+        assert!(!holds_new_page(8126 * MB, 5787 * MB, SMALL_UPLOAD_BYTES, false));
+        assert!(!holds_new_page(8126 * MB, 5787 * MB, big, true));
+        // lowering brings the pages under the target: the waiting uploads go
+        assert!(!holds_new_page(5786 * MB, 5787 * MB, big, false));
+    }
+
+    #[test]
+    fn holding_new_pages_leaves_the_highest_step_lowering_unchanged() {
+        // the highest step still adds its extra half levels over the target
+        // (the gate only decides uploads, not what is lowered)
+        assert!(dropped_exhausted(MAX_PRESSURE, 2).0 > dropped(MAX_PRESSURE).0);
+        assert_eq!(dropped_exhausted(4, 2), dropped(4));
     }
 
     #[test]
