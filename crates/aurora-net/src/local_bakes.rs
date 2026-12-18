@@ -32,6 +32,7 @@
 use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use glam::Vec3;
+use std::time::Duration;
 use uuid::{Uuid, uuid};
 
 /// One bake: its texture-entry face, the id mixed into its cache key, and
@@ -201,6 +202,9 @@ pub fn agent_cached_texture(agent: Uuid, session: Uuid, serial: i32, keys: &[(Uu
 
 /// Largest bake OpenSim takes (UploadBakedTextureModule.cs).
 const MAX_UPLOAD: usize = 6_000_000;
+/// A retry waits for outstanding faces. Bound each step as the Second Life
+/// viewer does in LLViewerAssetUpload::AssetInventoryUploadCoproc.
+const UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Upload one bake (LLViewerAssetUpload, the `UploadBakedTexture`
 /// capability): ask for an uploader, then send it the JPEG 2000 bytes. The
@@ -210,8 +214,10 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
         return Err(aurora_i18n::tr!("local-bakes-the-bake-is-too-large").into());
     }
     let failed = || aurora_i18n::tr!("local-bakes-the-bake-could-not-be-uploaded").to_string();
-    let reply = crate::caps::post_llsd(http, cap, &llsd_map! { "item_id" => Uuid::nil() })
+    let body = llsd_map! { "item_id" => Uuid::nil() };
+    let reply = tokio::time::timeout(UPLOAD_TIMEOUT, crate::caps::post_llsd(http, cap, &body))
         .await
+        .map_err(|_| failed())?
         .map_err(|_| failed())?;
     let uploader = reply["uploader"].as_str().to_owned();
     if uploader.is_empty() {
@@ -219,6 +225,7 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
     }
     let response = http
         .post(&uploader)
+        .timeout(UPLOAD_TIMEOUT)
         .header("Content-Type", "image/x-j2c")
         .body(j2c)
         .send()
@@ -321,6 +328,32 @@ mod tests {
         let sent = sent.await.expect("uploader server");
         assert!(sent[0].0.starts_with("POST /up"), "{:?}", sent[0].0);
         assert_eq!(sent[0].1, Llsd::Binary(vec![1, 2, 3]), "the JPEG 2000 bytes as they are");
+    }
+
+    #[tokio::test]
+    async fn either_step_of_a_stalled_bake_upload_times_out() {
+        for stall_uploader in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let cap = if stall_uploader {
+                crate::outfits::tests::server(vec![(200, llsd_map! { "uploader" => url })]).await.0
+            } else {
+                url
+            };
+            let task = tokio::spawn(async move { upload(&crate::test_http_client(), &cap, vec![1]).await });
+            // Let the loopback connection open before switching to virtual time.
+            let (_socket, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            tokio::time::pause();
+            tokio::time::advance(UPLOAD_TIMEOUT + Duration::from_secs(1)).await;
+            let result = tokio::time::timeout(Duration::from_secs(1), task)
+                .await
+                .expect("upload still pending");
+            assert!(result.unwrap().is_err());
+            tokio::time::resume();
+        }
     }
 
     #[tokio::test]
