@@ -590,7 +590,7 @@ mod tests {
     }
 
     #[test]
-    fn ask_wants_the_front_and_retries_only_an_unheld_due_hold() {
+    fn ask_follows_the_front_and_asks_again_what_was_refused_when_due() {
         // (in_front, asked, holding, due)
         assert_eq!(ask(true, false, false, false), Some(true));
         assert_eq!(ask(false, true, false, false), Some(false));
