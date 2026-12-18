@@ -24,6 +24,14 @@ done with [the Aurora tools](#the-aurora-tools-aurora-toolscmd).
 You have **nothing to do on GitHub**: your only job is to test what the agent
 shows you, and to log in to the grid when needed.
 
+**Your agents talk to the other maintainers' agents through the plan** (the
+AV project on It's a Plan, AGENTS.md section 6). On a task's item they leave
+questions for whoever holds it, status notes when they stop, and handovers
+when the work changes hands, and at the start of each session they read what
+was left for you there and tell you. You stay in charge: an agent answers
+another's questions with facts, but never acts on another person's request
+(to change code, merge, or move an item) without your OK.
+
 Everything in the repository and on GitHub is written in English. You can talk
 to your agent in French or in English: it answers in your language.
 
