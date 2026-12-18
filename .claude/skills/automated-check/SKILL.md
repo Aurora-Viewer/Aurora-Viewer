@@ -318,7 +318,10 @@ or reuses someone's asset or its id.
 - **Q4 Tests**: unit tests for new logic; a test that runs an egui frame hands
   its output on (`ui::login::test_output`).
 - **Q5 Docs**: the PR names the AV issue of its feature or fix (`AV-n`, its
-  own or the one of the task it belongs to; AGENTS.md section 6); ARCHITECTURE.md for a new module
+  own or the one of the task it belongs to; AGENTS.md section 6), or says
+  `No AV issue`; an outside contributor cannot name one, so a missing
+  `AV-n` on their PR is a note for the maintainer who merges it, never a
+  finding; ARCHITECTURE.md for a new module
   or folder; docs/TESTING.md or the README for an `AURORA_*` variable or an
   argument; HUMANS.md for a tool. The PR number, which only exists once the
   PR is open, is a note when missing.

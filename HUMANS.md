@@ -475,7 +475,8 @@ see the news item in the viewer **before** merging, launch it with
    connector with the address It's a Plan gives for its MCP server), and
    sign in to it there. Without it, your agents cannot read or update the
    plan: they then write what is left in the pull request's "Limits and
-   follow-up", and the maintainer who merges it files it in AV.
+   follow-up", and you file it in AV once the pull request is merged (for
+   an outside contributor's, the maintainer who merges it does).
 
 **No Git yet?** In a command prompt opened in the project folder, this
 command installs everything, Git included, then opens the tools (it first
