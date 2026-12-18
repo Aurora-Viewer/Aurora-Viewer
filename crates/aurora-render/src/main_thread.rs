@@ -3238,11 +3238,13 @@ fn gpu_instance_flags(validation: Option<&std::ffi::OsStr>) -> wgpu::InstanceFla
 /// The warning for a Vulkan instance made outside wgpu, which the
 /// validation layer does not reach (docs/TESTING.md, *Details*): `None`
 /// unless `AURORA_GPU_VALIDATION` asked for the layer, so a validation run
-/// says it went unchecked instead of passing silently.
+/// says what went unchecked instead of passing silently. It names that
+/// instance only: one that finds no GPU is dropped for a plain instance,
+/// which the layer does reach.
 pub(crate) fn validation_unreached(flags: wgpu::InstanceFlags, instance: &str, instead: &str) -> Option<String> {
     flags.contains(wgpu::InstanceFlags::VALIDATION).then(|| {
         format!(
-            "AURORA_GPU_VALIDATION: {instance} is made without the validation layer, so this session is not checked; to validate, {instead}"
+            "AURORA_GPU_VALIDATION: {instance} is made without the validation layer, so a device opened on it is not checked; to validate, {instead}"
         )
     })
 }
