@@ -283,7 +283,7 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, data: &super::RadarData, st: &mut People
     }
     let sections = c.friends.sort == SORT_STATUS;
     let online = all.iter().filter(|l| l.friend.online).count();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("people-friends-rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {

@@ -2253,7 +2253,7 @@ fn parcel_rows<'a, T, K: egui::AsIdSalt>(
     use crate::ui::widgets;
     use aurora_i18n::tr;
     let mut remove = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .max_height(180.0)
         // Cx measures controls from a short first-frame placeholder.
@@ -2504,7 +2504,7 @@ pub(in crate::ui::options) fn dlss_install_modal(
                 });
                 ui.add_space(4.0);
                 widgets::surface(ui, p, |ui| {
-                    egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.label(RichText::new(text.shown.as_str()).small());
                     });

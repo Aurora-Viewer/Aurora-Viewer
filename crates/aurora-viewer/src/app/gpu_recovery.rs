@@ -236,6 +236,21 @@ pub(super) fn shadow_kept() -> bool {
     forced() != Some(false)
 }
 
+/// What the crash report says of a renderer that did not start again: the
+/// kind of error, never its text.
+fn restart_failure(error: &aurora_render::RenderError) -> crate::crash::RestartFailure {
+    use crate::crash::RestartFailure;
+    use aurora_render::RenderError;
+    match error {
+        RenderError::NoAdapter(_) => RestartFailure::NoAdapter,
+        RenderError::Device(_) => RestartFailure::Device,
+        RenderError::Surface(_) => RestartFailure::Surface,
+        RenderError::DeviceLost => RestartFailure::DeviceLost,
+        RenderError::VideoMemoryFull => RestartFailure::VideoMemoryFull,
+        RenderError::Lacks { .. } => RestartFailure::Lacks,
+    }
+}
+
 /// `AURORA_GPU_RECOVERY`: `1` on, `0` off, whatever the setting.
 fn forced() -> Option<bool> {
     // read every frame: once per run
@@ -379,18 +394,22 @@ impl App {
     /// instead is noted in TASKS.md.
     fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
         // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
-        // device lost while it starts, with wgpu's panic (docs/TESTING.md)
-        let demo_fail = self.demo && std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").is_some();
+        // device lost while it starts, with wgpu's panic; =all: every start
+        // does, and the recovery gives up (docs/TESTING.md)
+        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").filter(|_| self.demo);
+        let demo_fail_all = demo_fail.as_deref().is_some_and(|value| value == "all");
+        let demo_fail = demo_fail.is_some();
         for attempt in 1..=RESTART_ATTEMPTS {
             let window = match self.open_window(event_loop, plan) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("GPU recovery: cannot create a window: {e}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Window, true);
                     return None;
                 }
             };
             match aurora_render::start_guarded(|| {
-                if demo_fail && attempt == 1 {
+                if demo_fail && (attempt == 1 || demo_fail_all) {
                     panic!(
                         "Failed to get mapped range for buffer created with mapped_at_creation: Buffer with '' label is invalid (AURORA_DEMO_GPU_RESTART_FAIL)"
                     );
@@ -400,13 +419,16 @@ impl App {
                 Ok(Ok(renderer)) => return Some((window, renderer)),
                 Ok(Err(aurora_render::RenderError::DeviceLost)) => {
                     log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::DeviceLost, attempt == RESTART_ATTEMPTS);
                 }
                 Ok(Err(e)) => {
                     log::error!("GPU recovery: no new renderer: {e}");
+                    crate::crash::gpu_restart_failed(restart_failure(&e), true);
                     return None;
                 }
                 Err(panic) => {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Panicked, attempt == RESTART_ATTEMPTS);
                 }
             }
             // a start that panicked may have no loss on record, and a reopen
@@ -414,6 +436,9 @@ impl App {
             crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
+                // the next start begins: until this line the report says
+                // the session ended before it
+                crate::crash::gpu_restart_retried();
             }
         }
         None
