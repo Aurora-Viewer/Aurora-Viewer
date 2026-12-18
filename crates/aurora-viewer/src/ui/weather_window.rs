@@ -326,7 +326,12 @@ pub(crate) fn glance_tip(g: &Glance, forecast: Option<&crate::weather::auto::for
         && let Some(f) = forecast
     {
         // whole hours from the next one
-        for pt in f.points.iter().filter(|pt| pt.unix.rem_euclid(3600.0) < 1.0).take(3) {
+        for pt in f
+            .points
+            .iter()
+            .filter(|pt| pt.unix > f.made_at && pt.unix.rem_euclid(3600.0) < 1.0)
+            .take(3)
+        {
             lines.push(format!(
                 "{}  {}  {}",
                 slt_time(pt.unix),

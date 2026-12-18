@@ -3025,6 +3025,13 @@ pub fn top_bars(
                         if weather.clicked() {
                             action = BarAction::AuroraWeather;
                         }
+                        // its switch, as the islands' clock menu has it
+                        menu::context_menu(&weather, p, |ui| {
+                            let s = st.system_island;
+                            if menu::check(ui, p, "umbrella-filled", aurora_i18n::tr!("ui-bars-show-weather"), true, true) {
+                                action = BarAction::SystemIsland(crate::settings::SystemIsland { weather: !s.weather, ..s });
+                            }
+                        });
                     }
                     // a left click switches SLT and local time
                     let island = st.system_island;
