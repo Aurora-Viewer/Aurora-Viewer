@@ -31,7 +31,7 @@
 
 use super::widgets::{self, ActionKind, Floater};
 use crate::theme::Palette;
-use crate::world::derender::{Derender, Entry, Kind, RowId};
+use crate::world::derender::{Derender, Entry, Kind, OWNER_ROW, RowId};
 use crate::world::inventory::asset_ids::AssetIds;
 use egui::{Rect, RichText, Sense, Vec2};
 use std::collections::HashSet;
@@ -118,10 +118,11 @@ fn kind_label(kind: Kind) -> &'static str {
 }
 
 fn name_of(e: &Entry) -> &str {
-    if e.name.is_empty() {
-        aurora_i18n::tr!("blacklist-unknown-object")
-    } else {
-        &e.name
+    match (e.name.is_empty(), e.kind) {
+        // a resident (an owner rule) whose name is on its way
+        (true, Kind::Resident) => "…",
+        (true, _) => aurora_i18n::tr!("blacklist-unknown-object"),
+        _ => &e.name,
     }
 }
 
@@ -146,6 +147,20 @@ fn date_text(secs: i64) -> String {
         hour = format!("{h:02}"),
         minute = format!("{mi:02}")
     )
+}
+
+/// The type column: an owner rule's row (world/owner_derender.rs) says
+/// what it hides; the rule on our own objects is the one of kind Object.
+fn type_text(e: &Entry, id: RowId) -> &'static str {
+    if id.flag == OWNER_ROW {
+        if matches!(e.kind, Kind::Object) {
+            aurora_i18n::tr!("blacklist-my-objects")
+        } else {
+            aurora_i18n::tr!("blacklist-owner-objects")
+        }
+    } else {
+        kind_label(row_kind(e, id))
+    }
 }
 
 fn row_kind(e: &Entry, id: RowId) -> Kind {
@@ -173,7 +188,7 @@ fn cell_text(e: &Entry, column: Column, id: RowId, ids: &AssetIds) -> String {
         Column::Name => name_of(e).to_owned(),
         Column::Uuid => uuid_text(e, id, ids),
         Column::Region => region_of(e).to_owned(),
-        Column::Type => kind_label(row_kind(e, id)).to_owned(),
+        Column::Type => type_text(e, id).to_owned(),
         Column::Date => date_text(e.date),
         // asset_permanent: a check mark, drawn as an icon
         Column::Permanent => String::new(),
@@ -183,8 +198,38 @@ fn cell_text(e: &Entry, column: Column, id: RowId, ids: &AssetIds) -> String {
 /// The Legacy Viewer's name filter, extended to the UUIDs the list writes so
 /// sound assets can be found independently of the resident name saved with
 /// them.
+#[cfg(test)]
 fn rows<'a>(
     list: impl Iterator<Item = (&'a Uuid, &'a Entry)>,
+    filter: &str,
+    sort: Option<(Column, bool)>,
+    ids: &AssetIds,
+) -> Vec<(RowId, &'a Entry)> {
+    rows_of(expand(list), filter, sort, ids)
+}
+
+/// One row per entry, or per sound category of an owner's sounds.
+fn expand<'a>(list: impl Iterator<Item = (&'a Uuid, &'a Entry)>) -> impl Iterator<Item = (RowId, &'a Entry)> {
+    list.flat_map(|(id, e)| {
+        let flags = match e.kind {
+            Kind::Sound(flags) => flags,
+            _ => 0,
+        };
+        [0, 1, 2, 4]
+            .into_iter()
+            .filter(move |flag| if flags == 0 { *flag == 0 } else { *flag != 0 && flags & flag != 0 })
+            .map(move |flag| (RowId { id: *id, flag }, e))
+    })
+}
+
+/// The list's rows and its owner rules' (world/owner_derender.rs).
+fn list_rows<'a>(list: &'a Derender, filter: &str, sort: Option<(Column, bool)>, ids: &AssetIds) -> Vec<(RowId, &'a Entry)> {
+    let owners = list.owners.entries().map(|(id, e)| (RowId { id: *id, flag: OWNER_ROW }, e));
+    rows_of(expand(list.entries()).chain(owners), filter, sort, ids)
+}
+
+fn rows_of<'a>(
+    list: impl Iterator<Item = (RowId, &'a Entry)>,
     filter: &str,
     sort: Option<(Column, bool)>,
     ids: &AssetIds,
@@ -192,17 +237,7 @@ fn rows<'a>(
     let filter = filter.trim().to_lowercase();
     let mut rows: Vec<(RowId, &Entry)> = list
         .filter(|(id, e)| {
-            filter.is_empty() || name_of(e).to_lowercase().contains(&filter) || uuid_text(e, RowId::whole(**id), ids).contains(&filter)
-        })
-        .flat_map(|(id, e)| {
-            let flags = match e.kind {
-                Kind::Sound(flags) => flags,
-                _ => 0,
-            };
-            [0, 1, 2, 4]
-                .into_iter()
-                .filter(move |flag| if flags == 0 { *flag == 0 } else { *flag != 0 && flags & flag != 0 })
-                .map(move |flag| (RowId { id: *id, flag }, e))
+            filter.is_empty() || name_of(e).to_lowercase().contains(&filter) || uuid_text(e, RowId::whole(id.id), ids).contains(&filter)
         })
         .collect();
     let text = |a: &str, b: &str| crate::natural_order::cmp(a, b);
@@ -214,7 +249,7 @@ fn rows<'a>(
                     Column::Name => text(name_of(a), name_of(b)),
                     Column::Uuid => uuid_text(a, *ia, ids).cmp(&uuid_text(b, *ib, ids)),
                     Column::Region => text(region_of(a), region_of(b)),
-                    Column::Type => text(kind_label(row_kind(a, *ia)), kind_label(row_kind(b, *ib))),
+                    Column::Type => text(type_text(a, *ia), type_text(b, *ib)),
                     Column::Date => a.date.cmp(&b.date),
                     Column::Permanent => a.permanent.cmp(&b.permanent),
                 };
@@ -322,7 +357,7 @@ impl BlacklistUi {
                 widgets::clearable_search_box(ui, p, &mut self.filter, aurora_i18n::tr!("blacklist-filter"), w);
             });
             ui.add_space(6.0);
-            let shown = rows(list.entries(), &self.filter, self.sort, ids);
+            let shown = list_rows(list, &self.filter, self.sort, ids);
             let order: Vec<RowId> = shown.iter().map(|(id, _)| *id).collect();
             self.selected.retain(|id| list.has_row(*id));
             let footer = BUTTONS + 6.0 + ui.spacing().item_spacing.y;
@@ -434,7 +469,7 @@ impl BlacklistUi {
                 if remove.clicked() {
                     action = Some(BlacklistAction::Remove(self.selected.iter().copied().collect()));
                 }
-                let temporary = list.entries().any(|(_, e)| !e.permanent);
+                let temporary = list.entries().chain(list.owners.entries()).any(|(_, e)| !e.permanent);
                 let clear = widgets::action_button_if(
                     ui,
                     p,
@@ -482,6 +517,43 @@ mod tests {
             date,
             permanent,
         }
+    }
+
+    #[test]
+    fn an_owner_rule_has_its_own_row_beside_the_same_resident_entry() {
+        let id = Uuid::from_u128(5);
+        let mut list = Derender::default();
+        let resident = Entry {
+            kind: Kind::Resident,
+            ..entry("Troll", 2, false)
+        };
+        list.add(id, resident.clone());
+        list.owners.add(id, entry("Troll", 1, true));
+        let shown = list_rows(&list, "", None, &every());
+        assert_eq!(
+            shown.iter().map(|(row, _)| *row).collect::<Vec<_>>(),
+            vec![RowId::whole(id), RowId { id, flag: OWNER_ROW }],
+            "newest first, one row each"
+        );
+        assert_eq!(type_text(shown[1].1, shown[1].0), aurora_i18n::tr!("blacklist-owner-objects"));
+        assert_eq!(type_text(shown[0].1, shown[0].0), aurora_i18n::tr!("common-resident"));
+        assert!(list.has_row(RowId { id, flag: OWNER_ROW }));
+        // the filter finds the rule by name and by UUID
+        assert_eq!(list_rows(&list, "troll", None, &every()).len(), 2);
+        assert_eq!(list_rows(&list, &id.to_string()[..8], None, &every()).len(), 2);
+        // removing the rule's row leaves the resident's
+        list.remove_rows(&[RowId { id, flag: OWNER_ROW }]);
+        assert!(!list.has_row(RowId { id, flag: OWNER_ROW }));
+        assert!(list.has_row(RowId::whole(id)));
+        // the rule on our own objects says so, and is temporary
+        let me = Uuid::from_u128(6);
+        list.owners.add_mine(me, entry("Me", 3, true), []);
+        let shown = list_rows(&list, "me", None, &every());
+        assert_eq!(shown.len(), 1);
+        assert_eq!(type_text(shown[0].1, shown[0].0), aurora_i18n::tr!("blacklist-my-objects"));
+        assert!(!shown[0].1.permanent);
+        list.remove_rows(&[RowId { id: me, flag: OWNER_ROW }]);
+        assert!(!list.has_row(RowId { id: me, flag: OWNER_ROW }));
     }
 
     #[test]

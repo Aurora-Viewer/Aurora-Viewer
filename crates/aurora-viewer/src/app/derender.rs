@@ -296,6 +296,73 @@ impl App {
                     });
                 }
             }
+            // "owner": a griefer's spam rezzed, then one cube's "Derender
+            // temporarily" of "Everything from this owner"; the owners of the
+            // others are read (owner_derender.rs) and they all go, then more
+            // spam comes and goes once read
+            600 if mode == "owner" => {
+                let objects = crate::demo::owner_spam();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects: objects[..8].to_vec(),
+                });
+            }
+            // "mine": the same cubes ours, then our avatar's "Everything I
+            // own › Derender temporarily": they all go at once (nothing is
+            // read), the four we rez after stay, and Clear temporary (a
+            // teleport's) brings the first ones back
+            600 | 770 if mode == "mine" => {
+                let range = if self.frame_count == 600 { 0..8 } else { 8..12 };
+                let objects: Vec<_> = crate::demo::owner_spam()[range]
+                    .iter()
+                    .cloned()
+                    .map(|mut o| {
+                        o.update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+                        o
+                    })
+                    .collect();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects,
+                });
+            }
+            740 if mode == "mine" => {
+                self.context_menu = None;
+                self.on_ctx_action(CtxAction::DerenderOwner {
+                    id: self.world.agent_id,
+                    permanent: false,
+                    object: false,
+                });
+            }
+            740 if mode == "owner" => {
+                self.context_menu = None;
+                if let Some(first) = crate::demo::owner_spam().first() {
+                    // the menu's object: its properties, as its right click reads them
+                    let key = self
+                        .world
+                        .objects
+                        .index_of_uuid(&first.full_id)
+                        .and_then(|i| self.world.objects.get(i))
+                        .map(|o| o.key);
+                    if let Some(key) = key {
+                        for cmd in self.build.prim_properties_query(&self.world, key) {
+                            self.send(cmd);
+                        }
+                    }
+                    self.on_ctx_action(CtxAction::DerenderOwner {
+                        id: first.full_id,
+                        permanent: false,
+                        object: true,
+                    });
+                }
+            }
+            770 if mode == "owner" => {
+                let objects = crate::demo::owner_spam();
+                let _ = self.world.apply(aurora_net::NetEvent::ObjectUpdates {
+                    handle: crate::demo::HANDLE,
+                    objects: objects[8..].to_vec(),
+                });
+            }
             740 => {
                 let action = match mode {
                     "inspect" => Some(CtxAction::InspectAvatar(wolf)),
@@ -313,12 +380,17 @@ impl App {
                 }
             }
             // the window shows what is derendered
-            800 if matches!(mode, "avatar" | "hat") => {
+            800 if matches!(mode, "avatar" | "hat" | "owner" | "mine") => {
                 ui::widgets::open_floater(&self.egui_ctx, ui::blacklist::WINDOW, &mut self.panels.asset_blacklist);
             }
             // and puts it back: "Clear temporary", or "Remove selected"
-            900 if mode == "avatar" => self.world.clear_temporary_derenders(),
+            900 if matches!(mode, "avatar" | "mine") => self.world.clear_temporary_derenders(),
             900 if mode == "hat" => self.world.underender(&[hat]),
+            // the window's Remove selected on Nova's row
+            900 if mode == "owner" => self.world.remove_blacklist_rows(&[crate::world::derender::RowId {
+                id: crate::demo::DEMO_NOVA,
+                flag: crate::world::derender::OWNER_ROW,
+            }]),
             _ => {}
         }
     }

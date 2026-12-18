@@ -110,6 +110,10 @@ pub struct RowId {
     pub flag: u8,
 }
 
+/// The row flag of an owner rule (world/owner_derender.rs) in the Asset
+/// blacklist window: the owner's UUID can also have a row of its own.
+pub const OWNER_ROW: u8 = 0x80;
+
 impl RowId {
     pub fn whole(id: Uuid) -> Self {
         Self { id, flag: 0 }
@@ -211,6 +215,8 @@ pub struct Derender {
     kept: HashSet<Uuid>,
     /// RequestMultipleObjects waiting for the app.
     requests: Vec<(RegionHandle, Vec<u32>)>,
+    /// "Derender everything they own" (owner_derender.rs).
+    pub owners: super::owner_derender::OwnerRules,
     /// Bumped on every change of the list (the window's rows).
     pub generation: u64,
 }
@@ -228,14 +234,14 @@ fn mask(id: Uuid) -> Uuid {
 
 /// "YYYY-MM-DD HH:MM:SS", the file's asset_date (LLDate::asString without
 /// the T and the Z).
-fn format_date(secs: i64) -> String {
+pub(super) fn format_date(secs: i64) -> String {
     let (y, m, d) = aurora_net::profile::civil_from_days(secs.div_euclid(86_400));
     let t = secs.rem_euclid(86_400);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60)
 }
 
 /// Seconds of an asset_date, its fraction of a second ignored; 0 if unreadable.
-fn parse_date(s: &str) -> i64 {
+pub(super) fn parse_date(s: &str) -> i64 {
     let s = s.trim().trim_end_matches('Z');
     let (day, time) = s.split_once([' ', 'T']).unwrap_or((s, "00:00:00"));
     let num = |v: Option<&str>| v.and_then(|v| v.split('.').next()?.trim().parse::<i64>().ok());
@@ -270,6 +276,7 @@ static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("a
 /// The viewer closing: a list still owed is tried once more.
 pub fn save_before_exit() {
     OWED.finish();
+    super::owner_derender::OWED.finish();
 }
 
 impl Derender {
@@ -277,6 +284,7 @@ impl Derender {
     pub fn load(path: PathBuf) -> Self {
         let mut list = Derender {
             path: Some(path.clone()),
+            owners: super::owner_derender::OwnerRules::load(path.with_file_name(super::owner_derender::FILE)),
             ..Derender::default()
         };
         crate::saves::wait_for(&path, crate::saves::BEFORE_READ);
@@ -403,7 +411,7 @@ impl Derender {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.hidden.is_empty()
+        self.entries.is_empty() && self.hidden.is_empty() && self.owners.is_empty()
     }
 
     /// The object under this key is kept out of the world.
@@ -496,6 +504,9 @@ impl Derender {
     }
 
     pub fn has_row(&self, row: RowId) -> bool {
+        if row.flag == OWNER_ROW {
+            return self.owners.contains(&row.id);
+        }
         self.entries.get(&row.id).is_some_and(|entry| match entry.kind {
             Kind::Sound(flags) if flags != 0 => row.flag != 0 && flags & row.flag == row.flag,
             _ => row.flag == 0,
@@ -550,6 +561,32 @@ impl Derender {
                     local_id: u.parent_id,
                 })
                 .map(|h| h.by)
+        } else if u.parent_id == 0
+            && !u.is_avatar()
+            && let Some(me) = self.owners.mine_of(&u.full_id)
+        {
+            // one of our own objects the rule on them hid (owner_derender.rs,
+            // `Mine`): its next updates, and its return from a parked region
+            Some(super::owner_derender::hider(me))
+        } else if !u.is_avatar() && !self.owners.is_empty() && !super::owner_derender::never_ruled(u.update_flags) {
+            // a root object of an owner rule's resident, known from this
+            // update (a sound or particles name the owner) or from its
+            // properties before (owner_derender.rs), or the same object
+            // already hidden by that rule (its next updates name no owner)
+            if !u.owner_id.is_nil() {
+                self.owners.note_owner(u.full_id, u.owner_id);
+            }
+            let owner = self.owners.owner_of(&u.full_id, u.owner_id).or_else(|| {
+                self.hidden
+                    .get(&key)
+                    .filter(|h| u.owner_id.is_nil() && h.update.as_ref().is_some_and(|o| o.full_id == u.full_id))
+                    .map(|h| super::owner_derender::owner_of_hider(h.by))
+                    .filter(|owner| self.owners.contains(owner))
+            });
+            if owner.is_none() && u.owner_id.is_nil() {
+                self.owners.want_owner(key, u.full_id);
+            }
+            owner.map(super::owner_derender::hider)
         } else {
             None
         };
@@ -681,6 +718,14 @@ impl Derender {
     /// Remove only selected categories; aggregate multiple rows before saving.
     /// FSAssetBlacklist::removeFlagsFromItem (fsassetblacklist.cpp).
     pub fn remove_rows(&mut self, rows: &[RowId]) -> Restore {
+        let (owners, rows): (Vec<RowId>, Vec<RowId>) = rows.iter().partition(|r| r.flag == OWNER_ROW);
+        let mut restore = self.remove_entry_rows(&rows);
+        let owners: Vec<Uuid> = owners.into_iter().map(|r| r.id).collect();
+        self.drop_owner_rules(&owners, &mut restore);
+        restore
+    }
+
+    fn remove_entry_rows(&mut self, rows: &[RowId]) -> Restore {
         let mut flags_by_id = HashMap::<Uuid, (u8, bool)>::new();
         for row in rows {
             let removal = flags_by_id.entry(row.id).or_default();
@@ -729,7 +774,11 @@ impl Derender {
     /// teleport, FSTempDerenderUntilTeleport, or "Clear temporary").
     pub fn clear_temporary(&mut self) -> Restore {
         let temporary: Vec<Uuid> = self.entries.iter().filter(|(_, e)| !e.permanent).map(|(id, _)| *id).collect();
-        self.remove(&temporary)
+        let mut restore = self.remove(&temporary);
+        // the temporary owner rules too (owner_derender.rs)
+        let owners = self.owners.temporary();
+        self.drop_owner_rules(&owners, &mut restore);
+        restore
     }
 
     /// The avatar is kept out of the world on purpose (a derender entry or
@@ -778,14 +827,19 @@ impl Derender {
         }
     }
 
-    fn release(&mut self, ids: &[Uuid]) -> Restore {
+    pub(super) fn release(&mut self, ids: &[Uuid]) -> Restore {
         let mut restore = Restore::default();
         // an entry removed from the list does not bring back an avatar
-        // "Show Friends Only" still hides; one that has an entry stays
+        // "Show Friends Only" still hides; one that has an entry stays (an
+        // owner rule's objects too, while the rule lasts)
         let ids: Vec<Uuid> = ids
             .iter()
             .copied()
-            .filter(|id| !self.friends_only_hid.contains(id) && !self.contains(id))
+            .filter(|id| {
+                !self.friends_only_hid.contains(id)
+                    && !self.contains(id)
+                    && !self.owners.contains(&super::owner_derender::owner_of_hider(*id))
+            })
             .collect();
         let keys: Vec<ObjKey> = self.hidden.iter().filter(|(_, h)| ids.contains(&h.by)).map(|(k, _)| *k).collect();
         for key in keys {

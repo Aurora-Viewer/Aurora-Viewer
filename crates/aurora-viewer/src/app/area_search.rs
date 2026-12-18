@@ -35,9 +35,9 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 use uuid::Uuid;
 
-const PACKET: usize = 254;
-const IN_FLIGHT: usize = PACKET * 3;
-const TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const PACKET: usize = 254;
+pub(super) const IN_FLIGHT: usize = PACKET * 3;
+pub(super) const TIMEOUT: Duration = Duration::from_secs(30);
 /// Between two touches of the menu's selection (FSAreaSearchTouchTimer).
 const TOUCH_SPACING: Duration = Duration::from_millis(200);
 
@@ -797,7 +797,7 @@ fn nearest_first(rows: &[(Row, ObjKey)]) -> Vec<(Uuid, ObjKey)> {
     waiting.into_iter().map(|(_, id, key)| (id, key)).collect()
 }
 
-fn property_commands(packets: HashMap<aurora_net::RegionHandle, Vec<u32>>, kept: &HashSet<ObjKey>) -> Vec<NetCommand> {
+pub(super) fn property_commands(packets: HashMap<aurora_net::RegionHandle, Vec<u32>>, kept: &HashSet<ObjKey>) -> Vec<NetCommand> {
     let mut out = Vec::new();
     for (handle, local_ids) in packets {
         let deselect: Vec<_> = local_ids
