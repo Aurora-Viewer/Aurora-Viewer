@@ -121,15 +121,11 @@ fn latest_ask(first: bool, queued: impl Iterator<Item = bool>) -> bool {
 
 /// A held inhibit is gone: the service has no owner now, or the check
 /// failed (`now` is `None`), or another process owns it than the one that
-/// gave the cookie. An owner not known when the cookie came (`known` is
-/// `None`) is taken from the next check, not counted as lost.
+/// gave the cookie (`known`). A cookie whose giver is not known (a reply
+/// without a sender) cannot be checked, and counts as gone: asked again.
 #[cfg(any(target_os = "linux", test))]
 fn service_lost(known: Option<&str>, now: Option<&str>) -> bool {
-    match (known, now) {
-        (_, None) => true,
-        (Some(known), Some(now)) => known != now,
-        (None, Some(_)) => false,
-    }
+    known.is_none() || now.is_none() || known != now
 }
 
 /// The spacing of the asks while the system refuses: 5 s, doubled at each
@@ -303,7 +299,8 @@ mod imp {
     /// The service forgets an inhibit when it restarts, and a connection
     /// that drops takes its inhibit along, with no answer to tell: while it
     /// holds one, the thread checks every `CHECK` that the service's owner
-    /// is still the one that gave the cookie (`super::service_lost`). If it
+    /// is still the one that gave the cookie, the sender of the Inhibit
+    /// reply (`super::service_lost`). If it
     /// is not, the hold is let go of here, and `KeepAwake`'s retry asks
     /// again. (A NameOwnerChanged watch would need a second thread or a
     /// wait on both the bus and the channel, and says nothing of a dropped
@@ -311,7 +308,7 @@ mod imp {
     fn run(rx: Receiver<bool>, held: &AtomicBool) {
         let mut bus: Option<zbus::blocking::Proxy<'static>> = None;
         let mut cookie: Option<u32> = None;
-        // the service's unique name when it gave the cookie
+        // the unique name of the service that gave the cookie
         let mut owner: Option<String> = None;
         loop {
             let first = if cookie.is_some() {
@@ -324,8 +321,6 @@ mod imp {
                             held.store(false, Ordering::Relaxed);
                             // (closing the connection ends any inhibit left)
                             (cookie, owner, bus) = (None, None, None);
-                        } else if owner.is_none() {
-                            owner = now;
                         }
                         continue;
                     }
@@ -361,10 +356,18 @@ mod imp {
                 }
             }
             let Some(proxy) = &bus else { continue };
-            match proxy.call::<_, _, u32>("Inhibit", &("Aurora Viewer", aurora_i18n::tr!("keep-awake-reason"))) {
-                Ok(c) => {
+            // (the reply's sender and its cookie come together: an owner read
+            // apart could already be a restarted service's)
+            let reply = proxy
+                .call_method("Inhibit", &("Aurora Viewer", aurora_i18n::tr!("keep-awake-reason")))
+                .and_then(|m| {
+                    let sender = m.header().sender().map(|name| name.to_string());
+                    m.body().deserialize::<u32>().map(|c| (c, sender))
+                });
+            match reply {
+                Ok((c, sender)) => {
                     cookie = Some(c);
-                    owner = service_owner(proxy);
+                    owner = sender;
                     held.store(true, Ordering::Relaxed);
                 }
                 Err(e) => {
@@ -526,7 +529,7 @@ mod tests {
         assert!(service_lost(Some(":1.42"), Some(":1.97")), "the service restarted");
         assert!(service_lost(Some(":1.42"), None), "no owner, or the connection dropped");
         assert!(service_lost(None, None));
-        assert!(!service_lost(None, Some(":1.42")), "an owner unknown at first is learnt");
+        assert!(service_lost(None, Some(":1.42")), "a cookie with no known giver is asked again");
     }
 
     #[test]
