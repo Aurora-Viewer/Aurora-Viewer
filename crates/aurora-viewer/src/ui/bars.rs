@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -9,9 +9,9 @@
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llagent.cpp, newview/llagent.h,
 //   newview/llagentui.cpp, newview/llagentui.h, newview/llfloaterabout.cpp,
-//   newview/llfloaterabout.h,
-//   newview/llfloatergridstatus.cpp, newview/llfloatergridstatus.h,
-//   llui/llfloaterreg.cpp, llui/llfloaterreg.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterabout.h, newview/llfloatergridstatus.cpp,
+//   newview/llfloatergridstatus.h, llui/llfloaterreg.cpp, llui/llfloaterreg.h,
+//   newview/llfloaterreporter.cpp,
 //   newview/llfloaterreporter.h, newview/llfloaterworldmap.cpp,
 //   newview/llfloaterworldmap.h, newview/lllocationinputctrl.cpp,
 //   newview/lllocationinputctrl.h, newview/llstatusbar.cpp,
@@ -20,12 +20,19 @@
 //   llui/llurlregistry.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (Phoenix, quickjump) and Arrehn Oberlander
+//     (fly override)
 //   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Tonya Souther (auto reply modes) and PanteraPolnocy
+//     (refusal modes, ad-hoc conference options)
 //   [Firestorm] newview/skins/default/xui/en/panel_toolbar_view.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

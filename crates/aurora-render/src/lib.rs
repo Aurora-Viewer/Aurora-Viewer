@@ -76,6 +76,18 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// The folder DLSS takes the user's files from, which Preferences' install
+/// writes: `AURORA_DLSS_DIR`, else [`dlss_default_folder`]. None in a build
+/// without DLSS.
+pub fn dlss_folder() -> Option<std::path::PathBuf> {
+    dlss::folder_named().map(std::path::PathBuf::from)
+}
+/// The folder the viewer creates for the DLSS files when `AURORA_DLSS_DIR`
+/// names none: `aurora-dlss` in the user's local data folder. None in a
+/// build without DLSS, which never creates it.
+pub fn dlss_default_folder() -> Option<std::path::PathBuf> {
+    dlss::default_folder().map(std::path::PathBuf::from)
+}
 /// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
 /// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
 pub fn metalfx_support() -> MetalFxSupport {
@@ -97,6 +109,18 @@ pub fn metalfx_reactive_supported() -> bool {
 /// overrides it for this launch, where the system has it (metalfx.rs).
 pub fn metalfx_reactive_wanted(setting: bool) -> bool {
     metalfx::reactive_wanted(setting)
+}
+/// Whether MetalFX interpolates frames now: Preferences reads it each
+/// frame, since MetalFX can refuse an interpolator after the device opened
+/// (`MetalFxSupport::Failed`).
+pub fn metalfx_fg_support() -> MetalFxSupport {
+    metalfx_fg::support()
+}
+/// MetalFX generates frames: the setting (`RenderSettings::metalfx_fg`),
+/// unless `AURORA_METALFX_FG` overrides it for this launch (metalfx_fg.rs),
+/// and only on macOS.
+pub fn metalfx_fg_wanted(setting: bool) -> bool {
+    metalfx_fg::wanted(setting)
 }
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
@@ -126,6 +150,7 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_diagnostics;
 pub mod gpu_outside;
 mod gtao;
 mod helpers;
@@ -139,6 +164,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
 mod metalfx;
+mod metalfx_fg;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
@@ -379,10 +405,17 @@ pub fn dlss_rr_refused() -> bool {
     dlss::rr_refused_here()
 }
 /// DLSS Ray Reconstruction refused for a photo or film frame on this device:
-/// the captures draw super resolution, the window keeps it, until
-/// [`dlss_retry`], another model or the next device (dlss.rs).
+/// the captures as large draw super resolution, the window keeps it, until
+/// one draws with it again ([`dlss_rr_snapshot_waits`]), [`dlss_retry`],
+/// another model or the next device (dlss.rs).
 pub fn dlss_rr_snapshot_refused() -> bool {
     dlss::snapshot_rr_refused_here()
+}
+/// That refusal is tried again by itself, at a photo or film that begins
+/// with enough more video memory free; if not, only [`dlss_retry`] or
+/// another model does.
+pub fn dlss_rr_snapshot_waits() -> bool {
+    dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
@@ -1222,7 +1255,7 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
-fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_fx_under_waves_noinline(p:vec3<f32>)->bool {{return false;}}
 fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;

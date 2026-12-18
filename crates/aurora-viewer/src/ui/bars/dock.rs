@@ -1,18 +1,22 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
 //   [Firestorm] newview/llfloaterimnearbychat.cpp,
 //   newview/llfloaterimnearbychat.h, llui/lltoolbar.cpp, llui/lltoolbar.h,
-//   newview/lltoolbarview.cpp, newview/lltoolbarview.h,
-//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, chiclets at the bottom)
 //   [Firestorm] newview/skins/default/xui/en/panel_toolbar_view.xml
-//     no copyright line in its header: the sources' authors
-//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (FS:Ansariel, chiclets at the bottom)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -254,7 +258,8 @@ fn geometry_fixed(
     // blocks, would move with every conversation, as Firestorm's nearby chat
     // bar never moves for its chiclets (its `chat_bar_layout_panel` keeps
     // its width, panel_toolbar_view.xml; the chiclets have a container of
-    // their own, `chiclet_container`, llviewerwindow.cpp). They stand in
+    // their own, `chiclet_container` at the top right or
+    // `chiclet_container_bottom`, llviewerwindow.cpp). They stand in
     // the room after the chat's island (the gap before the next block, or
     // the room after the dock when the chat ends it), else the room before
     // the dock, else the room after it: the first where they show more than
