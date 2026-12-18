@@ -15815,6 +15815,7 @@ fit-lab-remove = Retirer les mannequins
 fit-lab-choose = Choisissez au moins un corps.
 fit-lab-clip = Montrer où le corps traverse
 fit-lab-clip-note = Rouge : le corps sort du vêtement. Ambre : le corps et le vêtement se touchent. Sur votre avatar et les mannequins, vus depuis la caméra. Tout autre objet riggé porté compte comme le corps : retirez une veste ou des cheveux portés par-dessus le vêtement.
+blender-live-levels-note = Préparés dans Blender ou Maya d’après les réglages LiveMesh de chaque objet.
 blender-live-quick-look-drag = Faites glisser pour le tourner, double-cliquez pour le remettre de face.
 blender-live-quick-look-bend = Plié comme dans l’onglet Avatar : coudes { $elbows }°, genoux { $knees }°.
 blender-live-undo = Annuler

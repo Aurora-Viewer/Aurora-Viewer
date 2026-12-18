@@ -15584,6 +15584,7 @@ fit-lab-remove = マネキンを削除
 fit-lab-choose = 体型を1つ以上選んでください。
 fit-lab-clip = 体が突き抜ける場所を表示
 fit-lab-clip-note = 赤：体が衣服から出ています。琥珀色：体と衣服が接しています。あなたのアバターとマネキンに、カメラから見た状態で表示します。身に着けているほかのリグ付きアイテムは体として扱われます。衣服の上に着ているジャケットや髪は外してください。
+blender-live-levels-note = 各オブジェクトのLiveMesh設定に基づいてBlenderまたはMayaで準備されます。
 blender-live-quick-look-drag = ドラッグで回転、ダブルクリックで元の向きに戻ります。
 blender-live-quick-look-bend = アバタータブと同じ曲げ：肘 { $elbows }°、膝 { $knees }°
 blender-live-undo = 元に戻す

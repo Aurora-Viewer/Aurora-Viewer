@@ -318,11 +318,11 @@ window, the footer reminds you that only you see the preview.
   The Fit lab works with the preview stopped. Then the shape transfer
   (below).
 - **Setup**: **Get started** (until a first search or a first connection),
-  the plugin in each Blender found with its action (**Up to date** has
+  the plug-in in each Blender found with its action (**Up to date** has
   Reinstall beside it), **Search for Blender** and **Install in Blender**,
-  the Maya plugin, the manual ZIP, and the folded **Connection** (the port,
+  the Maya plug-in, the manual ZIP, and the folded **Connection** (the port,
   which changes only while the preview is off, and **Remove meshes**). A dot
-  on the tab says that a Blender found has an older plugin.
+  on the tab says that a Blender found has an older plug-in.
 
 Click an object's eye to hide it temporarily; showing it again displays its
 latest geometry and materials.
