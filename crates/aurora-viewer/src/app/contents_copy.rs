@@ -222,32 +222,19 @@ impl ContentsCopies {
 }
 
 impl App {
-    /// Removes items listed in the Open window (asked or confirmed): only
-    /// those still listed, from an object whose contents may still be removed
-    /// (`contents_delete::delete_now` for Build › Contents). The selection
-    /// empties only now, so a Cancel keeps it, as in Firestorm.
+    /// Removes items listed in the Open window (asked or confirmed):
+    /// `contents_delete::delete_open_now`, then the window's selection
+    /// empties, only now, so a Cancel keeps it, as in Firestorm.
     fn remove_open_contents(
         &mut self,
         object: uuid::Uuid,
         ids: &[uuid::Uuid],
     ) -> Result<(), crate::build::ui::contents_delete::CantModify> {
-        let Some(idx) = self.world.objects.index_of_uuid(&object) else {
-            return Ok(());
-        };
-        if !self.build.contents_removable(&self.world, idx) {
-            return Err(crate::build::ui::contents_delete::CantModify);
+        let open = self.interactions.contents.as_mut();
+        if crate::build::ui::contents_delete::delete_open_now(&mut self.build, &self.world, open, object, ids)? {
+            ui::object_actions::contents_deselect(&self.egui_ctx, object);
+            self.flush_build();
         }
-        let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
-            return Ok(());
-        };
-        let Some(Ok(items)) = &mut c.result else { return Ok(()) };
-        let listed: Vec<uuid::Uuid> = ids.iter().filter(|id| items.iter().any(|item| item.id == **id)).copied().collect();
-        for id in &listed {
-            self.build.remove_item(&self.world, idx, *id);
-        }
-        items.retain(|item| !listed.contains(&item.id));
-        ui::object_actions::contents_deselect(&self.egui_ctx, object);
-        self.flush_build();
         Ok(())
     }
 

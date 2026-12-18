@@ -116,6 +116,43 @@ pub fn delete_now(tool: &mut BuildTool, world: &World, object: Uuid, items: &[Uu
     Ok(())
 }
 
+/// `delete_now` for the Open window (`open`: its listing, if it is open):
+/// the same re-check of the object (`contents_removable`), then only the
+/// items that window still lists go, from the simulator and from its list.
+/// `Ok(true)` once that window's list is reached, for its selection to empty
+/// (`App::remove_open_contents`); a Cancel never gets here, so it keeps the
+/// selection, as in Firestorm.
+pub fn delete_open_now(
+    tool: &mut BuildTool,
+    world: &World,
+    open: Option<&mut crate::interaction::Contents>,
+    object: Uuid,
+    items: &[Uuid],
+) -> Result<bool, CantModify> {
+    let Some(idx) = world.objects.index_of_uuid(&object) else {
+        return Ok(false);
+    };
+    if !tool.contents_removable(world, idx) {
+        return Err(CantModify);
+    }
+    let Some(contents) = open.filter(|c| c.target.object == object) else {
+        return Ok(false);
+    };
+    let Some(Ok(shown)) = &mut contents.result else {
+        return Ok(false);
+    };
+    let listed: Vec<Uuid> = items
+        .iter()
+        .filter(|id| shown.iter().any(|item| item.id == **id))
+        .copied()
+        .collect();
+    for id in &listed {
+        tool.remove_item(world, idx, *id);
+    }
+    shown.retain(|item| !listed.contains(&item.id));
+    Ok(true)
+}
+
 /// Drops a question whose window is gone: Build › Contents (its section,
 /// second section or detached window) no longer showing that object's
 /// contents, or the Open window closed or opened on another object
