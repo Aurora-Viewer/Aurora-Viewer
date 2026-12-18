@@ -229,9 +229,9 @@ What each part tells the one who fixes it:
   new device, gave up`). The reasons are fixed words: the new device was
   lost while the renderer started, its start panicked, no new window, no
   card opened, the card refused the device, the surface was refused, video
-  memory full, a card lacking a feature. Without the row a report says a
-  reset and no recovery, never that one was tried nor how it failed. The
-  error's own text stays on your PC.
+  memory full, a card lacking a feature. The row is there only when a
+  start failed: a recovery whose first start worked has the "GPU
+  recoveries" row alone. The error's own text stays on your PC.
 - **Overlay hooks**: the overlay or capture programs that injected their
   hook into the viewer during the session (Discord, Steam, RivaTuner, OBS
   game capture), named from the viewer's fixed list only (Windows).
