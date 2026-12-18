@@ -357,7 +357,9 @@ closed issue is not a reference: a crash that comes back after its fix
 opens a new issue. "Run workflow" with an issue number triages it again,
 for example once the symbols of its version are published. Runs take
 turns, one at a time: a report is never closed against a reference
-that another run is triaging again. Locally, on a
+that another run is triaging again. Start "Run workflow" from `main`:
+a run from a branch whose workflow has no `crash-triage` concurrency
+group does not wait its turn. Locally, on a
 crash session's `public-report.md` and an unzipped symbol file:
 `./scripts/crash-triage.ps1 -ReportFile <public-report.md> -SymbolFile <aurora_viewer.sym>`
 prints the section, title and signature without writing to GitHub.
