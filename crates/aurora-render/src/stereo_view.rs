@@ -62,7 +62,20 @@ pub struct Anchor {
     /// World translation accumulated only by artificial rig changes.
     correction: Vec3,
     mode: Option<RigMode>,
+    /// The tracked head position the anchor was taken at: the centre the
+    /// tracked positions are scaled about (`set_view_scale`).
+    origin: Vec3,
+    /// Real metres to world metres for the tracked positions (eye
+    /// separation, lean, room-scale steps): 1 / the world scale.
+    shrink: f32,
+    /// World metres added to the eyes' height, in First person only.
+    lift: f32,
 }
+
+/// The world scale's bounds (`Anchor::set_view_scale`).
+pub const WORLD_SCALE: std::ops::RangeInclusive<f32> = 0.1..=10.0;
+/// The eye height offset's bounds, in metres.
+pub const EYE_HEIGHT: std::ops::RangeInclusive<f32> = -0.5..=0.5;
 #[derive(Debug, Clone, Copy)]
 pub struct EyeView {
     pub view: Mat4,
@@ -108,7 +121,49 @@ impl Anchor {
             rig: level_view.inverse(),
             correction: Vec3::ZERO,
             mode: None,
+            origin: initial_head.position,
+            shrink: 1.0,
+            lift: 0.0,
         })
+    }
+
+    /// How big the world looks and where the eyes sit (Aurora's own:
+    /// Firestorm has no VR). A `world_scale` above 1 makes the world look
+    /// bigger: the eyes' separation and every tracked move are shrunk by it,
+    /// about the head's reference, so the stereo depth, the lean and the
+    /// room-scale steps all agree. `eye_height` raises (or lowers) the eyes in
+    /// First person. Out-of-range or broken values are
+    /// bounded; 1 and 0 draw the headset 1:1.
+    pub fn set_view_scale(&mut self, world_scale: f32, eye_height: f32) {
+        let scale = if world_scale.is_finite() {
+            world_scale.clamp(*WORLD_SCALE.start(), *WORLD_SCALE.end())
+        } else {
+            1.0
+        };
+        self.shrink = 1.0 / scale;
+        self.lift = if eye_height.is_finite() {
+            eye_height.clamp(*EYE_HEIGHT.start(), *EYE_HEIGHT.end())
+        } else {
+            0.0
+        };
+    }
+
+    /// A tracked pose with its position scaled about the reference head.
+    fn scaled(&self, pose: Pose) -> Pose {
+        Pose {
+            position: self.origin + (pose.position - self.origin) * self.shrink,
+            orientation: pose.orientation,
+        }
+    }
+
+    /// The eye height offset, in world metres: First person only, where the
+    /// eyes are the avatar's; Avatar mode's camera and the flycam are not.
+    fn lift(&self) -> Vec3 {
+        if matches!(self.mode, Some(RigMode::FirstPerson)) {
+            Vec3::Z * self.lift
+        } else {
+            Vec3::ZERO
+        }
     }
     /// Follow artificial translation/yaw without cancelling physical head motion.
     pub fn follow(&mut self, view: Mat4) -> Option<()> {
@@ -131,6 +186,7 @@ impl Anchor {
     /// Free rigs turn at the tracked head; Avatar offsets turn with its rig.
     pub fn follow_head(&mut self, view: Mat4, head: Pose, mode: RigMode) -> Option<()> {
         head.matrix()?;
+        let head = self.scaled(head);
         let tracked_head = self.tracking.transform_point3(head.position);
         if !tracked_head.is_finite() {
             return None;
@@ -171,6 +227,7 @@ impl Anchor {
     pub fn recenter_first_person(&mut self, head: Pose) -> Option<()> {
         let rig = self.rig;
         let mut next = Self::new(rig.inverse(), head)?;
+        (next.shrink, next.lift) = (self.shrink, self.lift);
         next.mode = Some(RigMode::FirstPerson);
         next.recenter_position(head)?;
         *self = next;
@@ -180,6 +237,7 @@ impl Anchor {
     /// Recenter translation at the current cyclopean head without rotating it.
     pub fn recenter_position(&mut self, head: Pose) -> Option<()> {
         head.matrix()?;
+        let head = self.scaled(head);
         let offset = self.rig.transform_vector3(self.tracking.transform_point3(head.position));
         if !offset.is_finite() {
             return None;
@@ -190,7 +248,7 @@ impl Anchor {
 
     pub fn head_position(&self, pose: Pose) -> Option<Vec3> {
         pose.matrix()?;
-        let position = (self.rig * self.tracking).transform_point3(pose.position) + self.correction;
+        let position = (self.rig * self.tracking).transform_point3(self.scaled(pose).position) + self.correction + self.lift();
         position.is_finite().then_some(position)
     }
 
@@ -200,7 +258,7 @@ impl Anchor {
     }
 
     pub fn eye(self, pose: Pose, fov: Fov, near: f32) -> Option<EyeView> {
-        let world = Mat4::from_translation(self.correction) * self.rig * self.tracking * pose.matrix()?;
+        let world = Mat4::from_translation(self.correction + self.lift()) * self.rig * self.tracking * self.scaled(pose).matrix()?;
         Some(EyeView {
             view: world.inverse(),
             projection: fov.projection(near)?,
@@ -234,6 +292,75 @@ mod tests {
             position: head.position + head.orientation * Vec3::X * offset,
             orientation: head.orientation * Quat::from_rotation_y(cant),
         }
+    }
+
+    #[test]
+    fn world_scale_shrinks_the_eye_separation_and_the_lean_alike() {
+        let view = rig_view(Vec3::new(8.0, 5.0, 3.0), 0.6);
+        let head = pose(Vec3::new(0.1, 1.6, -0.2));
+        let separation = |anchor: &Anchor| {
+            let left = anchor.eye(eye_pose(head, -0.032, 0.0), fov(), 0.1).expect("left").position;
+            let right = anchor.eye(eye_pose(head, 0.032, 0.0), fov(), 0.1).expect("right").position;
+            left.distance(right)
+        };
+        let lean = |anchor: &Anchor| {
+            let still = anchor.eye(head, fov(), 0.1).expect("head").position;
+            let leaned = anchor.eye(pose(head.position + Vec3::X * 0.2), fov(), 0.1).expect("lean").position;
+            still.distance(leaned)
+        };
+        let mut anchor = Anchor::new(view, head).expect("anchor");
+        anchor.follow_head(view, head, RigMode::FirstPerson).expect("follow");
+        assert!((separation(&anchor) - 0.064).abs() < 1e-4, "1:1 by default");
+        let reference = anchor.eye(head, fov(), 0.1).expect("head").position;
+        anchor.set_view_scale(1.25, 0.0);
+        assert!((separation(&anchor) - 0.064 / 1.25).abs() < 1e-4);
+        assert!((lean(&anchor) - 0.2 / 1.25).abs() < 1e-4);
+        // the reference head stays where it was: no jump when the scale changes
+        assert!(anchor.eye(head, fov(), 0.1).expect("head").position.abs_diff_eq(reference, 1e-4));
+        // a rotation alone is untouched
+        let turned = Pose {
+            orientation: Quat::from_rotation_y(0.7),
+            ..head
+        };
+        let eye = anchor.eye(turned, fov(), 0.1).expect("turned");
+        assert!(eye.position.abs_diff_eq(reference, 1e-4));
+        // broken or extreme values are bounded
+        anchor.set_view_scale(f32::NAN, f32::NAN);
+        assert!((separation(&anchor) - 0.064).abs() < 1e-4);
+        anchor.set_view_scale(100.0, 0.0);
+        assert!((separation(&anchor) - 0.064 / WORLD_SCALE.end()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn eye_height_raises_the_eyes_in_first_person_only() {
+        let view = rig_view(Vec3::new(8.0, 5.0, 3.0), 0.6);
+        let head = pose(Vec3::Y * 1.6);
+        let mut avatar = Anchor::new(view, head).expect("anchor");
+        avatar.follow_head(view, head, RigMode::Avatar).expect("avatar");
+        let behind = avatar.eye(head, fov(), 0.1).expect("eye").position;
+        avatar.set_view_scale(1.0, 0.1);
+        assert!(
+            avatar.eye(head, fov(), 0.1).expect("eye").position.abs_diff_eq(behind, 1e-5),
+            "Avatar mode has no eye height"
+        );
+        let mut anchor = Anchor::new(view, head).expect("anchor");
+        anchor.follow_head(view, head, RigMode::FirstPerson).expect("follow");
+        let before = anchor.eye(head, fov(), 0.1).expect("eye").position;
+        anchor.set_view_scale(1.0, 0.1);
+        let raised = anchor.eye(head, fov(), 0.1).expect("eye").position;
+        assert!((raised - before).abs_diff_eq(Vec3::Z * 0.1, 1e-5));
+        assert!(anchor.head_position(head).expect("head").abs_diff_eq(raised, 1e-5));
+        anchor.set_view_scale(1.0, 3.0);
+        assert!((anchor.eye(head, fov(), 0.1).expect("eye").position.z - before.z - EYE_HEIGHT.end()).abs() < 1e-5);
+        anchor.follow_head(view, head, RigMode::Flycam).expect("flycam");
+        let flycam = anchor.eye(head, fov(), 0.1).expect("eye").position;
+        assert!((flycam.z - before.z).abs() < 1e-4, "the flycam has no eye height");
+        // carried over a first-person recentre
+        anchor.set_view_scale(1.5, 0.1);
+        anchor.recenter_first_person(head).expect("recenter");
+        let left = anchor.eye(eye_pose(head, -0.032, 0.0), fov(), 0.1).expect("left").position;
+        let right = anchor.eye(eye_pose(head, 0.032, 0.0), fov(), 0.1).expect("right").position;
+        assert!((left.distance(right) - 0.064 / 1.5).abs() < 1e-4);
     }
 
     #[test]

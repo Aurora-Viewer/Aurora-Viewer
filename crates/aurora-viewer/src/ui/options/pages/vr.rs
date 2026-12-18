@@ -25,6 +25,20 @@ pub fn page(cx: &mut Cx) {
             0.0..=2.0,
             "",
         );
+        cx.slider_log(
+            tr!("vr-world-scale"),
+            tr!("vr-world-scale-help"),
+            &field!(camera.vr.world_scale),
+            aurora_render::stereo_view::WORLD_SCALE,
+            "×",
+        );
+        cx.slider(
+            tr!("vr-eye-height"),
+            tr!("vr-eye-height-help"),
+            &field!(camera.vr.eye_height),
+            aurora_render::stereo_view::EYE_HEIGHT,
+            " m",
+        );
         cx.row_with(
             tr!("vr-resolution"),
             tr!("vr-resolution-help"),
