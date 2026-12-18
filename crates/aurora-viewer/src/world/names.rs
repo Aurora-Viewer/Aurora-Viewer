@@ -21,6 +21,8 @@
 //   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2001-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, Resident name toggle) and Tonya
+//     Souther (FS:TS, legacy usernames in name tags)
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only
@@ -806,7 +808,9 @@ impl AvatarNames {
         }
     }
 
-    /// importFile.
+    /// importFile, read without waiting for a save under way: the file is published
+    /// whole, so a read sees the last copy or the new one, and names missing
+    /// from the last one are asked of the server as usual.
     pub fn load(&mut self, path: &Path) {
         let Ok(bytes) = std::fs::read(path) else {
             return;
@@ -842,12 +846,20 @@ impl AvatarNames {
         }
         let mut data = Llsd::new_map();
         data.insert("agents", agents);
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(path, aurora_llsd::to_xml(&data)) {
-            log::warn!("avatar name cache not saved: {e}");
-        }
+        // published whole: a write cut short (two viewers ending at once, a
+        // crash) left a truncated file, which `load` then removed with every
+        // name in it. Written by the save thread (saves.rs), which waits for
+        // a file another program holds; no disk flush, as before: it is a
+        // cache.
+        let (path, bytes) = (path.to_owned(), aurora_llsd::to_xml(&data));
+        crate::saves::replace(path.clone(), move || {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = crate::atomic_file::publish(&path, &bytes) {
+                log::warn!("avatar name cache not saved: {e}");
+            }
+        });
     }
 }
 

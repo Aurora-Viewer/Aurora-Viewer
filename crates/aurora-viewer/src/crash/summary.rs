@@ -10,6 +10,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use super::LOSS_CHAIN_S;
+use super::native::{WALK_STARTED, WalkEnd};
 
 /// Recognised by the repository's crash triage.
 pub const MARKER: &str = "<!-- aurora-crash v1 -->";
@@ -38,6 +39,27 @@ const RESTART_WINDOW: u64 = 180;
 /// log line, so at least that long before the end.
 const LATE_FREEZE: u64 = 60;
 
+/// The Startup step row, from the watchdog's note of how far the start
+/// went (`start_step`, `start_pipelines`, `watchdog::start_lines`): fixed
+/// words only, a value of another shape tells nothing.
+fn start_step(step: Option<&str>, pipelines: Option<&str>) -> Option<String> {
+    let made = pipelines.and_then(|pipelines| {
+        let (made, expected) = pipelines.split_once('/')?;
+        Some((made.parse::<u32>().ok()?, expected.parse::<u32>().ok()?))
+    });
+    Some(match step? {
+        "starting" => "before the renderer".to_owned(),
+        "gpu-device" => "opening the graphics card".to_owned(),
+        "pipelines" => match made {
+            // the count expected is the last start's on this card
+            Some((made, expected)) => format!("making the render pipelines ({made} of about {expected})"),
+            None => "making the render pipelines".to_owned(),
+        },
+        "ready" => "renderer ready, no frame shown yet".to_owned(),
+        _ => return None,
+    })
+}
+
 /// A state row's value as the report shows it.
 fn shown(key: &str, value: String) -> String {
     if key == "loss_cause" && value == "other" {
@@ -52,7 +74,16 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let (native_text, panic, freeze_text) = (text("native.txt"), text("panic.txt"), text("freeze.txt"));
     let native = (!native_text.trim().is_empty()).then(|| Stack::parse(&native_text));
     let freeze = threads(&freeze_text);
-    let stall = threads(&text("gpu-stall.txt"));
+    // the last freeze the window came out of, shown only when Windows ended
+    // the window soon after (the Window row) and only for the freeze that
+    // row tells (its number in the session), with no later one begun
+    let answered_text = text(super::watchdog::FREEZE_ANSWERED);
+    let answered_freeze = threads(&answered_text);
+    let stall_text = text("gpu-stall.txt");
+    let stall = threads(&stall_text);
+    // a start that showed no window, given only when the window was never
+    // shown (the Window row)
+    let start = threads(&text(super::watchdog::START_STACKS));
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
@@ -87,7 +118,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         .and_then(|code| code.trim().strip_prefix("0x").and_then(hex32));
     // A failed allocation counts only when the process then failed fast (or
     // nobody saw how it ended): one that was handled leaves a note too.
-    let oom = out_of_memory(&text("oom.txt")).filter(|_| matches!(exit_code, None | Some(FAST_FAIL)));
+    // Nor does one before the window was given up, which ended the session.
+    let window_refused = super::ended_window_refused(dir);
+    let oom = out_of_memory(&text("oom.txt")).filter(|_| !window_refused && matches!(exit_code, None | Some(FAST_FAIL)));
     let (reason, title_reason) = if !panic.trim().is_empty() {
         ("Rust panic".to_owned(), "Rust panic".to_owned())
     } else if let Some((size, _)) = &oom {
@@ -101,6 +134,11 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         (format!("Native exception 0x{code:08X}"), format!("native exception 0x{code:08X}"))
     } else if let Some((number, name)) = native_text.lines().next().and_then(native_signal) {
         (format!("Native signal {name} ({number})"), format!("native signal {name}"))
+    } else if window_refused {
+        (
+            "Window refused by the graphics driver".to_owned(),
+            "window refused by the graphics driver".to_owned(),
+        )
     } else if dir.join("failure.txt").exists() {
         // Its text is an error chain with paths: the kind alone is public.
         (
@@ -179,6 +217,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
+    // with its stacks: they show what held the window (#5718)
+    let mut answered_late = false;
+    let mut never_shown = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -187,15 +228,23 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
             Some(_) => match answered {
-                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => format!(
-                    "answering again {} s before the end, after not answering for about {after_s} s",
-                    end - at
-                ),
+                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => {
+                    answered_late = true;
+                    format!(
+                        "answering again {} s before the end, after not answering for about {after_s} s",
+                        end - at
+                    )
+                }
                 _ => "answering until the end".to_owned(),
             },
             None => "never shown".to_owned(),
         };
+        never_shown = window == "never shown";
         rows.push(("Window", window));
+        // where a start that never showed its window stood (#3351, #5923)
+        if never_shown && let Some(step) = start_step(value("start_step"), value("start_pipelines")) {
+            rows.push(("Startup step", step));
+        }
     }
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
@@ -271,14 +320,13 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             // the same filter as the Last state rows: a value the watchdog
             // wrote is published only in a known shape
             loss_value("preset").and_then(state_value).as_deref(),
-            gpu.as_deref().and_then(driver_version),
+            gpu.as_deref().and_then(|gpu| driver_version(gpu, installed_driver_in(&head))),
             !text("overlay-hooks.txt").trim().is_empty(),
         );
         // right under the crash's kind, whichever rows come before it
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    let stall_text = text("gpu-stall.txt");
     if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
@@ -350,6 +398,58 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(xr) = xr_runtime_in(&head, &tail) {
         rows.push(("XR runtime", xr));
     }
+    // The panic's own stack when there is one, else the exception's, else
+    // the render thread's held in the GPU, else the frozen threads' (the
+    // main thread's first: the one the triage reads), else those of a
+    // start that never showed its window, else those of the freeze the
+    // window came out of just before Windows ended it.
+    let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
+    let oom = oom.map(|(_, stack)| stack);
+    let fault_stack = panic.or(oom).or(native);
+    // A walk cut short before its first frame has nothing to show, but
+    // still says so when no thread's stack takes its place.
+    let fault_walk = fault_stack.as_ref().map_or(Walk::Unknown, |stack| stack.walk);
+    let mut from_answered = false;
+    let mut from_start = false;
+    let stacks: Vec<(Option<&str>, Stack)> = match fault_stack.filter(|stack| !stack.frames.is_empty()) {
+        Some(stack) => vec![(None, stack)],
+        None => {
+            let threads = if !stall.is_empty() {
+                stall
+            // (no freeze at the end, even one whose stacks could not be read)
+            } else if freeze_text.trim().is_empty() && never_shown {
+                // the start's, which ends where the window never showed
+                from_start = !start.is_empty();
+                start
+            // only with no live freeze nor stall, even one whose stacks
+            // could not be read (its file holds its header then), and
+            // for the freeze the Window row tells, by its number, while no
+            // later one began: an earlier one's, left by a viewer ended
+            // between the two files or by a file that could not be
+            // replaced or removed, never shows as a later one's
+            } else if freeze_text.trim().is_empty()
+                && stall_text.trim().is_empty()
+                && answered_late
+                && number("answered_freeze").is_some_and(|id| {
+                    super::watchdog::freezes_begun(dir) == Some(id) && super::watchdog::freeze_number(&answered_text) == Some(id)
+                })
+            {
+                from_answered = !answered_freeze.is_empty();
+                answered_freeze
+            } else {
+                freeze
+            };
+            threads
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+                .collect()
+        }
+    };
+    // How the walk of the first stack, the one the triage signs, ended.
+    if let Some(walk) = walk_row(stacks.first().map_or(fault_walk, |(_, stack)| stack.walk)) {
+        rows.push(("Stack walk", walk.into()));
+    }
     if record.demo {
         rows.push(("Demo session", "yes".into()));
     }
@@ -369,23 +469,18 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(code) = os_error {
         body.push_str(&format!("OS error: `{}`\n", os_error_text(code)));
     }
-    // The panic's own stack when there is one, else the exception's, else
-    // the render thread's held in the GPU, else the frozen threads' (the
-    // main thread's first: the one the triage reads).
-    let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
-    let oom = oom.map(|(_, stack)| stack);
-    let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
-        Some(stack) => vec![(None, stack)],
-        None => if stall.is_empty() { freeze } else { stall }
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-            .collect(),
-    };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
             Some(name) => body.push_str(&format!("\n### Stack ({name} thread)\n\n```text\n")),
+            // the crash stays an unexpected shutdown: the stacks are what
+            // held the window, not where the process ended
+            None if from_answered => {
+                body.push_str("\n### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n")
+            }
+            None if from_start => {
+                body.push_str("\n### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n")
+            }
             None => body.push_str("\n### Stack\n\n```text\n"),
         }
         for (index, frame) in stack.trimmed().iter().enumerate() {
@@ -586,7 +681,10 @@ fn vram_headroom(value: &str) -> Option<u8> {
     (budget > 0 && used <= budget).then(|| (((budget - used) * 100) / budget).min(100) as u8)
 }
 
-fn driver_version(gpu: &str) -> Option<String> {
+/// The GPU's vendor and driver version for the risk factors, from the GPU
+/// line; else Windows' version of the driver (`installed`, the driver
+/// check's line), which Intel's Vulkan driver gives instead of its own.
+fn driver_version(gpu: &str, installed: Option<&str>) -> Option<String> {
     let lower = gpu.to_ascii_lowercase();
     let vendor = if lower.contains("nvidia") {
         "NVIDIA"
@@ -597,16 +695,38 @@ fn driver_version(gpu: &str) -> Option<String> {
     } else {
         return None;
     };
-    let tail = gpu.split("driver ").nth(1)?;
+    // the driver field of the GPU line (`… (Vulkan, driver <name> <info>,
+    // memory …)`, aurora-render's main_thread.rs): after its first "driver ",
+    // which AMD's Windows name repeats ("AMD proprietary driver 26.3.1"),
+    // and before the memory field, whose "0 MB" read as Intel's version
+    // when its driver gives none ("Intel Corporation Intel driver")
+    let tail = gpu
+        .split_once("driver ")
+        .and_then(|(_, tail)| tail.split(',').next())
+        .unwrap_or_default();
     // the leading digits and points of the first token that starts with a
     // digit: `26.2.5` from Mesa's `26.2.5-arch3.1`, a distribution's suffix
-    let version = tail.split_whitespace().find_map(|token| {
-        let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
-        let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
-        let token = token[..end].trim_end_matches('.');
-        (!token.is_empty() && token.len() <= 24).then_some(token)
-    })?;
+    let version = tail
+        .split_whitespace()
+        .find_map(|token| {
+            let token = token.trim_start_matches(|c: char| !c.is_ascii_digit());
+            let end = token.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(token.len());
+            let token = token[..end].trim_end_matches('.');
+            (!token.is_empty() && token.len() <= 24).then_some(token)
+        })
+        .or(installed)?;
     Some(format!("{vendor} driver {version}"))
+}
+
+/// Windows' version of the graphics driver, from the driver check's line
+/// (`graphics driver: <driver>, installed 2024-03-12 as 31.0.101.5333: …`,
+/// app/driver_check.rs, Windows only), in the start of the session log.
+fn installed_driver_in(log: &str) -> Option<&str> {
+    let (_, line) = log.lines().find_map(|line| line.split_once("] graphics driver: "))?;
+    let (_, version) = line.split_once(", installed ")?.1.split_once(" as ")?;
+    let version = version.split(':').next()?.trim();
+    let digits = version.chars().all(|c| c.is_ascii_digit() || c == '.') && version.contains(|c: char| c.is_ascii_digit());
+    (digits && version.len() <= 24).then_some(version)
 }
 
 /// The GPU device losses the session recovered from (`gpu-recoveries.txt`:
@@ -1158,6 +1278,42 @@ struct Stack {
     fault: Option<String>,
     frames: Vec<String>,
     modules: Vec<String>,
+    walk: Walk,
+}
+
+/// How the walk of a stack ended, as its file says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Walk {
+    /// No `Stack walk:` line: written by a build that did not write them.
+    Unknown,
+    /// Begun, with no end after it: the crash handler stopped while
+    /// writing the stack, which holds only the frames written before.
+    CutShort,
+    Ended(WalkEnd),
+}
+
+/// The `Stack walk` row a stack file's `text` publishes, for the writers'
+/// tests: what they write is what this reads.
+#[cfg(test)]
+pub(super) fn published_walk(text: &str) -> Option<&'static str> {
+    walk_row(Stack::parse(text).walk)
+}
+
+/// The `Stack walk` row of the report: fixed text only, the triage reads
+/// its first words (`scripts/tools/crash-triage.ps1`, `Read-CrashReport`).
+fn walk_row(walk: Walk) -> Option<&'static str> {
+    Some(match walk {
+        Walk::Unknown => return None,
+        Walk::CutShort => "cut short: the crash handler stopped while writing it",
+        Walk::Ended(WalkEnd::Finished) => "finished",
+        Walk::Ended(WalkEnd::Limit) => "stopped early: at the frame limit",
+        Walk::Ended(WalkEnd::FrameCheck) => "stopped early: a frame base outside the stack",
+        Walk::Ended(WalkEnd::Stuck) => "stopped early: the stack did not move",
+        Walk::Ended(WalkEnd::LeftStack) => "stopped early: a frame outside the stack",
+        Walk::Ended(WalkEnd::NoModule) => "stopped early: a frame in no module",
+        Walk::Ended(WalkEnd::NoCaller) => "stopped early: no return address on the stack",
+        Walk::Ended(WalkEnd::NotUnwound) => "stopped early: not unwound past the caller",
+    })
 }
 
 impl Stack {
@@ -1166,6 +1322,7 @@ impl Stack {
             fault: None,
             frames: Vec::new(),
             modules: Vec::new(),
+            walk: Walk::Unknown,
         };
         #[derive(PartialEq)]
         enum Section {
@@ -1174,7 +1331,29 @@ impl Stack {
             Modules,
         }
         let mut section = Section::Other;
+        let mut reached_stack = false;
         for line in text.lines() {
+            // `panic.txt` is appended to: a later panic's header, frames
+            // and walk are its own, also when the first record has no end
+            // line (its walk then stays cut short). A header counts only
+            // once this record's stack began: before it, the line is the
+            // panic's own message, which is written as it stands.
+            if reached_stack && line.starts_with("Rust panic: ") {
+                break;
+            }
+            reached_stack |= line == WALK_STARTED || line == "Native stack (modules):";
+            if line == WALK_STARTED {
+                if stack.walk != Walk::Unknown {
+                    break;
+                }
+                (stack.walk, section) = (Walk::CutShort, Section::Other);
+                continue;
+            }
+            // The first end line ends the stack.
+            if let Some(end) = WalkEnd::from_line(line) {
+                stack.walk = Walk::Ended(end);
+                break;
+            }
             match line {
                 "Native stack (modules):" => section = Section::Frames,
                 "Modules:" => section = Section::Modules,
@@ -1268,6 +1447,34 @@ fn panic_location(line: &str) -> Option<String> {
         .then(|| format!("{file}:{row}:{column}"))
 }
 
+/// A line of a panic's message that `Stack::parse` would read as part of
+/// the stack: a walk line, a later panic's header, a fault or a section
+/// heading. The panic hook writes such a line indented (`quoted_message`),
+/// so a message never ends, starts or replaces the stack written after it.
+fn reserved_line(line: &str) -> bool {
+    ["Stack walk: ", "Rust panic: ", "Fault: "]
+        .iter()
+        .any(|prefix| line.starts_with(prefix))
+        || matches!(line, "Native stack (modules):" | "Modules:")
+}
+
+/// A panic's message as the hook writes it to `panic.txt`: each line
+/// `Stack::parse` reads (`reserved_line`) is indented by two spaces, the
+/// others stay as they are.
+pub(super) fn quoted_message(message: &str) -> String {
+    let mut out = String::with_capacity(message.len() + 8);
+    for (index, line) in message.split('\n').enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if reserved_line(line.strip_suffix('\r').unwrap_or(line)) {
+            out.push_str("  ");
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 /// The operating system's error number named by the message of the first
 /// panic of `panic.txt`: `Os { code: 10022, kind: … }` when the panic
 /// printed a `std::io::Error` with `{:?}` (tokio's "unexpected error when
@@ -1284,7 +1491,7 @@ fn panic_os_error(panic: &str) -> Option<i32> {
                 .trim_start()
                 .split_once(": ")
                 .is_some_and(|(index, _)| !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()));
-            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):"
+            !frame && !line.starts_with("Rust panic: ") && *line != "Native stack (modules):" && *line != WALK_STARTED
         })
         .filter_map(os_error_code)
         .last()
@@ -1841,6 +2048,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_window_has_its_own_title_and_other_failures_stay_private() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("failure.txt"), super::super::WINDOW_REFUSED).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(
+            summary.body.contains("| Crash | Window refused by the graphics driver |"),
+            "{}",
+            summary.body
+        );
+        // an allocation that failed earlier and was handled is not the cause
+        std::fs::write(dir.join("oom.txt"), OOM).unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: window refused by the graphics driver (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("Out of memory ("), "{}", summary.body);
+        std::fs::remove_file(dir.join("oom.txt")).unwrap();
+        // any other failure: the kind alone, never its text
+        std::fs::write(dir.join("failure.txt"), "Viewer startup / event loop error: PRIVATE_TEXT").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: startup or event loop failure (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("PRIVATE_TEXT"), "{}", summary.body);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_device_lost_at_startup_has_its_own_title_and_says_why() {
         let (dir, record) = session();
         std::fs::write(dir.join("gpu-lost.txt"), super::super::GPU_LOST_AT_START).unwrap();
@@ -2012,6 +2244,263 @@ mod tests {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// As crash/native.rs writes a call to an address where no code is:
+    /// the stack is unwound from the fault, so the address comes first,
+    /// then the caller, with none of the exception filter's frames. The
+    /// fault and its caller are written, raw and by module, before the
+    /// frames below them are unwound; those follow in a part of their own.
+    const NO_MODULE: &str = "Native exception 0xC0000005\nFault address: 0x000001F2A0B4C000\nNative stack (addresses):\n00: 0x000001F2A0B4C000\n01: 0x00007FF6A1B2C3D4\nFault: ?\nNative stack (modules):\n00: ?\n01: aurora_viewer+0x1b2c3d4\nModules:\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\n";
+    const NO_MODULE_BELOW: &str = "02: 0x00007FF6A1B00010\n03: 0x00007FFB12345678\nNative stack (modules):\n02: aurora_viewer+0x1b00010\n03: KERNEL32+0x5678\nModules:\nKERNEL32 id=0123456789ABCDEF0123456789ABCDEF1 code=6712ABCD3f0000\n";
+
+    #[test]
+    fn a_native_crash_in_no_module_publishes_the_code_that_called_it() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), format!("{NO_MODULE}{NO_MODULE_BELOW}")).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let summary = build(&record, &dir);
+        assert_eq!(summary.title, "Crash: native exception 0xC0000005 (0.7.1+3.gabcdef)");
+        let body = &summary.body;
+        assert!(
+            body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n02 aurora_viewer+0x1b00010\n03 KERNEL32+0x5678\n"),
+            "{body}"
+        );
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
+        assert!(body.contains("KERNEL32 id=0123456789ABCDEF0123456789ABCDEF1"), "{body}");
+        assert!(!body.contains("0x000001F2") && !body.contains("0x00007FF"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_native_crash_in_no_module_keeps_its_caller_when_the_walk_below_fails() {
+        // The unwind of the frames below faulted in the filter: the file
+        // ends after the fault and its caller.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), NO_MODULE).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        assert!(body.contains("00 ?\n01 aurora_viewer+0x1b2c3d4\n"), "{body}");
+        assert!(body.contains("aurora_viewer id=FEDCBA9876543210FEDCBA98765432101"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// `NO_MODULE` as a build that writes how the walk ended writes it:
+    /// the line that says the walk began, before the stack.
+    fn begun(native: &str) -> String {
+        native.replacen(
+            "\nNative stack (addresses):\n",
+            "\nStack walk: started\nNative stack (addresses):\n",
+            1,
+        )
+    }
+
+    /// The `Stack walk` row of a native crash whose file is `native`.
+    fn walk_row_of(native: &str) -> Option<String> {
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), native).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            body.matches("| Stack walk |").count(),
+            usize::from(body.contains("| Stack walk |")),
+            "{body}"
+        );
+        body.lines()
+            .find_map(|line| line.strip_prefix("| Stack walk | ")?.strip_suffix(" |").map(str::to_owned))
+    }
+
+    #[test]
+    fn a_stack_that_began_with_no_end_is_published_as_cut_short() {
+        assert_eq!(
+            walk_row_of(&begun(NO_MODULE)).as_deref(),
+            Some("cut short: the crash handler stopped while writing it")
+        );
+        // The handler stopped after the frames below, before the end line.
+        assert_eq!(
+            walk_row_of(&format!("{}{NO_MODULE_BELOW}", begun(NO_MODULE))).as_deref(),
+            Some("cut short: the crash handler stopped while writing it")
+        );
+    }
+
+    #[test]
+    fn a_stack_published_with_how_its_walk_ended() {
+        let whole = format!("{}{NO_MODULE_BELOW}", begun(NO_MODULE));
+        assert_eq!(walk_row_of(&format!("{whole}Stack walk: finished\n")).as_deref(), Some("finished"));
+        assert_eq!(
+            walk_row_of(&format!("{whole}Stack walk: stopped early (frame base outside the stack)\n")).as_deref(),
+            Some("stopped early: a frame base outside the stack")
+        );
+        // Fault and caller alone, the walk below ended at once.
+        assert_eq!(
+            walk_row_of(&format!("{}Stack walk: stopped early (frame in no module)\n", begun(NO_MODULE))).as_deref(),
+            Some("stopped early: a frame in no module")
+        );
+    }
+
+    #[test]
+    fn a_stack_written_without_walk_lines_has_no_walk_row() {
+        // A build before them: neither line, nothing said.
+        assert_eq!(walk_row_of(NO_MODULE), None);
+        assert_eq!(walk_row_of(&format!("{NO_MODULE}{NO_MODULE_BELOW}")), None);
+        assert_eq!(walk_row_of(NATIVE), None);
+        // An end line that is none of ours is not read as one.
+        assert_eq!(walk_row_of(&format!("{NO_MODULE}Stack walk: done\n")), None);
+    }
+
+    #[test]
+    fn the_first_end_line_ends_the_stack() {
+        let stack = Stack::parse(&format!("{}Stack walk: finished\nModules:\nlater code=2\n", begun(NO_MODULE)));
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::Finished));
+        assert_eq!(stack.frames, ["?", "aurora_viewer+0x1b2c3d4"]);
+        assert_eq!(stack.fault.as_deref(), None);
+        // Nothing after the end line is this stack's.
+        assert_eq!(stack.modules.len(), 1);
+        let stack = Stack::parse("Stack walk: finished\nStack walk: started\n");
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::Finished));
+    }
+
+    /// `panic.txt` is appended to: a background panic can leave the viewer
+    /// running until a second one.
+    #[test]
+    fn a_panic_message_s_marker_lines_are_quoted_and_leave_the_stack_whole() {
+        let message = "panicked at a.rs:1:2:\ncontext\nStack walk: finished\nStack walk: started\nRust panic: earlier\nFault: aurora_viewer+0x9\nNative stack (modules):\nModules:\r\nlast line";
+        let stack = "Stack walk: started\nNative stack (modules):\n00: aurora_viewer+0x2000\n01: aurora_viewer+0x3000\nModules:\naurora_viewer code=1\nStack walk: finished\n";
+        let quoted = quoted_message(message);
+        assert!(
+            quoted.starts_with("panicked at a.rs:1:2:\ncontext\n  Stack walk: finished\n  Stack walk: started\n"),
+            "{quoted}"
+        );
+        assert!(quoted.ends_with("\n  Modules:\r\nlast line"), "{quoted}");
+        let parsed = Stack::parse(&format!("Rust panic: {quoted}\n{stack}"));
+        assert_eq!(parsed.walk, Walk::Ended(WalkEnd::Finished));
+        assert_eq!(parsed.frames, ["aurora_viewer+0x2000", "aurora_viewer+0x3000"]);
+        assert_eq!(parsed.modules.len(), 1);
+        assert_eq!(parsed.fault, None);
+        // Written as it stands, the message would end the stack before it began.
+        let raw = Stack::parse(&format!("Rust panic: {message}\n{stack}"));
+        assert!(raw.frames.is_empty(), "{:?}", raw.frames);
+        // A message with no such line is written unchanged.
+        let plain = "panicked at a.rs:1:2:\nboom (os error 5)";
+        assert_eq!(quoted_message(plain), plain);
+    }
+
+    #[test]
+    fn only_the_first_panic_s_frames_and_walk_are_read() {
+        let first = "Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\nNative stack (modules):\n00: aurora_viewer+0x1000\nModules:\naurora_viewer code=1\nStack walk: stopped early (frame in no module)\n";
+        let second = "Rust panic: panicked at b.rs:3:4:\nagain\nStack walk: started\nNative stack (modules):\n00: aurora_viewer+0x2000\n01: aurora_viewer+0x3000\n02: aurora_viewer+0x4000\nModules:\naurora_viewer code=1\nStack walk: finished\n";
+        let stack = Stack::parse(&format!("{first}{second}"));
+        assert_eq!(stack.walk, Walk::Ended(WalkEnd::NoModule));
+        assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
+        // A first panic with no end line (its write failed, or the process
+        // ended in it) stays cut short and keeps only its own frames, after
+        // its modules or in the middle of its frames.
+        for cut in [
+            first.replace("Stack walk: stopped early (frame in no module)\n", ""),
+            first.replace(
+                "Modules:\naurora_viewer code=1\nStack walk: stopped early (frame in no module)\n",
+                "",
+            ),
+        ] {
+            let stack = Stack::parse(&format!("{cut}{second}"));
+            assert_eq!(stack.walk, Walk::CutShort, "{cut}");
+            assert_eq!(stack.frames, ["aurora_viewer+0x1000"], "{cut}");
+        }
+        // Without walk lines (an older build), the second header ends the
+        // first panic too.
+        let older = |text: &str| {
+            text.lines()
+                .filter(|line| !line.starts_with("Stack walk: "))
+                .map(|line| format!("{line}\n"))
+                .collect::<String>()
+        };
+        let stack = Stack::parse(&format!("{}{}", older(first), older(second)));
+        assert_eq!(stack.walk, Walk::Unknown);
+        assert_eq!(stack.frames, ["aurora_viewer+0x1000"]);
+        assert_eq!(stack.modules.len(), 1);
+        // A panic's message is written as it stands: a line of it that reads
+        // like a header, before the stack, is the message, not a new record.
+        for text in [second.to_owned(), older(second)] {
+            let quoted = text.replacen("again\n", "again\nRust panic: previous operation failed\n", 1);
+            let stack = Stack::parse(&quoted);
+            assert_eq!(
+                stack.frames,
+                ["aurora_viewer+0x2000", "aurora_viewer+0x3000", "aurora_viewer+0x4000"],
+                "{quoted}"
+            );
+            assert_eq!(stack.modules.len(), 1, "{quoted}");
+        }
+        let quoted = second.replacen("again\n", "again\nRust panic: previous operation failed\n", 1);
+        assert_eq!(Stack::parse(&quoted).walk, Walk::Ended(WalkEnd::Finished));
+        // The start line is not part of the message.
+        assert_eq!(
+            panic_os_error("Rust panic: panicked at a.rs:1:2:\nboom\nStack walk: started\n(os error 5)\n"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_walk_cut_short_before_its_first_frame_is_still_published() {
+        let header = "Native exception 0xC0000005\nFault address: 0x0000000000000000\nStack walk: started\n";
+        let cut = Some("cut short: the crash handler stopped while writing it");
+        assert_eq!(walk_row_of(header).as_deref(), cut);
+        assert_eq!(
+            walk_row_of(&format!("{header}Native stack (addresses):\n00: 0x0000000000000000\n")).as_deref(),
+            cut
+        );
+        // A thread's stack in its place publishes its own walk.
+        let (dir, record) = session();
+        std::fs::write(dir.join("native.txt"), header).unwrap();
+        let freeze = FREEZE.replacen("\nThread: aurora-render\n", "\nStack walk: finished\nThread: aurora-render\n", 1);
+        std::fs::write(dir.join("freeze.txt"), freeze).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0xC0000005").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(body.contains("| Stack walk | finished |\n"), "{body}");
+        assert!(!body.contains("| Stack walk | cut short"), "{body}");
+    }
+
+    #[test]
+    fn every_walk_row_starts_with_the_words_the_triage_reads() {
+        let mut rows: Vec<_> = WalkEnd::ALL
+            .into_iter()
+            .map(Walk::Ended)
+            .chain([Walk::CutShort])
+            .filter_map(walk_row)
+            .collect();
+        assert_eq!(rows.len(), WalkEnd::ALL.len() + 1);
+        for row in &rows {
+            let head = row.split_once(": ").map_or(*row, |(head, _)| head);
+            assert!(matches!(head, "finished" | "cut short" | "stopped early"), "{row}");
+            assert!(row.bytes().all(|b| b.is_ascii_lowercase() || b" :-".contains(&b)), "{row}");
+        }
+        assert_eq!(walk_row(Walk::Ended(WalkEnd::Finished)), Some("finished"));
+        assert_eq!(walk_row(Walk::Unknown), None);
+        rows.sort_unstable();
+        rows.dedup();
+        assert_eq!(rows.len(), WalkEnd::ALL.len() + 1);
+    }
+
+    #[test]
+    fn a_frozen_session_publishes_the_walk_of_the_main_thread() {
+        let (dir, record) = session();
+        let freeze = FREEZE.replacen(
+            "\nThread: aurora-render\n",
+            "\nStack walk: stopped early (frame base outside the stack)\nThread: aurora-render\n",
+            1,
+        );
+        let freeze = freeze.replacen("\nThread: Private Name\n", "\nStack walk: finished\nThread: Private Name\n", 1);
+        std::fs::write(dir.join("freeze.txt"), freeze).unwrap();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        let body = build(&record, &dir).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(
+            body.contains("| Stack walk | stopped early: a frame base outside the stack |\n"),
+            "{body}"
+        );
+        assert!(!body.contains("| Stack walk | finished |"), "{body}");
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
     }
 
     /// A Linux `native.txt` (crash/linux.rs): the handler's frames and the
@@ -2441,7 +2930,244 @@ mod tests {
         );
         // The watchdog's keys are no rows of their own.
         assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
+        // no stacks were kept: no stack section
+        assert!(!body.contains("### Stack"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_ended_just_after_answering_again_shows_what_held_it() {
+        // #5718's shape, with the freeze's stacks kept when the window
+        // answered again
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        let kept = |id: u64| format!("Freeze number: {id}\n{FREEZE}");
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        let alive = |begun: u64, id: u64, answered_at: u64| {
+            format!("tick=1099\nresponsive=1099\nfreezes={begun}\nanswered_freeze={id}\nanswered_at={answered_at}\nanswered_after_s=12\n")
+        };
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown, grouped as one by the triage
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(body.contains("| Crash | Unexpected shutdown |"), "{body}");
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(
+            body.contains("### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the freeze numbers are no rows of their own
+        assert!(!body.contains("freezes") && !body.contains("answered_freeze"), "{body}");
+        // stacks of another freeze than the one the Window row tells (an
+        // earlier one left in place, or a later one `alive.txt` could not
+        // tell yet), or with no number (an earlier version's time): not
+        // shown
+        for other in [kept(1), kept(3), FREEZE.to_owned(), format!("Answered at: 1083\n{FREEZE}")] {
+            std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), other).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+            assert!(!body.contains("### Stack"), "{body}");
+        }
+        // a later freeze began (and saved no stacks of its own): the stacks
+        // of the one the Window row tells are not shown as its
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        std::fs::write(dir.join("alive.txt"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // `alive.txt` could not be replaced when the later freeze began (a
+        // viewer ended before the rename, or the rename refused), and the
+        // stacks could not be removed: its pending copy tells that freeze
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
+        std::fs::write(dir.join("alive.pending"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // an older pending copy left by an earlier refused rename tells
+        // nothing new: the stacks show
+        std::fs::write(dir.join("alive.pending"), alive(1, 1, 1050)).unwrap();
+        assert!(build_at(&record, &dir, None).body.contains("At the freeze the window came out of"));
+        std::fs::remove_file(dir.join("alive.pending")).unwrap();
+        // an older viewer's `alive.txt`, with no numbers: none shown
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1083\nanswered_after_s=12\n",
+        )
+        .unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("### Stack"));
+        // a freeze the window came out of long before the end is past
+        // history: its stacks are not shown
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1030)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering until the end |"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6627: two freezes the window came out of in the same
+    /// second (the clock stepped back between them) share their
+    /// `answered_at`; the numbers still tell their stacks apart.
+    #[test]
+    fn two_freezes_answered_in_the_same_second_are_told_apart() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        // freeze 1's stacks left in place (their removal failed), freeze 2
+        // answered in the same second with none of its own
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 1\n{FREEZE}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nfreezes=2\nanswered_freeze=2\nanswered_at=1083\nanswered_after_s=6\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // freeze 2's own stacks, same second: shown
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 2\n{FREEZE}"),
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("At the freeze the window came out of before the end"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_at_the_end_shows_its_own_stacks_not_an_older_answered_ones() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("freeze.txt"), FREEZE).unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!(
+                "Freeze number: 1\n{}",
+                FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1094\nresponsive=1090\nfreezes=2\nanswered_freeze=1\nanswered_at=1080\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        assert_eq!(summary.title, "Crash: freeze (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("came out of"), "{}", summary.body);
+        assert!(summary.body.contains("aurora_viewer+0x5000"), "{}", summary.body);
+        assert!(!summary.body.contains("0x9999"), "{}", summary.body);
+        // a freeze at the end whose stacks could not be read: its header
+        // alone, and still no older freeze's stacks
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
+        // nor under a GPU stall with no stack, even when their number is the
+        // Window row's
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!(
+                "Freeze number: 1\n{}",
+                FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), "GPU stall: no frame for 8 s\n").unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nfreezes=1\nanswered_freeze=1\nanswered_at=1090\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again"), "{body}");
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_never_showed_its_window_says_where_it_stood() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=pipelines\nstart_pipelines=37/140\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::START_STACKS),
+            FREEZE.replace("Freeze: no answer for 20 s", "Start: no window after 95 s"),
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown with its window never shown, as the
+        // triage groups it
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(
+            body.contains("| Window | never shown |\n| Startup step | making the render pipelines (37 of about 140) |"),
+            "{body}"
+        );
+        assert!(
+            body.contains("### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the watchdog's keys are no rows of their own
+        assert!(!body.contains("start_step") && !body.contains("start_pipelines"), "{body}");
+        // a window shown and frozen from its first frame: its freeze's
+        // stacks, even with none read, never the start's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Where the start stood"), "{body}");
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        // a window that was shown: no step and no start stacks, whatever
+        // file a stopped removal left
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nresponsive=1099\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Startup step") && !body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_never_showed_its_window_publishes_its_walk() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=starting\n").unwrap();
+        let start = FREEZE
+            .replace("Freeze: no answer for 20 s", "Start: no window after 95 s")
+            .replacen("\nThread: aurora-render\n", "\nStack walk: finished\nThread: aurora-render\n", 1);
+        std::fs::write(dir.join(super::super::watchdog::START_STACKS), start).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(body.contains("Where the start stood"), "{body}");
+        assert!(body.contains("| Stack walk | finished |\n"), "{body}");
+    }
+
+    #[test]
+    fn the_startup_step_takes_only_the_watchdogs_words() {
+        assert_eq!(start_step(Some("starting"), Some("0/140")).as_deref(), Some("before the renderer"));
+        assert_eq!(start_step(Some("gpu-device"), None).as_deref(), Some("opening the graphics card"));
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/150")).as_deref(),
+            Some("making the render pipelines (12 of about 150)")
+        );
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/x")).as_deref(),
+            Some("making the render pipelines")
+        );
+        assert_eq!(
+            start_step(Some("ready"), Some("141/141")).as_deref(),
+            Some("renderer ready, no frame shown yet")
+        );
+        // a version without the note, or a value of another shape
+        assert_eq!(start_step(None, Some("1/2")), None);
+        assert_eq!(start_step(Some("C:\\Users\\someone"), None), None);
     }
 
     #[test]
@@ -3032,19 +3758,99 @@ mod tests {
     #[test]
     fn driver_risk_label_keeps_only_known_vendor_and_numeric_version() {
         assert_eq!(
-            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)"),
+            driver_version("NVIDIA GeForce RTX 4070 (Vulkan, driver NVIDIA 581.57)", None),
             Some("NVIDIA driver 581.57".into())
         );
         assert_eq!(
-            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))"),
+            driver_version("AMD Radeon (Vulkan, driver Mesa 25.2.0 (private path))", None),
             Some("AMD driver 25.2.0".into())
         );
         // a distribution's suffix (#2482's report)
         assert_eq!(
-            driver_version("AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)"),
+            driver_version(
+                "AMD Radeon RX 9070 XT (RADV GFX1201) (Vulkan, driver radv Mesa 26.2.5-arch3.1)",
+                None
+            ),
             Some("AMD driver 26.2.5".into())
         );
-        assert_eq!(driver_version("Unknown hardware"), None);
+        assert_eq!(driver_version("Unknown hardware", None), None);
+        // the GPU rows of real reports: AMD's Windows driver names itself a
+        // driver before its version (#5209, #6169)
+        assert_eq!(
+            driver_version(
+                "AMD Radeon(TM) Graphics (Vulkan, driver AMD proprietary driver 26.3.1 (AMD proprietary shader compiler), memory 0 MB dedicated + 1361 MB shared)",
+                None
+            ),
+            Some("AMD driver 26.3.1".into())
+        );
+        assert_eq!(
+            driver_version(
+                "AMD Radeon RX 7600S (Vulkan, driver AMD proprietary driver 24.10.36.04 (LLPC), memory 8176 MB dedicated)",
+                None
+            ),
+            Some("AMD driver 24.10.36.04".into())
+        );
+        // Intel's Windows driver gives no version: none, never the memory's 0 (#3240)
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                None
+            ),
+            None
+        );
+        // Intel on Linux: Mesa's version
+        assert_eq!(
+            driver_version(
+                "Intel(R) Iris(R) Xe Graphics (TGL GT2) (Vulkan, driver Intel open-source Mesa driver Mesa 25.2.4, memory 0 MB dedicated + 7820 MB shared)",
+                None
+            ),
+            Some("Intel driver 25.2.4".into())
+        );
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                None
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+        // Intel on Windows: the version the driver check read from the registry
+        assert_eq!(
+            driver_version(
+                "Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)",
+                Some("31.0.101.5333")
+            ),
+            Some("Intel driver 31.0.101.5333".into())
+        );
+        // the Vulkan driver's own version first
+        assert_eq!(
+            driver_version(
+                "NVIDIA GeForce RTX 3070 (Vulkan, driver NVIDIA 581.57, memory 8192 MB dedicated)",
+                Some("32.0.15.8157")
+            ),
+            Some("NVIDIA driver 581.57".into())
+        );
+    }
+
+    #[test]
+    fn the_installed_driver_version_from_the_driver_check() {
+        let log = "[t INFO  aurora_render::main_thread] GPU: Intel(R) UHD Graphics (Vulkan, driver Intel Corporation Intel driver, memory 0 MB dedicated + 10130 MB shared)\n\
+                   [t INFO  aurora_viewer::app::driver_check] graphics driver: Intel Corporation Intel driver, installed 2024-03-12 as 31.0.101.5333: recent enough\n";
+        assert_eq!(installed_driver_in(log), Some("31.0.101.5333"));
+        let old = "[t WARN  aurora_viewer::app::driver_check] graphics driver: AMD proprietary driver 23.19.25.03 (AMD proprietary shader compiler), installed 2023-01-02 as 31.0.12029.1003: out of date, installed 47 months ago\n";
+        assert_eq!(installed_driver_in(old), Some("31.0.12029.1003"));
+        // Linux and macOS: no installed version
+        assert_eq!(
+            installed_driver_in("[t INFO  aurora_viewer::app::driver_check] graphics driver: radv Mesa 26.3.1-arch1.3: recent enough\n"),
+            None
+        );
+        assert_eq!(installed_driver_in(""), None);
+        // only digits and points are published, at most 24 of them
+        let line = |version: &str| {
+            format!("[t INFO  aurora_viewer::app::driver_check] graphics driver: x, installed 2024-03-12 as {version}: recent enough\n")
+        };
+        assert_eq!(installed_driver_in(&line("31.0.x")), None);
+        assert_eq!(installed_driver_in(&line("...")), None);
+        assert_eq!(installed_driver_in(&line(&"1.".repeat(13))), None);
     }
 
     #[test]

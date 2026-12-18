@@ -86,6 +86,13 @@ fn could_be_large(entry: &Entry) -> bool {
     }
 }
 
+impl Quick {
+    /// The file request of the pick.
+    pub fn request(&self) -> Uuid {
+        self.request
+    }
+}
+
 impl Imports {
     /// The toolbar's typed import buttons: the file chooser at once. The
     /// quick types go up without the list; the others, and a pick while

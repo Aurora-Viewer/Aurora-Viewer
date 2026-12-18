@@ -233,7 +233,7 @@ impl App {
                 let Some(idx) = self.world.objects.index_of_uuid(&object) else {
                     return;
                 };
-                if !self.build.contents_editable(&self.world, idx) {
+                if !self.build.contents_removable(&self.world, idx) {
                     return;
                 }
                 let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
@@ -447,8 +447,20 @@ impl App {
         }
         self.flush_build();
         self.world.inventory.request(folder);
-        // callbackMoveInventory: the new folder selected in the inventory
-        self.inventory_ui.show_original(&self.world.inventory, folder);
+        // callbackMoveInventory: the new folder selected in the active
+        // inventory panel, its tab and filters kept (#5646);
+        // getActiveInventoryPanel takes the window in front, or opens the
+        // inventory (auto_open) unless RLVa forbids it
+        let main = self.inventory_ui.show_copied_folder_in_front(
+            &self.egui_ctx,
+            &self.world.inventory,
+            &self.settings.inventory,
+            folder,
+            self.panels.inventory,
+        );
+        if main && !self.world.rlva.has("showinv") {
+            ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
+        }
         self.contents_copies
             .copies
             .push(PendingCopy::new(id, folder, &request, Instant::now()));

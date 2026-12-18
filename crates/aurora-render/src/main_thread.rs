@@ -106,6 +106,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can draw (Preferences › Graphics ›
     /// Anti-aliasing), on a Mac.
     pub metalfx: crate::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (Preferences ›
+    /// Graphics › Image), on a Mac.
+    pub metalfx_fg: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -281,6 +284,39 @@ impl Drop for ExitDevice {
     }
 }
 
+/// Only the two header marks read by `avatar_snowed` and `avatar_water`.
+/// Track what actually reached the palette buffer, even on a device with
+/// no ray tracing. A partial pose upload may touch neither header, or just
+/// one. In particular a dry sky says nothing about snow or water still
+/// on an avatar, its clothes or an attached animesh.
+#[derive(Default)]
+struct AvatarWeather {
+    marks: Vec<[bool; 2]>,
+}
+
+impl AvatarWeather {
+    fn write(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let end = b.div_ceil(stride);
+        if self.marks.len() < end {
+            self.marks.resize(end, [false; 2]);
+        }
+        for (slot, marks) in self.marks[..end].iter_mut().enumerate().skip(a / stride) {
+            for (mark, offset) in marks.iter_mut().zip([AVATAR_SNOW, AVATAR_WATER]) {
+                let i = slot * stride + offset as usize;
+                if (a..b).contains(&i) {
+                    *mark = mats[i][3][3] == AVATAR_SNOW_MARK;
+                }
+            }
+        }
+    }
+
+    fn dry(&self) -> bool {
+        !self.marks.as_flattened().contains(&true)
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -290,11 +326,13 @@ fn scene_gpu(
     palettes: &wgpu::Buffer,
     prev_palettes: &wgpu::Buffer,
     skin_binds: &wgpu::Buffer,
+    dry_avatars: bool,
     bind_generation: u64,
 ) -> SceneGpu {
     debug_assert!(prev_palettes.size() >= palettes.size());
     let (record_slots, face_count) = records.gpu_slots();
     SceneGpu {
+        dry_avatars,
         records: records.buffer.clone(),
         palettes: palettes.clone(),
         skin_binds: skin_binds.clone(),
@@ -357,6 +395,7 @@ pub struct Renderer {
     /// (`motion_history.rs`). The same size, unless video memory was full
     /// when the palettes grew.
     prev_palette_buffer: wgpu::Buffer,
+    avatar_weather: AvatarWeather,
     /// What `palette_buffer` holds, kept when the device traces: the
     /// ray-traced shadows build a skeleton again only when it moved
     /// (rt_shadows.rs).
@@ -634,6 +673,11 @@ impl Renderer {
         // ---- the GPU: every adapter listed, then tried in our order
         // (adapter_choice.rs), the next one if one fails to open
         let mut adapters = pollster::block_on(instance.enumerate_adapters(crate::BACKENDS));
+        // Vulkan showed the cards only once Dozen was let back in: no driver
+        // of the card's maker at this start (the start's message says so,
+        // #6148)
+        #[allow(unused_mut)] // set only by the Windows retries below
+        let mut dozen_only = false;
         // Some AMD switchable-graphics layer versions return VK_INCOMPLETE
         // from physical-device enumeration on hybrid laptops. Preserve the
         // normal path, but try a fresh plain instance without the layer before
@@ -701,6 +745,7 @@ impl Renderer {
                     );
                 } else {
                     log::info!("Vulkan adapter enumeration recovered after allowing Dozen");
+                    dozen_only = true;
                 }
             }
         }
@@ -759,7 +804,10 @@ impl Renderer {
         let notice = if cfg!(target_os = "macos") {
             None
         } else {
-            crate::adapter_choice::hint(&candidates)
+            // (the loader asked only on Windows, where Optimus is)
+            crate::adapter_choice::hint(&candidates, || {
+                cfg!(windows) && crate::vulkan_layers::installed(crate::adapter_choice::OPTIMUS_LAYER)
+            })
         };
         if let Some(n) = notice {
             log::warn!("GPU: {}", n.log_line());
@@ -795,7 +843,14 @@ impl Renderer {
                 }
             }
         }
-        let (index, o) = opened.ok_or(failure)?;
+        // no card opened: the first one tried that lacks a feature Aurora
+        // needs, for the start's message (#6148), else the last error
+        let Some((index, o)) = opened else {
+            return Err(match crate::adapter_choice::lacking(&candidates, &failed, dozen_only) {
+                Some((gpu, lack, driver)) => RenderError::Lacks { gpu, lack, driver },
+                None => failure,
+            });
+        };
         let software = crate::adapter_choice::software(&candidates, &plan, index, &failed, gpu);
         if let Some(s) = &software {
             // a warning, so the crash report's GPU row skips it and its
@@ -915,6 +970,7 @@ impl Renderer {
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
+            metalfx_fg: crate::metalfx_fg::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -944,7 +1000,7 @@ impl Renderer {
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
         let uploads = UploadQueue::sized(&device, pool_size);
         log::info!(
-            "staging pool: {} MB in {} MB chunks (mappable video memory: {})",
+            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
             uploads.pool().max_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
@@ -959,7 +1015,7 @@ impl Renderer {
             }
         );
         let anim_clock = crate::tex_anim::AnimClock::new(Instant::now());
-        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone());
+        let video_memory = crate::vram::VideoMemoryProbe::new(adapter.clone(), &device);
         let pacing = std::env::var("AURORA_FRAME_PACING").ok();
         let gpu_frames = Arc::new(crate::pacing::GpuFrames::new(crate::pacing::wanted(pacing.as_deref())));
         let pace_gate = crate::pacing::Gate::new(crate::pacing::always(pacing.as_deref()));
@@ -1019,6 +1075,7 @@ impl Renderer {
                 &palette_buffer,
                 &prev_palette_buffer,
                 &skin_bind_buffer,
+                true,
                 0,
             ),
             anim_clock,
@@ -1077,6 +1134,7 @@ impl Renderer {
             rt_followed: 0,
             palettes_uploaded: 0,
             rt_palettes: Vec::new(),
+            avatar_weather: AvatarWeather::default(),
             rt_written: Vec::new(),
             rt_poses: Default::default(),
             rt_waiting: (0, 0.0),
@@ -1176,6 +1234,7 @@ impl Renderer {
                 &self.prev_palette_buffer
             },
             &self.skin_bind_buffer,
+            self.avatar_weather.dry(),
             self.bind_generation,
         )
     }
@@ -1311,11 +1370,14 @@ impl Renderer {
         self.rt_made != 0
     }
 
-    /// Keeps `mats[a..b]`, just written to the palettes, for the ray-traced
-    /// shadows (`rt_palettes`).
+    /// Remember the weather headers and, for ray tracing, the pose itself.
     fn mirror_palettes(&mut self, mats: &[[[f32; 4]; 4]], a: usize, b: usize) {
         let b = b.min(mats.len());
-        if a >= b || !self.device.features().contains(crate::rt_shadows::FEATURES) {
+        if a >= b {
+            return;
+        }
+        self.avatar_weather.write(mats, a, b);
+        if !self.device.features().contains(crate::rt_shadows::FEATURES) {
             return;
         }
         if self.rt_palettes.len() < b {
@@ -1323,6 +1385,20 @@ impl Renderer {
         }
         self.rt_palettes[a..b].copy_from_slice(&mats[a..b]);
         self.rt_written.push(a..b);
+    }
+
+    /// On logout no pose batch follows. Clear the retired headers in the
+    /// existing allocation. The next owners seed their own motion history.
+    pub fn clear_palette_headers(&mut self, mats: &[[[f32; 4]; 4]], headers: &[usize]) {
+        let end = mats.len().min((self.palette_buffer.size() / 64) as usize);
+        for &i in headers {
+            if i < end {
+                self.writes
+                    .write_buffer(&self.palette_buffer, (i * 64) as u64, bytemuck::bytes_of(&mats[i]));
+                self.palettes_uploaded += 64;
+                self.mirror_palettes(mats, i, i + 1);
+            }
+        }
     }
 
     /// Upload the final matrices of this frame in one batch. Each posed
@@ -1349,6 +1425,9 @@ impl Renderer {
                 "joint palettes",
                 bytes,
             );
+        if grew {
+            self.avatar_weather.marks.clear();
+        }
         // History can fail to grow independently. Retry it even when the
         // current poses already fit. Reading both samples from the same
         // palette meanwhile avoids bogus motion from an out-of-range read.
@@ -1584,10 +1663,12 @@ impl Renderer {
         self.vsync = vsync;
     }
 
-    /// DLSS frame generation may run on the next frames: only while the
-    /// window is in front, or for a timed run. Behind another workspace it
-    /// stops, and the window presents in the vsync setting's mode until it
-    /// is in front again (`Renderer::fg_on` on the render thread).
+    /// Frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run, and not while power saving
+    /// holds the frame rate (the viewer's `frame_generation_allowed`).
+    /// Behind another workspace DLSS's stops, and the window presents in
+    /// the vsync setting's mode until it is in front again
+    /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
     }
@@ -1692,6 +1773,13 @@ impl Renderer {
 
     pub fn replace_texture(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
+    }
+
+    /// A streamed RGBA chain that could not be staged. On success the
+    /// frame takes the large buffers; levels up to keep_side stay readable.
+    pub fn replace_texture_streamed(&mut self, slot: u32, mips: &mut [(u32, u32, Vec<u8>)], keep_side: u32) -> bool {
+        self.textures
+            .replace_streamed(&self.device, &mut self.writes, slot, mips, keep_side)
     }
 
     /// At the viewer's exit only, before the renderer is dropped (winit's
@@ -2182,6 +2270,20 @@ impl Renderer {
             self.window_frame = Some(index);
         }
         self.handed_input = self.frame_began;
+        // the video memory free, for frame generation to be made only with
+        // room for it (dlss.rs `fg_room_for`): the last complete
+        // sample, when its query began and wgpu's bytes allocated as it ran
+        // (none without them), no driver call here. Each frame,
+        // not only once frame generation is ready: DLSS turned on makes it
+        // on its first frame
+        #[cfg(all(feature = "dlss", any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
+        {
+            crate::dlss::fg_memory(self.video_memory.fg_reading());
+        }
+        // (the last sample, no driver call)
+        let memory_free = (capture.is_some() || params.photo_job.is_some())
+            .then(|| self.video_memory.free())
+            .flatten();
         let packet = FramePacket {
             output,
             index,
@@ -2205,6 +2307,7 @@ impl Renderer {
             drawn: std::mem::take(&mut self.drawn_requests),
             drawn_forgotten: std::mem::take(&mut self.drawn_forgotten),
             capture,
+            memory_free,
             equirect: self.equirect_request.take(),
             histogram: self.histogram_request.take(),
             thumbnail: self.thumbnail_request.take(),
@@ -2234,6 +2337,17 @@ impl Renderer {
         };
         self.frames += 1;
         let built = t0.elapsed();
+        // Reflex by Streamline (Windows): the frame leaves this thread, the
+        // end of its simulation, whose start its sleep marked (dlss.rs
+        // `win_simulation_end`); before the hand-over's wait for the render
+        // thread, which is not the simulation's work. Every frame: its sleep
+        // came before the main thread knew whether it would be the window's
+        // or a photo drawn offscreen, and a start is never left open (the
+        // render thread marks the submit of the window's frames alone)
+        #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
+        if !self.failed && !self.stalled && !self.lost.get() {
+            crate::dlss::win_simulation_end(index as u32);
+        }
 
         // ---- to the backend
         let mut results: [Option<Box<FrameResult>>; 2] = [None, None];
@@ -2297,6 +2411,7 @@ impl Renderer {
             // counted twice
             stats = RenderStats {
                 video_memory_full: self.last_stats.video_memory_full,
+                window_refused: self.last_stats.window_refused,
                 gpu_ms: self.last_stats.gpu_ms,
                 gpu_pixels: self.last_stats.gpu_pixels,
                 gpu_photo_ms: self.last_stats.gpu_photo_ms,
@@ -3159,6 +3274,33 @@ mod tests {
         assert_eq!(ui_texture_bytes(&delta), (8 + 1 + 4) * 4);
         // (a delta dropped unapplied fails a debug assertion of epaint)
         delta.clear();
+    }
+
+    #[test]
+    fn dry_avatars_follow_only_uploaded_headers_in_each_palette() {
+        use crate::types::{AVATAR_SNOW, AVATAR_SNOW_MARK, AVATAR_WATER, PALETTE_STRIDE};
+        let stride = PALETTE_STRIDE as usize;
+        let mut mats = vec![glam::Mat4::IDENTITY.to_cols_array_2d(); 3 * stride];
+        let snow = AVATAR_SNOW as usize;
+        let water = stride + AVATAR_WATER as usize;
+        let mut weather = AvatarWeather::default();
+        weather.write(&mats, 0, mats.len());
+        assert!(weather.dry());
+        mats[snow][3][3] = AVATAR_SNOW_MARK;
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, 0, snow);
+        assert!(weather.dry());
+        weather.write(&mats, snow, water + 1);
+        assert!(!weather.dry());
+        mats.fill([[0.0; 4]; 4]);
+        weather.write(&mats, water, water + 1);
+        assert!(!weather.dry(), "another slot still carries snow");
+        weather.write(&mats, snow, snow + 1);
+        assert!(weather.dry());
+        mats[water][3][3] = AVATAR_SNOW_MARK;
+        weather.write(&mats, water, water + 1);
+        weather.write(&mats, stride, water);
+        assert!(!weather.dry(), "a partial pose must keep the wet memory");
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
