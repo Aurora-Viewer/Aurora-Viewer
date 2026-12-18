@@ -269,7 +269,7 @@ pub fn show(
             ui.set_width(layout.main_width + strip);
             ui.set_max_height(available_height);
             ui.spacing_mut().item_spacing.y = 4.0;
-            let scroll = egui::ScrollArea::vertical()
+            let scroll = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("accounts_content_scroll")
                 .scroll_source(egui::scroll_area::ScrollSource {
                     drag: egui::scroll_area::DragScroll::Never,

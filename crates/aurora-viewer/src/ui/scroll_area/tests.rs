@@ -58,6 +58,8 @@ struct Bench {
     claim_from: Option<usize>,
     /// The list is not shown.
     hidden: bool,
+    /// The list brings this row into view, at its top, this frame.
+    reveal: Option<usize>,
 }
 
 fn field_text(ctx: &egui::Context) -> String {
@@ -89,7 +91,10 @@ fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
                 ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bench field"), text));
             }
             for row in 0..b.rows {
-                let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                let (rect, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                if b.reveal == Some(row) {
+                    ui.scroll_to_rect(rect, Some(egui::Align::TOP));
+                }
                 if b.claim_from.is_some_and(|from| row >= from) {
                     claim_middle(ui, &r);
                 }
@@ -163,6 +168,7 @@ impl Bench {
             field: false,
             claim_from: None,
             hidden: false,
+            reveal: None,
         };
         setup(&mut bench);
         // (the bar takes its strip from the frame after the one that
@@ -832,4 +838,48 @@ fn a_held_auto_scroll_goes_on_over_a_claiming_widget() {
     b.idle(5);
     assert!(b.offset > over, "it still scrolls over the claiming rows");
     b.button(egui::PointerButton::Middle, false);
+}
+
+/// A page glide that reaches the bottom of a list stuck to its bottom
+/// (Script Debug, chat) while rows arrive leaves it stuck to the new
+/// bottom: it follows the next rows.
+#[test]
+fn a_glide_to_the_bottom_while_rows_arrive_keeps_following() {
+    let mut b = Bench::build(wide(), 30, |b| b.stick_to_bottom = true);
+    b.animated();
+    // up a page, then back down to the end with the glide
+    b.pointer = egui::pos2(b.bar_x(), b.inner.top() + 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    b.idle(40);
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    for _ in 0..40 {
+        b.rows += 1;
+        b.frame(Vec::new());
+    }
+    b.rows += 5;
+    b.idle(3);
+    assert_eq!(b.offset, b.rows as f32 * ROWS_TALL - VIEW, "at the bottom of the grown list");
+}
+
+/// A reveal the list asks for during a page glide (a section picked) wins:
+/// the glide does not carry on from where the reveal lands.
+#[test]
+fn a_reveal_during_a_glide_wins() {
+    let mut b = Bench::new(wide(), 200);
+    b.animated();
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    b.reveal = Some(100);
+    b.frame(Vec::new());
+    b.reveal = None;
+    b.idle(40);
+    // (the reveal lands with egui's own scroll animation)
+    assert!((b.offset - 100.0 * ROWS_TALL).abs() < 10.0, "row 100 at the top: {}", b.offset);
 }

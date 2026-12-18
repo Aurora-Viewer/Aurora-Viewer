@@ -427,7 +427,7 @@ pub fn virtual_rows(
 ) {
     let top = |i: usize| i as f32 * height + card.filter(|(at, _)| i > *at).map_or(0.0, |(_, h)| h);
     let total = top(count);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(salt)
         .auto_shrink([false, false])
         .show_viewport(ui, |ui, viewport| {
