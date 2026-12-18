@@ -26,7 +26,7 @@
 //! bytes, so the file stays right while its format, the simplifier and the
 //! error do.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -51,6 +51,13 @@ pub enum Source {
     Level,
     /// The high level of the mesh.
     High,
+}
+
+/// The source faces and the vertex numbers used to gather the new level.
+/// Keep the simplifier's order until the cache write, including empty faces.
+pub struct Origin<'a> {
+    pub faces: Cow<'a, [MeshFace]>,
+    pub vertices: Vec<Vec<u32>>,
 }
 
 /// What a file holds for a level.
@@ -83,7 +90,7 @@ pub fn load(path: &Path, max_error: f32) -> Option<Kept> {
 /// Keep a level made within `max_error`: `made` from `source` (`None`:
 /// drawn as uploaded). A level whose vertices are not all its source's is
 /// not kept. Report whether a later visit can use the saved level.
-pub fn save(path: &Path, max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>) -> bool {
+pub fn save(path: &Path, max_error: f32, made: Option<(Source, &[MeshFace], &Origin<'_>)>) -> bool {
     encode(max_error, made, aurora_assets::mesh_lod::VERSION).is_some_and(|bytes| crate::cache::write(path, &bytes).is_ok())
 }
 
@@ -138,13 +145,13 @@ fn vertex_key(f: &MeshFace, i: usize) -> [u32; 11] {
     key
 }
 
-fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simplifier: u32) -> Option<Vec<u8>> {
+fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &Origin<'_>)>, simplifier: u32) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(16);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&FORMAT.to_le_bytes());
     out.extend_from_slice(&simplifier.to_le_bytes());
     out.extend_from_slice(&max_error.to_le_bytes());
-    let Some((source, faces, from)) = made else {
+    let Some((source, faces, origin)) = made else {
         out.push(0);
         return Some(out);
     };
@@ -152,63 +159,47 @@ fn encode(max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>, simp
         Source::Level => 1,
         Source::High => 2,
     });
-    if faces.len() > MAX_FACES || faces.len() != from.len() {
+    let from = origin.faces.as_ref();
+    let order = &origin.vertices;
+    if faces.len() > MAX_FACES || faces.len() != from.len() || faces.len() != order.len() {
         return None;
     }
-    // Use one table for the whole mesh, including mixed faces. Without
-    // both skin attributes every key has the same joint and weight bits.
+    // Include joint and weight bits where both skin attributes are present.
     let skinned = faces.iter().chain(from).any(|f| !f.joints.is_empty() && !f.weights.is_empty());
     let raw = if skinned {
-        encode_faces(faces, from, vertex_key)?
+        encode_faces(faces, from, order, vertex_key)?
     } else {
-        encode_faces(faces, from, position_uv_key)?
+        encode_faces(faces, from, order, position_uv_key)?
     };
     let mut z = flate2::write::DeflateEncoder::new(out, flate2::Compression::fast());
     z.write_all(&raw).ok()?;
     z.finish().ok()
 }
 
-fn encode_faces<const N: usize>(faces: &[MeshFace], from: &[MeshFace], key: impl Fn(&MeshFace, usize) -> [u32; N]) -> Option<Vec<u8>> {
+fn encode_faces<const N: usize>(
+    faces: &[MeshFace],
+    from: &[MeshFace],
+    order: &[Vec<u32>],
+    key: impl Fn(&MeshFace, usize) -> [u32; N],
+) -> Option<Vec<u8>> {
     let mut raw = Vec::new();
     raw.extend_from_slice(&(faces.len() as u32).to_le_bytes());
-    let mut numbers = HashMap::<[u32; N], Option<u16>>::new();
-    for (f, src) in faces.iter().zip(from) {
+    for ((f, src), numbers) in faces.iter().zip(from).zip(order) {
         let n = f.positions.len();
-        if n > MAX_VERTICES || f.indices.len() > MAX_INDICES || src.positions.len() > MAX_VERTICES {
+        if numbers.len() != n || n > MAX_VERTICES || f.indices.len() > MAX_INDICES || src.positions.len() > MAX_VERTICES {
             return None;
         }
         let normals = f.normals.len() == n;
         raw.extend_from_slice(&(n as u32).to_le_bytes());
         raw.extend_from_slice(&(f.indices.len() as u32).to_le_bytes());
         raw.push(u8::from(normals));
-        numbers.clear();
-        // Coarse levels request only a few of the source vertices. Index
-        // just their keys, still choosing the first occurrence in the
-        // source when several vertices have the same position, UV and skin.
-        if n * 2 < src.positions.len() {
-            numbers.reserve(n);
-            for i in 0..n {
-                numbers.insert(key(f, i), None);
+        // The simplifier already gathered these vertices in output order.
+        // Confirm their source attributes before recording the indices.
+        for (i, &number) in numbers.iter().enumerate() {
+            if number as usize >= src.positions.len() || key(f, i) != key(src, number as usize) {
+                return None;
             }
-            let mut missing = numbers.len();
-            for i in 0..src.positions.len() {
-                if missing == 0 {
-                    break;
-                }
-                if let Some(slot @ None) = numbers.get_mut(&key(src, i)) {
-                    *slot = Some(i as u16);
-                    missing -= 1;
-                }
-            }
-        } else {
-            numbers.reserve(src.positions.len());
-            for i in 0..src.positions.len() {
-                numbers.entry(key(src, i)).or_insert(Some(i as u16));
-            }
-        }
-        for i in 0..n {
-            let number = numbers.get(&key(f, i)).copied().flatten()?;
-            raw.extend_from_slice(&number.to_le_bytes());
+            raw.extend_from_slice(&u16::try_from(number).ok()?.to_le_bytes());
         }
         if normals {
             for n in &f.normals {
@@ -360,6 +351,16 @@ mod tests {
         f
     }
 
+    fn origin(from: &[MeshFace]) -> Origin<'_> {
+        Origin {
+            faces: Cow::Borrowed(from),
+            vertices: from
+                .iter()
+                .map(|f| if f.positions.is_empty() { Vec::new() } else { vec![0, 3, 5, 7] })
+                .collect(),
+        }
+    }
+
     fn back(bytes: &[u8], asked: f32, from: &[MeshFace]) -> Option<Vec<MeshFace>> {
         match decode(bytes, asked, 7)? {
             Kept::Made(_, made) => made.faces(from),
@@ -382,26 +383,34 @@ mod tests {
         let from = [source(12, false)];
         let mut made = [level(&from[0])];
         // Missing parent. Failure must not suppress a separate tangent file.
-        assert!(!save(&path, 0.002, Some((Source::Level, &made, &from))));
+        assert!(!save(&path, 0.002, Some((Source::Level, &made, &origin(&from)))));
         std::fs::create_dir(&dir).unwrap();
         made[0].positions[0][0] += 1.0;
-        assert!(!save(&path, 0.002, Some((Source::Level, &made, &from))));
+        assert!(!save(&path, 0.002, Some((Source::Level, &made, &origin(&from)))));
         assert!(!path.exists());
         made[0] = level(&from[0]);
-        assert!(save(&path, 0.002, Some((Source::Level, &made, &from))));
+        assert!(save(&path, 0.002, Some((Source::Level, &made, &origin(&from)))));
         assert!(matches!(load(&path, 0.002), Some(Kept::Made(Source::Level, _))));
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
-    fn both_indexing_paths_choose_the_first_matching_source_vertex() {
+    fn duplicate_vertices_keep_the_number_selected_by_the_simplifier() {
         for (n, skin) in [(8, true), (8, false), (24, true), (24, false)] {
             let mut src = source(n, skin);
             src.positions[7] = src.positions[0];
             src.uvs[7] = src.uvs[0];
             let made = level(&src);
-            let bytes = encode(0.002, Some((Source::Level, &[made], &[src])), 7).unwrap();
+            let from = [src];
+            let mut selected = origin(&from);
+            let faces = [made];
+            let bytes = encode(0.002, Some((Source::Level, &faces, &selected)), 7).unwrap();
+            // The old writer used the first identical position, UV and skin.
+            // Normals are stored separately and may differ at the two indices.
+            selected.vertices[0][3] = 0;
+            let old = encode(0.002, Some((Source::Level, &faces, &selected)), 7).unwrap();
+            assert_eq!(back(&bytes, 0.002, &from).unwrap(), back(&old, 0.002, &from).unwrap());
             let Kept::Made(_, made) = decode(&bytes, 0.002, 7).unwrap() else {
                 panic!("generated level")
             };
@@ -410,8 +419,48 @@ mod tests {
             assert_eq!(c.u32(), Some(4));
             assert_eq!(c.u32(), Some(6));
             assert_eq!(c.take(1), Some([1].as_slice()));
-            assert_eq!(c.u16s(4).unwrap().collect::<Vec<_>>(), [0, 3, 5, 0]);
+            assert_eq!(c.u16s(4).unwrap().collect::<Vec<_>>(), [0, 3, 5, 7]);
         }
+    }
+
+    #[test]
+    fn last_source_number_round_trips_without_wrapping() {
+        let from = [source(MAX_VERTICES, false)];
+        let mut origin = origin(&from);
+        let mut made = [level(&from[0])];
+        let last = MAX_VERTICES - 1;
+        made[0].positions[0] = from[0].positions[last];
+        made[0].uvs[0] = from[0].uvs[last];
+        origin.vertices[0][0] = last as u32;
+        let bytes = encode(0.002, Some((Source::Level, &made, &origin)), 7).unwrap();
+        assert_eq!(back(&bytes, 0.002, &from).unwrap()[0].positions, made[0].positions);
+    }
+
+    #[test]
+    fn wrong_source_numbers_or_attributes_are_refused() {
+        let from = [source(12, true)];
+        let mut origin = origin(&from);
+        let mut made = [level(&from[0])];
+        let accepts = |faces: &[MeshFace], origin: &Origin<'_>| encode(0.002, Some((Source::Level, faces, origin)), 7).is_some();
+        assert!(accepts(&made, &origin));
+        made[0].weights[0][0] = 0.125;
+        assert!(!accepts(&made, &origin));
+        made[0] = level(&from[0]);
+        made[0].joints[1][0] = 2;
+        assert!(!accepts(&made, &origin));
+        made[0] = level(&from[0]);
+        made[0].uvs[2][0] = 0.0;
+        assert!(!accepts(&made, &origin));
+        made[0] = level(&from[0]);
+        for bad in [2, 12, 65536, u32::MAX] {
+            origin.vertices[0][0] = bad;
+            assert!(!accepts(&made, &origin));
+        }
+        origin.vertices[0][0] = 0;
+        origin.vertices[0].pop();
+        assert!(!accepts(&made, &origin));
+        origin.vertices.clear();
+        assert!(!accepts(&made, &origin));
     }
 
     /// A level comes back as it was made, its normals within a hundredth
@@ -420,7 +469,7 @@ mod tests {
     fn a_level_comes_back_as_made() {
         let from = [source(12, false), source(10, true), MeshFace::default()];
         let made = [level(&from[0]), level(&from[1]), MeshFace::default()];
-        let bytes = encode(0.002, Some((Source::High, &made, &from)), 7).expect("encoded");
+        let bytes = encode(0.002, Some((Source::High, &made, &origin(&from))), 7).expect("encoded");
         assert!(matches!(decode(&bytes, 0.002, 7), Some(Kept::Made(Source::High, _))));
         let faces = back(&bytes, 0.002, &from).expect("read");
         for (a, b) in faces.iter().zip(&made) {
@@ -458,7 +507,7 @@ mod tests {
     #[test]
     fn a_level_serves_only_its_error_simplifier_and_source() {
         let from = [source(12, false)];
-        let bytes = encode(0.002, Some((Source::Level, &[level(&from[0])], &from)), 7).expect("encoded");
+        let bytes = encode(0.002, Some((Source::Level, &[level(&from[0])], &origin(&from))), 7).expect("encoded");
         assert!(back(&bytes, 0.0025, &from).is_some());
         assert!(decode(&bytes, 0.0019, 7).is_none());
         assert!(decode(&bytes, 0.004, 7).is_none());
@@ -476,8 +525,8 @@ mod tests {
         let from = [source(12, true)];
         let mut foreign = level(&from[0]);
         foreign.positions[1][0] += 0.5;
-        assert!(encode(0.002, Some((Source::Level, &[foreign], &from)), 7).is_none());
-        let bytes = encode(0.002, Some((Source::Level, &[level(&from[0])], &from)), 7).expect("encoded");
+        assert!(encode(0.002, Some((Source::Level, &[foreign], &origin(&from))), 7).is_none());
+        let bytes = encode(0.002, Some((Source::Level, &[level(&from[0])], &origin(&from))), 7).expect("encoded");
         for cut in 0..bytes.len() - 1 {
             assert!(back(&bytes[..cut], 0.002, &from).is_none(), "cut at {cut}");
         }

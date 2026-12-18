@@ -2061,7 +2061,7 @@ fn repaired<'a>(
     faces: impl Into<Faces<'a>>,
     max_error: f32,
     (count, worn): (bool, bool),
-) -> (Faces<'a>, Option<Faces<'a>>) {
+) -> (Faces<'a>, Option<level_cache::Origin<'a>>) {
     let faces = faces.into();
     let (plan, Some(high_block)) = planned(lod, actual, header) else {
         return (faces, None);
@@ -2133,7 +2133,11 @@ fn repaired<'a>(
         level.error,
         start.elapsed().as_secs_f64() * 1e3
     );
-    (Cow::Owned(level.faces), Some(high_faces.map(Cow::Owned).unwrap_or(faces)))
+    let origin = level_cache::Origin {
+        faces: high_faces.map(Cow::Owned).unwrap_or(faces),
+        vertices: level.source_vertices,
+    };
+    (Cow::Owned(level.faces), Some(origin))
 }
 
 fn build_mesh_lod(
@@ -2245,7 +2249,7 @@ fn build_mesh_lod(
                         None => {
                             let (made, from) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
                             if let Some(path) = stored {
-                                let saved = level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_ref(), from)));
+                                let saved = level_cache::save(path, max_error, from.as_ref().map(|from| (source, made.as_ref(), from)));
                                 freshly_generated = saved && from.is_some();
                             }
                             (made, from.is_some())
@@ -2916,7 +2920,11 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert_eq!(generated.as_deref(), Some(top.as_slice()), "level {lod}");
+            assert_eq!(
+                generated.as_ref().map(|origin| origin.faces.as_ref()),
+                Some(top.as_slice()),
+                "level {lod}"
+            );
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             assert!(
                 count(&drawn) > 40 && count(&drawn) <= count(&top) >> (3 - lod),
@@ -3731,7 +3739,7 @@ mod tests {
                 (false, false),
             );
             let expected = if collapsed { level(3) } else { uploaded.clone() };
-            assert_eq!(generated.as_deref(), Some(expected.as_slice()));
+            assert_eq!(generated.as_ref().map(|origin| origin.faces.as_ref()), Some(expected.as_slice()));
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             let (before, after) = (count(&uploaded), count(&drawn));
             if collapsed {
@@ -3744,7 +3752,7 @@ mod tests {
             // the high level: lightened from its own triangles, less than
             // a level drawn smaller
             let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, (false, false));
-            assert_eq!(generated.as_deref(), Some(level(3).as_slice()));
+            assert_eq!(generated.as_ref().map(|origin| origin.faces.as_ref()), Some(level(3).as_slice()));
             assert_eq!(top.len(), 2, "both materials keep their face");
             assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }
