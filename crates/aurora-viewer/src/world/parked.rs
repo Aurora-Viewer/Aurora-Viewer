@@ -87,6 +87,13 @@ pub struct Parked {
 }
 
 impl World {
+    /// Whether the object is parked out of reach (held in a parked
+    /// region, out of the live store): a sound log reader tells such
+    /// an absent object from one that is simply gone.
+    pub fn object_is_parked(&self, id: &Uuid) -> bool {
+        self.parked.values().any(|p| p.objects.iter().any(|o| o.full_id == *id))
+    }
+
     /// An object event of a parked region waits for its objects: None when
     /// the event was put aside.
     pub(super) fn hold_for_parked(&mut self, ev: NetEvent) -> Option<NetEvent> {
@@ -294,6 +301,19 @@ mod tests {
         assert!(world.objects.index_of_uuid(&world.agent_id).is_some(), "we stay");
         world.set_friends_only(false);
         assert!(world.objects.index_of_uuid(&wolf).is_some(), "back when it is off");
+    }
+
+    #[test]
+    fn an_object_is_found_parked_only_while_its_region_is_parked() {
+        let (mut world, handle) = crate::world::derender::tests_support::demo_world();
+        let wolf = crate::demo::DEMO_LOUP;
+        assert!(!world.object_is_parked(&wolf), "live in the store");
+        world.park_region(handle, 1e6);
+        assert!(world.object_is_parked(&wolf), "parked out of the live store");
+        assert!(!world.object_is_parked(&world.agent_id), "the agent stays live");
+        assert!(!world.object_is_parked(&Uuid::new_v4()), "an unknown object is nowhere");
+        world.unpark_region(handle);
+        assert!(!world.object_is_parked(&wolf), "back in the live store");
     }
 
     #[test]

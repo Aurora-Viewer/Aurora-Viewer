@@ -451,6 +451,15 @@ pub struct SoundManager {
     /// World voices whose stop the mixer's full command queue dropped:
     /// resent by `update` until the stop lands.
     stops_retry: Vec<u64>,
+    /// Dropped sources since the last per-minute summary, by kind
+    /// (loops, one-shots), and how many of them belonged to parked
+    /// objects: the summary line is how much a busy crossing loses
+    /// without counting the drop lines themselves.
+    drops_since_summary: (u64, u64),
+    /// The parked share of `drops_since_summary`.
+    parked_drops_since_summary: u64,
+    /// When the last drop summary was emitted.
+    last_drop_summary: Option<Instant>,
 }
 
 /// The disk cache file of sound `id` in the store `cache_dir`.
@@ -501,6 +510,9 @@ impl SoundManager {
             doppler: Default::default(),
             heard: Default::default(),
             stops_retry: Vec::new(),
+            drops_since_summary: (0, 0),
+            parked_drops_since_summary: 0,
+            last_drop_summary: None,
         }
     }
 
@@ -1326,11 +1338,68 @@ impl SoundManager {
         }
         for (id, why) in gone {
             if let Some(s) = self.sources.remove(&id) {
-                log::info!("sound: source {id} dropped, {why}");
+                // the ages and the state at removal are what a log
+                // reader needs to tell a sound lost for good (absent
+                // object, asked long ago) from one caught mid-crossing;
+                // parked says whether the object is merely out of
+                // reach in a parked region or gone altogether
+                let kind = if s.flags & FLAG_LOOP != 0 { "loop" } else { "one-shot" };
+                let state = if s.playing.is_some() {
+                    "was playing"
+                } else if s.pending.is_some() {
+                    "was pending"
+                } else {
+                    "was stopped"
+                };
+                let absent = s.absent_since.map_or(0, |t| now.duration_since(t).as_secs());
+                let parked = world.object_is_parked(&id);
+                log::info!(
+                    "sound: source {id} dropped, {why} for {absent}s ({kind}, {state}, asked {}s ago{})",
+                    now.saturating_duration_since(s.asked).as_secs(),
+                    if parked { ", object parked" } else { "" }
+                );
+                if s.flags & FLAG_LOOP != 0 {
+                    self.drops_since_summary.0 += 1;
+                } else {
+                    self.drops_since_summary.1 += 1;
+                }
+                if parked {
+                    self.parked_drops_since_summary += 1;
+                }
                 if let Some(p) = s.playing {
                     stop(engine, &mut self.stops_retry, p.voice);
                 }
             }
+        }
+        // once a minute, say how much the last minute lost and how
+        // many sounds are being held for objects still in the store
+        // but unplaced (the exemption above): a fast crossing shows
+        // up here as one line instead of hundreds of drop lines
+        match self.last_drop_summary {
+            None => self.last_drop_summary = Some(now),
+            Some(t) if now.duration_since(t) >= Duration::from_secs(60) => {
+                self.last_drop_summary = Some(now);
+                let held = self
+                    .sources
+                    .keys()
+                    .filter(|id| {
+                        world
+                            .objects
+                            .index_of_uuid(id)
+                            .is_some_and(|idx| Scene::object_transform(world, idx, now, 0).is_none())
+                    })
+                    .count();
+                let (loops, one_shots) = self.drops_since_summary;
+                let parked = self.parked_drops_since_summary;
+                if loops > 0 || one_shots > 0 || parked > 0 || held > 0 {
+                    log::info!(
+                        "sound: drops in the last minute: {loops} loops, {one_shots} one-shots ({parked} parked); {held} sources held for unplaced objects"
+                    );
+                }
+                self.drops_since_summary = (0, 0);
+                self.parked_drops_since_summary = 0;
+            }
+            _ => {}
         }
         // Recheck delayed and playing triggers as well as their admission:
         // crossing a parcel border must silence an already accepted sound.
@@ -2365,6 +2434,7 @@ mod tests {
         assert!(sounds.sources.contains_key(&missing), "still within the grace");
         sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(1));
         assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
+        assert_eq!(sounds.drops_since_summary, (1, 0), "the loop drop is counted for the summary");
         let missing_oneshot = Uuid::from_u128(9877);
         sounds.set_attached(None, missing_oneshot, asset, 0.6, 0);
         let asked = now + OBJECT_MISSING_GRACE + Duration::from_secs(2);
@@ -2375,6 +2445,11 @@ mod tests {
         );
         sounds.update(None, &world, &listener, asked + ONE_SHOT_PATIENCE + Duration::from_secs(1));
         assert!(!sounds.sources.contains_key(&missing_oneshot), "dropped once the patience expires");
+        assert_eq!(
+            sounds.drops_since_summary,
+            (1, 1),
+            "the one-shot drop joins the loop drop in the summary counters"
+        );
     }
 
     /// A playing one-shot (`llPlaySound`) whose object is briefly
