@@ -2154,9 +2154,10 @@ when unfocused") is ignored during a screenshot.
   leaves from between the eyes (capture at frame 420).
   **`AURORA_DEMO_LOOKAT=ahead`**: from frame 300 the camera in front of our
   face and our eyes on a point far to our left (a focus), then from frame
-  500 Privacy › "Send no target at all, not even to me" on (in memory): head
-  and eyes come back straight ahead (captures at frames 480 and 640),
-  instead of the eyes staying on the last point.
+  500 Privacy › "Send no target at all, not even to me" on (in memory): the
+  head stops following (the pose shows again, as in Firestorm where
+  HEAD_ROT stops) and the eyes come back straight ahead (captures at
+  frames 480 and 640), instead of the eyes staying on the last point.
   **`AURORA_DEMO_LOOKAT=focus`**: from frame 100 the camera in front of our
   face, then from frame 450 focused on a point of our own face (the Alt-focus
   / Camera tool path): our head and eyes stare 1 m directly in front, not at
@@ -15744,7 +15745,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
-| `AURORA_GPU_VALIDATION=1` | wgpu validation layers |
+| `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
 | `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
@@ -19058,6 +19059,39 @@ every face: drawn (`[fi tex … rgba … legacy / glTF alpha mode, cutoff …
 tex alpha … -> Pass]`) or `left out` with its reason. To check a change of
 these lines, stand the demo avatar near the crowd (`AURORA_DEMO_POS`) and
 grep the session log for `prim ` and `left out`.
+
+**`AURORA_GPU_VALIDATION=1`** loads the Khronos validation layer
+(`VK_LAYER_KHRONOS_validation`, from the Vulkan SDK or the system's
+validation layers package) with wgpu's own checks, and the layer's
+synchronization validation: wgpu turns it on whenever the layer offers
+VK_EXT_validation_features. **`gpu`** adds the layer's GPU-assisted
+validation, which instruments the shaders to catch out-of-bounds buffer and
+descriptor accesses: much slower, and pipelines take longer to build. The
+layer's messages go to the session log as `VALIDATION [VUID-…]` errors and
+warnings (synchronization hazards as `SYNC-HAZARD-…`). Its other settings
+can be set for the launch through its own `VK_KHRONOS_VALIDATION_*`
+variables (the layer's documentation, *Layer settings*). The layer shows
+each message 10 times at most, and all its write-after-write hazards share
+one ID: `VK_KHRONOS_VALIDATION_ENABLE_MESSAGE_LIMIT=0` shows them all, so the
+known one below cannot hide a new one. Known, and not the viewer's: naga's
+`VUID-StandaloneSpirv-None-10684` (wgpu mutes it) and a write-after-write
+between `scene b` and the copy of the depth to the blend layers, from wgpu
+storing a read-only depth attachment. Version 1.4.370 of the layer
+crashes the viewer (a segmentation fault in `vkCreateGraphicsPipelines`)
+while it instruments `fs_terrain_pbr` for its descriptor and buffer address
+checks; until a later layer fixes it, launch `gpu` with
+`VK_KHRONOS_VALIDATION_GPUAV_DESCRIPTOR_CHECKS=false`,
+`VK_KHRONOS_VALIDATION_GPUAV_POST_PROCESS_DESCRIPTOR_INDEXING=false` and
+`VK_KHRONOS_VALIDATION_GPUAV_BUFFER_ADDRESS_OOB=false`. Its other checks
+still run. Neither value reaches the two Vulkan instances that wgpu does
+not create itself: in VR, the OpenXR runtime's, and on Windows with DLSS,
+the one made through Streamline (`dlss.rs`). On those the layer is not
+loaded, and the log says so in a warning that starts
+`AURORA_GPU_VALIDATION: … is made without the validation layer`; it names that
+instance only (one that finds no GPU gives way to a plain instance, which is
+checked). Validate without
+VR, and on Windows with `AURORA_DLSS=0`; on Linux, DLSS's instance is
+wgpu's and is checked.
 
 ## Build and test internals
 
