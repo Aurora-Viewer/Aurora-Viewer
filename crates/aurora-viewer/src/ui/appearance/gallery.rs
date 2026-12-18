@@ -30,6 +30,8 @@ pub(super) struct State {
     rename: Option<(Uuid, String)>,
     focus: bool,
     confirm: Option<(Uuid, bool)>,
+    /// "Duplicate outfit", waiting for its confirmation.
+    duplicate: Option<Uuid>,
     copy: Option<OutfitCopy>,
 }
 
@@ -353,6 +355,11 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
     if rules.folder {
         super::folders::move_menu(ui, p, inv, st, &[id], actions);
     }
+    // Aurora's: copies of the items, not links to the same ones
+    let duplicable = rules.folder && model::complete(inv, id) && crate::world::outfit_duplicate::allowed(inv, id);
+    if menu::item_if(ui, p, "copy-filled", aurora_i18n::tr!("inventory-duplicate-outfit"), duplicable) {
+        st.gallery.duplicate = Some(id);
+    }
     menu::separator(ui, p);
     // the inventory's entry, which @showinv leaves out of reach
     // (`showcase::preview_panel`)
@@ -533,6 +540,65 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &
         if close || response.should_close() {
             st.gallery.confirm = None;
         }
+    }
+    duplicate_dialog(ctx, p, world, st, actions);
+}
+
+/// "Duplicate outfit": says that the items are copied, and which stay
+/// linked, then sends the copy (`world::outfit_duplicate`).
+fn duplicate_dialog(ctx: &egui::Context, p: &Palette, world: &World, st: &mut AppearanceUi, actions: &mut Vec<Action>) {
+    use crate::world::outfit_duplicate;
+    let Some(id) = st.gallery.duplicate else {
+        return;
+    };
+    let inv = &world.inventory;
+    let name = inv
+        .folders
+        .get(&id)
+        .map(|f| outfit_duplicate::name(&f.info.name))
+        .unwrap_or_default();
+    let plan = outfit_duplicate::plan(inv, id, &name);
+
+    let mut close = false;
+    let response = crate::ui::widgets::Modal::new(egui::Id::unique("outfit_duplicate")).show(ctx, |ui| {
+        ui.set_width(350.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("inventory-duplicate-outfit"))
+                .size(17.0)
+                .color(p.ink),
+        );
+        ui.add_space(8.0);
+        ui.label(aurora_i18n::tr!("inventory-duplicate-outfit-confirm"));
+        if let Ok(plan) = &plan
+            && plan.linked > 0
+        {
+            ui.add_space(6.0);
+            ui.label(RichText::new(aurora_i18n::tr!("inventory-duplicate-outfit-no-copy", count = plan.linked)).color(p.warn));
+        }
+        if let Err(reason) = &plan {
+            ui.add_space(6.0);
+            ui.label(RichText::new(reason.as_str()).color(p.warn));
+        }
+        ui.add_space(8.0);
+
+        ui.horizontal(|ui| {
+            use widgets::{ActionKind, action_button, action_button_if};
+            let size = egui::Vec2::new(0.0, 26.0);
+            let ready = st.pending.is_none() && plan.is_ok();
+            let label = aurora_i18n::tr!("inventory-duplicate-outfit");
+            if action_button_if(ui, p, "copy-filled", label, ActionKind::Primary, size, ready).clicked()
+                && let Ok(plan) = &plan
+            {
+                actions.push(Action::Folders(plan.change.clone()));
+                close = true;
+            }
+            if action_button(ui, p, "x", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size).clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || response.should_close() {
+        st.gallery.duplicate = None;
     }
 }
 

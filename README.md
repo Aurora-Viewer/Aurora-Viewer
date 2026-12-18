@@ -509,7 +509,8 @@ are planned or in progress: they are not in the viewer yet.
   any folder, a demo or a delivery as well as a saved outfit. Back an
   outfit up to a JSON file and restore it later, even when some of its
   items are gone, and cut, copy and paste in Appearance with Ctrl+X, Ctrl+C
-  and Ctrl+V.
+  and Ctrl+V. Duplicate an outfit with copies of its items, not links to
+  the same ones, so editing the new outfit leaves the first as it was.
 - **One search for everything**: type once and residents, places, events,
   groups and classifieds come back together, with type chips, filters on
   one line and the details beside the results.
