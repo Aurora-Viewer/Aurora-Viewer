@@ -20,7 +20,7 @@
 //! Textures are decoded by pnj2k, the JPEG 2000 codec of the Alchemy viewer:
 //! about 1.8 times faster than the Rust decoder Aurora had before it on one
 //! thread, its lossy samples one value off OpenJPEG's in a fraction of a
-//! percent of them (invisible: TASKS.md, task `pnj2k-trial`). OpenJPEG
+//! percent of them (invisible: the AV plan, task `pnj2k-trial`). OpenJPEG
 //! stays behind it: whatever pnj2k refuses is handed to OpenJPEG as
 //! before, and `AURORA_J2K=openjpeg` decodes everything with OpenJPEG
 //! (docs/TESTING.md).

@@ -3799,7 +3799,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -4408,7 +4408,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4966,7 +4966,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });

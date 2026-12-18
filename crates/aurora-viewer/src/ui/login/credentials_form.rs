@@ -193,7 +193,7 @@ pub fn content(
                 form.focused = true;
             }
             if let Some(terms) = &form.tos_message {
-                egui::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
                     ui.label(terms);
                 });
                 if let Some(url) = super::terms_url(terms, &settings.login_uri()) {
@@ -209,7 +209,7 @@ pub fn content(
             // its own step: reading it acknowledges this message only
             if let Some(message) = &form.critical_message {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-login-critical-message")).strong().color(p.amber));
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("critical_message")
                     .max_height(120.0)
                     .show(ui, |ui| {

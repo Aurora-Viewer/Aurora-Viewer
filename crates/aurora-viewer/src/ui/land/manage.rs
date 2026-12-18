@@ -917,7 +917,7 @@ pub(super) fn show(
     );
     child.set_clip_rect(pane.expand2(vec2(0.0, 2.0)).intersect(ui.clip_rect()));
     let mut streams_changed = false;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("about_land_manage", s.manage_sec))
         .auto_shrink([false, false])
         .show(&mut child, |ui| {
@@ -1270,7 +1270,7 @@ fn review(ctx: &egui::Context, e: &Env, s: &mut LandUi, stage: &Stage) {
             p.ink,
         ));
         ui.add_space(10.0);
-        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+        crate::ui::scroll_area::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
             for (i, set) in list.iter().enumerate() {
                 if i > 0 {
                     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
