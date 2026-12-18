@@ -21017,11 +21017,41 @@ in the detail), settings changes, a region change (the new region's
 name: the teleport's arrival, or a walk across the boundary) and a
 window resize (its new size, repeated sizes once) are instant marks
 on the main lane, and the header carries the region at dump time.
+Login and region arrival ride their own `login / network` lane as
+instant markers, in the order the viewer observed them: `login
+started`, `login accepted` (or `login failed` with its category —
+bad credentials, previous session, terms required and the like, never
+the server's text — or `login cancelled`), `circuit started` (the
+login region's or a neighbour's), `circuit acknowledged` or `circuit
+given up` (with its milliseconds), `CompleteAgentMovement sent`,
+`region handshake`, `AgentMovementComplete`, `capabilities seeded`
+(then `capabilities updated`, with the count), `event queue started`,
+`event queue first response` (status 200), `event queue closed` or
+`event queue lost` (with the HTTP status where one ended it), `first
+terrain received` and `first object update received` of the arrival,
+the login's `loading screen dismissed`, and finally `disconnected`
+(lost, or ended by the grid, with the reason where one was given) or
+`logged out`. A detail carries only a status, a count, a millisecond
+timing, main-region-or-neighbour and that reason: no capability URL
+and no credential is ever written, and a URL-like token in a server's
+disconnect text is redacted. Milestones queue from launch even while
+P7 is off (bounded: the newest 1024 are kept), so switching P7 on
+after a failed arrival still shows its login; inside a recording they
+are kept outside the frame ring and the event cap (bounded the same
+way), so they are still there when the trace is dumped after the
+loading screen faded and the connection then failed. They record
+what the viewer observed and in what order: a milestone that never
+appears means the viewer never saw that step, which narrows where
+the arrival stopped, but the trace alone cannot prove what the grid
+did on its side.
 Before sharing a trace beyond support, note what it carries besides
 timings and counters: the header names that region, the teleport
 and region-change marks name their places, and the optional
 per-item marks below (only when `AURORA_PROFILE_EXTRA` was on) carry
-partial avatar and local object ids. Leave the variable off, or
+partial avatar and local object ids; the `login / network` lane
+carries no capability URL or credential by design, though a
+disconnect reason is the server's text (URL-like tokens redacted).
+Leave the variable off, or
 take those marks out, when that session context should stay out of
 the file. A
 frame whose network queue crosses 1,000 events waiting (a burst

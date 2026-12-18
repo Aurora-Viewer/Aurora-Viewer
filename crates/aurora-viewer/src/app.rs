@@ -4190,6 +4190,7 @@ impl App {
             return;
         }
         if self.demo {
+            self.frame_profile.note_network("login started", "demo");
             let mode = std::env::var("AURORA_DEMO_LOGIN").unwrap_or_default();
             // Which identity the offline server received: the account being
             // added, or a saved card (never the name itself).
@@ -4350,6 +4351,7 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        self.frame_profile.note_network("login started", "");
         self.net.login(req);
     }
 
@@ -4627,6 +4629,10 @@ impl App {
         {
             recovery.arrived = true;
         }
+        // the profile timeline's login / network lane: milestones
+        // queue even while not recording, so a trace started after
+        // a failed arrival still shows its login (bounded)
+        self.frame_profile.note_network_event(&ev);
         if self.world.rlva_offer_event(&ev) || self.world.rlva_rename_event(&ev, Instant::now()) {
             if let NetEvent::InventoryEdited { request, .. } = ev {
                 self.world_edits.remove(&request);
@@ -14741,6 +14747,7 @@ impl App {
             let terrain = self.world.terrain_progress();
             if self.world.movement_complete && since.elapsed() > Duration::from_millis(1500) && (terrain > 0.97 || moved > 6.0) {
                 self.screen = Screen::World;
+                self.frame_profile.note_network("loading screen dismissed", "login");
                 self.world.notifications.started = true;
                 self.camera.snap();
                 // the loading screen fades out over the world
