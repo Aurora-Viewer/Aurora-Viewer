@@ -14969,7 +14969,7 @@ impl Backend {
         }
         .as_mut()
         .filter(|_| !self.external)
-        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.surface, &self.config, index))
+        .and_then(|fg| fg.present_target(&self.device, &self.queue, &self.lost, &self.surface, &self.config, index))
         {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
