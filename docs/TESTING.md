@@ -19204,7 +19204,8 @@ deleted once read.
   before it builds. `--keep` keeps them, and `--parse-only` reads them again,
   only those of a build that reached the link.
 - The folders follow Cargo's target folder (`target/` unless
-  `CARGO_TARGET_DIR` moves it).
+  `CARGO_TARGET_DIR` moves it), and its `<triple>/` folder when a Cargo
+  build target is set.
 - `python scripts/test-compile-cost.py` tests the script on small IR samples
   and a stand-in for cargo, in about a second, without a build: run it after
   a change to the script.

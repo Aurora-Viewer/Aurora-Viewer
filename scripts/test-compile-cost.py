@@ -160,10 +160,12 @@ class FakeCargo:
 
 
 @contextlib.contextmanager
-def cargo(tmp, lines=(), code=0):
+def cargo(tmp, lines=(), code=0, triple=''):
+    """cargo in `tmp`, writing under `target/<triple>/debug` when a build
+    target is set."""
     target = os.path.join(tmp, 'target')
     popen, target_dir = cc.subprocess.Popen, cc.target_dir
-    cc.subprocess.Popen = FakeCargo(os.path.join(target, 'debug', 'deps'), list(lines), code)
+    cc.subprocess.Popen = FakeCargo(os.path.join(target, triple, 'debug', 'deps'), list(lines), code)
     cc.target_dir = lambda: target
     try:
         yield target
@@ -209,6 +211,38 @@ def parse_only_reads_the_last_finished_build_only(tmp):
     with cargo(tmp) as target:
         assert run() is None  # without --keep the IR and its list go
         assert not os.path.exists(os.path.join(target, 'debug', cc.IR_LIST))
+
+
+@test
+def a_cargo_build_target_is_followed(tmp):
+    with cargo(tmp, triple='x86_64-pc-windows-msvc') as target:
+        assert run('--keep') is None
+        listing = os.path.join(target, 'debug', cc.IR_LIST)
+        with open(listing, encoding='utf-8') as f:
+            assert 'x86_64-pc-windows-msvc' in f.read()
+        assert run('--parse-only', '--out', os.path.join(tmp, 'again')) is None
+
+
+@test
+def the_list_of_a_build_is_written_whole_or_not_at_all(tmp):
+    args = argparse.Namespace(release=False, features=None)
+    profile = os.path.join(tmp, 'target', 'debug')
+    replace = cc.os.replace
+
+    def fail(*a):
+        raise OSError('disk full')
+
+    with cargo(tmp):
+        cc.os.replace = fail
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                cc.build(args, profile)
+            raise AssertionError('the build went on without its list')
+        except OSError:
+            pass
+        finally:
+            cc.os.replace = replace
+    assert not os.path.exists(os.path.join(profile, cc.IR_LIST))
 
 
 def finished_run(tmp, name, rows, summary):

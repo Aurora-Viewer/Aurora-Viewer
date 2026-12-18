@@ -267,18 +267,25 @@ def describe(dbg, meta, cache):
 
 
 def ir_files(profile_dir, since=0.0):
-    """The viewer crate's .ll files under `target/<profile>`, written after
-    `since`: in `deps`, or in `build/aurora-viewer/<hash>/out` with Cargo's
-    newer build folder layout."""
+    """The viewer crate's .ll files of a profile, written after `since`:
+    under `target/<profile>`, or `target/<triple>/<profile>` when a Cargo
+    build target is set (`build.target`, CARGO_BUILD_TARGET); in `deps`, or
+    in `build/aurora-viewer/<hash>/out` with Cargo's newer build folder
+    layout."""
+    target, profile = os.path.split(profile_dir)
+    roots = [profile_dir]
+    if os.path.isdir(target):
+        roots += [os.path.join(target, d, profile) for d in sorted(os.listdir(target))
+                  if os.path.isdir(os.path.join(target, d, profile))]
     found = []
-    for sub in ('deps', os.path.join('build', 'aurora-viewer')):
-        top = os.path.join(profile_dir, sub)
-        for dirpath, _, names in os.walk(top):
-            for name in names:
-                if name.startswith('aurora_viewer') and name.endswith('.ll'):
-                    path = os.path.join(dirpath, name)
-                    if os.path.getmtime(path) >= since:
-                        found.append(path)
+    for root in roots:
+        for sub in ('deps', os.path.join('build', 'aurora-viewer')):
+            for dirpath, _, names in os.walk(os.path.join(root, sub)):
+                for name in names:
+                    if name.startswith('aurora_viewer') and name.endswith('.ll'):
+                        path = os.path.join(dirpath, name)
+                        if os.path.getmtime(path) >= since:
+                            found.append(path)
     return sorted(found)
 
 
@@ -344,8 +351,11 @@ def build(args, profile_dir):
     if code:
         # a rustc killed while writing leaves a cut .ll file: `parse` refuses it
         print(f'cargo exited with {code} at the link: expected, the link has no objects to link', flush=True)
-    with open(listing, 'w', encoding='utf-8') as f:
+    # written whole or not at all: --parse-only must never read part of it
+    os.makedirs(profile_dir, exist_ok=True)
+    with open(listing + '.tmp', 'w', encoding='utf-8') as f:
         f.write(''.join(p + '\n' for p in files))
+    os.replace(listing + '.tmp', listing)
     return files, seconds, ' '.join(command)
 
 
