@@ -2097,10 +2097,12 @@ pub fn external_link_confirm(
     let mut answer = None;
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("external_link_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
+        // the link status icons of docs/BRANDING.md, the question before the
+        // system browser included
         let (icon, col, title) = match danger {
             Some(_) => ("circle-x-filled", p.danger, aurora_i18n::tr!("ui-context-dangerous-link")),
             None if launch => (
-                "external-link-filled",
+                "alert-triangle-filled",
                 p.amber,
                 aurora_i18n::tr!("ui-context-open-in-your-web-browser"),
             ),
