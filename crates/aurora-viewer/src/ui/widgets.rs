@@ -2151,7 +2151,7 @@ impl<'a> Floater<'a> {
         }
         // its own window is in front of the viewer's layers: an ask to the
         // front among them (`to_front`) is not kept for its return inside
-        ctx.data_mut(|d| d.remove_temp::<bool>(window_id.with(FRONT)));
+        ctx.data_mut(|d| d.remove_temp::<u64>(window_id.with(FRONT)));
         clear_front_activation(ctx, window_id);
         let flush = self.flush_body;
         let framed = self.framed_header.is_some();
@@ -3319,13 +3319,16 @@ fn to_front(ctx: &egui::Context, id: &str) {
     queue_floater_front(ctx, id);
 }
 
-/// Only the latest explicit activation may correct the order in a second
-/// pass of the same root frame. egui keeps the relative order of layers raised
-/// in one pass: the click's source can otherwise stay above its destination.
+/// Only the latest helper-driven activation may correct the order in a
+/// second pass of the same root frame. On a tap delivered as press and
+/// release in one pass, egui raises the source on the press and the button
+/// raises its destination on the release. Raised areas keep their relative
+/// order, so the source can otherwise remain above the destination.
 #[derive(Clone, Copy)]
 struct FrontActivation {
     window: egui::Id,
     drawn_at: Option<(u64, u64)>,
+    competing: bool,
 }
 
 fn front_activation_id() -> egui::Id {
@@ -3334,9 +3337,23 @@ fn front_activation_id() -> egui::Id {
 
 fn queue_floater_front(ctx: &egui::Context, id: &str) {
     let window = egui::Id::unique(id);
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
-        d.insert_temp(window.with(FRONT), true);
-        d.insert_temp(front_activation_id(), FrontActivation { window, drawn_at: None });
+        let key = front_activation_id();
+        // Two pending helper raises can also compete, even with no press.
+        let competing = d.get_temp::<FrontActivation>(key).is_some_and(|previous| {
+            d.get_temp::<u64>(previous.window.with(FRONT)).is_some_and(|at| at + 1 >= frame)
+                && (previous.window != window || previous.competing)
+        });
+        d.insert_temp(window.with(FRONT), frame);
+        d.insert_temp(
+            key,
+            FrontActivation {
+                window,
+                drawn_at: None,
+                competing,
+            },
+        );
     });
 }
 
@@ -3356,42 +3373,50 @@ fn apply_floater_front(ctx: &egui::Context, layer: egui::LayerId) {
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let ordinary = ctx.viewport_id() == egui::ViewportId::ROOT && layer.order == egui::Order::Middle;
     let (asked, latest, retry) = ctx.data_mut(|d| {
-        let asked = d.remove_temp::<bool>(layer.id.with(FRONT)).unwrap_or(false);
+        let asked = d.remove_temp::<u64>(layer.id.with(FRONT)).is_some_and(|at| at + 1 >= frame);
         let key = front_activation_id();
         let Some(mut activation) = d
             .get_temp::<FrontActivation>(key)
             .filter(|activation| activation.window == layer.id)
         else {
-            return (asked, false, false);
+            return (asked, None, false);
         };
         if asked && ordinary {
             activation.drawn_at = Some((frame, pass));
             d.insert_temp(key, activation);
-            return (true, true, false);
+            return (true, Some(activation), false);
         }
-        if !ordinary {
+        if !ordinary || activation.drawn_at.is_none() {
             d.remove::<FrontActivation>(key);
         } else if let Some((at_frame, at_pass)) = activation.drawn_at
             && (at_frame != frame || at_pass < pass)
         {
             d.remove::<FrontActivation>(key);
-            return (asked, false, at_frame == frame && pass == at_pass + 1);
+            return (asked, None, at_frame == frame && pass == at_pass + 1);
         }
-        (asked, false, false)
+        (asked, None, false)
     });
     if asked || retry {
         ctx.move_to_top(layer);
     }
-    if latest {
-        // Resolve the competing raises before presenting the frame. The
-        // second pass has no new input events, so the click's source no
-        // longer competes with the explicitly requested destination.
-        ctx.request_discard("explicit floater activation order");
-        if !ctx.will_discard() {
-            // The pass budget is exhausted: do not jump to the front on a
-            // later displayed frame or override a subsequent mouse click.
-            clear_front_activation(ctx, layer.id);
+    if let Some(activation) = latest {
+        // Area::begin raises the area at the pressed pointer. Retry only
+        // for a different ordinary area pressed in this pass, or known
+        // competing helper requests. Other opens need no second layout.
+        let competing_press = ctx.input(|i| i.pointer.any_pressed())
+            && ctx
+                .pointer_interact_pos()
+                .and_then(|pos| ctx.layer_id_at(pos))
+                .is_some_and(|source| source.order == egui::Order::Middle && source != layer);
+        if activation.competing || competing_press {
+            ctx.request_discard("explicit floater activation order");
+            if ctx.will_discard() {
+                return;
+            }
         }
+        // No competing raise, or the pass budget is exhausted: do not
+        // override a subsequent mouse click with a retry on a later frame.
+        clear_front_activation(ctx, layer.id);
     }
 }
 
@@ -3679,7 +3704,7 @@ const QUIET: &str = "quiet";
 /// (`shown_with_keyboard`).
 const KEYBOARD: &str = "keyboard";
 
-/// Temporary flag of a floater asked to the front (`bring_floater_front`).
+/// Root frame of a floater asked to the front (`bring_floater_front`).
 const FRONT: &str = "front";
 
 /// Title-bar minimize / expand icon (#3084). Ordinary floaters: minus while

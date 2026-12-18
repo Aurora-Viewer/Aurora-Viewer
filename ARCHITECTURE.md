@@ -2280,15 +2280,7 @@ expansion, following `LLFloater::openFloater`: avatar profiles (both layouts),
 groups, Places/standalone place details, experiences, payments, abuse reports
 and Marketplace. URI commands use the same inventory/search/map openings for
 all text sources. `ui/uri_restore_tests.rs` renders real destination windows
-to check reopening and intentional minimization between requests. Shared
-floater activation in `ui/widgets.rs` also requests the front for a closed
-window opened by the open or toggle helpers. Since egui keeps the relative
-order of layers raised in one pass, the latest explicit activation of an
-ordinary internal floater gets one correction in a discarded root UI pass
-before the frame is presented, within egui's pass budget. No correction is
-carried over to another displayed frame. This does not change layer orders,
-request keyboard focus, or raise a detached window through the internal
-stacking mechanism.
+to check reopening and intentional minimization between requests.
 
 Notification identity names carry typed avatar/group/experience/object targets in
 `world/notifications.rs`, retained by `world/notification_history.rs` across sessions.
@@ -4564,6 +4556,21 @@ explicit material normal alpha remains unchanged.
 explicit-normal/PBR controls; `matrix` adds all four Shininess levels.
 
 ### Window surfaces
+
+Windows opened or raised through the shared floater helpers in
+`ui/widgets.rs` request the front, including viewer-driven opens.
+On a press and release delivered in one pass, egui can raise both the source
+window and the destination, keeping their previous relative order. The
+latest pending ordinary internal floater gets one correction within egui's
+root pass budget when a different ordinary area receives a pointer press
+or pending helper requests compete. Uncontested opens and repeated raises
+do not request a second layout. A destination already drawn before the
+request is raised on its next draw; undelivered requests expire after the
+next root frame, and retries never extend to a later displayed frame.
+Direct panel flags and direct layer raises bypass this mechanism; the
+single retry slot does not serialize all opens in one pass. Foreground
+precedence, keyboard focus and detached-window raising retain their
+existing rules.
 
 `ui/widgets.rs::window_dragging` identifies a move or resize of any floater or
 bare window from its active move ID or the grips of `ui/widgets/resize.rs`.
