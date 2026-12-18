@@ -6262,7 +6262,6 @@ impl App {
             self.reset_gamepad_view();
             return;
         }
-        self.stop_autopilot(true);
         self.joystick.active = false;
         self.camera.clear_flycam();
         let was = self.camera.mouselook();
