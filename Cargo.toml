@@ -75,9 +75,9 @@ debug = "line-tables-only"
 # crate. With `lto = "thin"` the whole-program stage redid the optimisation
 # of every crate at each build, on one to three cores with the memory full:
 # the viewer crate took 33 min instead of 9 min 44 s on a 32-thread PC with
-# 32 GB, and the viewer ran no faster, in demo or on the grid (TASKS.md, task
-# `release-build-time`, 2026-12-18). 256 codegen units for the viewer crate
-# gained nothing.
+# 32 GB, and the viewer ran no faster, in demo or on the grid (the AV plan,
+# task `release-build-time`, 2026-12-18). 256 codegen units for the viewer
+# crate gained nothing.
 [profile.release]
 debug = "line-tables-only"
 lto = false
