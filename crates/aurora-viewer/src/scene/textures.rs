@@ -894,6 +894,7 @@ fn select_decodes(candidates: &mut Vec<(UploadPriority, Uuid, u8)>, free: usize)
 struct CacheRead {
     id: Uuid,
     rejected: Option<Arc<Invalidation>>,
+    retry_resident: Option<u8>,
     want: u8,
     blocks: bool,
     ordinary: bool,
@@ -907,6 +908,7 @@ impl CacheRead {
         Self {
             id,
             rejected: None,
+            retry_resident: if e.last_error.is_some() { e.decoded } else { None },
             want,
             blocks,
             ordinary,
@@ -1683,6 +1685,32 @@ pub struct PreviewSource {
 }
 pub type PreviewRevision = (usize, Option<u8>, Option<(u32, u32)>, bool);
 
+/// Only appearance composition may use a verified BC7 fallback while
+/// the original JPEG is guarded. Keep that path out of export snapshots.
+pub(crate) struct BakeSource {
+    source: PreviewSource,
+    guard: Option<Arc<Invalidation>>,
+}
+
+impl BakeSource {
+    pub(crate) fn bake_ready(&self, id: Uuid) -> bool {
+        self.source.bake_ready(id)
+    }
+
+    pub(crate) fn bake_revision(&self) -> PreviewRevision {
+        let mut revision = self.source.bake_revision();
+        if self.guard.is_some() && self.source.bytes.is_empty() {
+            // Distinguish the fallback from fresh bytes at the same level.
+            revision.0 = 2;
+        }
+        revision
+    }
+
+    pub(crate) fn bake_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        self.source.bake_with_guard(id, self.guard.as_deref())
+    }
+}
+
 fn legacy_bump_diagnostics() -> bool {
     static ENABLED: std::sync::LazyLock<bool> =
         std::sync::LazyLock::new(|| std::env::var("AURORA_DEBUG_LEGACY_BUMP").is_ok_and(|v| v == "1"));
@@ -1722,6 +1750,10 @@ impl PreviewSource {
     }
 
     pub fn bake_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        self.bake_with_guard(id, None)
+    }
+
+    fn bake_with_guard(self, id: Uuid, guard: Option<&Invalidation>) -> Option<Arc<aurora_render::preview::Image>> {
         if let Some(rgba) = reserved_preview(&id) {
             return Some(Arc::new(aurora_render::preview::Image {
                 size: [1, 1],
@@ -1730,11 +1762,17 @@ impl PreviewSource {
         }
         let blocks = self.blocks.clone();
         let discard = self.decoded.unwrap_or(0);
-        self.inspector_image(id).or_else(|| {
+        let original = if guard.is_some() && self.bytes.is_empty() {
+            None
+        } else {
+            self.inspector_image(id)
+        };
+        original.or_else(|| {
             // A texture loaded from BC7 can be fully visible without any JPEG
             // bytes in memory or on disk. Decode its resident cache level on
             // the worker, preserving its resolution instead of the UI thumbnail.
-            let texture_cache::Transcoded::Bc7(cached) = texture_cache::read(&blocks, discard)? else {
+            let rejected = guard.map_or(&[][..], |p| p.recovered.as_slice());
+            let texture_cache::Transcoded::Bc7(cached) = texture_cache::read_guarded(&blocks, discard, rejected, None)? else {
                 return None;
             };
             let (width, height, blocks) = cached.levels.first()?;
@@ -2127,6 +2165,28 @@ impl TextureStreamer {
     /// on the frame thread. A cache-only load must also invalidate hints.
     pub fn preview_source(&self, id: &Uuid) -> PreviewSource {
         self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
+    }
+
+    pub(crate) fn bake_source(&self, id: &Uuid) -> BakeSource {
+        let mut source = self.preview_source(id);
+        let mut guard = None;
+        if source.cache_pending
+            && source.local.is_none()
+            && !source.procedural
+            && !self.cache_writes.bypass_reads
+            && self.cache_writes.recovery.is_none()
+            && let Some(pending) = self.cache_writes.invalidating.get(id)
+            && !pending.refreshing()
+            && let Some(entry) = self.entries.get(id)
+            && !entry.refresh
+            && entry.transcoded.is_some()
+            && entry.decoded.is_some()
+        {
+            source.decoded = entry.decoded;
+            source.blocks = Self::transcoded_path(&self.cache_dir, id);
+            guard = Some(pending.clone());
+        }
+        BakeSource { source, guard }
     }
 
     fn preview_entry(&self, id: &Uuid) -> (Option<&Entry>, bool, Option<J2kInfo>) {
@@ -3719,15 +3779,12 @@ impl TextureStreamer {
                     // a transcoded chain shows it at once, and the level it
                     // needs is read when known (the default level would load
                     // every texture of a region at a quarter of its size)
-                    let level = if e.need_px > 0.0 {
+                    let level = if e.need_px > 0.0 || (e.last_error.is_some() && e.decoded.is_some()) {
                         e.want
                     } else {
                         aurora_assets::j2k::MAX_DISCARD_LEVEL
                     };
-                    // A retry after a guarded network miss needs source
-                    // bytes, not the same coarse chain already on screen.
-                    let retry_source = e.last_error.is_some() && e.decoded.is_some();
-                    cache_reads.push(CacheRead::new(id, level, blocks_do && !retry_source, e));
+                    cache_reads.push(CacheRead::new(id, level, blocks_do, e));
                     return;
                 }
                 if e.cache_state == 1 || e.decoding || e.fetching {
@@ -3946,10 +4003,11 @@ impl TextureStreamer {
                              want,
                              blocks,
                              rejected,
+                             retry_resident,
                              ..
                          }| {
             // (a failed read is a cache miss: the texture is downloaded)
-            super::jobs::caught(|| read_job(&dir, id, want, blocks, pool.as_deref(), rejected.as_deref())).unwrap_or(
+            super::jobs::caught(|| read_job(&dir, id, want, blocks, pool.as_deref(), rejected.as_deref(), retry_resident)).unwrap_or(
                 JobResult::TextureCache {
                     id,
                     data: None,
@@ -5292,22 +5350,54 @@ fn next_asset_epoch(epoch: &mut u32) -> u32 {
 
 pub struct RejectedSource {
     digest: [u8; 32],
-    path: PathBuf,
+    marker: Arc<RejectionMarker>,
     published: bool,
+}
+
+struct RejectionMarker {
+    path: PathBuf,
+    version: std::sync::OnceLock<[u8; 32]>,
+}
+
+impl RejectionMarker {
+    // Both operations use the same stable lock, separate from the
+    // atomically replaced file. Never lock a normal texture read or save.
+    fn lock(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+        let file = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(dir.join("tex/.rejections.lock.tmp"))?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        Ok(file)
+    }
+
+    fn retire(&self, dir: &std::path::Path) -> std::io::Result<bool> {
+        let _lock = Self::lock(dir)?;
+        match crate::cache::read_versioned(&self.path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+            Ok((_, current)) if self.version.get() != Some(&current) => return Ok(false),
+            Ok(_) => {}
+        }
+        crate::cache::remove(&self.path)?;
+        Ok(true)
+    }
 }
 
 struct RecordRetry {
     id: Uuid,
     digest: [u8; 32],
-    path: std::sync::Weak<PathBuf>,
+    marker: std::sync::Weak<RejectionMarker>,
     result: crossbeam_channel::Receiver<bool>,
     at: Instant,
     delay: Duration,
 }
 
 enum RecordChange {
-    Retry([u8; 32], std::sync::Weak<PathBuf>, crossbeam_channel::Sender<bool>),
-    RemoveDuplicate(Arc<PathBuf>),
+    Retry([u8; 32], std::sync::Weak<RejectionMarker>, crossbeam_channel::Sender<bool>),
+    RemoveDuplicate(Arc<RejectionMarker>),
 }
 
 enum CacheChange {
@@ -5322,7 +5412,7 @@ struct Invalidation {
     // At most one record is needed per rejected digest. Interrupted
     // sessions can leave several. Transfer ownership to a later removal
     // or to the worker that finished this one, never both.
-    rejections: Mutex<HashMap<[u8; 32], Arc<PathBuf>>>,
+    rejections: Mutex<HashMap<[u8; 32], Arc<RejectionMarker>>>,
     // Empty for an explicit refresh, which invalidates every version.
     recovered: Vec<[u8; 32]>,
     // Keep only the original refresh token until its removal succeeds.
@@ -5381,23 +5471,23 @@ impl Invalidation {
                 log::warn!("texture {id}: could not validate the transcoded cache: {e}");
                 return;
             }
-            self.finish(true);
+            self.finish(dir, true);
         }
     }
 
-    fn take_records(&self) -> HashMap<[u8; 32], Arc<PathBuf>> {
+    fn take_records(&self) -> HashMap<[u8; 32], Arc<RejectionMarker>> {
         std::mem::take(&mut *self.rejections.lock().unwrap())
     }
 
-    fn finish(&self, removed: bool) {
+    fn finish(&self, dir: &std::path::Path, removed: bool) {
         if removed {
             let mut records = self.take_records();
-            records.retain(|_, path| {
-                if let Err(e) = crate::cache::remove(path.as_path()) {
+            records.retain(|_, marker| match marker.retire(dir) {
+                Ok(retired) => !retired,
+                Err(e) => {
                     log::warn!("texture cache: could not retire a rejected source: {e}");
-                    return true;
+                    true
                 }
-                false
             });
             if records.is_empty() {
                 self.done.store(true, AtomicOrdering::Release);
@@ -5411,15 +5501,15 @@ impl Invalidation {
 impl CacheChange {
     fn apply(self, dir: &std::path::Path, id: &Uuid) {
         match self {
-            Self::Forget(pending, writer) => pending.finish(remove_cached(dir, id, writer.as_ref())),
+            Self::Forget(pending, writer) => pending.finish(dir, remove_cached(dir, id, writer.as_ref())),
             Self::CheckReplacement(pending, change) => {
                 match change {
-                    Some(RecordChange::Retry(digest, path, result)) => {
-                        let Some(path) = path.upgrade() else { return };
-                        let _ = result.send(CacheWrites::publish_rejection(dir, *id, &digest, &path));
+                    Some(RecordChange::Retry(digest, marker, result)) => {
+                        let Some(marker) = marker.upgrade() else { return };
+                        let _ = result.send(CacheWrites::publish_rejection(dir, *id, &digest, &marker, true));
                     }
-                    Some(RecordChange::RemoveDuplicate(path)) => {
-                        let _ = crate::cache::remove(path.as_path());
+                    Some(RecordChange::RemoveDuplicate(marker)) => {
+                        let _ = marker.retire(dir);
                     }
                     None => {}
                 }
@@ -5486,7 +5576,7 @@ impl CacheWrites {
     /// A failed or interrupted removal leaves the disk entry untrusted
     /// until a successful refresh. Each new removal gets a new flag so
     /// completing a previous operation cannot clear a later one.
-    fn invalidate(&mut self, id: Uuid, rejections: HashMap<[u8; 32], Arc<PathBuf>>) -> Arc<Invalidation> {
+    fn invalidate(&mut self, id: Uuid, rejections: HashMap<[u8; 32], Arc<RejectionMarker>>) -> Arc<Invalidation> {
         let pending = Arc::new(Invalidation {
             rejections: Mutex::new(rejections),
             ..Default::default()
@@ -5517,21 +5607,41 @@ impl CacheWrites {
         use sha2::{Digest, Sha256};
         let digest: [u8; 32] = Sha256::digest(bytes).into();
         let path = Self::marker_path(dir, id, &digest);
-        let published = Self::publish_rejection(dir, id, &digest, &path);
-        RejectedSource { digest, path, published }
+        let marker = Arc::new(RejectionMarker {
+            path,
+            version: Default::default(),
+        });
+        let published = Self::publish_rejection(dir, id, &digest, &marker, false);
+        RejectedSource { digest, marker, published }
     }
 
-    fn publish_rejection(dir: &std::path::Path, id: Uuid, digest: &[u8; 32], path: &std::path::Path) -> bool {
+    fn publish_rejection(dir: &std::path::Path, id: Uuid, digest: &[u8; 32], marker: &RejectionMarker, retry: bool) -> bool {
         let mut record = [0; 48];
         record[..16].copy_from_slice(id.as_bytes());
         record[16..].copy_from_slice(digest);
-        let publish = || std::fs::create_dir_all(dir.join(Self::REJECTED)).and_then(|_| crate::cache::write(path, &record));
-        match publish() {
+        let publish = |retry: bool| -> std::io::Result<()> {
+            std::fs::create_dir_all(dir.join(Self::REJECTED))?;
+            let _lock = RejectionMarker::lock(dir)?;
+            // A newer publication already protects this digest. A late
+            // retry must neither replace it nor own its eventual cleanup.
+            if retry {
+                match crate::cache::read_versioned(&marker.path) {
+                    Ok((bytes, _)) if bytes == record => return Ok(()),
+                    Ok(_) => return Err(std::io::ErrorKind::InvalidData.into()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            let version = crate::cache::write_versioned(&marker.path, &record)?;
+            let _ = marker.version.set(version);
+            Ok(())
+        };
+        match publish(retry) {
             Ok(()) => true,
             Err(e) => {
                 if matches!(e.kind(), std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded)
                     && Self::reclaim_rejected(dir, &id, digest)
-                    && publish().is_ok()
+                    && publish(true).is_ok()
                 {
                     return true;
                 }
@@ -5560,7 +5670,7 @@ impl CacheWrites {
             let Some(pending) = self.invalidating.get(&retry.id) else {
                 continue;
             };
-            if pending.done.load(AtomicOrdering::Acquire) || retry.path.strong_count() == 0 {
+            if pending.done.load(AtomicOrdering::Acquire) || retry.marker.strong_count() == 0 {
                 continue;
             }
             if now < retry.at {
@@ -5579,7 +5689,7 @@ impl CacheWrites {
             retry.result = rx;
             retry.delay = (retry.delay * 2).min(Duration::from_secs(60));
             retry.at = now + retry.delay;
-            let change = RecordChange::Retry(retry.digest, retry.path.clone(), tx);
+            let change = RecordChange::Retry(retry.digest, retry.marker.clone(), tx);
             writes.push((retry.id, CacheChange::CheckReplacement(pending.clone(), Some(change))));
             self.retries.push_back(retry);
         }
@@ -5598,25 +5708,24 @@ impl CacheWrites {
         });
         let mut records = previous.map(|p| p.take_records()).unwrap_or_default();
         let change = if record.published {
-            let path = Arc::new(record.path);
             records
-                .insert(record.digest, path.clone())
-                .filter(|old| *old != path)
+                .insert(record.digest, record.marker.clone())
+                .filter(|old| old.path != record.marker.path)
                 .map(RecordChange::RemoveDuplicate)
         } else if let std::collections::hash_map::Entry::Vacant(slot) = records.entry(record.digest) {
             // Transfer ownership across refreshes. Once the marker is
             // retired, even a queued retry can no longer recreate it.
-            let path = Arc::downgrade(slot.insert(Arc::new(record.path)));
+            let marker = Arc::downgrade(slot.insert(record.marker));
             let (tx, rx) = crossbeam_channel::bounded(1);
             self.retries.push_back(RecordRetry {
                 id,
                 digest: record.digest,
-                path: path.clone(),
+                marker: marker.clone(),
                 result: rx,
                 at: Instant::now() + HOUSEKEEPING_EVERY,
                 delay: HOUSEKEEPING_EVERY,
             });
-            Some(RecordChange::Retry(record.digest, path, tx))
+            Some(RecordChange::Retry(record.digest, marker, tx))
         } else {
             // Already recorded, or the same digest is backing off.
             None
@@ -5704,14 +5813,18 @@ impl CacheWrites {
             {
                 continue;
             }
-            match crate::cache::read(&path) {
-                Ok(bytes) => {
+            match crate::cache::read_versioned(&path) {
+                Ok((bytes, version)) => {
                     if let Some((id, hash)) = bytes.split_at_checked(16)
                         && let (Ok(id), Ok(hash)) = (Uuid::from_slice(id), hash.try_into())
                     {
                         let pending = records.entry(id).or_default();
-                        if let Some(duplicate) = pending.rejections.get_mut().unwrap().insert(hash, Arc::new(path)) {
-                            let _ = crate::cache::remove(duplicate.as_path());
+                        let marker = Arc::new(RejectionMarker {
+                            path,
+                            version: version.into(),
+                        });
+                        if let Some(duplicate) = pending.rejections.get_mut().unwrap().insert(hash, marker) {
+                            let _ = duplicate.retire(dir);
                         } else {
                             pending.recovered.push(hash);
                         }
@@ -5829,6 +5942,7 @@ fn read_job(
     blocks: bool,
     pool: Option<&StagingPool>,
     rejected: Option<&Invalidation>,
+    retry_resident: Option<u8>,
 ) -> JobResult {
     use sha2::{Digest, Sha256};
     let mut keep_rgba = false;
@@ -5838,7 +5952,7 @@ fn read_job(
     if blocks {
         path.set_extension("bc7");
         let cached = match rejected {
-            Some(p) => texture_cache::read_guarded(&path, want, &p.recovered),
+            Some(p) => texture_cache::read_guarded(&path, want, &p.recovered, retry_resident),
             None => texture_cache::read(&path, want),
         };
         match cached {
@@ -8844,7 +8958,7 @@ mod tests {
         let b = RefreshBench::new();
         let id = Uuid::new_v4();
         let [full, part, _] = b.files(id);
-        let read = |blocks| match read_job(&b.dir, id, 0, blocks, None, None) {
+        let read = |blocks| match read_job(&b.dir, id, 0, blocks, None, None, None) {
             JobResult::TextureCache { data, complete, .. } => (data, complete),
             _ => panic!("no cached BC7 chain"),
         };
@@ -8998,12 +9112,12 @@ mod tests {
         let late = other.save(true, &Arc::new(b"stale".to_vec())).unwrap();
         let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
         b.restart(id);
-        assert!(record.path.exists());
+        assert!(record.marker.path.exists());
         late.apply(&b.dir, &id);
         b.reacquire(id);
         assert!(b.s.entries[&id].data.is_empty());
         b.restart(id);
-        assert!(record.path.exists());
+        assert!(record.marker.path.exists());
         crate::cache::write(&b.files(id)[0], b"fresh").unwrap();
         b.reacquire(id);
         assert_eq!(&**b.s.entries[&id].data, b"fresh");
@@ -9018,7 +9132,7 @@ mod tests {
         let folder = b.dir.join(CacheWrites::REJECTED);
         std::fs::write(&folder, b"blocked").unwrap();
         let record = CacheWrites::record_rejection(&b.dir, id, b"stale");
-        let path = record.path.clone();
+        let path = record.marker.path.clone();
         let writes = &mut b.s.cache_writes;
         let first = writes.reject(id, record, None);
         let mut batch = Vec::new();
@@ -9088,7 +9202,7 @@ mod tests {
         let folder = b.dir.join(CacheWrites::REJECTED);
         std::fs::write(&folder, b"blocked").unwrap();
         let record = CacheWrites::record_rejection(&b.dir, id, b"first");
-        let first = record.path.clone();
+        let first = record.marker.path.clone();
         let writes = &mut b.s.cache_writes;
         writes.reject(id, record, None).apply(&b.dir, &id);
         std::fs::remove_file(folder).unwrap();
@@ -9132,7 +9246,7 @@ mod tests {
             let id = Uuid::new_v4();
             let [full, _, blocks] = b.files(id);
             crate::cache::write(&full, b"stale").unwrap();
-            let marker = CacheWrites::record_rejection(&b.dir, id, b"stale").path;
+            let marker = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
             let (tx, rx) = crossbeam_channel::bounded(1);
             b.s.cache_writes.recovery = Some(rx);
             assert!(b.s.refresh(&id));
@@ -9157,17 +9271,44 @@ mod tests {
     }
 
     #[test]
+    fn an_older_cleanup_or_retry_cannot_remove_a_newer_publication_at_the_same_path() {
+        for retry in [false, true] {
+            let mut b = RefreshBench::new();
+            let id = Uuid::new_v4();
+            let [full, _, _] = b.files(id);
+            crate::cache::write(&full, b"fresh").unwrap();
+            let lock = retry.then(|| RejectionMarker::lock(&b.dir).unwrap());
+            let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            assert_ne!(first.published, retry);
+            let old = b.s.cache_writes.reject(id, first, None);
+            drop(lock);
+            let newer = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            let path = &newer.marker.path;
+            let published = std::fs::read(path).unwrap();
+            old.apply(&b.dir, &id);
+            assert_eq!(std::fs::read(path).unwrap(), published);
+            b.s.cache_writes.retire_invalidations();
+            assert!(b.s.preview_source(&id).cache_pending);
+            // The other viewer's save can land after the old cleanup.
+            crate::cache::write(&full, b"stale").unwrap();
+            b.restart(id);
+            b.reacquire(id);
+            assert!(b.s.entries[&id].data.is_empty() && path.exists());
+        }
+    }
+
+    #[test]
     fn concurrent_rejections_and_legacy_duplicates_leave_one_canonical_record() {
         let mut b = RefreshBench::new();
         let id = Uuid::new_v4();
         crate::cache::write(&b.files(id)[0], b"stale").unwrap();
         let first = CacheWrites::record_rejection(&b.dir, id, b"stale");
-        let canonical = first.path.clone();
+        let canonical = first.marker.path.clone();
         let legacy = canonical.with_file_name(format!("{}.tmp", Uuid::max()));
         crate::cache::write(&legacy, &crate::cache::read(&canonical).unwrap()).unwrap();
         let a = b.s.cache_writes.reject(id, first, None);
         let second = CacheWrites::record_rejection(&b.dir, id, b"stale");
-        assert_eq!(second.path, canonical);
+        assert_eq!(second.marker.path, canonical);
         let c = b.s.cache_writes.reject(id, second, None);
         let recovered = CacheWrites::resume_rejections(&b.dir).unwrap();
         a.apply(&b.dir, &id);
@@ -9176,6 +9317,54 @@ mod tests {
         b.restart(id);
         b.reacquire(id);
         assert!(b.s.entries[&id].data.is_empty());
+    }
+
+    #[test]
+    fn guarded_wearables_verify_the_resident_chain_on_the_worker_without_exposing_exports() {
+        let mut b = RefreshBench::new();
+        let id = Uuid::new_v4();
+        let [_, _, blocks] = b.files(id);
+        let meta = texture_cache::Meta {
+            info: file(16),
+            discard: 0,
+            alpha: AlphaKind::Opaque,
+            alpha_channel: false,
+        };
+        let mips = aurora_render::build_mips(16, 16, [25, 100, 200, 255].repeat(16 * 16), 5);
+        let chain = aurora_render::bc7::encode_chain(&mips, false).unwrap();
+        let save = |bytes: &[u8]| {
+            let encoded = texture_cache::encode_reserved(&meta, None, &chain, bytes, Some).unwrap().0;
+            crate::cache::write(&blocks, &encoded).unwrap();
+        };
+        CacheWrites::record_rejection(&b.dir, id, b"stale");
+        save(b"fresh");
+        b.restart(id);
+        let mut e = entry(Some(1), 100.0);
+        e.transcoded = Some(0);
+        e.info = Some(meta.info);
+        b.s.entries.insert(id, e);
+        let coarse = b.s.bake_source(&id);
+        let revision = coarse.bake_revision();
+        assert_eq!(coarse.bake_image(id).unwrap().size, [8, 8]);
+        b.s.entries.get_mut(&id).unwrap().decoded = Some(0);
+        let full = b.s.bake_source(&id);
+        assert!(full.bake_ready(id));
+        assert_ne!(revision, full.bake_revision());
+        let image = full.bake_image(id).unwrap();
+        assert_eq!(image.size, [16, 16]);
+        assert_eq!(image.rgba[3], 255);
+        let export = b.s.preview_source(&id);
+        assert!(export.decoded.is_none() && export.jpeg.as_os_str().is_empty() && export.blocks.as_os_str().is_empty());
+        assert!(export.inspector_image(id).is_none() && b.s.readable_epoch(&id).is_none());
+        let queued = b.s.bake_source(&id);
+        b.s.entries.get_mut(&id).unwrap().data = Arc::new(vec![0xff, 0x4f]);
+        let partial = b.s.bake_source(&id);
+        assert_ne!(queued.bake_revision(), partial.bake_revision());
+        assert_eq!(partial.bake_image(id).unwrap().size, [16, 16]);
+        save(b"stale");
+        assert!(queued.bake_image(id).is_none());
+        b.s.entries.get_mut(&id).unwrap().refresh = true;
+        assert!(!b.s.bake_source(&id).bake_ready(id));
     }
 
     #[test]
@@ -9192,20 +9381,20 @@ mod tests {
             let mut b = RefreshBench::new();
             let id = Uuid::new_v4();
             let [full, _, blocks] = b.files(id);
-            let marker = CacheWrites::record_rejection(&b.dir, id, b"stale");
+            let rejection = CacheWrites::record_rejection(&b.dir, id, b"stale");
             crate::cache::write(&blocks, &encode(b"fresh")).unwrap();
             b.restart(id);
             let pending = &b.s.cache_writes.invalidating[&id];
             assert!(matches!(
-                texture_cache::read_guarded(&blocks, 1, &pending.recovered),
+                texture_cache::read_guarded(&blocks, 1, &pending.recovered, None),
                 Some(Transcoded::Bc7(_))
             ));
-            assert!(!full.exists() && marker.path.exists());
+            assert!(!full.exists() && rejection.marker.path.exists());
             crate::cache::write(&full, b"fresh").unwrap();
             if queued {
                 let writer = texture_cache::start_writer().unwrap();
                 writer.write(blocks.clone(), encode(b"stale"));
-                b.s.cache_writes.reject(id, marker, Some(&writer)).apply(&b.dir, &id);
+                b.s.cache_writes.reject(id, rejection, Some(&writer)).apply(&b.dir, &id);
                 b.s.cache_writes.retire_invalidations();
             } else {
                 crate::cache::write(&blocks, &encode(b"stale")).unwrap();
@@ -9271,7 +9460,7 @@ mod tests {
             let id = Uuid::new_v4();
             let source = TextureStreamer::cache_path(&b.dir, &id, complete);
             crate::cache::write(&source, b"stale").unwrap();
-            let record = CacheWrites::record_rejection(&b.dir, id, b"stale").path;
+            let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
             b.restart(id);
             assert!(b.s.preview_source(&id).cache_pending && record.exists());
             crate::cache::write(&source, b"fresh").unwrap();
@@ -9287,7 +9476,7 @@ mod tests {
         let id = Uuid::new_v4();
         let [full, part, _] = b.files(id);
         crate::cache::write(&part, b"stale").unwrap();
-        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").path;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
         crate::cache::write(&full, b"fresh").unwrap();
         b.restart(id);
         b.reacquire(id);
@@ -9321,7 +9510,7 @@ mod tests {
         let id = Uuid::new_v4();
         let [_, part, _] = b.files(id);
         crate::cache::write(&part, b"stale").unwrap();
-        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").path;
+        let record = CacheWrites::record_rejection(&b.dir, id, b"stale").marker.path.clone();
         b.restart(id);
         for bytes in [b"stale", b"fresh"] {
             let mut writes = Vec::new();

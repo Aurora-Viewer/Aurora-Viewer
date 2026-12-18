@@ -47,6 +47,23 @@ pub fn write(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
     publish(path.as_ref(), &key().seal(data)?)
 }
 
+/// Each seal has a fresh random salt. Even two identical small records
+/// therefore have distinct publication IDs without changing their format.
+pub(crate) fn write_versioned(path: &Path, data: &[u8]) -> std::io::Result<[u8; 32]> {
+    use sha2::{Digest, Sha256};
+    let file = key().seal(data)?;
+    publish(path, &file)?;
+    Ok(Sha256::digest(&file).into())
+}
+
+pub(crate) fn read_versioned(path: &Path) -> std::io::Result<(Vec<u8>, [u8; 32])> {
+    use sha2::{Digest, Sha256};
+    let file = std::fs::read(path)?;
+    crate::disk_io::read(origin_of(path), file.len());
+    let version = Sha256::digest(&file).into();
+    Ok((key().open(file)?, version))
+}
+
 /// Avoid a second allocation as large as a high-resolution texture on
 /// each worker. Keep small writes in a single system call.
 pub(crate) fn write_queued(path: &Path, data: &[u8]) -> std::io::Result<()> {

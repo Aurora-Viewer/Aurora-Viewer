@@ -206,11 +206,11 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 /// level it holds when that is coarser. None for a missing, older or
 /// damaged file.
 pub fn read(path: &Path, want: u8) -> Option<Transcoded> {
-    read_for(path, |_| want, &[])
+    read_for(path, |_| want, &[], None)
 }
 
-pub(super) fn read_guarded(path: &Path, want: u8, rejected: &[[u8; 32]]) -> Option<Transcoded> {
-    read_for(path, |_| want, rejected)
+pub(super) fn read_guarded(path: &Path, want: u8, rejected: &[[u8; 32]], resident: Option<u8>) -> Option<Transcoded> {
+    read_for(path, |_| want, rejected, resident)
 }
 
 const PREFIX: usize = HEADER + MAX_LEVELS * 8 + SOURCE_BYTES;
@@ -257,6 +257,7 @@ pub fn read_preview(path: &Path, side: u32) -> Option<Transcoded> {
         path,
         |head| discard_for_side(u32_at(head, 12).unwrap_or(0), u32_at(head, 16).unwrap_or(0), side),
         &[],
+        None,
     )
 }
 pub fn preview_discard(width: u32, height: u32) -> u8 {
@@ -282,7 +283,7 @@ pub fn discard_size(width: u32, height: u32, discard: u8) -> (u32, u32) {
 pub fn preview_is_fine_enough(cached: (u32, u32), wanted: (u32, u32)) -> bool {
     cached.0 >= wanted.0 && cached.1 >= wanted.1
 }
-fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8, rejected: &[[u8; 32]]) -> Option<Transcoded> {
+fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8, rejected: &[[u8; 32]], resident: Option<u8>) -> Option<Transcoded> {
     // (sealed: only the chunks of the levels read are decrypted)
     let mut file = crate::cache::reader(path).ok()?;
     let file_len = file.len();
@@ -305,6 +306,11 @@ fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8, rejected: &[[u8; 32]]) 
             data,
             seal,
         } => {
+            // A retry can find a finer chain from a second viewer. Skip
+            // an unchanged level before any mask, mip or LRU work.
+            if resident.is_some_and(|level| cached.discard >= level) {
+                return None;
+            }
             if let Some((w, h, at, len)) = mask {
                 let mut bits = vec![0u8; len];
                 file.seek(SeekFrom::Start(at)).ok()?;
@@ -516,19 +522,35 @@ mod tests {
         let mut bytes = encode(&meta(2), Some((8, 4, &mask)), &chain()).unwrap();
         let path = file("guarded.bc7", &bytes);
         for want in [0, 3, 5] {
-            assert_eq!(read_guarded(&path, want, &[other]), read(&path, want));
-            assert!(read_guarded(&path, want, &[other, bad]).is_none());
+            assert_eq!(read_guarded(&path, want, &[other], None), read(&path, want));
+            assert!(read_guarded(&path, want, &[other, bad], None).is_none());
         }
         legacy(&mut bytes, ALPHA_VERSION);
         let old = file("legacy-guard.bc7", &bytes);
         assert_eq!(read(&old, 3), read(&path, 3));
-        assert!(read_guarded(&old, 3, &[other]).is_none());
+        assert!(read_guarded(&old, 3, &[other], None).is_none());
         retire_rejected(&old, &[other], None).unwrap();
         assert!(read(&old, 0).is_none());
         retire_rejected(&path, &[other], None).unwrap();
         assert!(read(&path, 0).is_some());
         retire_rejected(&path, &[bad], None).unwrap();
         assert!(read(&path, 0).is_none());
+    }
+
+    #[test]
+    fn a_guarded_retry_reads_only_an_upgrade_from_a_different_source() {
+        use sha2::{Digest, Sha256};
+        let bad = Sha256::digest(b"source").into();
+        let other = Sha256::digest(b"other!").into();
+        let path = file("retry.bc7", &encode(&meta(2), None, &chain()).unwrap());
+        // Request discard 1. This file only reaches 2, which improves 3.
+        let Some(Transcoded::Bc7(c)) = read_guarded(&path, 1, &[other], Some(3)) else {
+            panic!("missed upgrade")
+        };
+        assert_eq!(c.discard, 2);
+        assert!(read_guarded(&path, 1, &[other], Some(2)).is_none());
+        assert!(read_guarded(&path, 1, &[other], Some(1)).is_none());
+        assert!(read_guarded(&path, 1, &[bad], Some(3)).is_none());
     }
 
     #[test]
