@@ -327,7 +327,10 @@ pub fn update(theme: &crate::theme::Theme, settings: &crate::settings::Settings)
 pub fn panic(info: &std::panic::PanicHookInfo<'_>, trace: &std::backtrace::Backtrace) {
     if let Some(session) = SESSION.get() {
         let mut file = &session.panic_file;
-        let _ = writeln!(file, "Rust panic: {info}\n{trace}");
+        // A line of the message that reads like a part of the stack is
+        // indented, so the summary reads the stack written below it.
+        let message = summary::quoted_message(&info.to_string());
+        let _ = writeln!(file, "Rust panic: {message}\n{trace}");
         // A release build has no debug info for the trace above to resolve.
         native::write_stack(&mut file);
         let _ = file.sync_all();

@@ -12,6 +12,8 @@ $TriageEnd = '<!-- crash-triage:end -->'
 $TriagedLabel = 'crash-triaged'
 # The viewer's own module, the one whose symbols each release publishes.
 $OwnModule = 'aurora_viewer'
+# How many meaningful frames a stack's signature reads (Get-CrashSignature).
+$SignatureFrames = 3
 
 function Read-CrashReport([string]$Body) {
     if (-not $Body -or -not $Body.Contains($CrashMarker)) { return $null }
@@ -22,6 +24,9 @@ function Read-CrashReport([string]$Body) {
         Version = $null; Kind = $null; Location = $null; System = $null; Gpu = $null; Frames = @(); Modules = @{}
         # The rows that group a GPU loss or an unexpected shutdown (Get-ReportSignature).
         GpuWork = $null; EndOfSession = $null; ExitCode = $null; Window = $null; Risk = $null
+        # How the walk of the stack ended: finished, cut short or stopped
+        # early; $null for a viewer that does not say (Get-CrashSignature).
+        Walk = $null
     }
     $section = ''
     $inFence = $false
@@ -30,7 +35,7 @@ function Read-CrashReport([string]$Body) {
         if ($line -match '^### (.+)$') { $section = $Matches[1]; $inFence = $false; continue }
         if ($line -eq '```text') { $inFence = $true; continue }
         if ($line -eq '```') { $inFence = $false; continue }
-        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|End of session|Exit code|Window|Risk factors) \| (.+) \|$') {
+        if ($line -match '^\| (Version|Crash|System|GPU|GPU work at the loss|End of session|Exit code|Window|Risk factors|Stack walk) \| (.+) \|$') {
             $value = $Matches[2]
             switch ($Matches[1]) {
                 'Version' { if ($value -match '^\d+\.\d+\.\d+([-+][0-9A-Za-z.+-]*)?$') { $report.Version = $value } }
@@ -53,6 +58,7 @@ function Read-CrashReport([string]$Body) {
                 'Exit code' { if ($value -match '^(0x[0-9A-F]{8})( |$)') { $report.ExitCode = $Matches[1] } }
                 'Window' { $report.Window = $value }
                 'Risk factors' { if ($value -match '^[A-Za-z0-9 ._()\-,+/:\u00B7]{1,240}$') { $report.Risk = $value } }
+                'Stack walk' { if ($value -match '^(finished|cut short|stopped early)(: [a-z :-]{1,80})?$') { $report.Walk = $Matches[1] } }
             }
             continue
         }
@@ -352,6 +358,15 @@ function Get-GroupKeys($Report) {
     whatever the viewer's version, and two such crashes of one build are no
     longer one only because they share the build (#3006 and #2361, the same
     osmimhk64+0x40835 under two versions, were kept apart).
+
+    A stack whose walk did not finish (cut short: the crash handler stopped
+    while writing it; or stopped early) holds only its first frames. When
+    they are as many as the signature reads, it is signed like any other:
+    the frames below are not read anyway. With fewer, the signature would
+    rest on a part of the stack only: IncompleteStack, checked by hand like
+    an unidentified module (Test-SignatureUsable). A report that does not
+    say how its walk ended (a viewer before the Stack walk row) is signed
+    as before.
 #>
 function Get-CrashSignature($Report, $Frames) {
     $kind = 'panic'
@@ -368,17 +383,20 @@ function Get-CrashSignature($Report, $Frames) {
             $name = Get-StableName $name
             if ($name -match $IgnoredFrame) { continue }
             $keys += $name
-            if ($keys.Count -ge 3) { break }
+            if ($keys.Count -ge $SignatureFrames) { break }
         }
     }
     $text = $null
     $unidentifiedModule = $false
+    # The frames the signature reads, apart from the build it names.
+    $signed = $keys.Count
     if (-not $resolved.Count) {
-        $own = @($Report.Frames | Where-Object { $_.Module -eq $OwnModule } | Select-Object -First 3 | ForEach-Object { $_.Text })
+        $own = @($Report.Frames | Where-Object { $_.Module -eq $OwnModule } | Select-Object -First $SignatureFrames | ForEach-Object { $_.Text })
         $foreign = @($Report.Frames | Where-Object { $_.Module -and $_.Text -notmatch $IgnoredFrame } | Select-Object -First 1)
         if (-not $own.Count -and $foreign.Count) {
             $module = $foreign[0].Module
-            $keys = @($Report.Frames | Where-Object { $_.Module -eq $module } | Select-Object -First 3 | ForEach-Object { $_.Text })
+            $keys = @($Report.Frames | Where-Object { $_.Module -eq $module } | Select-Object -First $SignatureFrames | ForEach-Object { $_.Text })
+            $signed = $keys.Count
             $identity = $Report.Modules[$module]
             if ($identity.Id) {
                 $text = "$kind|$($keys -join '|')|$module $($identity.Id)"
@@ -396,12 +414,27 @@ function Get-CrashSignature($Report, $Frames) {
             $id = ''
             if ($Report.Modules.ContainsKey($OwnModule)) { $id = $Report.Modules[$OwnModule].Id }
             $keys = @("unsymbolized $id") + $own
+            $signed = $own.Count
         }
     }
+    $incompleteStack = $Report.Walk -and $Report.Walk -ne 'finished' -and $signed -lt $SignatureFrames
     if (-not $text) { $text = "$kind|$($keys -join '|')" }
     $sha = [Security.Cryptography.SHA256]::Create()
     $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($text))
-    @{ Id = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })); Frames = $keys; UnidentifiedModule = $unidentifiedModule }
+    @{
+        Id = (-join ($hash[0..7] | ForEach-Object { $_.ToString('x2') })); Frames = $keys; UnidentifiedModule = $unidentifiedModule
+        IncompleteStack = $incompleteStack; Walk = $Report.Walk
+    }
+}
+
+<#
+    Whether a signature may find the report's duplicates and be found by
+    the next ones: not for a module the triage cannot identify, nor for a
+    stack it cannot sign whole (Get-CrashSignature). Those are checked by
+    hand. A grouped signature has neither.
+#>
+function Test-SignatureUsable($Signature) {
+    -not ($Signature.UnidentifiedModule -or $Signature.IncompleteStack)
 }
 
 <#
@@ -460,6 +493,9 @@ function Format-TriageSection($Frames, [string]$SymbolsName, $Signature) {
     $lines += "Signature ``$($Signature.Id)``: $(@($Signature.Frames) -join ' > ')"
     if ($Signature.UnidentifiedModule) {
         $lines += 'The crashed module has no debug or code ID. Check duplicates manually.'
+    }
+    elseif ($Signature.IncompleteStack) {
+        $lines += "The stack walk did not finish ($($Signature.Walk)) and leaves fewer than $SignatureFrames frames to sign. Check duplicates manually."
     }
     else {
         $lines += "<!-- crash-signature: $($Signature.Id) -->"
