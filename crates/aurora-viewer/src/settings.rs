@@ -1842,6 +1842,9 @@ pub struct Settings {
     /// Surfaces stay opaque, without frosting the world. High contrast
     /// already does this.
     pub disable_glass: bool,
+    /// Preferences › Accessibility › Scrolling: the width, look and
+    /// behaviour of every scroll bar (`crate::scroll_bars`).
+    pub scroll_bars: crate::scroll_bars::ScrollBars,
     /// Preferences › Appearance › Skin: the accent, background and text
     /// colours of the interface (`crate::interface_colors`), each the
     /// skin's by default.
@@ -3327,6 +3330,7 @@ impl Default for Settings {
             color_blindness_strength: 1.0,
             high_contrast: false,
             disable_glass: false,
+            scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
             interface_colors: Default::default(),
             classic_controls: false,
             compact_controls: false,

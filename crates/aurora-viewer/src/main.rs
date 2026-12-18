@@ -134,6 +134,7 @@ mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;
 mod screen_rate;
+mod scroll_bars;
 #[cfg(target_os = "linux")]
 mod session_lock;
 mod settings;
