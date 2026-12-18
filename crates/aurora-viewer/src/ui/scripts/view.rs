@@ -488,9 +488,25 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
                 }
             });
             ui.add_enabled_ui(e.can_edit && e.running.is_some() && e.saving.is_none(), |ui| {
-                let mut running = e.running.unwrap_or(false);
-                if crate::ui::widgets::checkbox(ui, p, &mut running, aurora_i18n::tr!("script-running")).changed() {
+                let mut running = e.requested_running.unwrap_or(e.running.unwrap_or(false));
+                let running_label = if e.requested_running.is_some() {
+                    if running {
+                        aurora_i18n::tr!("script-running-requested")
+                    } else {
+                        aurora_i18n::tr!("script-stopped-requested")
+                    }
+                } else {
+                    aurora_i18n::tr!("script-running")
+                };
+                if crate::ui::widgets::checkbox(ui, p, &mut running, running_label).changed() {
+                    e.request_running(running);
                     actions.push(Action::Running { target: e.target, running });
+                }
+                if e.compile_failed && e.can_edit && e.saving.is_none() {
+                    let mut resume_running = e.resume_running;
+                    if crate::ui::widgets::checkbox(ui, p, &mut resume_running, aurora_i18n::tr!("script-run-after-compile")).changed() {
+                        e.set_resume_running(resume_running);
+                    }
                 }
             });
         }
@@ -1099,6 +1115,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_running_checkbox_marks_unconfirmed_requests_as_requested() {
+        use aurora_net::scripts::ScriptTarget;
+        use uuid::Uuid;
+
+        let target = ScriptTarget {
+            object: Uuid::from_u128(90),
+            item: Uuid::from_u128(91),
+        };
+        let mut editors = super::super::Editors::default();
+        editors.open(target, "Script".into(), true, true, 0);
+        editors.documents[0].running = Some(false);
+
+        let labels = |editor: &mut super::super::Editor| {
+            let ctx = egui::Context::default();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&ctx, 1.0);
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 600.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    footer(ui, &theme.palette(), editor, Id::unique("running_test"), &mut Vec::new());
+                },
+            );
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        let editor = &mut editors.documents[0];
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+
+        editor.request_running(true);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-running-requested")));
+
+        editor.request_running(false);
+        let pending = labels(editor);
+        assert!(pending.iter().any(|label| label == aurora_i18n::tr!("script-stopped-requested")));
+
+        editor.request_running(true);
+        editor.running = Some(true);
+        editor.requested_running = None;
+        let confirmed = labels(editor);
+        assert!(confirmed.iter().any(|label| label == aurora_i18n::tr!("script-running")));
+    }
+
+    #[test]
     fn script_reset_click_does_not_require_source_permissions_or_running_info() {
         use aurora_net::scripts::ScriptTarget;
         use uuid::Uuid;
@@ -1130,6 +1202,7 @@ mod tests {
                     compile: aurora_net::scripts::CompileTarget::Mono,
                     experience: None,
                     running: false,
+                    run_intent_revision: e.run_intent_revision,
                 });
             }
             assert!(e.running.is_none());
