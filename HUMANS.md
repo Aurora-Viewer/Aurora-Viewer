@@ -177,8 +177,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   reason to leave it (`./scripts/review-threads.ps1 -Pr <n>` lists the
   open ones, `-Reply` answers one), and their review says what they left
   and why. They never close its threads themselves; a finding they are
-  unsure of comes to you. A paused CodeRabbit needs a comment
-  `@coderabbitai resume`. Outside
+  unsure of comes to you. Outside
   contributors talk with it on their own PRs too (answers in its threads,
   commands); the reviewer reads those exchanges, answers where the author
   does not, and tells you about a wrong learning. What anyone writes in
@@ -188,7 +187,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   who taught it and on which PR): a CodeRabbit admin rejects the wrong
   ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
-  brings them back. It may find a security flaw in a public PR: it is told
+  brings them back (a paused one needs it before the next push). It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
