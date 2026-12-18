@@ -3,7 +3,7 @@
 
 use crate::gpu_alloc::{Backoff, fallback_capacities, try_buffer};
 use crate::gpu_cull::{CullFace, DirtyChunks, GpuTable, Touched};
-use crate::types::{DrawRecord, SkinVertex, Vertex};
+use crate::types::{DrawRecord, RiggedCoverage, SkinVertex, Vertex};
 use crate::upload::{StagedMesh, UploadQueue};
 use crate::writes::GpuWrites;
 use std::collections::{BTreeMap, BTreeSet};
@@ -200,6 +200,9 @@ pub struct GeometryArena {
     full: bool,
     /// A growth failed for want of video memory: when to try again.
     backoff: Backoff,
+    /// Bytes of the buffers made larger since the last
+    /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
+    grown: u64,
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
@@ -218,7 +221,13 @@ impl GeometryArena {
             max_buffer_size,
             full: false,
             backoff: Backoff::default(),
+            grown: 0,
         }
+    }
+
+    /// Bytes of the buffers made larger since the last call (AURORA_PROFILE).
+    pub fn take_grown(&mut self) -> u64 {
+        std::mem::take(&mut self.grown)
     }
 
     fn make(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -335,6 +344,7 @@ impl GeometryArena {
         // the writes and the copies already recorded into the old buffers
         // come first: the journal keeps the growth at this point of the frame
         uploads.flush(writes, Some(enc));
+        self.grown += nb.size() + ns.size();
         self.vertex_buffer = nb;
         self.skin_buffer = ns;
         self.vertices.grow(new_cap);
@@ -378,6 +388,7 @@ impl GeometryArena {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("grow ib") });
         enc.copy_buffer_to_buffer(&self.index_buffer, 0, &nb, 0, old as u64 * 2);
         uploads.flush(writes, Some(enc));
+        self.grown += nb.size();
         self.index_buffer = nb;
         self.indices.grow(new_cap);
         log::info!("index arena grown to {} MB", new_cap as u64 * 2 / (1024 * 1024));
@@ -600,6 +611,7 @@ impl<T> Blocks<T> {
 /// Each record also has a `CullFace` (GPU draw lists, gpu_cull.rs), reset
 /// when the record is allocated or freed: only object faces set one.
 pub struct RecordStore {
+    pub(crate) skin_products: crate::skin_products::Products,
     pub buffer: wgpu::Buffer,
     /// Each record's model matrix as the last frame drew it (one matrix per
     /// record slot, the same capacity as `buffer`): the motion vectors
@@ -613,6 +625,9 @@ pub struct RecordStore {
     /// GPU culling entry of each record (its face, when it is an object's).
     pub faces: GpuTable<CullFace>,
     mirror: Blocks<DrawRecord>,
+    /// Reading the full records in attachment order every frame can fetch
+    /// a cache line per face. Only alloc and set change the tint or effect.
+    coverage: Vec<RiggedCoverage>,
     free: Vec<u32>,
     dirty: DirtyChunks,
     /// The records that changed, for `take_changed`.
@@ -622,6 +637,8 @@ pub struct RecordStore {
     pub generation: u64,
     /// Bytes sent by the last `flush` (AURORA_PROFILE summary).
     pub uploaded: u64,
+    /// Bytes of the buffers the last `flush` made larger (AURORA_PROFILE).
+    pub grown: u64,
     /// The buffer could not grow (video memory full): when to try again.
     backoff: Backoff,
 }
@@ -631,16 +648,19 @@ impl RecordStore {
         let cap = 16384usize;
         Self {
             buffer: Self::make(device, cap),
+            skin_products: crate::skin_products::Products::new(device),
             prev_models: device.create_buffer(&Self::prev_desc(cap)),
             fresh: Vec::new(),
             faces: GpuTable::new(device, "cull faces", cap, CullFace::NONE),
             mirror: Blocks::new(),
+            coverage: Vec::new(),
             free: Vec::new(),
             dirty: DirtyChunks::default(),
             touched: Touched::default(),
             live: 0,
             generation: 0,
             uploaded: 0,
+            grown: 0,
             backoff: Backoff::default(),
         }
     }
@@ -704,7 +724,27 @@ impl RecordStore {
         self.mirror.len()
     }
 
-    pub fn alloc(&mut self, rec: DrawRecord) -> u32 {
+    /// The GPU can only draw the records that fit. The face table is
+    /// sparse, indexed by record id, and may end before a CPU-only draw.
+    /// Both buffers can grow independently.
+    pub(crate) fn gpu_slots(&self) -> (usize, usize) {
+        let capacity = self.buffer.size() as usize / std::mem::size_of::<DrawRecord>();
+        let records = self.slot_count().min(capacity);
+        (records, self.faces.gpu_len().min(records))
+    }
+
+    /// Like alloc, but prepare the palette once per frame for dense rigged
+    /// faces. A copied record never inherits another record's allocation.
+    pub fn alloc_rigged(&mut self, rec: DrawRecord, joints: u32) -> u32 {
+        let id = self.alloc(rec);
+        if let Some(slot) = self.mirror.get_mut(id as usize) {
+            self.skin_products.attach(slot, joints);
+        }
+        id
+    }
+
+    pub fn alloc(&mut self, mut rec: DrawRecord) -> u32 {
+        rec.identity[2] &= DrawRecord::FOLIAGE;
         self.live += 1;
         if let Some(id) = self.free.pop() {
             self.set(id, rec);
@@ -713,6 +753,7 @@ impl RecordStore {
             return id;
         }
         let id = self.mirror.len() as u32;
+        self.coverage.push(RiggedCoverage::of(&rec));
         self.mirror.push(rec);
         self.mark(id as usize);
         self.fresh.push(id);
@@ -743,8 +784,13 @@ impl RecordStore {
         self.faces.take_touched(into);
     }
 
-    pub fn set(&mut self, id: u32, rec: DrawRecord) {
+    pub fn set(&mut self, id: u32, mut rec: DrawRecord) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
+            if slot.flags[1..3] != rec.flags[1..3] || rec.flags[0] & crate::types::flags::SKINNED == 0 {
+                self.skin_products.detach(slot);
+            }
+            rec.identity[2] = (slot.identity[2] & !DrawRecord::FOLIAGE) | (rec.identity[2] & DrawRecord::FOLIAGE);
+            self.coverage[id as usize] = RiggedCoverage::of(&rec);
             *slot = rec;
             self.mark(id as usize);
         }
@@ -752,11 +798,10 @@ impl RecordStore {
 
     /// GPU-clock effects keep a static material until placement/theme changes.
     pub fn set_if_changed(&mut self, id: u32, rec: DrawRecord) {
-        if let Some(slot) = self.mirror.get_mut(id as usize)
+        if let Some(slot) = self.mirror.get(id as usize)
             && bytemuck::bytes_of(slot) != bytemuck::bytes_of(&rec)
         {
-            *slot = rec;
-            self.mark(id as usize);
+            self.set(id, rec);
         }
     }
 
@@ -835,8 +880,14 @@ impl RecordStore {
         self.mirror.get(id as usize)
     }
 
+    pub(crate) fn rigged_coverage(&self, id: u32) -> RiggedCoverage {
+        self.coverage.get(id as usize).copied().unwrap_or(RiggedCoverage::Opaque)
+    }
+
     pub fn free(&mut self, id: u32) {
-        if (id as usize) < self.mirror.len() {
+        if let Some(slot) = self.mirror.get_mut(id as usize) {
+            self.skin_products.detach(slot);
+            self.coverage[id as usize] = RiggedCoverage::Opaque;
             self.live = self.live.saturating_sub(1);
             self.free.push(id);
             self.faces.set(id as usize, CullFace::NONE);
@@ -846,7 +897,14 @@ impl RecordStore {
     /// Record the upload of the changed records in the frame's journal;
     /// reallocates the buffer when it is too small.
     pub fn flush(&mut self, device: &wgpu::Device, writes: &mut GpuWrites) {
+        self.flush_frame(device, writes, crate::skin_products::Budget::Grow);
+    }
+
+    /// A frame with missing palettes, binds or culling data should retry
+    /// those allocations before spending any further memory on products.
+    pub(crate) fn flush_frame(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, budget: crate::skin_products::Budget) {
         self.faces.flush(device, writes);
+        self.grown = 0;
         let rec_size = std::mem::size_of::<DrawRecord>();
         self.uploaded = 0;
         let needed = self.mirror.len() * rec_size;
@@ -870,6 +928,7 @@ impl RecordStore {
                     enc.copy_buffer_to_buffer(&self.buffer, 0, &grown, 0, old_size);
                     enc.copy_buffer_to_buffer(&self.prev_models, 0, &prev, 0, self.prev_models.size());
                     writes.submit(vec![enc]);
+                    self.grown += grown.size() + prev.size();
                     self.buffer = grown;
                     self.prev_models = prev;
                     self.generation += 1;
@@ -885,6 +944,20 @@ impl RecordStore {
                     self.backoff.failed(now);
                 }
             }
+        }
+        // Required records and culling data have first claim on VRAM.
+        // A mesh can still be drawn without a new product range.
+        let direct = budget == crate::skin_products::Budget::Direct;
+        if self.skin_products.direct != direct {
+            self.skin_products.direct = direct;
+            self.generation += 1;
+        }
+        let can_grow =
+            budget == crate::skin_products::Budget::Grow && needed as u64 <= self.buffer.size() && self.faces.gpu_len() == self.faces.len();
+        let grown = self.skin_products.flush(device, writes, can_grow);
+        if grown != 0 {
+            self.grown += grown;
+            self.generation += 1;
         }
         self.seed_fresh(writes);
         if !self.dirty.any() {
@@ -919,27 +992,26 @@ impl RecordStore {
             return;
         }
         let fits = self.prev_models.size() as usize / 64;
-        let mut ids = std::mem::take(&mut self.fresh);
+        let ids = &mut self.fresh;
         ids.sort_unstable();
         ids.dedup();
-        let mut models: Vec<[[f32; 4]; 4]> = Vec::new();
         let mut i = 0;
         while i < ids.len() {
             let first = ids[i];
             if first as usize >= fits {
-                self.fresh.push(first);
-                i += 1;
-                continue;
+                break;
             }
-            models.clear();
             let mut next = first;
             while i < ids.len() && ids[i] == next && (next as usize) < fits {
-                models.push(self.mirror.get(next as usize).map_or([[0.0; 4]; 4], |r| r.model));
                 next += 1;
                 i += 1;
             }
-            writes.write_buffer(&self.prev_models, first as u64 * 64, bytemuck::cast_slice(&models));
+            let models = (first..next).map(|id| self.mirror.get(id as usize).map_or([[0.0; 4]; 4], |r| r.model));
+            writes.write_buffer_values(&self.prev_models, first as u64 * 64, models);
         }
+        // Keep the unwritten suffix on allocation failure and reuse the
+        // capacity for arrivals on the next frame.
+        ids.drain(..i);
     }
 }
 
@@ -1150,6 +1222,7 @@ mod tests {
         queue.submit([]);
         let size = std::mem::size_of::<DrawRecord>() as u64;
         assert_eq!(store.buffer.size(), (8 << 20) / size * size);
+        assert_eq!(store.gpu_slots(), (20_000, 0), "CPU-only records need no culling entries");
         assert_eq!(store.prev_models.size() / 64, store.buffer.size() / size);
         assert_eq!(store.generation, 1);
         // Read the last newly added record: growth must copy the old
@@ -1171,10 +1244,24 @@ mod tests {
         }
         out.unmap();
         let previous = (store.buffer.clone(), store.prev_models.clone());
+        let face = CullFace {
+            object: 0,
+            index_count: 3,
+            ..CullFace::NONE
+        };
+        store.set_face(19_998, face);
+        store.flush(&device, &mut writes);
+        assert_eq!(store.gpu_slots(), (20_000, 19_999));
+
         while store.slot_count() < 30_000 {
             store.alloc(DrawRecord::default());
         }
+        // The extra faces fit, but their records exceed the binding limit.
+        store.set_face(29_999, face);
         store.flush(&device, &mut writes);
+        let capacity = (store.buffer.size() / size) as usize;
+        assert_eq!(store.faces.gpu_len(), 30_000);
+        assert_eq!(store.gpu_slots(), (capacity, capacity));
         writes.replay(&mut crate::writes::QueueSink(&queue));
         queue.submit([]);
         assert_eq!((&store.buffer, &store.prev_models), (&previous.0, &previous.1));
