@@ -11045,7 +11045,10 @@ Viewer's upload window.
   `| Window | answering again 3 s before the end, after not answering for about 8 s |`
   (the seconds may differ by one; where no watcher sees the end, as on
   Linux, the end is the last sign of life and the row says
-  `0 s before the end`). `start-hang` stops the start just before the
+  `0 s before the end`), then a `### Stack` section that opens with "At
+  the freeze the window came out of before the end (Window row): what
+  held it." and the main thread's frames, and the render thread's.
+  `start-hang` stops the start just before the
   renderer is made, its window never shown: 10 s later the watchdog saves
   the stacks (90 s for a real start), and 14 s in the process ends itself
   with exit code 1. The report holds `| Window | never shown |`,
