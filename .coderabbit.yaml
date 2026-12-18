@@ -216,13 +216,6 @@ reviews:
         expanded inside `run:` without going through an environment
         variable, and permissions wider than the job needs.
 
-    - path: "TASKS.md"
-      instructions: |
-        Only check that the lines this PR adds or changes use the markers
-        (✅ done, 🟡 done but not verified on the grid, 🔧 in progress, ⬜ to
-        do), name their issue or say "no issue", and do not rewrite other
-        tasks' lines. A line may name its PR only once the PR exists.
-
   pre_merge_checks:
     title:
       mode: warning

@@ -345,18 +345,37 @@ impl App {
             );
             let mode = std::env::var("AURORA_DEMO_BLENDER_LIVE").unwrap_or_default();
             if mode == "plugins" || mode.starts_with("installer-") {
-                self.blender_live.tab = crate::blender_live::Tab::Plugins;
+                self.blender_live.tab = crate::blender_live::Tab::Setup;
             }
-            // the window's other tabs, for the captures
+            // the window's other tabs, for the captures; the old Place tab is
+            // the selected row opened in place, the old Import tab its Import
             use crate::blender_live::Tab;
-            match std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").unwrap_or_default().as_str() {
-                "place" => self.blender_live.tab = Tab::Place,
+            let tab = std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").unwrap_or_default();
+            match tab.as_str() {
                 "avatar" => self.blender_live.tab = Tab::Avatar,
-                "import" => self.blender_live.tab = Tab::Import,
-                "plugins" => self.blender_live.tab = Tab::Plugins,
+                "setup" | "plugins" => self.blender_live.tab = Tab::Setup,
                 _ => {}
             }
-            let quick_look = std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").is_ok_and(|tab| tab == "quick-look");
+            let quick_look = matches!(tab.as_str(), "quick-look" | "place" | "import");
+            // the window at a set size, for the captures of a narrow window
+            if let Ok(value) = std::env::var("AURORA_DEMO_BLENDER_LIVE_SIZE")
+                && let Some((width, height)) = value.split_once(',')
+                && let (Ok(width), Ok(height)) = (width.trim().parse::<f32>(), height.trim().parse::<f32>())
+                && width.is_finite()
+                && height.is_finite()
+                && width > 0.0
+                && height > 0.0
+            {
+                crate::blender_live::demo_size(&self.egui_ctx, egui::vec2(width, height));
+            }
+            // the plug-in that connects names its program, or not (an older
+            // plug-in)
+            match std::env::var("AURORA_DEMO_BLENDER_LIVE_PROGRAM").unwrap_or_default().as_str() {
+                "blender" => self.blender_live.demo_connect(Some(("blender", "4.5.2"))),
+                "maya" => self.blender_live.demo_connect(Some(("maya", "2025"))),
+                "unnamed" => self.blender_live.demo_connect(None),
+                _ => {}
+            }
             self.blender_live.installer.demo(&mode);
             if mode.starts_with("shape") {
                 self.demo_blender_shape(mode == "shape-readonly");

@@ -13,7 +13,7 @@
 //! The reference viewers send each change of About Land the moment a control
 //! moves (LLViewerParcelMgr::sendParcelPropertiesUpdate with the whole
 //! parcel). Residents asked for a way to look before anything happens, so
-//! Aurora's Manage page stages them: a visible difference, noted in TASKS.md.
+//! Aurora's Manage page stages them: a visible difference, noted in the AV plan.
 //!
 //! What goes out is still the Second Life viewer's message: one
 //! ParcelPropertiesUpdate of the whole parcel, built from the parcel as it
