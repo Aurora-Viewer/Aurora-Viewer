@@ -659,9 +659,14 @@ impl SoundManager {
         // sound expired (or was dropped) must not restart it with a
         // fresh patience. A sound still playing is left alone.
         if !new_request && flags & FLAG_LOOP == 0 && now.saturating_duration_since(asked) > ONE_SHOT_PATIENCE {
+            log::info!(
+                "sound: source {object} snapshot replay refused, asked {}s ago (already past its patience)",
+                now.saturating_duration_since(asked).as_secs()
+            );
             return;
         }
         self.want(sound);
+        let created = !self.sources.contains_key(&object);
         let s = self.sources.entry(object).or_insert(Source {
             owner: Uuid::nil(),
             sound,
@@ -677,6 +682,15 @@ impl SoundManager {
             stopped_voice: None,
             last_place: None,
         });
+        if created {
+            // where a fresh source came from is what tells a packet
+            // ahead of its object from a snapshot waking a dead sound
+            log::info!(
+                "sound: source {object} created by {} ({})",
+                if new_request { "packet" } else { "snapshot" },
+                if flags & FLAG_LOOP != 0 { "loop" } else { "one-shot" }
+            );
+        }
         let queue = flags & FLAG_QUEUE != 0;
         s.gain = gain;
         // after the current one: a playing one-shot, or one waiting to
@@ -1202,6 +1216,14 @@ impl SoundManager {
             if s.pending
                 .is_some_and(|t| s.flags & FLAG_LOOP == 0 && now.duration_since(t) > ONE_SHOT_PATIENCE)
             {
+                // expiry is silent otherwise, and a log reader cannot
+                // tell a sound that waited too long for its object
+                // from one that waited too long for its asset
+                let asset_ready = self.clips.get(&s.sound).is_some_and(|c| c.clip.is_some());
+                log::info!(
+                    "sound: source {id} pending one-shot expired, asked {}s ago (object placed, asset ready {asset_ready})",
+                    now.saturating_duration_since(s.asked).as_secs()
+                );
                 s.pending = None;
                 s.suspended_voice = None;
                 s.retired_voices.clear();
@@ -1447,6 +1469,14 @@ impl SoundManager {
                         },
                         rate: if sent_rate { rate } else { 1.0 },
                     };
+                    // a one-shot that starts measurably after it was
+                    // asked is the late honk a log reader is hunting
+                    if !looped && now.saturating_duration_since(asked) > Duration::from_secs(1) {
+                        log::info!(
+                            "sound: source {key} started {}s after ask (one-shot)",
+                            now.saturating_duration_since(asked).as_secs()
+                        );
+                    }
                     self.set_playing(kind, key, Some(p), false);
                 }
                 None => {}
@@ -1455,7 +1485,17 @@ impl SoundManager {
         // triggered sounds: done once played, or too late
         self.triggered.retain(|t| match t.playing {
             Some(p) => p.length.is_none_or(|len| now.duration_since(p.started) < len),
-            None => now.duration_since(t.asked) < ONE_SHOT_PATIENCE,
+            None => {
+                if now.duration_since(t.asked) >= ONE_SHOT_PATIENCE {
+                    log::info!(
+                        "sound: triggered {} from {} expired pending, asked {}s ago",
+                        t.sound,
+                        t.source,
+                        now.duration_since(t.asked).as_secs()
+                    );
+                }
+                now.duration_since(t.asked) < ONE_SHOT_PATIENCE
+            }
         });
         let (x, y) = world.main_origin().unwrap_or_default();
         let origin = glam::DVec3::new(f64::from(x), f64::from(y), 0.0);
