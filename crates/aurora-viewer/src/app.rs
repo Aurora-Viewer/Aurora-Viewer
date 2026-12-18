@@ -23147,6 +23147,9 @@ impl App {
                 if self.block_note.is_none()
                     && let Some(prompt) = self.world.block_notes.prompt.take()
                 {
+                    // the world menu's Block is a toggle that keeps the menu
+                    // open: close it, or the pie would cover the dialog
+                    self.context_menu = None;
                     self.block_note = Some(ui::block_note::Dialog::ask(prompt));
                 }
                 if let Some(dialog) = &mut self.block_note
