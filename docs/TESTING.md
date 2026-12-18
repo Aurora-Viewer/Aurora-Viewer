@@ -6673,7 +6673,8 @@ both open states and the selection count. Capture at frame 620.
   (`demo_tangents.rs`). With the vertices' tangents (`AURORA_TANGENTS`
   default) it is round and evenly dimpled; with `pixel` or `derivative`
   each triangle turns the relief its own way and the facets show. Close-up
-  from the start position: `AURORA_DEMO_CAMERA=close,652,455,30`, capture
+  from the start position: `AURORA_DEMO_CAMERA=close,652,455,30` (at
+  1280 × 720 use `AURORA_DEMO_CAMERA=close,490,361,46`), capture
   at frame 720; `AURORA_GRAPHICS_PRESET=low` leaves out the self-shadow line
   the sun draws across a low-poly ball.
 - **`AURORA_DEMO_LEGACY_BUMP=1`**: after frame 180, the plaza gets 18 panels
@@ -6774,9 +6775,10 @@ both open states and the selection count. Capture at frame 620.
   arrived`, with how many of them draw the level as uploaded while their
   generated one is not made and the meshes whose generated levels are held
   back, then `every object draws the geometry it asked for N ms after`,
-  once the scene has been calm for two seconds: between the two, the far
-  rows of the repaired columns show the levels as uploaded (flat sheets,
-  balls), like the columns next to them. With `AURORA_LOD_AFTER_LOAD=off`
+  when the last generated level is drawn. Between the two, the far rows
+  first show the uploaded levels (flat sheets, balls). With spare workers
+  the repaired levels can appear in small batches before the usual two
+  seconds of calm (see `AURORA_LOD_AFTER_LOAD`). With `AURORA_LOD_AFTER_LOAD=off`
   both lines come at the same frame, later than the first one: the
   objects are drawn only once their generated levels are made.
   `field` shows the lighter versions of a dense high level instead: one
@@ -15859,6 +15861,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
+| `AURORA_TANGENT_CACHE=off\|memory\|disk` | Compare mesh tangent generation with memory or disk reuse separately |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
@@ -17941,7 +17944,14 @@ What the inventory must show with these scenarios:
   off, and its generated levels (a repaired level, the lighter versions of
   a dense high level) are made once the scene has loaded: no mesh
   arriving, eight textures or fewer downloading or decoding, for two
-  seconds. Loading that starts again holds them back again, and the levels
+  seconds. An idle pool can start a small batch earlier. After 250 ms
+  without new geometry, pending visible textures, uploads or other jobs,
+  Aurora checks the first four waiting meshes. It can start up to four
+  requested levels of static meshes with all source blocks in memory,
+  using at most half the workers. A pool with one worker skips these
+  batches. No download starts for them. With `AURORA_PROFILE=1`, look for
+  `generated levels of detail: N started from memory while idle`.
+  Loading that starts again holds the remaining work back, and the levels
   of a mesh held for 30 seconds are made although the scene still loads,
   each mesh after its own wait. What an earlier visit kept in the disk
   cache does not wait: a repaired level is taken by the first geometry of
@@ -18010,6 +18020,16 @@ What the inventory must show with these scenarios:
   to read a test on the grid afterwards. The lines grow the bar upwards:
   the controls under them do not move. With vertical sync the frame rate
   is capped: compare the time of the graphics card and the triangles.
+- **`AURORA_TANGENT_CACHE`** controls reuse of packed MikkTSpace tangents.
+  The default shares faces from 128 triangles in memory and uses the
+  sealed mesh cache from 4,096 triangles when a disk cache is available.
+  `memory` keeps eligible faces in the bounded session cache only.
+  `disk` uses only the large-face disk path. `off` computes every face.
+  With the same `AURORA_DEMO_LOD_REPAIR=field` scene, compare the first
+  load in a fresh test installation to a second launch in that installation.
+  Check the cumulative `mesh tangents` lines for computations and actual
+  replays from each cache. Compare triangle counts and the shading of
+  seams at the same camera position. No entry stores vertices or weights.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,

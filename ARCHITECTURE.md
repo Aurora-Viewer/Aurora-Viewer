@@ -4970,6 +4970,22 @@ It waits only for work already claimed. This avoids a nested Rayon join
 running another asset task on the same stack. Per-mesh limits bound the
 extra temporary storage. The direct path also serves the demo and physics.
 
+`scene/tangent_cache.rs` hashes the decoded face and bind shape, including
+the actual normals of a restored level. Small faces share a 2 MiB cache
+of packed tangents, seam splits and draw order. Positions, UVs and skin
+weights always come from the current job. Large faces store one packed
+byte per original triangle corner in sealed `.tg` files in the mesh
+store through the byte-limited background writer from `cache.rs`.
+All of this runs on workers. Picking takes the original index vector
+after staging when possible. A deferred upload or a GPU renumbering
+still needs a separate vector. A late failure cannot evict live geometry.
+
+During the two-second wait for generated levels, `LodHold` can start
+up to four requested static levels after 250 ms idle. The blocks must
+already be in memory. At least half the pool stays free and a single
+worker runs no early batch. `MeshEntry::early` keeps the uploaded level
+available for display until its replacement arrives.
+
 Each texture in use holds a slot of the renderer's table (262,144 of them,
 `aurora-render/src/textures.rs`); one that found it full is drawn white
 until a slot frees up, then gets it and loads again, and the objects that
