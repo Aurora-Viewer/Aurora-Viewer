@@ -62,7 +62,10 @@ pub fn pack_snorm(v: f32) -> i8 {
     if !v.is_finite() {
         return 0;
     }
-    (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+    // Keep the half step as in pack_skin_weight. Arithmetic right shift
+    // already rounds odd negative values away from zero.
+    let twice = (v.clamp(-1.0, 1.0) * 254.0) as i32;
+    ((twice + i32::from(twice >= 0)) >> 1) as i8
 }
 
 /// Steps of a packed tangent's angle around its normal.
@@ -3674,6 +3677,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn packed_normals_match_float_round_at_every_signed_half_step() {
+        let check = |v: f32| {
+            let expected = if v.is_finite() {
+                (v.clamp(-1.0, 1.0) * 127.0).round() as i8
+            } else {
+                0
+            };
+            assert_eq!(pack_snorm(v), expected, "{v:?}");
+        };
+        for step in -127..127 {
+            let tie = (step as f32 + 0.5) / 127.0;
+            for v in [tie.next_down(), tie, tie.next_up()] {
+                check(v);
+            }
+        }
+        for v in [-1.0, 1.0, -0.0, 0.0, -1.5, 1.5, f32::NEG_INFINITY, f32::INFINITY, f32::NAN] {
+            check(v);
+        }
+    }
 
     #[test]
     fn packed_skin_weights_match_float_round_at_every_half_step() {
