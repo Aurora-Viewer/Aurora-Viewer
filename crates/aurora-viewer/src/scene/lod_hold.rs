@@ -236,6 +236,7 @@ impl Scene {
             || self.textures.pending_in_view() != 0
             || !self.geom_waiting.is_empty()
             || !self.geom_delayed.is_empty()
+            || !self.sets.arrivals.is_empty()
             || !self.sets.backlog.is_empty()
             || !self.job_rx.is_empty()
         {
@@ -518,6 +519,12 @@ mod tests {
         scene.textures.stats.pending_upload = 1;
         assert_eq!(scene.local_lod_workers(), 0);
         scene.textures.stats.pending_upload = 0;
+        // A newly arrived object can still be waiting for its first sync
+        // even when all assets are cached and the update backlog is empty.
+        assert!(scene.sets.arrivals.push(1));
+        assert!(scene.sets.backlog.is_empty());
+        assert_eq!(scene.local_lod_workers(), 0);
+        assert_eq!(scene.sets.arrivals.pop(), Some(1));
         assert_eq!(scene.local_lod_workers(), scene.jobs.workers());
         scene.jobs.spawn(|| crate::scene::jobs::JobResult::Done);
         assert_eq!(scene.local_lod_workers(), 0);

@@ -2558,6 +2558,9 @@ impl Scene {
         {
             e.state = GeomState::Failed;
             self.geom_pending = self.geom_pending.saturating_sub(1);
+            // An object waiting for this fallback may already have a
+            // different level available. Reconsider it on the next round.
+            self.sets.geometry_changed(sync_plan::wait_token(&key));
         }
     }
 
