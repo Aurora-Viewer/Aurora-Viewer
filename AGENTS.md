@@ -770,9 +770,13 @@ answers.
   skip those steps, say so to your human and follow this bullet. A
   contributor, or an agent whose tool has no connector, writes what is left
   under the pull request's "Limits and follow-up", one line each, the grid
-  checks included. The maintainer who merges it (for a maintainer's own
+  checks included. What this file asks to be said in the AV issue (a
+  justified visible difference, a rule stricter than the reference
+  viewers', the viewer followed and why) goes in the pull request's
+  description instead. The maintainer who merges it (for a maintainer's own
   agent, its human) files them in AV: the task's AV issue (created if there
-  is none) in Done or Grid check, its `GitHub owner` set to the
+  is none, unless the task is one of the first bullet's exceptions) in Done
+  or Grid check, its `GitHub owner` set to the
   pull request's author and no assignee; each grid check as its own AV
   issue in Grid check, and each other line without an `AV-<n>` yet as its
   own AV issue in Backlog, both linked to the task's. A line with an
