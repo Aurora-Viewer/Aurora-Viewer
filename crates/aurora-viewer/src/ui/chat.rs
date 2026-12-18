@@ -20,10 +20,13 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix) and Kitty Barnett (Catznip viewer, group chat snooze)
 //   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
@@ -33,6 +36,7 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (typing animation during emotes)
 //   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
@@ -924,6 +928,21 @@ impl ChatUi {
         self.show_profile = false;
         self.contacts = false;
         self.conv_focus_request = true;
+    }
+
+    /// Show what follows a closed conversation (`keys::after_close`). The
+    /// nearby chat torn off into its own window is not brought back for it:
+    /// closing an IM leaves a window the user minimized or moved away alone.
+    /// The selection stays on the closed conversation then, and
+    /// `select_main` picks what the window shows next, once it is closed:
+    /// selecting the nearby chat here would draw it in the window for one
+    /// pass and mark its lines read (`mark_read`) while its own window
+    /// stays minimized.
+    fn select_after_close(&mut self, next: Option<uuid::Uuid>) {
+        if next.is_none() && self.popped.contains(None) {
+            return;
+        }
+        self.select_tab(next);
     }
 
     /// The style of the settings, every frame. A change made in the
@@ -4847,7 +4866,7 @@ pub fn show(
         && actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == closed))
     {
         let next = keys::after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
     }
     select_main(st, open);

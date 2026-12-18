@@ -332,7 +332,9 @@ impl Counts {
 struct Parent {
     label: String,
     off: bool,
-    id: egui::Id,
+    /// Its cog and every cog around it, outermost first: a link or "Go to"
+    /// opens them all, or a row behind two cogs stays hidden.
+    cogs: Vec<egui::Id>,
 }
 
 /// What the next row is (set by the calls just before it).
@@ -866,7 +868,7 @@ impl<'a> Cx<'a> {
                 {
                     if self.row_link(t, label, Some(&wanted)) {
                         self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
-                        self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                        self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
                         #[cfg(test)]
                         {
                             self.st.link_row = Some(label.to_owned());
@@ -888,7 +890,7 @@ impl<'a> Cx<'a> {
                         .reveal
                         .is_some_and(|(page, tab, l)| page == self.page && tab == self.tab && l == label)
                 {
-                    self.st.open_subs.insert(parent.id);
+                    self.st.open_subs.extend(parent.cogs.iter().copied());
                 }
                 return false;
             }
@@ -926,7 +928,9 @@ impl<'a> Cx<'a> {
             body(self);
             return;
         };
-        let before = self.parent.replace(Parent { label, off, id });
+        let mut cogs = self.parent.as_ref().map_or_else(Vec::new, |p| p.cogs.clone());
+        cogs.push(id);
+        let before = self.parent.replace(Parent { label, off, cogs });
         match self.mode {
             // borrowed: a row behind a cog shows on its own, greyed while
             // its parent is off
@@ -1424,7 +1428,7 @@ impl<'a> Cx<'a> {
             crate::ui::widgets::paint_glyph(self.ui.painter(), "arrow-right", go.center(), 13.0, ink);
             if resp.clicked() {
                 self.st.go_to = Some((self.page, self.tab, Some(RowFlash::GoTo(id))));
-                self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                self.st.open_parent = self.parent.as_ref().map(|p| p.cogs.clone()).unwrap_or_default();
             }
         }
 

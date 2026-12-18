@@ -7,6 +7,7 @@
 //   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, contact sets in profiles)
 //   [Alchemy] newview/llprofileimagectrl.cpp
 //     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only

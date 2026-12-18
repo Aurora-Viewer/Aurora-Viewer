@@ -242,6 +242,9 @@ struct Piece {
     /// Its first character in the line's text.
     start: usize,
     len: usize,
+    /// The characters after it that nothing draws ([`hidden`]): its end
+    /// is after them, so a drag over the piece copies them with it.
+    hidden: usize,
     shape: Shape,
 }
 
@@ -280,8 +283,19 @@ impl Piece {
         }
     }
 
-    /// The character of the piece nearest to `pos`.
+    /// The character of the piece nearest to `pos`: its end is after the
+    /// characters it hides.
     fn at(&self, pos: Pos2) -> usize {
+        self.past_hidden(self.drawn_at(pos))
+    }
+
+    /// `at`, moved after the characters the piece hides when it is the
+    /// piece's drawn end.
+    fn past_hidden(&self, at: usize) -> usize {
+        if at == self.start + self.len { at + self.hidden } else { at }
+    }
+
+    fn drawn_at(&self, pos: Pos2) -> usize {
         match &self.shape {
             Shape::Galley { pos: origin, visual } => self.start + visual.cursor_at(pos - *origin).min(self.len),
             Shape::Atom(r) => self.start + if pos.x < r.center().x { 0 } else { self.len },
@@ -479,6 +493,7 @@ fn label_placed(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, f
             c.pieces.push(Piece {
                 start,
                 len,
+                hidden: 0,
                 shape: Shape::Galley { pos, visual },
             });
         }
@@ -658,6 +673,25 @@ pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &st
     atom_end_shaped(ui, behind, text, Shape::Atom(rect));
 }
 
+/// Text of the line that nothing draws (a variation selector after a symbol
+/// drawn as text: no text font has a glyph for it): copied with the line, so
+/// that its text stays the message's and the copy keeps every character,
+/// and with the piece just before it, whose end it moves.
+pub fn hidden(text: &str) {
+    CURRENT.with_borrow_mut(|c| {
+        let Some(c) = c.as_mut() else {
+            return;
+        };
+        let len = text.chars().count();
+        let end = c.chars;
+        if let Some(p) = c.pieces.last_mut().filter(|p| p.start + p.len + p.hidden == end) {
+            p.hidden += len;
+        }
+        c.chars += len;
+        c.text.push_str(text);
+    });
+}
+
 /// [`atom_end`] for a piece that may wrap (a link, [`row_rects`]): selected,
 /// its background is under each of its rows, not under their union, which
 /// covered the sender's name before a link that started on the name's row
@@ -683,6 +717,7 @@ fn atom_end_shaped(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: 
         c.pieces.push(Piece {
             start,
             len,
+            hidden: 0,
             shape: shape.clone(),
         });
         let s = c.selected.clone()?;
@@ -752,8 +787,19 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
-        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len,
-        Shape::Galley { .. } => word_range(&row.text, piece.at(pos))?,
+        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.past_hidden(piece.start + piece.len),
+        // the word under the drawn caret, then the characters it hides; at
+        // the drawn end of a piece that hides some, the character after the
+        // caret is hidden: the last one drawn is the one clicked
+        Shape::Galley { .. } => {
+            let caret = piece.drawn_at(pos);
+            let word = if piece.hidden > 0 && caret == piece.start + piece.len && caret > piece.start {
+                clicked_before(&row.text, caret - 1)?
+            } else {
+                word_range(&row.text, caret)?
+            };
+            word.start..piece.past_hidden(word.end)
+        }
     };
     Some((row.seq, range, &row.text))
 }
@@ -806,6 +852,19 @@ fn word_range(text: &str, at: usize) -> Option<Range<usize>> {
     let start = chars[..i].iter().rposition(|c| !part_of_word(*c)).map_or(0, |p| p + 1);
     let end = chars[i..].iter().position(|c| !part_of_word(*c)).map_or(chars.len(), |p| i + p);
     Some(start..end)
+}
+
+/// What a double click on character `at` of `text` selects when the caret
+/// after it is hidden (a selector nothing draws): its word, else the
+/// character alone; nothing on a space. Unlike [`word_range`], the character
+/// before it never counts: it is not the one under the pointer.
+fn clicked_before(text: &str, at: usize) -> Option<Range<usize>> {
+    let c = text.chars().nth(at)?;
+    if part_of_word(c) {
+        word_range(text, at)
+    } else {
+        (!c.is_whitespace()).then_some(at..at + 1)
+    }
 }
 
 /// The piece on the pointer's row of text, else the nearest one above or

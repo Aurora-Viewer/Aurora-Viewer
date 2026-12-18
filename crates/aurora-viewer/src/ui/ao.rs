@@ -469,8 +469,9 @@ fn preview_edge(ui: &mut egui::Ui, p: &Palette, full: egui::Rect, width: f32) {
 }
 
 /// A vertical line brightest at `at` and fainter away from it, never quite
-/// gone: the grip under the pointer.
-fn glow_line(ui: &egui::Ui, x: f32, span: egui::Rangef, at: f32, color: egui::Color32) {
+/// gone: the grip under the pointer. Shared with the import window's
+/// preview edge.
+pub(crate) fn glow_line(ui: &egui::Ui, x: f32, span: egui::Rangef, at: f32, color: egui::Color32) {
     const REACH: f32 = 140.0;
     const FAINT: f32 = 0.12;
     let mut mesh = egui::Mesh::default();
