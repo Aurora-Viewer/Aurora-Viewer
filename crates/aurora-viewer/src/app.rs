@@ -8521,7 +8521,8 @@ impl App {
         // the saves' wait at exit (below): a disk that does not answer
         // keeps the viewer 5 s at most (#3466), the answer of a safe
         // graphics Use or Restore chosen just before included, so that the
-        // settings saved are the ones it gives
+        // settings saved are the ones it gives (its steps written here when
+        // the system gives no save thread, as the saves' wait does)
         let saves_wait = Duration::from_secs(5);
         let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();

@@ -1028,8 +1028,10 @@ fn keep_aside(
 /// `poll` (the answers taken in: whether a step is still unanswered) until
 /// none is, `budget` at most, at exit: the time spent, and whether every
 /// step answered. The save thread answers through channels that only a poll
-/// reads, so it is asked again every few milliseconds.
-fn settle_within(budget: Duration, mut poll: impl FnMut() -> bool) -> (Duration, bool) {
+/// reads, so it is asked again every few milliseconds; `nap` waits between
+/// two polls (the exit's: the save queue's wait, which writes the steps
+/// itself when no thread can start).
+fn settle_within(budget: Duration, mut poll: impl FnMut() -> bool, mut nap: impl FnMut(Duration)) -> (Duration, bool) {
     let start = Instant::now();
     loop {
         if !poll() {
@@ -1039,7 +1041,17 @@ fn settle_within(budget: Duration, mut poll: impl FnMut() -> bool) -> (Duration,
         if left.is_zero() {
             return (start.elapsed(), false);
         }
-        std::thread::sleep(left.min(Duration::from_millis(10)));
+        nap(left.min(Duration::from_millis(10)));
+    }
+}
+
+/// The exit's wait between two polls ([`settle_within`]): the steps on the
+/// settings' queue, written on the caller when the system gives no thread
+/// (the exit's last resort, [`crate::saves::wait`]); a short sleep once the
+/// queue is empty, for the answer to be read.
+fn exit_nap(queue: &std::path::Path, time: Duration) {
+    if crate::saves::wait_for_at_exit(queue, time) {
+        std::thread::sleep(time.min(Duration::from_millis(1)));
     }
 }
 
@@ -1215,10 +1227,15 @@ impl App {
     /// stays (it goes only once the settings it gave back are saved), so the
     /// next start offers it again.
     pub(super) fn settle_safe_graphics_before_exit(&mut self, budget: Duration) -> Duration {
-        let (spent, answered) = settle_within(budget, || {
-            self.poll_safe_graphics();
-            self.safe_graphics.busy()
-        });
+        let queue = queue_path();
+        let (spent, answered) = settle_within(
+            budget,
+            || {
+                self.poll_safe_graphics();
+                self.safe_graphics.busy()
+            },
+            |time| exit_nap(&queue, time),
+        );
         if !answered {
             log::warn!(
                 "safe graphics: no answer from the save queue within {budget:?} at exit; nothing applied, {FILE} kept for the next start"
@@ -2497,11 +2514,15 @@ mod tests {
             go.send(()).unwrap();
         });
         let mut save = None;
-        let (_, answered) = settle_within(Duration::from_secs(10), || {
-            let settled = job.settle(&mut settings, &mut card, safe_start);
-            save = save.take().or(settled.save);
-            job.busy()
-        });
+        let (_, answered) = settle_within(
+            Duration::from_secs(10),
+            || {
+                let settled = job.settle(&mut settings, &mut card, safe_start);
+                save = save.take().or(settled.save);
+                job.busy()
+            },
+            |time| exit_nap(&queue, time),
+        );
         late.join().unwrap();
         assert!(answered);
         assert_eq!(save, Some(Save::ThenRemoveBackup(Box::new(high_kept))));
@@ -2511,10 +2532,14 @@ mod tests {
         let (mut job, mut card) = (Job::default(), Some(SafeGraphics::Active));
         let go = hold(&queue);
         restore(&mut job, &settings, &mut card, (&queue, &path), || {});
-        let (spent, answered) = settle_within(Duration::from_millis(50), || {
-            assert_eq!(job.settle(&mut settings, &mut card, safe_start), Settled::default());
-            job.busy()
-        });
+        let (spent, answered) = settle_within(
+            Duration::from_millis(50),
+            || {
+                assert_eq!(job.settle(&mut settings, &mut card, safe_start), Settled::default());
+                job.busy()
+            },
+            |time| exit_nap(&queue, time),
+        );
         assert!(!answered);
         assert!(spent >= Duration::from_millis(50));
         assert_eq!(Backup::read(&settings), potato, "nothing applied");

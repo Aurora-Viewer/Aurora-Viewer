@@ -139,6 +139,17 @@ pub fn wait(timeout: Duration) -> bool {
     left.is_empty()
 }
 
+/// At exit, until `path` has no save left, `timeout` at most, as [`wait`]
+/// does for every file: a save of it with no thread is written here, the
+/// last resort. For an answer the exit waits for from the saves of one
+/// file (the safe graphics' steps, on the settings' queue), before the
+/// exit's [`wait`] and within its bound: without a thread, nothing else
+/// would give it in that time. Whether none is left; nothing is logged, the
+/// caller says what was not answered.
+pub fn wait_for_at_exit(path: &Path, timeout: Duration) -> bool {
+    saves().wait(Some(path), timeout, true).is_empty()
+}
+
 /// Until `path` has no save left, `timeout` at most: before it is read
 /// back. Nothing to wait for when it has none. Never from one of its own
 /// saves, which would wait for itself. A save with no thread is never
@@ -588,6 +599,27 @@ mod tests {
         assert!(saves.wait(None, LONG, false).is_empty());
         assert_eq!(numbers(&written), vec![1, 2, 3, 4]);
         assert!(!on_caller(&written, 4));
+    }
+
+    /// Codex on #6669: the exit's wait for the safe graphics' answer, on
+    /// the settings' queue, only slept while no thread could start, and
+    /// left nothing of the 5 s to the exit's wait that writes such saves.
+    /// Waiting at exit for one file writes that file's saves itself, and
+    /// leaves the others to the exit's wait.
+    #[test]
+    fn an_exit_wait_for_one_file_writes_its_saves_with_no_thread_itself() {
+        let saves = Arc::new(Saves::default());
+        let written = Arc::new(Mutex::new(Vec::new()));
+        refuse(&saves, true);
+        queue(&saves, file("a"), Kind::Whole, note_on(&written, 1));
+        queue(&saves, file("a"), Kind::InTurn, note_on(&written, 2));
+        queue(&saves, file("b"), Kind::Whole, note_on(&written, 3));
+        assert!(saves.wait(Some(&file("a")), LONG, true).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2]);
+        assert!(on_caller(&written, 1) && on_caller(&written, 2));
+        // the other file is still the exit's wait's
+        assert!(saves.wait(None, LONG, true).is_empty());
+        assert_eq!(numbers(&written), vec![1, 2, 3]);
     }
 
     #[test]
