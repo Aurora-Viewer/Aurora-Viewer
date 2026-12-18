@@ -142,7 +142,7 @@ wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer
 wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
 wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
 wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
-# egui 0.37.0 with three commits on top, from the organisation's fork
+# egui 0.37.0 with four commits on top, from the organisation's fork
 # `Aurora-Viewer/egui`, branch `aurora/v0.37.0-scroll-bars`, pinned by `rev`
 # (never delete or rewrite it): scroll bar options for accessibility and
 # long lists (Preferences › Accessibility › Scrolling, `scroll_bars.rs`),
@@ -152,10 +152,10 @@ wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ce9908adca1
 # auto-scroll mark, which the viewer draws with its Tabler icons. Not
 # upstream. The whole family comes from it, so the crates keep sharing one
 # `egui`, `epaint` and `emath`. Carry the commits onto each egui upgrade.
-ecolor = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-egui = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-egui-wgpu = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-egui-winit = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-emath = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-epaint = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
-epaint_default_fonts = { git = "https://github.com/Aurora-Viewer/egui", rev = "c34391d781ad5f7593a28f1d99a1b3138f62982f" }
+ecolor = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+egui = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+egui-wgpu = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+egui-winit = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+emath = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+epaint = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }
+epaint_default_fonts = { git = "https://github.com/Aurora-Viewer/egui", rev = "d67a94fe662dd9c39bbbcfea782e4ee6e8e63c21" }

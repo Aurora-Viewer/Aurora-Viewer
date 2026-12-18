@@ -15931,6 +15931,9 @@ impl App {
             ui::surface_opacity::set(wanted_opacity(&self.settings));
             ui::widgets::title_buttons::publish(&wanted_title_buttons(&self.settings));
             self.skin.theme.apply(&self.egui_ctx, text_scale(&self.settings));
+            // the theme replaced the whole style: Reduce motion again before
+            // the next pass, or a scroll started there would glide
+            crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
             apply_chat_text_scale(&self.egui_ctx, &self.settings);
             ui::colors::set(&self.settings.colors);
             crate::keywords::set(&self.keyword_settings());

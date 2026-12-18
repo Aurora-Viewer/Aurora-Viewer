@@ -236,18 +236,34 @@ fn look(p: &Palette, width: f32) -> egui::style::ScrollHandleVisuals {
             arrow: p.ink,
         }
     } else {
+        let track = p.field.lerp_to_gamma(p.panel, 0.5);
+        // a light skin or window background, or another accent, must still
+        // read: each state takes the first colour at 3:1 on the track
+        let rest = readable(track, &[p.muted, p.ink]);
         egui::style::ScrollHandleVisuals {
-            track: p.field.lerp_to_gamma(p.panel, 0.5),
-            rest: p.muted,
-            hovered: p.ink,
-            dragged: p.violet_light,
-            grip: p.bar,
+            track,
+            rest,
+            hovered: readable(track, &[p.ink]),
+            dragged: readable(track, &[p.violet_light, p.violet, p.ink]),
+            grip: readable(rest, &[p.bar, p.panel, p.ink]),
             grip_lines,
             rest_inset,
             active_stroke: egui::Stroke::NONE,
-            arrow: p.muted,
+            arrow: rest,
         }
     }
+}
+
+/// The first of `choices` at 3:1 or more against `on` (WCAG 1.4.11 for
+/// the parts of a control), else the one that comes closest.
+fn readable(on: egui::Color32, choices: &[egui::Color32]) -> egui::Color32 {
+    use crate::interface_colors::contrast;
+    choices
+        .iter()
+        .copied()
+        .find(|c| contrast(*c, on) >= 3.0)
+        .or_else(|| choices.iter().copied().max_by(|a, b| contrast(*a, on).total_cmp(&contrast(*b, on))))
+        .unwrap_or(on)
 }
 
 /// `AURORA_DEMO_SCROLL_BARS=<choices>` (demo mode only): this run's scroll
@@ -337,6 +353,25 @@ mod tests {
             assert_eq!(look.grip_lines, 3);
             assert_eq!(look.rest_inset, 2.0);
         }
+        // a light skin with a white window background (the dark violet
+        // then marks the drag, the light one would be 2.7:1)
+        let light = crate::theme::Theme {
+            panel: "#FFFFFF".into(),
+            field: "#FFFFFF".into(),
+            raised: "#F1F2F6".into(),
+            bar: "#FFFFFF".into(),
+            ink: "#111318".into(),
+            muted: "#5B6170".into(),
+            ..crate::theme::Theme::default()
+        }
+        .skin_palette();
+        let look_light = look(&light, Width::Wide.points());
+        for handle in [look_light.rest, look_light.hovered, look_light.dragged, look_light.arrow] {
+            let ratio = contrast(handle, look_light.track);
+            assert!(ratio >= 3.0, "light skin: {handle:?} on {:?}: {ratio:.2}", look_light.track);
+        }
+        assert_ne!(look_light.dragged, light.violet_light);
+        assert!(contrast(look_light.grip, look_light.rest) >= 3.0, "light skin: grip lines");
         // in high contrast the pointed handle keeps its colour: the outline
         // and the full width tell the state
         let look = look(&contrast_palette, Width::Wide.points());
@@ -453,6 +488,9 @@ mod drive_tests {
         middle_click_rows: bool,
         /// Primary clicks the rows received.
         clicks: usize,
+        /// The list's layer drawn at this scale (a scaled panel), in a
+        /// fixed area only.
+        scale: f32,
     }
 
     /// The list: its inner rect and offset.
@@ -527,6 +565,7 @@ mod drive_tests {
                 outer_offset: 0.0,
                 middle_click_rows: false,
                 clicks: 0,
+                scale: 1.0,
             };
             setup(&mut bench);
             // (the bar takes its strip from the frame after the one that
@@ -559,9 +598,12 @@ mod drive_tests {
                 let ctx = ui.ctx().clone();
                 match self.host {
                     Host::Area => {
-                        egui::Area::new(egui::Id::unique("bench list"))
+                        let area = egui::Area::new(egui::Id::unique("bench list"))
                             .fixed_pos(egui::Pos2::ZERO)
                             .show(&ctx, |ui| seen = body(ui, self, &mut clicks));
+                        if self.scale != 1.0 {
+                            ctx.set_transform_layer(area.response.layer_id, egui::emath::TSTransform::from_scaling(self.scale));
+                        }
                     }
                     Host::Window => {
                         egui::Window::new("bench window")
@@ -629,7 +671,7 @@ mod drive_tests {
         /// Grabs the handle at the top of the bar and drags it `by` points
         /// down; the offset the drag gave.
         fn drag_handle(&mut self, by: f32) -> f32 {
-            let start = egui::pos2(self.bar_x(), self.inner.top() + 4.0);
+            let start = egui::pos2(self.bar_x(), self.inner.top() + 4.0) * self.scale;
             self.pointer = start;
             self.frame(Vec::new());
             self.button(egui::PointerButton::Primary, true);
@@ -886,5 +928,45 @@ mod drive_tests {
         b.move_to(egui::pos2(b.bar_x(), top + 10.0), 10);
         b.button(egui::PointerButton::Primary, false);
         assert!(b.offset > 0.0, "down is down: {}", b.offset);
+    }
+
+    /// With Shift held, moving onto the handle and pressing in the same
+    /// frame scrolls nothing: only the drag after the press counts.
+    #[test]
+    fn the_move_before_a_fine_press_is_no_drag() {
+        let mut b = Bench::new(wide(), 2000);
+        b.modifiers = egui::Modifiers::SHIFT;
+        b.pointer = egui::pos2(b.bar_x() - 80.0, b.inner.top() + 2.0);
+        b.frame(Vec::new());
+        b.pointer = egui::pos2(b.bar_x(), b.inner.top() + 8.0);
+        b.button(egui::PointerButton::Primary, true);
+        b.frame(Vec::new());
+        assert_eq!(b.offset, 0.0);
+    }
+
+    /// In a panel drawn at twice its size, a fine drag moves the list as
+    /// far as the same drag in the panel's own points does unscaled; and
+    /// auto-scroll starts and scrolls there.
+    #[test]
+    fn a_scaled_panel_drags_and_auto_scrolls_in_its_own_points() {
+        let mut fine = Bench::new(wide(), 2000);
+        fine.modifiers = egui::Modifiers::SHIFT;
+        let unscaled = fine.drag_handle(20.0);
+        let mut scaled = Bench::build(wide(), 2000, |b| b.scale = 2.0);
+        scaled.modifiers = egui::Modifiers::SHIFT;
+        let doubled = scaled.drag_handle(40.0);
+        assert!(unscaled > 0.0);
+        assert!((doubled - unscaled).abs() <= LINE, "scaled {doubled} against {unscaled}");
+
+        let bars = ScrollBars {
+            middle_click_autoscroll: true,
+            ..wide()
+        };
+        let mut b = Bench::build(bars, 200, |b| b.scale = 2.0);
+        let at = egui::pos2(60.0, 60.0) * 2.0;
+        b.middle_click(at);
+        b.move_to(at + egui::vec2(0.0, 200.0), 10);
+        b.idle(10);
+        assert!(b.offset > 0.0, "auto-scroll in the scaled panel");
     }
 }
