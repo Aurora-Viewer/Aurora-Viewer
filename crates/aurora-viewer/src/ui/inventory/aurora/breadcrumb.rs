@@ -47,6 +47,10 @@ pub(crate) struct PathEdit {
     pick: Option<usize>,
     /// A slash inside a name can make the completed text ambiguous.
     completed: Option<Uuid>,
+    /// The text Tab wrote and the folder it chose: while the text still
+    /// starts with it, completions and Enter read the rest from that
+    /// folder, not from the text again.
+    anchor: Option<(String, Uuid)>,
     focus: bool,
     /// The typed path leads nowhere (shown until the text changes).
     missing: bool,
@@ -56,9 +60,18 @@ impl PathEdit {
     fn complete(&mut self, inv: &Inventory, base: Uuid, folder: Uuid) {
         self.text = format!("{}{SEPARATOR}", path_text(inv, base, folder));
         self.completed = Some(folder);
+        self.anchor = Some((self.text.clone(), folder));
         self.pick = None;
         self.focus = true;
         self.missing = false;
+    }
+
+    /// The folder Tab chose and the text typed after it, while the text
+    /// still starts with what Tab wrote and the folder is still in reach.
+    fn anchored(&self, inv: &Inventory, base: Uuid) -> Option<(Uuid, &str)> {
+        let (prefix, folder) = self.anchor.as_ref()?;
+        let rest = self.text.strip_prefix(prefix.as_str())?;
+        (!chain(inv, base, *folder).is_empty()).then_some((*folder, rest))
     }
 
     pub(crate) fn new(text: String) -> Self {
@@ -66,6 +79,7 @@ impl PathEdit {
             text,
             pick: None,
             completed: None,
+            anchor: None,
             focus: true,
             missing: false,
         }
@@ -105,11 +119,43 @@ pub(crate) fn chain(inv: &Inventory, base: Uuid, folder: Uuid) -> Vec<Uuid> {
 
 /// Reusable path text uses stored names for newly localized folders.
 pub(crate) fn path_text(inv: &Inventory, base: Uuid, folder: Uuid) -> String {
-    let names: Vec<String> = chain(inv, base, folder)
-        .into_iter()
-        .map(|id| if id == inv.root { HOME.to_owned() } else { path_component(inv, id) })
+    path_text_with(inv, base, folder, folder_name)
+}
+
+fn path_text_with(inv: &Inventory, base: Uuid, folder: Uuid, display_name: impl Fn(&Inventory, Uuid) -> String) -> String {
+    let path = chain(inv, base, folder);
+    let names: Vec<String> = path
+        .iter()
+        .map(|id| {
+            if *id == inv.root {
+                HOME.to_owned()
+            } else {
+                path_component(inv, *id)
+            }
+        })
         .collect();
-    names.join(&SEPARATOR.to_string())
+    let join = |names: &[String]| names.join(&SEPARATOR.to_string());
+    let text = join(&names);
+    if path.is_empty() || resolve_with(inv, base, &text, &display_name) == Some(folder) {
+        return text;
+    }
+    // A stored name can also begin a longer literal name (`Clothing` and a
+    // root folder named `Clothing/Shirts`). Spell one translated level as
+    // it is shown, from the top down, until the text leads back here; with
+    // none, the stored names stay (duplicates are handled by Enter).
+    for (n, id) in path.iter().enumerate() {
+        let label = display_name(inv, *id);
+        if *id == inv.root || label == names[n] {
+            continue;
+        }
+        let mut shown = names.clone();
+        shown[n] = label;
+        let candidate = join(&shown);
+        if resolve_with(inv, base, &candidate, &display_name) == Some(folder) {
+            return candidate;
+        }
+    }
+    text
 }
 
 /// Keep the path spelling separate from resident-controlled label text.
@@ -304,11 +350,30 @@ pub(crate) fn completions(inv: &Inventory, base: Uuid, text: &str) -> Vec<Comple
     completions_with(inv, base, text, folder_name)
 }
 
-fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<Completion> {
-    let (head, tail) = match text.rfind(SEPARATOR) {
+/// The complete part of a typed path and its unfinished last name.
+fn split_last(text: &str) -> (&str, &str) {
+    match text.rfind(SEPARATOR) {
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
-    };
+    }
+}
+
+/// The completions after Tab chose `at`: `rest` is the text typed after
+/// what Tab wrote, read from that folder only.
+fn completions_under(
+    inv: &Inventory,
+    base: Uuid,
+    at: Uuid,
+    rest: &str,
+    display_name: impl Fn(&Inventory, Uuid) -> String,
+) -> Vec<Completion> {
+    let (head, tail) = split_last(rest);
+    let parent = resolve_from(inv, at, head.trim(), &display_name).map(|matched| matched.folder);
+    listed(inv, base, [parent, None], tail, display_name)
+}
+
+fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl Fn(&Inventory, Uuid) -> String) -> Vec<Completion> {
+    let (head, tail) = split_last(text);
     // An unfinished component can match below either interpretation of a
     // scoped prefix. Use the same precedence as Enter does for a full
     // path, even when both interpretations can supply suggestions.
@@ -327,6 +392,18 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
     } else {
         [resolve_with(inv, base, head, &display_name), None]
     };
+    listed(inv, base, parents, tail, display_name)
+}
+
+/// The subfolders of `parents` whose label or stored name starts with
+/// `tail`, each folder once.
+fn listed(
+    inv: &Inventory,
+    base: Uuid,
+    parents: [Option<Uuid>; 2],
+    tail: &str,
+    display_name: impl Fn(&Inventory, Uuid) -> String,
+) -> Vec<Completion> {
     let show_parent = matches!(parents, [Some(a), Some(b)] if a != b);
     let tail = tail.to_lowercase();
     let mut seen = HashSet::new();
@@ -335,7 +412,11 @@ fn completions_with(inv: &Inventory, base: Uuid, text: &str, display_name: impl 
         .flatten()
         .flat_map(|parent| {
             let tail = &tail;
-            let parent_path = if show_parent { path_text(inv, base, parent) } else { String::new() };
+            let parent_path = if show_parent {
+                path_text_with(inv, base, parent, &display_name)
+            } else {
+                String::new()
+            };
             subfolders_with(inv, parent, &display_name)
                 .into_iter()
                 .filter(move |(id, label)| label.to_lowercase().starts_with(tail) || rules::name(inv, *id).to_lowercase().starts_with(tail))
@@ -543,7 +624,10 @@ fn segment_menu(link: &egui::Response, p: &Palette, inv: &Inventory, st: &mut In
 fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi) {
     let base = super::base(inv, st);
     let Some(edit) = st.path_edit.as_mut() else { return };
-    let options = completions(inv, base, &edit.text);
+    let options = match edit.anchored(inv, base) {
+        Some((at, rest)) => completions_under(inv, base, at, rest, folder_name),
+        None => completions(inv, base, &edit.text),
+    };
     // the arrows and Tab work the list before the field sees them
     let (down, up, tab, enter_key, escape) = ui.input_mut(|i| {
         (
@@ -584,6 +668,13 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
         edit.completed = None;
         edit.missing = false;
         edit.pick = None;
+        if edit
+            .anchor
+            .as_ref()
+            .is_some_and(|(prefix, _)| !edit.text.starts_with(prefix.as_str()))
+        {
+            edit.anchor = None;
+        }
     }
     let mut chosen = None;
     let mut popup = None;
@@ -621,7 +712,10 @@ fn typing(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut InventoryUi)
                 edit.missing = true;
                 edit.focus = true;
             }
-        } else if let Some(matched) = resolve_match(inv, base, &edit.text, folder_name) {
+        } else if let Some(matched) = match edit.anchored(inv, base) {
+            Some((at, rest)) => resolve_from(inv, at, rest.trim(), folder_name),
+            None => resolve_match(inv, base, &edit.text, folder_name),
+        } {
             if let Some((parent, name)) = duplicates(inv, matched) {
                 st.path_edit = None;
                 enter(st, parent);
@@ -1018,6 +1112,57 @@ mod tests {
         assert_eq!(edit.completed, Some(nested));
         assert_eq!(path_detail(&inv, Uuid::from_u128(2), "Habits"), "Clothing");
         assert!(path_detail(&inv, literal, "Clothing/Shirts").is_empty());
+    }
+
+    #[test]
+    fn a_copied_path_leads_back_to_its_folder_when_a_stored_name_starts_a_literal_root_folder() {
+        let (mut inv, root) = tree();
+        let clothing = Uuid::from_u128(2);
+        let shirts = Uuid::from_u128(3);
+        inv.folders.get_mut(&clothing).unwrap().info.type_default = 5;
+        // without a collision the stored names stay
+        assert_eq!(path_text_with(&inv, root, shirts, french_name), "~/Clothing/Shirts");
+        let literal = folder(&mut inv, 20, 1, "Clothing/Shirts");
+        // the stored-name text now names the literal folder, so the
+        // translated level is spelled as shown
+        let copied = path_text_with(&inv, root, shirts, french_name);
+        assert_eq!(copied, "~/Habits/Shirts");
+        assert_eq!(resolve_with(&inv, root, &copied, french_name), Some(shirts));
+        let literal_path = path_text_with(&inv, root, literal, french_name);
+        assert_eq!(literal_path, "~/Clothing/Shirts");
+        assert_eq!(resolve_with(&inv, root, &literal_path, french_name), Some(literal));
+        // in English no level has another spelling: the stored names stay
+        // (Tab still keeps the chosen folder, see the next test)
+        assert_eq!(path_text(&inv, root, shirts), "~/Clothing/Shirts");
+    }
+
+    #[test]
+    fn completions_after_tab_continue_under_the_chosen_folder() {
+        let (mut inv, root) = tree();
+        let nested = Uuid::from_u128(3);
+        let literal = folder(&mut inv, 20, 1, "Clothing/Shirts");
+        folder(&mut inv, 21, 20, "Literal child");
+        let sleeves = folder(&mut inv, 22, 3, "Sleeves");
+        let mut edit = PathEdit::new("~/Clothing/Sh".into());
+        edit.complete(&inv, root, nested);
+        // the text alone would read the literal folder's children
+        assert_eq!(resolve(&inv, root, &edit.text), Some(literal));
+        let under = |edit: &PathEdit| {
+            let (at, rest) = edit.anchored(&inv, root).expect("anchored after Tab");
+            completions_under(&inv, root, at, rest, french_name)
+                .into_iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(under(&edit), [sleeves]);
+        edit.text.push_str("Sl");
+        assert_eq!(under(&edit), [sleeves]);
+        edit.text.push_str("eeves");
+        let (at, rest) = edit.anchored(&inv, root).unwrap();
+        assert_eq!(resolve_from(&inv, at, rest, french_name).map(|m| m.folder), Some(sleeves));
+        // editing what Tab wrote drops the anchor
+        edit.text = "~/Clothing/Shir".into();
+        assert!(edit.anchored(&inv, root).is_none());
     }
 
     #[test]
