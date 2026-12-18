@@ -23,7 +23,10 @@
 //! ray-traced reflections in a resident's dark room: four polished panels
 //! with a fine grain normal map on the south wall, three thin polished rods
 //! and a thin white emissive strip on the wall across. The avatar then
-//! starts facing the panels.
+//! starts facing the panels. `close`: the grain drawn large, each of its
+//! facets several pixels wide, as a hammered rim seen from near; `rods`: the
+//! avatar faces the east wall, the rods to its left, one, two and five
+//! pixels wide from there.
 
 use super::{height, prim, shape, te};
 use aurora_net::objects::ObjectUpdate;
@@ -108,11 +111,39 @@ pub fn enabled() -> bool {
     variant().is_some()
 }
 
-/// AURORA_DEMO_GLITTER=1, in the room.
-fn glitter() -> bool {
-    static GLITTER: std::sync::LazyLock<bool> =
-        std::sync::LazyLock::new(|| enabled() && std::env::var("AURORA_DEMO_GLITTER").is_ok_and(|v| v.trim() == "1"));
+/// AURORA_DEMO_GLITTER's scenes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Glitter {
+    /// `1`: the grain finer than a pixel.
+    Fine,
+    /// `close`: its facets several pixels wide.
+    Close,
+    /// `rods`: the fine grain, the avatar facing the rods.
+    Rods,
+}
+
+fn glitter_of(value: &str) -> Option<Glitter> {
+    match value.trim() {
+        "1" => Some(Glitter::Fine),
+        "close" => Some(Glitter::Close),
+        "rods" => Some(Glitter::Rods),
+        _ => None,
+    }
+}
+
+/// AURORA_DEMO_GLITTER, in the room.
+fn glitter_variant() -> Option<Glitter> {
+    static GLITTER: std::sync::LazyLock<Option<Glitter>> = std::sync::LazyLock::new(|| {
+        std::env::var("AURORA_DEMO_GLITTER")
+            .ok()
+            .filter(|_| enabled())
+            .and_then(|v| glitter_of(&v))
+    });
     *GLITTER
+}
+
+fn glitter() -> bool {
+    glitter_variant().is_some()
 }
 
 /// Local ids the room takes.
@@ -150,16 +181,28 @@ fn at(x: f32, y: f32, z: f32) -> Vec3 {
 /// pink strip.
 pub fn start() -> (Vec3, Vec3) {
     // (on the slab, its top 5 cm over the floor level)
-    if glitter() {
-        return (at(-1.0, 0.0, 0.05 + 0.84), GLITTER_LOOK.normalize());
-    }
-    (at(-1.0, 0.0, 0.05 + 0.84), Vec3::X)
+    let look = match glitter_variant() {
+        Some(Glitter::Rods) => RODS_LOOK.normalize(),
+        Some(_) => GLITTER_LOOK.normalize(),
+        None => Vec3::X,
+    };
+    (at(-1.0, 0.0, 0.05 + 0.84), look)
 }
 
 /// AURORA_DEMO_GLITTER: from the start position to the panels on the south
 /// wall, seen at a slant (the camera, 3 m behind the avatar, stays inside
 /// the north wall).
 const GLITTER_LOOK: Vec3 = Vec3::new(2.7, -3.4, 0.0);
+/// `rods`: to the east wall, the rods 7.6 m from the camera and clear of the
+/// avatar and its name.
+const RODS_LOOK: Vec3 = Vec3::X;
+/// The rods' widths (m): about a pixel a centimetre from the `rods` view.
+const ROD_WIDTH: [f32; 3] = [0.01, 0.025, 0.05];
+/// How many times the grain repeats across a panel (twice as many up it,
+/// its texels square). Fine: texels of 2.3 mm, under a pixel from the start
+/// position; close: of 28 mm, a dozen pixels each.
+const GRAIN_REPEATS: f32 = 3.0;
+const GRAIN_REPEATS_CLOSE: f32 = 0.25;
 
 /// The neon materials: dark faces that send their colour (no light of their
 /// own), as a resident's emissive strip.
@@ -176,10 +219,13 @@ pub fn materials() -> [(Uuid, aurora_assets::PbrMaterial); 2] {
 
 /// The materials of AURORA_DEMO_GLITTER.
 pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
-    // the grain three times across a panel and six up it: square texels of
-    // 2.3 mm, under a pixel from the start position
+    let repeats = if glitter_variant() == Some(Glitter::Close) {
+        GRAIN_REPEATS_CLOSE
+    } else {
+        GRAIN_REPEATS
+    };
     let mut grain = [aurora_assets::TextureTransform::default(); 4];
-    grain[1].scale = [3.0, 6.0];
+    grain[1].scale = [repeats, repeats * 2.0];
     let mut list: Vec<_> = GLITTER_PANEL
         .into_iter()
         .zip(GLITTER_ROUGHNESS)
@@ -283,11 +329,11 @@ fn glitter_objects(first: u32) -> Vec<ObjectUpdate> {
         objects.push(with(id, at(0.2 + k as f32, -hw + 0.13, 1.3), Vec3::new(0.9, 0.04, 1.8), boxp, mat));
         id += 1;
     }
-    for k in 0..3 {
+    for (k, width) in ROD_WIDTH.into_iter().enumerate() {
         objects.push(with(
             id,
             at(3.6, 1.2 + 0.3 * k as f32, 1.0),
-            Vec3::new(0.01, 0.01, 1.6),
+            Vec3::new(width, width, 1.6),
             cylinder,
             GLITTER_ROD,
         ));
@@ -469,6 +515,14 @@ mod tests {
                 .all(|o| (o.position.y - CENTER.1).abs() < hw && (o.position.x - CENTER.0).abs() < hl)
         );
         assert_eq!(glitter_materials().len(), GLITTER_PANEL.len() + 2);
+        assert_eq!(glitter_of("1"), Some(Glitter::Fine));
+        assert_eq!(glitter_of(" close "), Some(Glitter::Close));
+        assert_eq!(glitter_of("rods"), Some(Glitter::Rods));
+        assert_eq!(glitter_of("0"), None);
+        // the rods stand to the left of the `rods` view, clear of the avatar
+        let rods: Vec<_> = glitter.iter().filter(|o| o.scale.z == 1.6).collect();
+        assert_eq!(rods.len(), ROD_WIDTH.len());
+        assert!(rods.iter().all(|o| o.position.y - CENTER.1 > 1.0 && RODS_LOOK == Vec3::X));
         let (grain, w, h) = texture(&TEX_GRAIN).expect("the grain map");
         assert_eq!(grain.len() as u32, w * h * 4);
         assert!(grain.as_chunks::<4>().0.iter().all(|p| {

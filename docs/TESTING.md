@@ -6321,7 +6321,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_GLITTER=1` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a fine grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections) |
+| `AURORA_DEMO_GLITTER=1\|close\|rods` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
@@ -16119,6 +16119,13 @@ What the inventory must show with these scenarios:
     since #5745: a polished surface with a fine grain sends one mirror ray
     a pixel and shows bright dots where a few of them meet a lamp (the demo
     of `AURORA_DEMO_GLITTER=1`).
+  - `steady`: a mirror ray keeps last frame's reflection where the normal
+    turns fast from one pixel to the next (rt_reflect.wgsl `mirror_kept`,
+    `MIRROR_TURN_FROM`); then each frame's ray alone, as before: under an
+    anti-aliasing the frame's sub-pixel offset sends the ray another way
+    at each frame, and a relief seen close, a thin rod or a rim sparkles
+    in a still view (the demos of `AURORA_DEMO_GLITTER=close` and
+    `rods`).
 
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
@@ -17364,8 +17371,8 @@ What the inventory must show with these scenarios:
   (128 texels a side, each tilted its own way up to 40°, repeated so that
   a texel is 2.3 mm: under a pixel from the start position). From the
   right: a metal at a roughness of 0.05, 0.12 and 0.3, then a dark
-  non-metal at 0.05. Before the east wall, three polished rods a
-  centimetre across; on the north wall, a thin white emissive strip. Our
+  non-metal at 0.05. Before the east wall, three polished rods 1, 2.5
+  and 5 cm across; on the north wall, a thin white emissive strip. Our
   avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
   AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` and a capture at frame 2500,
   under TAA (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`):
@@ -17379,6 +17386,26 @@ What the inventory must show with these scenarios:
   with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps are drawn over many
   pixels and must mirror as before (the same picture with and without
   `AURORA_RT_AB=grain,off`), and `AURORA_DEMO_CHROME_RIM=1`.
+  **`close`**: the same grain a quarter of a time across a panel, each
+  texel 28 mm and a dozen pixels wide, as a hammered rim seen from near: a
+  relief the pixels resolve, which keeps its mirror rays. Capture frames
+  2500 to 2523 under TAA and take, for each pixel of the right panel, its
+  brightest level less its darkest over the 24: no pixel moves by more
+  than 40 levels and a handful by more than 16 (2 of 8,925); with
+  `AURORA_RT_AB=steady,off` 523 move by more than 16 and 24 by more than
+  40, the relief's glints crawling in a still view. Without an
+  anti-aliasing (`AURORA_AA=0`) nothing moves either way: the frame's
+  offset is what sent each mirror ray elsewhere. **`rods`**: our avatar
+  faces the east wall, the rods to its left, 1, 2.5 and 5 pixels wide.
+  Over the same 24 frames 4 of their pixels move by more than 16 levels,
+  172 with `AURORA_RT_AB=steady,off`. Check with them
+  `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole and
+  as sharp, their outlines smoother; no pixel 30 levels from the picture
+  of `AURORA_RT_AB=steady,off`), `AURORA_DEMO_SATIN=1` (the same picture),
+  `AURORA_DEMO_CHROME_RIM=1` (over frames 1200 to 1223, fewer pixels that
+  move), and the view in motion (`AURORA_DEMO_CAMERA=swing,950,440,30`
+  with `close`, frames 3020 and 3040: the relief as sharp as without the
+  switch, no trail behind its glints).
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
