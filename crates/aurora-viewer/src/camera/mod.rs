@@ -447,6 +447,10 @@ pub struct Camera {
     zoom_fraction: f32,
     target_distance: f32,
     current_distance: f32,
+    /// Leaving mouselook restarts both distances at the minimum; until
+    /// the first third-person frame computes the real target distance
+    /// the view is not settled, however well the distances agree.
+    distance_target_pending: bool,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -596,6 +600,7 @@ impl Default for Camera {
             zoom_fraction: 1.0,
             target_distance: distance,
             current_distance: distance,
+            distance_target_pending: false,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -768,8 +773,10 @@ impl Camera {
     /// track, an imposed fixed view) holding the view. Third
     /// person adds: no orbit or pitch, the settings' zoom framing, the
     /// boom distance reached (it eases out of mouselook from
-    /// `MIN_CAMERA_DISTANCE` with no animation running) and the position
-    /// smoothing caught up with its goal.
+    /// `MIN_CAMERA_DISTANCE` with no animation running, and until the
+    /// first third-person frame computes the real target distance both
+    /// distances sit at that minimum and would read settled) and the
+    /// position smoothing caught up with its goal.
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -808,7 +815,8 @@ impl Camera {
         }
         match self.mode {
             CameraMode::ThirdPerson => {
-                self.orbit_yaw == 0.0
+                !self.distance_target_pending
+                    && self.orbit_yaw == 0.0
                     && self.pitch == 0.0
                     && self.zoom_fraction == 1.0
                     && (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE
@@ -1066,6 +1074,7 @@ impl Camera {
         let mut animate = animate;
         self.zoom_fraction = 1.0;
         if self.mode != CameraMode::ThirdPerson {
+            self.distance_target_pending = self.mode == CameraMode::Mouselook;
             self.lag = Vec3::ZERO;
             if self.mode == CameraMode::Mouselook {
                 // zooms out of the head
@@ -3138,6 +3147,7 @@ impl Camera {
             }
         }
         self.target_distance = distance.max(MIN_CAMERA_DISTANCE);
+        self.distance_target_pending = false;
         self.boom_direction = Some(dir).filter(|d| *d != Vec3::ZERO);
         if self.vr_mode == Some(VrView::Avatar) && self.vr_native_pose.is_none() && !self.initialized {
             self.current_distance = self.target_distance;
@@ -5913,6 +5923,7 @@ mod tests {
         // running; the distance (and the smoothing behind it) ease out over
         // the following frames, so the view is not settled yet.
         cam.toggle_mouselook(&mut w.agent, &s);
+        assert!(!cam.on_avatar(), "the new boom target is not computed yet");
         cam.update(&mut w, &s, &frame(1.0 / 60.0));
         assert!(!cam.on_avatar(), "still easing out of the head");
         settle(&mut cam, &mut w, &s);
