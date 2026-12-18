@@ -188,6 +188,9 @@ pub struct WebView {
     /// The last press or key the resident gave this page, while it may still
     /// open one new window (`take_gesture`).
     gesture: Option<Instant>,
+    /// The keys whose press the page got and not yet the release, which it
+    /// gets even once a dialog has the keyboard (`key_target`).
+    held_keys: Vec<winit::keyboard::KeyCode>,
     /// Search's private browser: the session id is taken out of the
     /// addresses its new windows hand over (`redact_session`), as out of
     /// what its address field shows.
@@ -274,6 +277,7 @@ impl WebView {
         self.folder_commands.clear();
         self.join_requests.clear();
         self.gesture = None;
+        self.held_keys.clear();
     }
 
     pub fn plugin_mut(&mut self) -> Option<&mut MediaPlugin> {
@@ -281,20 +285,35 @@ impl WebView {
     }
 
     /// The browser a key is sent to, by the app's key handler, when this
-    /// page has the keyboard (the windows' `focused_web`). `taken`: a field,
-    /// a dialog or a menu of the interface reads the keyboard
-    /// (`keyboard_taken`), so the key is not the page's and nothing is sent.
-    /// A new press sent to the page (Enter on a link) is the resident's
-    /// activation, like a click (`take_gesture`); a key meant for another
-    /// control never is, even while `focused` is still set.
-    pub fn forward_key(&mut self, taken: bool, pressed: bool, repeat: bool) -> Option<&mut MediaPlugin> {
-        if taken {
+    /// page has the keyboard (the windows' `focused_web`); the handler then
+    /// says what the page got (`key_sent`). `taken`: a field, a dialog or a
+    /// menu of the interface reads the keyboard (`keyboard_taken`), so the
+    /// key is not the page's and nothing is sent, except the release of a
+    /// key whose press the page got: a dialog that opens while the key is
+    /// down (Enter on a link that opens a window) must not leave it held in
+    /// the page (`key_reaches_page`).
+    pub fn key_target(&mut self, taken: bool, code: winit::keyboard::KeyCode, pressed: bool) -> Option<&mut MediaPlugin> {
+        if !key_reaches_page(&self.held_keys, taken, code, pressed) {
             return None;
         }
-        if pressed && !repeat {
-            self.gesture = Some(Instant::now());
-        }
         self.plugin.as_mut()
+    }
+
+    /// What the page got of a key given by `key_target`: `sent`, the press
+    /// reached the browser (a key, or an Edit command: not a Cut or a Copy
+    /// the page never gets, `media::keys::edit`). A new press sent (Enter on
+    /// a link) is the resident's activation, like a click (`take_gesture`);
+    /// a key meant for another control never is, even while `focused` is
+    /// still set, nor a repeat or a release.
+    pub fn key_sent(&mut self, code: winit::keyboard::KeyCode, pressed: bool, repeat: bool, sent: bool) {
+        if !pressed {
+            self.held_keys.retain(|&k| k != code);
+        } else if sent && !repeat {
+            self.gesture = Some(Instant::now());
+            if !self.held_keys.contains(&code) {
+                self.held_keys.push(code);
+            }
+        }
     }
 
     /// The browser runs (a page was asked and the plugin started).
@@ -910,12 +929,19 @@ pub(crate) fn clicked_link_action(url: &str) -> super::context::CtxAction {
     }
 }
 
+/// Whether a key goes to the page that has the keyboard: not while the
+/// interface takes it (`taken`, `keyboard_taken`), but the release of a key
+/// the page got the press of (`held`) always does.
+fn key_reaches_page(held: &[winit::keyboard::KeyCode], taken: bool, code: winit::keyboard::KeyCode, pressed: bool) -> bool {
+    !taken || (!pressed && held.contains(&code))
+}
+
 /// A field, a dialog's field or a menu of the interface reads the keyboard:
-/// the keys are not sent to the page that has it (`WebView::forward_key`).
+/// the keys are not sent to the page that has it (`WebView::key_target`).
 pub fn keyboard_taken(ctx: &egui::Context) -> bool {
     // a modal dialog (a link warning, the question before the system
     // browser) takes the keyboard even with no field focused: the Escape
-    // that closes it is not the page's, nor a press on it (`forward_key`)
+    // that closes it is not the page's, nor a press on it (`key_target`)
     ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx) || ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
@@ -1194,6 +1220,18 @@ mod tests {
         assert_eq!(location, "https://other.example/");
     }
 
+    /// The app's key handler (`App::window_event`) for a page that has the
+    /// keyboard, with a browser that takes what it is given: `sent` is
+    /// false for a Cut or a Copy the page never gets (`media::keys::edit`).
+    /// The test view has no browser, so `key_target` would give none.
+    fn key(page: &mut WebView, taken: bool, code: winit::keyboard::KeyCode, pressed: bool, repeat: bool, sent: bool) -> bool {
+        let reaches = key_reaches_page(&page.held_keys, taken, code, pressed);
+        if reaches {
+            page.key_sent(code, pressed, repeat, sent);
+        }
+        reaches
+    }
+
     /// Review of PR #5705: a modal dialog takes the keyboard even with no
     /// field focused, so the Escape that closes the question before the
     /// system browser is not sent to the page, nor counted as a press on it.
@@ -1213,8 +1251,10 @@ mod tests {
             focused: true,
             ..Default::default()
         };
-        page.forward_key(keyboard_taken(&ctx), true, false);
+        let escape = winit::keyboard::KeyCode::Escape;
+        assert!(!key(&mut page, keyboard_taken(&ctx), escape, true, false, true));
         assert_eq!(page.gesture, None, "Escape on the dialog is not a press on the page");
+        assert!(!key(&mut page, keyboard_taken(&ctx), escape, false, false, true), "nor its release");
         frame(&ctx, false);
         frame(&ctx, false);
         assert!(!keyboard_taken(&ctx), "the dialog closed");
@@ -1236,24 +1276,70 @@ mod tests {
             focused: true,
             ..Default::default()
         };
-        // the test view has no plugin, so nothing is sent: the press is what counts
-        page.forward_key(keyboard_taken(&ctx), true, false);
+        let enter = winit::keyboard::KeyCode::Enter;
+        assert!(key(&mut page, keyboard_taken(&ctx), enter, true, false, true));
         assert!(page.gesture.is_some(), "a key the page gets is a press on it");
+        assert!(key(&mut page, keyboard_taken(&ctx), enter, false, false, true));
         assert!(take_gesture(&mut page.gesture, Instant::now()));
         // the text field takes the keyboard; the page keeps its `focused`
         ctx.memory_mut(|m| m.request_focus(field));
         frame(&ctx);
         assert!(keyboard_taken(&ctx), "the field reads the keyboard");
         assert!(page.focused);
-        page.forward_key(keyboard_taken(&ctx), true, false);
+        assert!(!key(&mut page, keyboard_taken(&ctx), enter, true, false, true));
         assert_eq!(page.gesture, None, "the field's key is not the page's");
         // nor does a held key's repeat count, or a release
         ctx.memory_mut(|m| m.surrender_focus(field));
         frame(&ctx);
         assert!(!keyboard_taken(&ctx));
-        page.forward_key(false, true, true);
-        page.forward_key(false, false, false);
+        key(&mut page, false, enter, true, true, true);
+        key(&mut page, false, enter, false, false, true);
         assert_eq!(page.gesture, None);
+    }
+
+    /// Review of PR #5705: a dialog that opens while a key is down on the
+    /// page (Enter on a link that opens a window) still lets its release
+    /// through, so the page never keeps the key held; its other keys stay
+    /// the dialog's.
+    #[test]
+    fn a_dialog_lets_the_page_release_its_key() {
+        use winit::keyboard::KeyCode;
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        assert!(key(&mut page, false, KeyCode::Enter, true, false, true));
+        assert!(take_gesture(&mut page.gesture, Instant::now()));
+        // the dialog opens: its own keys are not the page's
+        assert!(!key(&mut page, true, KeyCode::Enter, true, true, true), "a repeat is the dialog's");
+        assert!(!key(&mut page, true, KeyCode::Tab, true, false, true));
+        assert!(!key(&mut page, true, KeyCode::Tab, false, false, true));
+        assert_eq!(page.gesture, None, "nothing the dialog takes is a press on the page");
+        // the release of the page's key goes to the page, once
+        assert!(key(&mut page, true, KeyCode::Enter, false, false, true));
+        assert_eq!(page.gesture, None, "a release is no press");
+        assert!(!key(&mut page, true, KeyCode::Enter, false, false, true));
+        // a closed browser forgets its keys
+        assert!(key(&mut page, false, KeyCode::KeyA, true, false, true));
+        page.close();
+        assert!(!key(&mut page, true, KeyCode::KeyA, false, false, true));
+    }
+
+    /// Review of PR #5705: a Cut or a Copy the page never gets (Linux under
+    /// X11, `media::keys::page_cuts`) is no press on it, while one it gets
+    /// (an Edit command sent, or any other key) is.
+    #[test]
+    fn a_shortcut_the_page_never_gets_is_no_press() {
+        use winit::keyboard::KeyCode;
+        let mut page = WebView {
+            focused: true,
+            ..Default::default()
+        };
+        assert!(key(&mut page, false, KeyCode::KeyC, true, false, false));
+        assert_eq!(page.gesture, None, "an unsent Copy");
+        assert!(key(&mut page, false, KeyCode::KeyC, false, false, true));
+        assert!(key(&mut page, false, KeyCode::KeyV, true, false, true));
+        assert!(page.gesture.is_some(), "a Paste sent to the page");
     }
 
     /// Review of PR #5705: before login (the sign-up window), and until the

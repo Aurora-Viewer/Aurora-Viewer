@@ -29135,14 +29135,18 @@ impl ApplicationHandler for App {
                     let web = self.focused_web();
                     let web_focused = web.is_some();
                     // (a press sent to the page counts as a click on it for
-                    // the new windows it may open, `WebView::forward_key`)
-                    if let Some(p) = web.and_then(|w| w.forward_key(typing, pressed, ke.repeat)) {
+                    // the new windows it may open, `WebView::key_sent`)
+                    if let Some(w) = web
+                        && let Some(p) = w.key_target(typing, code, pressed)
+                    {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
-                        if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
-                            || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
-                            || pressed
-                        {
+                        let edit = crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods);
+                        let sent = edit.unwrap_or_else(|| {
+                            crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
+                        });
+                        w.key_sent(code, pressed, ke.repeat, sent);
+                        if edit.is_some() || sent || pressed {
                             return;
                         }
                     }
