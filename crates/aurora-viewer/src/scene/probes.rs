@@ -178,6 +178,12 @@ struct Updating {
     key: Option<Key>,
     face: u32,
     pass: CapturePass,
+    /// The probe's origin and radius when this capture started: each face
+    /// is drawn at the probe's current origin, so `commit` cancels the
+    /// capture once the probe has moved from here, even in small steps a
+    /// scan-to-scan check misses. Unused for the default probe.
+    origin: Vec3,
+    radius: f32,
     /// The variant of `AURORA_PROBE_SPLIT` it started under, which its
     /// frames are measured in: the clock's, even when it draws both
     /// passes (a first capture, the default probe).
@@ -187,11 +193,13 @@ struct Updating {
 impl Updating {
     /// `split`: one pass a frame (`AURORA_PROBE_SPLIT`, chosen when it
     /// starts).
-    fn start(key: Option<Key>, variant: bool, split: bool) -> Self {
+    fn start(key: Option<Key>, variant: bool, split: bool, origin: Vec3, radius: f32) -> Self {
         Updating {
             key,
             face: 0,
             pass: if split { CapturePass::Irradiance } else { CapturePass::Both },
+            origin,
+            radius,
             variant,
         }
     }
@@ -776,9 +784,13 @@ impl ProbeManager {
             let clock = std::time::SystemTime::now();
             let variant = self.split_now(clock);
             self.updating = if default_due && (sky_first || !(self.default_complete && first_pass)) {
-                Some(Updating::start(None, variant, false))
+                Some(Updating::start(None, variant, false, Vec3::ZERO, 0.0))
             } else {
-                candidate.map(|k| Updating::start(Some(k), variant, self.split_for(Some(k), clock)))
+                candidate.map(|k| {
+                    let split = self.split_for(Some(k), clock);
+                    let p = &self.probes[&k];
+                    Updating::start(Some(k), variant, split, p.origin, p.radius)
+                })
             };
             self.capture_epoch = (!self.crossfading).then_some(self.sky_epoch);
         }
@@ -972,9 +984,16 @@ impl ProbeManager {
                 p.last_update = if moved && p.kind != 0.0 { None } else { old.last_update };
                 p.fade = if p.complete { old.fade } else { 0.0 };
                 // a capture in progress holds faces drawn at the old place:
-                // drop it, so the probe starts over at its first face in the
-                // new place instead of finishing a cube from two positions
-                if moved && p.kind != 0.0 && self.updating.is_some_and(|u| u.key == Some(k)) {
+                // drop it once the probe has moved from where that capture
+                // started (in small steps too, which the scan-to-scan
+                // `moved` above misses), so it starts over at its first
+                // face in the new place instead of finishing a cube from
+                // two positions
+                let moved_from_start = p.kind != 0.0
+                    && self
+                        .updating
+                        .is_some_and(|u| u.key == Some(k) && ((u.origin - p.origin).length() > 0.5 || (u.radius - p.radius).abs() > 0.5));
+                if moved_from_start {
                     self.updating = None;
                 }
             }
@@ -1726,7 +1745,7 @@ mod tests {
             ..Default::default()
         };
         // a refresh two faces in, at the old place
-        m.updating = Some(Updating::start(Some(key), false, false).next().next());
+        m.updating = Some(Updating::start(Some(key), false, false, Vec3::ZERO, 5.0).next().next());
         // still in place: the capture in progress goes on
         m.commit(pass(0.0), &world, now);
         assert_eq!(m.updating.map(|u| u.face), Some(2));
@@ -1744,6 +1763,45 @@ mod tests {
         assert_eq!(c.face, 0);
         assert_eq!(c.origin, Vec3::new(3.0, 0.0, 0.0));
         assert!(!c.finish);
+    }
+
+    #[test]
+    fn a_capture_in_progress_of_a_slowly_moving_manual_probe_starts_over() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let now = Instant::now();
+        let mut m = ProbeManager::default();
+        let id = Uuid::from_u128(12);
+        let key = Key::Object(id);
+        let manual = |x: f32| Probe {
+            kind: 1.0,
+            ..cell_probe(Vec3::new(x, 0.0, 0.0), 5.0, false)
+        };
+        m.probes.insert(
+            key,
+            Probe {
+                complete: true,
+                slot: Some(2),
+                fade: 1.0,
+                last_update: Some(now),
+                ..manual(0.0)
+            },
+        );
+        let pass = |x: f32| ScanPass {
+            found: [(key, manual(x))].into_iter().collect(),
+            ..Default::default()
+        };
+        // a refresh two faces in, from the origin
+        m.updating = Some(Updating::start(Some(key), false, false, Vec3::ZERO, 5.0).next().next());
+        // 0.4 m of movement in one scan is within tolerance: the
+        // capture in progress goes on
+        m.commit(pass(0.4), &world, now);
+        assert_eq!(m.updating.map(|u| u.face), Some(2));
+        // another 0.4 m: each scan step was small, but the probe is now
+        // 0.8 m from where the capture started, so the capture is
+        // dropped instead of finishing a cube from two positions
+        m.commit(pass(0.8), &world, now);
+        assert!(m.updating.is_none());
+        assert_eq!(m.probes[&key].origin, Vec3::new(0.8, 0.0, 0.0));
     }
 
     #[test]
