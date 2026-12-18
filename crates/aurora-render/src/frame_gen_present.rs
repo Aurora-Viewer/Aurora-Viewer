@@ -1006,6 +1006,11 @@ impl Pacer {
             }
             _ => return None,
         };
+        // (read again: the acquire can wait, and a loss meanwhile leaves
+        // the image acquired but not presented, nothing more on that device)
+        if self.lost.get() {
+            return None;
+        }
         let view = image.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("frame gen present"),
@@ -1142,8 +1147,12 @@ impl Pacer {
                 self.last_done = None;
             }
             // (the presenter went, or the device was lost, meanwhile: no
-            // second drawable asked for)
+            // second drawable asked for. The generated copy, submitted, is
+            // kept for the retirement, which waits for it)
             if self.stopped() {
+                if generated_copy.is_some() {
+                    self.in_flight.push_back((job.frame, generated_copy));
+                }
                 break;
             }
             let Some(raw) = self.raw.as_mut() else { break };
@@ -2082,6 +2091,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                     return None;
                 };
                 self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
+                // (read again: the wait for a drawable can last a second)
+                if lost.get() {
+                    return None;
+                }
                 let target = drawable.texture();
                 // (a layer configured again since: the render thread makes
                 // another presenter for it)

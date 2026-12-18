@@ -14974,10 +14974,12 @@ impl Backend {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
             Some(FrameTarget::Offscreen(target))
-        } else if surface.minimised {
+        } else if surface.minimised || self.lost.get() {
             // minimised: no image to ask for. The swapchain cannot be
             // created at 0 x 0, and recreating it at the old size is out of
-            // spec and waits for the GPU each time.
+            // spec and waits for the GPU each time. Nor on a device lost
+            // meanwhile (frame generation's image waited for, say): the
+            // recovery makes a new window.
             None
         } else {
             match self.surface.get_current_texture() {
