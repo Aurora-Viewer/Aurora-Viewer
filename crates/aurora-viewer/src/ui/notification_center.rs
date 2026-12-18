@@ -783,7 +783,7 @@ fn full_list(
                 empty(ui, p, aurora_i18n::tr!("ui-notifications-nothing-to-do"));
                 return;
             }
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(max_h)
                 .min_scrolled_height(max_h)
                 .show(ui, |ui| {
@@ -892,7 +892,7 @@ pub(super) fn history_list(
         return;
     }
     let today = history::now_secs();
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("notification_history")
         .max_height(max_h)
         .min_scrolled_height(max_h)

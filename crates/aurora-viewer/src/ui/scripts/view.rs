@@ -519,7 +519,7 @@ fn footer(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, actions: &mut 
         ui.label(RichText::new(aurora_i18n::tr!("script-source-too-large")).color(p.danger));
     }
     ui.label(RichText::new(&e.status).color(if e.compile_failed { p.danger } else { p.muted }));
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt((id, "errors"))
         .max_height(65.0)
         .show(ui, |ui| {
@@ -607,7 +607,7 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
-                let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
+                let mut scroll = crate::ui::scroll_area::ScrollArea::new([!settings.word_wrap, true]);
                 if settings.word_wrap {
                     scroll = scroll.horizontal_scroll_offset(0.0);
                 }
@@ -795,7 +795,9 @@ fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id) {
                     }
                     crate::ui::widgets::divider(ui, p);
                     // Only the results scroll, keeping the search field visible.
-                    let mut results = egui::ScrollArea::vertical().id_salt((id, "insert_results")).max_height(220.0);
+                    let mut results = crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt((id, "insert_results"))
+                        .max_height(220.0);
                     if field.changed() {
                         results = results.vertical_scroll_offset(0.0);
                     }
@@ -903,7 +905,7 @@ pub(super) fn dialogs(
             crate::ui::widgets::search_text_edit(ui, p, &mut e.tools.insert_filter, |edit| edit);
             let filter = e.tools.insert_filter.to_lowercase();
             let mut keyword = None;
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            crate::ui::scroll_area::ScrollArea::vertical().show(ui, |ui| {
                 for entry in reference::all(lua).iter().filter(|e| e.name.to_lowercase().contains(&filter)) {
                     if ui
                         .selectable_label(false, RichText::new(&entry.signature).monospace())

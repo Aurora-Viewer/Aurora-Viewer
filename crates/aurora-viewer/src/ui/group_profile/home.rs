@@ -40,7 +40,7 @@ const ONLINE: usize = 8;
 const SIDE_W: f32 = 290.0;
 
 pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: &View, actions: &mut Vec<GroupAction>) {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("group_profile_home")
         .auto_shrink([false, false])
         .show(ui, |ui| {

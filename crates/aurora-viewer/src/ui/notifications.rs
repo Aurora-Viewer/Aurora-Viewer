@@ -591,7 +591,7 @@ pub(super) fn card(
                     // Firestorm's rule for a script's dialog: the symbols
                     // its text fonts have stay text (#6686, `Emoji::has`)
                     emoji.script_dialog(|emoji| {
-                        egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        crate::ui::scroll_area::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
                             ui.set_width(text_w);
                             let scope = world.notifications.text_of(n);
                             if shown.chars().any(|c| emoji.has(c)) {
@@ -1042,7 +1042,7 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
     );
     let shown = frame.show(&mut child, |ui| {
         ui.set_width(ui.available_width());
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(edit_id)
             .min_scrolled_height(rows)
             .max_height(rows)
@@ -1288,7 +1288,7 @@ pub fn show(
                             ui.add_space(14.0);
                             return;
                         }
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .max_height(ctx.content_rect().height() * 0.7)
                             .min_scrolled_height(ctx.content_rect().height() * 0.5)
                             .show(ui, |ui| {
