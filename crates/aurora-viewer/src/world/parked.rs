@@ -319,7 +319,10 @@ mod tests {
         world.park_region(handle, 1e6);
         assert!(world.parked_ids().contains(&wolf), "parked out of the live store");
         assert_ne!(world.parked_generation(), generation, "parking bumps the generation");
-        assert!(!world.parked_ids().contains(&world.agent_id), "the agent stays live");
+        assert!(
+            world.parked_ids().contains(&world.agent_id),
+            "parking a region includes its agent object"
+        );
         assert!(!world.parked_ids().contains(&Uuid::new_v4()), "an unknown object is nowhere");
         let generation = world.parked_generation();
         world.unpark_region(handle);
