@@ -119,7 +119,9 @@ pub enum PlacesAction {
     /// An inventory change (a star, a folder, notes, a name,
     /// a deletion), sent as the inventory window sends its own.
     Edit(aurora_net::inventory::operations::Mutation),
+    /// A folder named in Legacy Places, with Places-owned completion feedback.
     CreateLegacyFolder(aurora_net::inventory::operations::Mutation),
+    /// A refused Places action, shown locally and through the inventory notice.
     Notice(String),
     /// Legacy Places shares the Inventory clipboard and mutation pipeline.
     Inventory(InventoryRequest),
@@ -344,8 +346,11 @@ pub struct PlacesUi {
     confirm: Option<Confirm>,
     /// The destination captured by the Legacy folder menu and the name being typed.
     legacy_new_folder: Option<(Uuid, String)>,
+    /// The pending inventory request and the folder ID it asked to create.
     legacy_folder_pending: Option<(Uuid, Uuid)>,
+    /// The server-assigned folder ID to scroll into view on Landmarks.
     legacy_folder_reveal: Option<Uuid>,
+    /// The latest folder-creation error, until dismissed or another write starts.
     legacy_folder_notice: Option<String>,
     legacy_rename: Option<(InventoryTarget, String)>,
     /// The box "Do not show again" of the teleport confirmation on screen.
@@ -1074,9 +1079,11 @@ impl PlacesUi {
         // create elsewhere if the folder disappeared or moved out of Landmarks.
         if let Some((parent, name)) = self.legacy_new_folder.take()
             && accepted
-            && self.tab == TAB_LANDMARKS
-            && Self::legacy_folder_destination(inv, parent)
         {
+            if self.tab != TAB_LANDMARKS || !Self::legacy_folder_destination(inv, parent) {
+                actions.push(PlacesAction::Notice(aurora_i18n::tr!("world-mod-destination-unavailable").into()));
+                return;
+            }
             // A typed name must not pass through generated_name's lossy
             // conversion, which is reserved for generated inventory labels.
             let change = inventory_actions::clean_name(&name)
@@ -1087,11 +1094,15 @@ impl PlacesUi {
                     self.open_folders.extend(inventory_actions::ancestors(inv, parent));
                     actions.push(PlacesAction::CreateLegacyFolder(change));
                 }
-                Err(reason) => actions.push(PlacesAction::Notice(reason)),
+                Err(reason) => {
+                    self.legacy_new_folder = Some((parent, name));
+                    actions.push(PlacesAction::Notice(reason));
+                }
             }
         }
     }
 
+    /// Show a validation or server error in Places, even with Inventory closed.
     pub(crate) fn legacy_folder_notice(&mut self, reason: String) {
         self.legacy_folder_notice = Some(reason);
     }
@@ -1139,7 +1150,9 @@ impl PlacesUi {
                 {
                     self.open_folders
                         .extend(crate::world::inventory::actions::ancestors(inv, folder.info.parent));
-                    // An empty folder has no matching landmark under a filter.
+                    // Deliberate difference from Firestorm: an empty folder
+                    // has no matching landmark under a filter, so clear it
+                    // to show the folder just created.
                     self.filter.clear();
                     self.selected = Some(Sel::Folder(id));
                     self.legacy_folder_reveal = Some(id);
@@ -2290,10 +2303,17 @@ mod tests {
         };
         let mut actions = Vec::new();
         places.filter = "Plage".into();
+        let unavailable = aurora_i18n::tr!("world-mod-destination-unavailable");
         for (parent, name, accepted) in [(20, "Cancelled", false), (999, "Missing", true)] {
             places.legacy_new_folder = Some((id(parent), name.into()));
             places.finish_legacy_folder(&inv, accepted, true, &mut actions);
             assert!(places.legacy_new_folder.is_none());
+            if accepted {
+                assert!(matches!(actions.as_slice(), [PlacesAction::Notice(reason)] if reason == unavailable));
+            } else {
+                assert!(actions.is_empty());
+            }
+            actions.clear();
         }
         for name in ["  ", "Bad|name", "Bad\u{0007}name"] {
             places.legacy_new_folder = Some((id(20), name.into()));
@@ -2304,7 +2324,10 @@ mod tests {
                 "expected validation notice for {name:?}, got {} actions",
                 actions.len()
             );
-            assert!(places.legacy_new_folder.is_none());
+            assert_eq!(
+                places.legacy_new_folder.as_ref().map(|(parent, name)| (*parent, name.as_str())),
+                Some((id(20), name))
+            );
             actions.clear();
         }
         for name in ["Café", "桜", "Trips😀"] {
@@ -2312,13 +2335,24 @@ mod tests {
             places.finish_legacy_folder(&inv, true, true, &mut actions);
             let expected = crate::text_validation::reason(crate::text_validation::Policy::PrintableNoPipe);
             assert!(matches!(actions.as_slice(), [PlacesAction::Notice(reason)] if reason == expected));
+            assert_eq!(
+                places.legacy_new_folder.as_ref().map(|(parent, name)| (*parent, name.as_str())),
+                Some((id(20), name))
+            );
             actions.clear();
         }
+        // The same dialog can be corrected without choosing a destination again.
+        places.legacy_new_folder.as_mut().unwrap().1 = "Trips".into();
+        places.finish_legacy_folder(&inv, true, true, &mut actions);
+        assert!(matches!(actions.as_slice(), [PlacesAction::CreateLegacyFolder(_)]));
+        assert!(places.legacy_new_folder.is_none());
+        actions.clear();
         assert_eq!(places.filter, "Plage");
         places.legacy_new_folder = Some((id(20), "Moved".into()));
         inv.folders.get_mut(&id(20)).expect("folder").info.parent = id(1);
         places.finish_legacy_folder(&inv, true, true, &mut actions);
-        assert!(actions.is_empty());
+        assert!(matches!(actions.as_slice(), [PlacesAction::Notice(reason)] if reason == unavailable));
+        assert!(places.legacy_new_folder.is_none());
         places.legacy_new_folder = Some((id(10), "Logged out".into()));
         places.forget_question();
         assert!(places.legacy_new_folder.is_none());

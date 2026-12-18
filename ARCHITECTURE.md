@@ -1541,10 +1541,11 @@ leaving photo mode restores live surfaces.
 Landmarks root and from the gear or context menu to the selected folder or
 landmark's parent (the link's own parent for linked landmarks). It reuses
 `places/aurora.rs`'s name dialog and `world/inventory/actions.rs::create_folder`;
-the captured parent and the typed name (printable ASCII without pipes) are
-checked again before the ordinary inventory mutation. `app/inventory.rs`
-keeps its shared mutation lock, undo history and server reconciliation, while
-Places owns the completion feedback for the matching request. A rejection is
+both Places layouts use the shared restricted name field (printable ASCII
+without pipes). The captured parent and the typed name are checked again
+before the Legacy inventory mutation; a refused name retains the dialog's
+draft. `app/inventory.rs` keeps its shared mutation lock, undo history and
+server reconciliation, while Places owns the completion feedback for the matching request. A rejection is
 shown in Places and Nearby Chat; a successful creation in Landmarks clears
 its filter, expands the new folder's ancestors and reveals its server-assigned
 row without changing Inventory's selection.
