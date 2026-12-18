@@ -50,9 +50,10 @@ pub(crate) trait Hold {
 }
 
 /// Follows whether a viewer window is in front, and asks the system when
-/// that changes, and again, spaced out, while a refused hold is wanted.
+/// that changes, and again, spaced out, while it refuses: a hold wanted and
+/// not held, or a release wanted while the display is still held.
 pub(crate) struct KeepAwake<H: Hold = imp::System> {
-    /// The display was asked to stay awake, and not let go of since.
+    /// The display was last asked to stay awake (`true`) or to sleep.
     asked: bool,
     retry: Retry,
     hold: H,
@@ -79,12 +80,13 @@ impl<H: Hold> KeepAwake<H> {
         let Some(awake) = ask(in_front, self.asked, self.hold.holding(), self.retry.due(now)) else {
             return;
         };
-        self.asked = awake;
-        if awake {
-            self.retry.tried(now);
-        } else {
+        // (a new wish starts its spacing over; the same one asked again
+        // waits longer each time)
+        if awake != self.asked {
+            self.asked = awake;
             self.retry = Retry::default();
         }
+        self.retry.tried(now);
         self.hold.set(awake);
     }
 }
@@ -100,16 +102,33 @@ pub(crate) fn wanted(quit_hidden: bool, focus_heard: bool, focused: bool, outsid
 }
 
 /// What to ask the system: `Some(true)` to keep the display awake,
-/// `Some(false)` to let it sleep, `None` when nothing is to ask. A hold
-/// asked for but not held (`holding` false) is asked again once its retry
-/// is `due`; going behind lets go of it, which ends the retries.
+/// `Some(false)` to let it sleep, `None` when nothing is to ask. What was
+/// asked and not done (a hold not held, a release with the display still
+/// held) is asked again once its retry is `due`; a change of front asks the
+/// other way at once.
 fn ask(in_front: bool, asked: bool, holding: bool, due: bool) -> Option<bool> {
     match (in_front, asked) {
         (true, false) => Some(true),
         (false, true) => Some(false),
         (true, true) if !holding && due => Some(true),
+        (false, false) if holding && due => Some(false),
         _ => None,
     }
+}
+
+/// Whether the display is held after an ask: as asked when the system
+/// accepts it, as before when it refuses (a refused release still holds).
+#[cfg(any(windows, test))]
+fn held_after(was: bool, awake: bool, accepted: bool) -> bool {
+    if accepted { awake } else { was }
+}
+
+/// The assertion kept after a release that returned `result`: none once
+/// released (0, kIOReturnSuccess), the same one when refused, to be
+/// released again.
+#[cfg(any(target_os = "macos", test))]
+fn kept_after_release(id: u32, result: i32) -> Option<u32> {
+    (result != 0).then_some(id)
 }
 
 /// The ask that counts among those waiting: the latest. Asks spaced out
@@ -182,7 +201,7 @@ mod imp {
             if !accepted {
                 log::warn!("keep awake: SetThreadExecutionState({state:#x}) refused");
             }
-            self.held = awake && accepted;
+            self.held = super::held_after(self.held, awake, accepted);
         }
 
         fn holding(&self) -> bool {
@@ -215,10 +234,19 @@ mod imp {
 
     impl super::Hold for System {
         fn set(&mut self, awake: bool) {
-            if let Some(id) = self.id.take() {
+            if let Some(id) = self.id {
+                if awake {
+                    // (a release refused earlier: it still holds)
+                    return;
+                }
                 // SAFETY: `id` is an assertion this process created and has
-                // not released yet.
-                unsafe { IOPMAssertionRelease(id) };
+                // not released yet (a refused release keeps it unreleased).
+                let result = unsafe { IOPMAssertionRelease(id) };
+                self.id = super::kept_after_release(id, result);
+                if self.id.is_some() {
+                    log::warn!("keep awake: IOPMAssertionRelease refused ({result:#x}); asked again later");
+                }
+                return;
             }
             if !awake {
                 return;
@@ -426,7 +454,7 @@ mod tests {
     impl Hold for Calls {
         fn set(&mut self, awake: bool) {
             self.asks.push(awake);
-            self.held = awake && self.accepts;
+            self.held = held_after(self.held, awake, self.accepts);
         }
         fn holding(&self) -> bool {
             self.held
@@ -498,6 +526,55 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_release_is_asked_again_spaced_out_while_behind() {
+        let mut k = KeepAwake::with(Calls::default());
+        let t = Instant::now();
+        k.update(true, t);
+        k.hold.accepts = false;
+        k.update(false, secs(t, 100));
+        k.update(false, secs(t, 104));
+        assert_eq!(k.hold.asks, [true, false], "not before 5 s");
+        assert!(k.hold.held, "the refused release still holds");
+        k.update(false, secs(t, 105));
+        k.update(false, secs(t, 114));
+        assert_eq!(k.hold.asks, [true, false, false], "then 10 s later");
+        k.hold.accepts = true;
+        k.update(false, secs(t, 115));
+        assert!(!k.hold.held);
+        k.update(false, secs(t, 3600));
+        assert_eq!(k.hold.asks, [true, false, false, false], "released: no more asks");
+    }
+
+    #[test]
+    fn coming_back_in_front_while_a_release_was_refused_asks_for_the_hold() {
+        let mut k = KeepAwake::with(Calls::default());
+        let t = Instant::now();
+        k.update(true, t);
+        k.hold.accepts = false;
+        k.update(false, secs(t, 10));
+        k.hold.accepts = true;
+        k.update(true, secs(t, 11));
+        assert_eq!(k.hold.asks, [true, false, true]);
+        assert!(k.hold.held);
+    }
+
+    #[test]
+    fn a_refused_ask_leaves_the_hold_as_it_was() {
+        // (was, awake, accepted)
+        assert!(held_after(false, true, true));
+        assert!(!held_after(true, false, true));
+        assert!(!held_after(false, true, false), "a refused hold does not hold");
+        assert!(held_after(true, false, false), "a refused release still holds");
+    }
+
+    #[test]
+    fn a_refused_macos_release_keeps_its_assertion() {
+        assert_eq!(kept_after_release(7, 0), None);
+        // kIOReturnInternalError
+        assert_eq!(kept_after_release(7, 0xe00002bd_u32 as i32), Some(7));
+    }
+
+    #[test]
     fn the_retry_waits_double_up_to_five_minutes() {
         let waits: Vec<u64> = (0..9).map(|n| retry_delay(n).as_secs()).collect();
         assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
@@ -514,6 +591,8 @@ mod tests {
         assert_eq!(ask(true, true, false, false), None);
         assert_eq!(ask(true, true, true, true), None);
         assert_eq!(ask(false, false, false, true), None);
+        assert_eq!(ask(false, false, true, true), Some(false), "a refused release, due");
+        assert_eq!(ask(false, false, true, false), None);
     }
 
     #[test]
