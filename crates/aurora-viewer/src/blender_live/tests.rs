@@ -1925,3 +1925,137 @@ fn blender_live_placement_changes_are_undone_with_their_prims_and_states() {
     live.stop();
     assert!(live.undo.is_none());
 }
+
+/// At the window's narrowest width (grid test of 2026-12-18), an object high
+/// in a skybox keeps its position fields and Import inside the window, the
+/// layout of the fields does not change with their values (a value dragged
+/// past 999.999 does not move the fields from under the pointer), and the
+/// shape rows keep room for their text beside their buttons.
+#[test]
+fn blender_live_narrowest_window_keeps_every_control_inside() {
+    let ctx = egui::Context::default();
+    let theme = crate::theme::Theme::default();
+    theme.apply(&ctx, 1.0);
+    crate::ui::fonts::apply(&ctx, crate::ui::fonts::DEFAULT);
+    let palette = theme.palette();
+    let mut live = Live {
+        open: true,
+        ..Default::default()
+    };
+    live.receive(prepare(&static_triangle()).expect("source"));
+    let source = live.selected.expect("selected");
+    let placement = |z: f32| objects::Placement {
+        parent: None,
+        offset: glam::Vec3::ZERO,
+        location: objects::Location::World,
+        position: glam::Vec3::new(202.216, 114.762, z),
+        rotation: glam::Quat::IDENTITY,
+        scale: glam::Vec3::ONE,
+        size: glam::Vec3::ONE,
+        center: glam::Vec3::ZERO,
+    };
+    live.placements.insert(source, placement(3000.5));
+    live.instances.insert((source, 0), Uuid::new_v4());
+    live.attach_choices = vec![(6, false, "Right hand".into())];
+    live.open_quick_look(source);
+    let mut time = 0.0;
+    let mut frame = |live: &mut Live| {
+        time += 1.0 / 60.0;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 1200.0))),
+                time: Some(time),
+                ..Default::default()
+            },
+            |ui| {
+                super::ui::show(live, ui.ctx(), &palette, true);
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    let texts = |out: &egui::FullOutput| -> Vec<(String, egui::Rect)> {
+        out.shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some((
+                    text.galley.text().to_owned(),
+                    egui::Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => None,
+            })
+            .collect()
+    };
+    let find = |texts: &[(String, egui::Rect)], label: &str| {
+        texts
+            .iter()
+            .find(|(text, _)| text == label)
+            .map(|(_, rect)| *rect)
+            .unwrap_or_else(|| panic!("missing {label}"))
+    };
+    let settle = |live: &mut Live, width: f32, frame: &mut dyn FnMut(&mut Live) -> egui::FullOutput| {
+        frame(live);
+        super::ui::demo_size(&ctx, egui::vec2(width, 1150.0));
+        for _ in 0..6 {
+            frame(live);
+        }
+        let out = frame(live);
+        let window = ctx
+            .memory(|memory| memory.area_rect(egui::Id::unique("blender_live")))
+            .expect("the LiveMesh window");
+        (texts(&out), window)
+    };
+
+    let (shown, window) = settle(&mut live, 360.0, &mut frame);
+    assert!(window.width() <= 362.0, "the window is at its narrowest: {window:?}");
+    let fields: Vec<_> = shown
+        .iter()
+        .filter(|(text, _)| ["X ", "Y ", "Z "].iter().any(|axis| text.starts_with(axis)))
+        .collect();
+    assert_eq!(fields.len(), 9, "position, rotation and size, three each: {fields:?}");
+    for (text, rect) in &fields {
+        assert!(
+            rect.right() <= window.right(),
+            "{text} ends at {} past the window's {}",
+            rect.right(),
+            window.right()
+        );
+    }
+    let import = find(&shown, aurora_i18n::tr!("blender-live-upload"));
+    assert!(
+        import.right() <= window.right(),
+        "Import ends at {} past the window's {}",
+        import.right(),
+        window.right()
+    );
+
+    // the same layout for a small value and a large one, where a layout that
+    // measured the values would put the labels beside the small ones only
+    let position_label = aurora_i18n::tr!("build-ui-object-position-meters");
+    let layout = |live: &mut Live, z: f32, frame: &mut dyn FnMut(&mut Live) -> egui::FullOutput| {
+        live.placements.insert(source, placement(z));
+        live.placements.get_mut(&source).expect("placement").position = glam::Vec3::new(0.5, 0.5, z);
+        let (shown, _) = settle(live, 470.0, frame);
+        let label = find(&shown, position_label);
+        let x = shown
+            .iter()
+            .find(|(text, _)| text.starts_with("X "))
+            .map(|(_, rect)| *rect)
+            .expect("the X field");
+        x.min - label.min
+    };
+    assert_eq!(layout(&mut live, 0.5, &mut frame), layout(&mut live, 3000.5, &mut frame));
+
+    // the shape rows' titles keep a readable width beside Add and Apply
+    live.tab = Tab::Avatar;
+    let (shown, _) = settle(&mut live, 360.0, &mut frame);
+    // the narrowest text that reads as the title: a button that repeated it
+    // would be found too
+    let title = shown
+        .iter()
+        .filter(|(text, _)| text == aurora_i18n::tr!("livemesh-shape-create-title"))
+        .map(|(_, rect)| *rect)
+        .min_by(|a, b| a.width().total_cmp(&b.width()))
+        .expect("the shape row's title");
+    assert!(title.width() >= 150.0, "the title is squeezed to {} px", title.width());
+}

@@ -967,23 +967,16 @@ fn transform(
             ),
             (aurora_i18n::tr!("build-ui-object-size-meters"), &mut size, 0.01, 0.01..=64.0),
         ];
-        // the widest value a field shows ("X 202.216"), and the widest label:
-        // where a label and three such fields do not fit side by side, the
-        // labels go above their fields, which then share the whole width,
-        // instead of the fields pushing the row out of the window
+        // the widest value a field can show, an altitude of 4096 m with three
+        // decimals, never the values of the moment: a layout that followed
+        // them would flip while a value is dragged past 99.999 or typed, and
+        // move the field from under the pointer. Where a label and three such
+        // fields do not fit side by side, the labels go above their fields,
+        // which then share the whole width, instead of the fields pushing the
+        // row out of the window
         let value_font = egui::TextStyle::Button.resolve(ui.style());
-        let field = rows
-            .iter()
-            .flat_map(|row| row.1.iter())
-            .map(|value| {
-                ui.painter()
-                    .layout_no_wrap(format!("X {value:.3}"), value_font.clone(), p.ink)
-                    .size()
-                    .x
-            })
-            .fold(0.0_f32, f32::max)
-            + ui.spacing().button_padding.x * 2.0
-            + 6.0;
+        let field =
+            ui.painter().layout_no_wrap("X -0000.000".to_owned(), value_font, p.ink).size().x + ui.spacing().button_padding.x * 2.0 + 6.0;
         let label_font = widgets::control_font(ui, 12.5);
         let label = rows
             .iter()
@@ -994,8 +987,10 @@ fn transform(
         for (label, values, speed, range) in rows {
             let mut fields = |ui: &mut egui::Ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let width = ((ui.available_width() - gaps) / 3.0).max(field.min(ui.available_width() / 3.0));
-                let width = if stacked { width } else { width.min(field.max(90.0)) };
+                // stacked, the three share the width; side by side, each is as
+                // wide as the widest value, up to 90 px where there is room
+                let share = (ui.available_width() - gaps) / 3.0;
+                let width = if stacked { share } else { share.min(field.max(90.0)) };
                 for (axis, value) in ["X ", "Y ", "Z "].into_iter().zip(values.iter_mut()) {
                     changed |= ui
                         .add_sized(
