@@ -170,7 +170,19 @@ pub(crate) const DRAG_RATE: f32 = 0.0042;
 /// the display and UI scale (Alchemy's code was checked: the same); the
 /// physical width made the drag
 /// twice as slow on a 200 % display (issue #4843).
-pub(crate) fn drag_width(physical_width: f32, pixels_per_point: f32) -> f32 {
+///
+/// A mouse gives counts, which the display scale does not change. A device
+/// that gives a position (`absolute`: a pen tablet, a remote desktop,
+/// raw_mouse.rs) gives screen pixels instead, a part of the screen that grows
+/// with the scale: its drag keeps the width in pixels, so that a drag across
+/// half the window turns 180° at any scale. Firestorm divides that motion by
+/// the width in points too (LLWindowWin32's `WM_INPUT` scales the position to
+/// the screen in pixels), which turns it twice as far at 200 %; at 100 % the
+/// two are the same.
+pub(crate) fn drag_width(physical_width: f32, pixels_per_point: f32, absolute: bool) -> f32 {
+    if absolute {
+        return physical_width.max(1.0);
+    }
     let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
         pixels_per_point
     } else {
@@ -8794,7 +8806,7 @@ mod tests {
     #[test]
     fn an_orbit_drag_turns_a_quarter_across_a_quarter_of_the_width_in_points() {
         // a 3840-pixel window at 200 %: 1920 points
-        let width = drag_width(3840.0, 2.0);
+        let width = drag_width(3840.0, 2.0, false);
         assert_eq!(width, 1920.0);
         let quarter = orbit_turn(480.0, width, 1.0);
         assert!((quarter.abs() - PI / 2.0).abs() < 1e-3, "{quarter}");
@@ -8811,11 +8823,25 @@ mod tests {
 
     #[test]
     fn the_drag_width_never_divides_by_zero() {
-        assert_eq!(drag_width(1280.0, 1.0), 1280.0);
-        assert_eq!(drag_width(2560.0, 1.25), 2048.0);
-        assert_eq!(drag_width(1280.0, 0.0), 1280.0);
-        assert_eq!(drag_width(1280.0, f32::NAN), 1280.0);
-        assert_eq!(drag_width(0.0, 1.0), 1.0);
+        assert_eq!(drag_width(1280.0, 1.0, false), 1280.0);
+        assert_eq!(drag_width(2560.0, 1.25, false), 2048.0);
+        assert_eq!(drag_width(1280.0, 0.0, false), 1280.0);
+        assert_eq!(drag_width(1280.0, f32::NAN, false), 1280.0);
+        assert_eq!(drag_width(0.0, 1.0, false), 1.0);
+        assert_eq!(drag_width(0.0, 2.0, true), 1.0);
+    }
+
+    /// A tablet's or a remote desktop's motion is in screen pixels: a drag
+    /// across half the window turns 180° at any display scale, where a
+    /// mouse's counts take the width in points (#4843).
+    #[test]
+    fn an_absolute_device_drag_turns_by_the_part_of_the_window_it_crosses() {
+        for (physical, scale) in [(1920.0, 1.0), (3840.0, 2.0), (2560.0, 1.25)] {
+            let width = drag_width(physical, scale, true);
+            assert_eq!(width, physical);
+            let half = orbit_turn(physical / 2.0, width, 1.0);
+            assert!((half.abs() - PI).abs() < 1e-3, "{physical} at {scale}: {half}");
+        }
     }
 
     /// The slop is LLToolCamera's, in mouse counts, whatever the sensitivity:

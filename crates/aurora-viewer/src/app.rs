@@ -858,6 +858,9 @@ pub struct App {
     script_clicks: script_clicks::ScriptClicks,
     /// Displacement while the right button is held (click vs orbit drag).
     right_gesture: RightGesture,
+    /// The last mouse motion came from a device that gives a position
+    /// (raw_mouse.rs): its motion is in screen pixels (camera::drag_width).
+    absolute_pointer: bool,
     /// Open right-click menu.
     context_menu: Option<ui::context::ContextMenu>,
     context_customization: ui::context::Customization,
@@ -2576,6 +2579,7 @@ impl App {
             hover_drawn: Default::default(),
             script_clicks: Default::default(),
             right_gesture: RightGesture::default(),
+            absolute_pointer: false,
             context_menu: None,
             context_customization: Default::default(),
             avatar_textures: Default::default(),
@@ -5938,9 +5942,10 @@ impl App {
             // modifiers held now choose the drag (AltGr: Ctrl + Alt)
             let (_, ctrl) = self.mouse_alt_ctrl();
             let focus_tool = self.build.open && self.build.tool == crate::build::Tool::Focus && !ctrl && !self.shift;
-            // the width in UI points, as LLToolCamera's (camera::drag_width)
+            // the width in UI points, as LLToolCamera's, or in pixels for a
+            // tablet's or a remote desktop's motion (camera::drag_width)
             let physical = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
-            let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point());
+            let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point(), self.absolute_pointer);
             if self.mouse_mode == MouseMode::AvatarKeepOrbit {
                 self.camera.avatar_keep_orbit_drag(dx, dy, width, s, &mut self.world.agent);
             } else {
@@ -29583,7 +29588,7 @@ impl ApplicationHandler for App {
     fn device_event(&mut self, _el: &ActiveEventLoop, _id: winit::event::DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event {
             // a remote desktop's or a tablet's position: its motion (raw_mouse.rs)
-            let Some(delta) = crate::raw_mouse::motion(delta) else {
+            let Some(crate::raw_mouse::Motion { delta, absolute }) = crate::raw_mouse::motion(delta) else {
                 return;
             };
             // the warp to the centre that preceded a macOS lock
@@ -29615,6 +29620,7 @@ impl ApplicationHandler for App {
                 return;
             }
             let dy = if self.settings.invert_mouse { -delta.1 } else { delta.1 };
+            self.absolute_pointer = absolute;
             self.camera_mouse_delta(delta.0 as f32, dy as f32);
         }
     }

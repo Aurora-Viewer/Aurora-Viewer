@@ -92,15 +92,30 @@ thread_local! {
     static PENDING: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
 }
 
+/// One `MouseMotion`, as the camera reads it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Motion {
+    pub delta: (f64, f64),
+    /// From a device that gives a position: `delta` is in screen pixels, a
+    /// part of the screen, where a mouse gives counts (camera::drag_width).
+    pub absolute: bool,
+}
+
 /// The motion to use for winit's `MouseMotion` of `delta`: its own for a
 /// relative device, scaled by the system's pointer speed, the one computed
 /// from the position for an absolute one; None when it moves nothing.
-pub fn motion(delta: (f64, f64)) -> Option<(f64, f64)> {
+pub fn motion(delta: (f64, f64)) -> Option<Motion> {
     #[cfg(windows)]
     if let Some(motion) = PENDING.with(std::cell::Cell::take) {
-        return (motion != (0.0, 0.0)).then_some(motion);
+        return (motion != (0.0, 0.0)).then_some(Motion {
+            delta: motion,
+            absolute: true,
+        });
     }
-    Some(relative(delta, pointer_speed()))
+    Some(Motion {
+        delta: relative(delta, pointer_speed()),
+        absolute: false,
+    })
 }
 
 /// The pointer speed of Windows' mouse settings: 1 to 20, 10 by default.
