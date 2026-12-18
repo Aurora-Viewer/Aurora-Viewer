@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Brazilian Portuguese catalogue for Aurora Viewer.
 ## Based on the community translation by wolfosbournesl in Aurora-Viewer/Aurora-Viewer#1634.
 
@@ -7663,7 +7670,6 @@ common-empty-trash = Esvaziar lixeira
 ui-options-clear-cache = Limpar cache
 ui-options-cache-folder = Localização
 ui-options-cache-folder-help = A pasta do cache. Uma nova pasta será aplicada na próxima inicialização; o cache da pasta antiga é então removido e baixado novamente conforme necessário.
-ui-options-cache-folder-next-start = Na próxima inicialização: { $path } (o cache atual será removido)
 ui-options-change-folder = Alterar pasta
 ui-options-default-folder = Pasta padrão
 ui-profile-real-life = Vida real

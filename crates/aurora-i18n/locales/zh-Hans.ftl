@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Unofficial Aurora Viewer translation preview.
 ## Adapted from Aurora Viewer PR #2678 (bd3265a400b51f26d2ab75c1136c1511379b0b08).
 ## Missing messages use the viewer's English catalog.
@@ -7583,7 +7590,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除缓存
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 缓存所在的文件夹。新文件夹在下次启动时生效；旧文件夹中的缓存随后被删除，并按需重新下载。
-ui-options-cache-folder-next-start = 下次启动时：{ $path }（当前缓存将被删除）
 ui-options-change-folder = 更改文件夹
 ui-options-default-folder = 默认文件夹
 ui-profile-real-life = 现实生活

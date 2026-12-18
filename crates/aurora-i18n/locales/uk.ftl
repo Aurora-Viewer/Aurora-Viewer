@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Ukrainian localization, translated from English.
 
 language-name = Українська
@@ -7726,7 +7734,6 @@ common-empty-trash = Очистити Кошик
 ui-options-clear-cache = Очистити кеш
 ui-options-cache-folder = Розташування
 ui-options-cache-folder-help = Папка кешу. Нова папка застосовується під час наступного запуску; кеш у старій папці тоді видаляється й завантажується знову за потреби.
-ui-options-cache-folder-next-start = Під час наступного запуску: { $path } (поточний кеш буде видалено)
 ui-options-change-folder = Змінити папку
 ui-options-default-folder = Папка за замовчуванням
 ui-profile-real-life = Реальне життя

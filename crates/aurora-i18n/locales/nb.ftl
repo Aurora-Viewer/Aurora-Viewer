@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Norwegian Bokmål localization, translated from English.
 
 language-name = Norsk bokmål
@@ -7598,7 +7606,6 @@ common-empty-trash = Tøm papirkurven
 ui-options-clear-cache = Tøm hurtigbufferen
 ui-options-cache-folder = Plassering
 ui-options-cache-folder-help = Mappen for hurtigbufferen. En ny mappe tas i bruk ved neste oppstart; hurtigbufferen i den gamle fjernes da og lastes ned på nytt etter behov.
-ui-options-cache-folder-next-start = Ved neste oppstart: { $path } (den nåværende hurtigbufferen fjernes)
 ui-options-change-folder = Bytt mappe
 ui-options-default-folder = Standardmappe
 ui-profile-real-life = Det virkelige liv

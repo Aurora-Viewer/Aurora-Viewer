@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Polish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Polski
@@ -7734,7 +7741,6 @@ common-empty-trash = Opróżnij kosz
 ui-options-clear-cache = Wyczyść pamięć podręczną
 ui-options-cache-folder = Lokalizacja
 ui-options-cache-folder-help = Folder pamięci podręcznej. Nowy folder zaczyna działać przy następnym uruchomieniu; pamięć podręczna w starym folderze jest wtedy usuwana i w razie potrzeby pobierana ponownie.
-ui-options-cache-folder-next-start = Przy następnym uruchomieniu: { $path } (obecna pamięć podręczna zostanie usunięta)
 ui-options-change-folder = Zmień folder
 ui-options-default-folder = Folder domyślny
 ui-profile-real-life = Prawdziwe życie

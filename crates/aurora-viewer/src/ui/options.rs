@@ -1,10 +1,20 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   [Alchemy] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -681,6 +691,10 @@ pub struct OptionsUi {
     pub chat_log_share_offer: Option<ShareOffer>,
     /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
+    /// A new cache folder was chosen: the notice that the cache moves at
+    /// the next start, with that folder, until its OK (set by the app and
+    /// by the Default folder button).
+    pub cache_move_notice: Option<std::path::PathBuf>,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.
     proxy: pages::proxy::ProxyPage,
@@ -1073,8 +1087,7 @@ const COMBO_W: f32 = 190.0;
 /// A path as shown in the preferences: elided to the width, whole on hover.
 fn path_label(ui: &mut egui::Ui, p: &Palette, dir: &std::path::Path, width: f32) {
     // without the verbatim prefix Windows gives a canonical path
-    let path = dir.display().to_string();
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+    let path = crate::cache_location::display(dir);
     ui.add(super::widgets::elided_label(
         ui,
         RichText::new(&path).size(11.5).color(p.muted),
@@ -2235,6 +2248,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
         st.drop_link();
     }
     erase_logs_modal(ctx, p, st, &mut r, *open);
+    cache_move_modal(ctx, p, st, *open);
     remove_parcel_environments_modal(ctx, p, st, &mut r, *open);
     pages::proxy::frame(ctx, p, s, st, *open);
     clear_conversation_log_modal(ctx, p, st, &mut r, *open);
@@ -2247,6 +2261,102 @@ pub fn show(ctx: &egui::Context, p: &Palette, icons: &Icons, s: &mut Settings, s
     pages::graphics::dlss_install_modal(ctx, p, s, st, &mut r);
     st.defaults = Some(d);
     r
+}
+
+/// Preferences are saved once each time they close, whatever closed them:
+/// their cross or Close (inside `show`), or the toolbar button, the menu
+/// entry and Ctrl+P, which close them between two frames
+/// (`widgets::toggle_floater`) (#3239, #5166). Each close is recorded where
+/// it happens, so a close followed by an opening before the next frame is
+/// saved too: the toggle's in egui's memory (`widgets::take_toggled_closed`),
+/// the window's own by the app (`note_close`). Any other close (RLVa, a
+/// logout) is found by the app's per-frame look at the window's state.
+///
+/// The cross of their window outside the viewer's while their code does not
+/// run (the interface hidden by Ctrl+Alt+F1, the Director, the photo:
+/// `outside::keep`) closes that window at once, and their code hears of it
+/// only once it is drawn again: saved when their window closes, and not a
+/// second time when their code then runs the close.
+#[derive(Default)]
+pub struct SaveOnClose {
+    shown: bool,
+    closed: bool,
+    /// Their window outside was found closed while their code did not run.
+    closed_outside: bool,
+    /// That close was saved: the close their code runs later is not.
+    saved_ahead: bool,
+}
+
+impl SaveOnClose {
+    /// The window closed itself (its cross or Close), at the moment it did.
+    pub fn note_close(&mut self) {
+        self.closed = true;
+    }
+
+    /// Once per frame, with the window's state (`open`) and whether its
+    /// window outside was closed while its code does not run
+    /// (`closed_outside`, `Outside::closed_while_kept`): true when it closed
+    /// since the last call (a close recorded, the window found closed after
+    /// being open, or its window outside closed), once for any number of
+    /// closes.
+    pub fn closed(&mut self, ctx: &egui::Context, open: bool, closed_outside: bool) -> bool {
+        let toggled = super::widgets::take_toggled_closed(ctx, WINDOW);
+        let closed = std::mem::take(&mut self.closed) | toggled | (self.shown && !open);
+        self.shown = open;
+        // (the state remembered on every call, so that each new close outside is seen)
+        let was_outside = std::mem::replace(&mut self.closed_outside, closed_outside);
+        let outside_now = closed_outside && !was_outside;
+        if closed {
+            // the close their code runs at last: saved already if its
+            // window outside closed first
+            return !std::mem::take(&mut self.saved_ahead);
+        }
+        if !closed_outside {
+            // (their code ran and kept them open: the next close saves)
+            self.saved_ahead = false;
+            return false;
+        }
+        if outside_now && open {
+            self.saved_ahead = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// A new cache folder chosen: the cache moves at the next start, said at
+/// once as Firestorm and Alchemy say it (the CacheWillBeMoved alert of
+/// LLFloaterPreference::changeCachePath and onClickResetCache,
+/// llfloaterpreference.cpp, notifications.xml).
+fn cache_move_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool) {
+    let Some(folder) = st.cache_move_notice.clone().filter(|_| open) else {
+        st.cache_move_notice = None;
+        return;
+    };
+    let path = crate::cache_location::display(&folder);
+    let modal = crate::ui::widgets::Modal::new(egui::Id::unique("options_cache_move")).show(ctx, |ui| {
+        ui.set_width(380.0);
+        ui.label(
+            RichText::new(aurora_i18n::tr!("ui-options-cache-move-title"))
+                .size(15.0)
+                .strong()
+                .color(p.ink),
+        );
+        ui.add_space(6.0);
+        crate::ui::widgets::dialog_text(
+            ui,
+            RichText::new(aurora_i18n::tr!("ui-options-cache-move-text", path = path))
+                .size(12.5)
+                .color(p.muted),
+        );
+        ui.add_space(10.0);
+        if super::widgets::primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(96.0, 26.0)).clicked() {
+            st.cache_move_notice = None;
+        }
+    });
+    if modal.should_close() {
+        st.cache_move_notice = None;
+    }
 }
 
 fn erase_logs_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, r: &mut OptionsResult, open: bool) {
@@ -2558,8 +2668,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     let t = crate::frame_profile::step("options_sidebar", t);
     let searching = !st.query.trim().is_empty();
     let content_rect = page_area(ui, p, s, d, st, r, main, searching);
+    // a cache folder waiting for the restart: the footer says so in place
+    // of "Changes apply immediately", which it would contradict
+    let restart_pending = crate::cache_location::pending(&s.cache_location).is_some();
     let t = crate::frame_profile::step("options_page", t);
-    footer_bar(ui, p, st, footer, searching, close);
+    footer_bar(ui, p, st, footer, searching, restart_pending, close);
     undo_bar(ui, p, s, st, r, content_rect);
     crate::frame_profile::step("options_footer", t);
     st.count_stale = (input && !opening) || r.changed;
@@ -2959,7 +3072,7 @@ fn page_area(
     rows
 }
 
-fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, searching: bool, close: &mut bool) {
+fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, searching: bool, restart_pending: bool, close: &mut bool) {
     ui.painter().hline(
         footer.x_range(),
         footer.top() + 0.5,
@@ -3008,7 +3121,12 @@ fn footer_bar(ui: &mut egui::Ui, p: &Palette, st: &mut OptionsUi, footer: Rect, 
         ui.add_space(6.0);
         // the hint gives way to the buttons when they leave it no room
         let hint = ui.painter().layout_no_wrap(
-            aurora_i18n::tr!("ui-options-changes-apply-immediately").to_owned(),
+            if restart_pending {
+                aurora_i18n::tr!("ui-options-cache-folder-at-restart")
+            } else {
+                aurora_i18n::tr!("ui-options-changes-apply-immediately")
+            }
+            .to_owned(),
             egui::FontId::proportional(11.5),
             p.muted,
         );

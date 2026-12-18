@@ -1597,16 +1597,36 @@ fn rule(v:vec4<f32>)->f32 {{
     }
 }
 
-/// MetalFX's frame interpolation alone takes a pixel for drawn by the
-/// prepass, and its stored motion for its own, a 0 included, when its
-/// normal is not 0 (dlss_motion.wgsl `motion_of`): a far avatar's card in
-/// front of a surface read there as a thing that moves with the camera, and
-/// the card tore in the frames made between two drawn ones. Where its
-/// picture is drawn and nearer, the card clears the motion and the normal,
-/// and the pixel is moved by the camera through the card's depth.
+/// An impostor card in the mesh normals' target, through its production
+/// fragment and write mask: where its picture covers a pixel and nothing
+/// is nearer, the pixel has no motion of its own any more, and keeps its
+/// normal.
 #[test]
-fn an_impostor_card_leaves_no_drawn_pixel_for_frame_interpolation_alone_gpu() {
-    let Some(pixel) = card_motion_pixels(crate::renderer::CARDS_CLEARED_WRITES) else {
+fn an_impostor_card_clears_the_motion_behind_it_and_keeps_the_normal_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(false)) else {
+        return;
+    };
+    assert_eq!(
+        pixel[0],
+        [CARD_SURFACE[0], CARD_SURFACE[1], 0, 0],
+        "under a card: the surface's normal, no motion"
+    );
+    assert_eq!(pixel[1], CARD_SURFACE, "where the card's picture is clear");
+    assert_eq!(pixel[2], CARD_SURFACE, "where the surface is in front of the card");
+    assert_eq!(pixel[3], CARD_SURFACE, "beside the cards");
+}
+
+/// DLSS super resolution, the MetalFX upscaler and MetalFX's frame
+/// interpolation take a pixel for drawn by the prepass, and its stored
+/// motion for its own, a 0 included, when its normal is not 0
+/// (dlss_motion.wgsl `motion_of`): a card that cleared the motion alone, in
+/// front of a surface, read there as a thing that moves with the camera,
+/// and tore in the frames made between two drawn ones. For them the card
+/// clears the normal too, and the pixel is moved by the camera through the
+/// card's depth.
+#[test]
+fn an_impostor_card_leaves_no_drawn_pixel_where_the_normal_tells_one_gpu() {
+    let Some(pixel) = card_motion_pixels(crate::renderer::cards_motion_writes(true)) else {
         return;
     };
     assert_eq!(pixel[0], [0; 4], "under a card: not drawn, no motion");

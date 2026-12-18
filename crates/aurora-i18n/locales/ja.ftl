@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 language-name = 日本語
 avatar-studio-title = アバタースタジオ
 avatar-studio-pose = ポーズ
@@ -5022,6 +5029,12 @@ ui-inventory-controls-keep-by-default = デフォルトで保持
 ui-login-stored-in-windows-credential-manager-as-the-hash-sent = ログイン時に送信するハッシュとしてWindows資格情報マネージャーに保存されます（平文ではありません）。このWindowsセッションを使用する人は誰でもログインできます。
 ui-login-stored-in-the-macos-keychain-as-the-hash-sent = ログイン時に送信するハッシュとしてmacOSキーチェーンに保存されます（平文ではありません）。このmacOSセッションを使用する人は誰でもログインできます。
 ui-login-stored-in-the-secret-service-as-the-hash-sent = ログイン時に送信するハッシュとしてデスクトップのウォレット（Secret Service：KWallet、GNOME Keyring、KeePassXCなど）に保存されます（平文ではありません）。ロック解除中のセッションを使用する人は誰でもログインできます。ウォレットがない場合、パスワードは記憶されません。
+ui-login-store-waiting = システムの資格情報ストアから記憶したパスワードを読み込んでいます。システムに求められたら、ロックを解除してください。
+ui-login-store-refused = システムの資格情報ストアから記憶したパスワードを取得できませんでした。ロックされているか、アクセスが拒否されたか、ストアが動作していません。ロックを解除して再試行するか、パスワードを入力してください。
+ui-login-store-retry = 再試行
+ui-login-store-waiting-mfa = システムの資格情報ストアから記憶した2FA認証を読み込んでいます。システムに求められたらロックを解除するか、認証アプリのコードを入力してください。
+ui-login-store-mfa-code = コードを使用
+ui-login-store-refused-mfa = システムの資格情報ストアから記憶した2FA認証を取得できませんでした。ロックされているか、アクセスが拒否されたか、ストアが動作していません。ロックを解除して再試行するか、求められたらコードを入力してください。
 ui-options-left-right-strafe-instead-of-turning-shift-reverses-this = 左右キーで旋回ではなく横移動（Shiftで逆になります）
 ui-context-freeze = 固定
 world-inventory-demo-demo-gesture = デモジェスチャー
@@ -7973,6 +7986,7 @@ ui-options-page-was-reset = { $page }：デフォルト設定
 ui-options-all-were-reset = すべての設定がデフォルトに戻りました
 ui-options-modified-were-reset = 変更した設定がデフォルトに戻りました
 ui-options-changes-apply-immediately = 変更はすぐに適用されます
+ui-options-cache-folder-at-restart = キャッシュのフォルダはAuroraの再起動時に変わります
 ui-options-search-settings = 設定を検索…
 ui-options-search-title = 検索
 ui-options-search-found = 「{ $query }」に一致する設定{ $count ->
@@ -8321,7 +8335,9 @@ common-empty-trash = ゴミ箱を空に
 ui-options-clear-cache = キャッシュクリア
 ui-options-cache-folder = 場所
 ui-options-cache-folder-help = キャッシュのフォルダです。新しいフォルダは次回の起動時に適用され、そのとき古いフォルダのキャッシュは削除され、必要に応じて再ダウンロードされます。
-ui-options-cache-folder-next-start = 次回の起動時：{ $path }（現在のキャッシュは削除されます）
+ui-options-cache-move-text = Auroraを再起動すると、キャッシュは{ $path }に移動されます。注意：キャッシュは消去され、必要に応じて再ダウンロードされます。
+ui-options-cache-move-title = キャッシュの移動
+ui-options-cache-folder-pending = Auroraを再起動すると、ここに移動します。それまではキャッシュは{ $path }にあります
 ui-options-change-folder = フォルダを変更
 ui-options-default-folder = デフォルトのフォルダ
 ui-profile-real-life = リアルライフ

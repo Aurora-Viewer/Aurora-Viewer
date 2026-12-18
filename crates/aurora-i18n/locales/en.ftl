@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 language-name = English (US)
 avatar-studio-title = Avatar Studio
 avatar-studio-pose = Pose
@@ -5105,6 +5112,12 @@ ui-inventory-controls-keep-by-default = Keep by default
 ui-login-stored-in-windows-credential-manager-as-the-hash-sent = Stored in Windows Credential Manager as the hash sent at login (never in plain text); anyone using your Windows session can log in
 ui-login-stored-in-the-macos-keychain-as-the-hash-sent = Stored in the macOS keychain as the hash sent at login (never in plain text); anyone using your macOS session can log in
 ui-login-stored-in-the-secret-service-as-the-hash-sent = Stored in your desktop wallet (the Secret Service: KWallet, GNOME Keyring, KeePassXC…) as the hash sent at login (never in plain text); anyone using your session while it is unlocked can log in. Without a wallet the password is not remembered
+ui-login-store-waiting = Reading the remembered password from the system credential store. If your system asks, unlock it.
+ui-login-store-refused = The system credential store did not give the remembered password: it is locked, refused access or is not running. Unlock it and try again, or type your password.
+ui-login-store-retry = Try again
+ui-login-store-waiting-mfa = Reading your remembered 2FA authorization from the system credential store. If your system asks, unlock it, or type a code from your authenticator app.
+ui-login-store-mfa-code = Use a code
+ui-login-store-refused-mfa = The system credential store did not give your remembered 2FA authorization: it is locked, refused access or is not running. Unlock it and try again, or type a code when asked.
 ui-options-left-right-strafe-instead-of-turning-shift-reverses-this = Left/right strafe instead of turning (Shift reverses this)
 ui-context-freeze = Freeze
 world-inventory-demo-demo-gesture = Demo gesture
@@ -8081,6 +8094,7 @@ ui-options-page-was-reset = { $page }: default settings
 ui-options-all-were-reset = Every setting has been reset to its default
 ui-options-modified-were-reset = The modified settings have been reset to their defaults
 ui-options-changes-apply-immediately = Changes apply immediately
+ui-options-cache-folder-at-restart = The cache folder changes when you restart Aurora
 ui-options-search-settings = Search a setting…
 ui-options-search-title = Search
 ui-options-search-found = { $count ->
@@ -8429,7 +8443,9 @@ common-empty-trash = Empty Trash
 ui-options-clear-cache = Clear cache
 ui-options-cache-folder = Location
 ui-options-cache-folder-help = The folder of the cache. A new folder applies at the next start; the cache in the old one is then removed, and downloaded again as needed.
-ui-options-cache-folder-next-start = At the next start: { $path } (the current cache will be removed)
+ui-options-cache-move-text = The cache will be moved to { $path } after you restart Aurora. Note: this will clear the cache, which is then downloaded again as needed.
+ui-options-cache-move-title = The cache will be moved
+ui-options-cache-folder-pending = Moves here when you restart Aurora. Until then the cache stays in { $path }
 ui-options-change-folder = Change folder
 ui-options-default-folder = Default folder
 ui-profile-real-life = Real life
