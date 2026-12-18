@@ -110,6 +110,13 @@ fn ask(in_front: bool, asked: bool, holding: bool, due: bool) -> Option<bool> {
     }
 }
 
+/// The ask that counts among those waiting: the latest. Asks spaced out
+/// while a slow bus call is pending (Linux) queue up behind it.
+#[cfg(any(target_os = "linux", test))]
+fn latest_ask(first: bool, queued: impl Iterator<Item = bool>) -> bool {
+    queued.last().unwrap_or(first)
+}
+
 /// The spacing of the asks while the system refuses: 5 s, doubled at each
 /// refusal, up to 5 minutes.
 #[derive(Default)]
@@ -271,20 +278,24 @@ mod imp {
         }
     }
 
-    /// One ask after another; a bus or a service that is not there is
-    /// looked for again at the next ask.
+    /// The latest ask only (`super::latest_ask`): those queued behind a
+    /// slow bus call are stale. A bus or a service that is not there, or a
+    /// connection whose Inhibit fails, is looked for again at the next ask.
     fn run(rx: Receiver<bool>, held: &AtomicBool) {
         let mut bus: Option<zbus::blocking::Proxy<'static>> = None;
         let mut cookie: Option<u32> = None;
-        for awake in rx {
-            if let Some(proxy) = &bus
-                && let Some(c) = cookie.take()
-                && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
-            {
-                log::warn!("keep awake: UnInhibit failed ({e})");
+        while let Ok(first) = rx.recv() {
+            let awake = super::latest_ask(first, rx.try_iter());
+            if awake == cookie.is_some() {
+                continue;
             }
-            held.store(false, Ordering::Relaxed);
-            if !awake {
+            if let Some(c) = cookie.take() {
+                held.store(false, Ordering::Relaxed);
+                if let Some(proxy) = &bus
+                    && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
+                {
+                    log::warn!("keep awake: UnInhibit failed ({e})");
+                }
                 continue;
             }
             if bus.is_none() {
@@ -302,7 +313,10 @@ mod imp {
                     cookie = Some(c);
                     held.store(true, Ordering::Relaxed);
                 }
-                Err(e) => log::warn!("keep awake: no screen saver service to inhibit ({e})"),
+                Err(e) => {
+                    log::warn!("keep awake: no screen saver service to inhibit ({e})");
+                    bus = None;
+                }
             }
         }
     }
@@ -435,6 +449,13 @@ mod tests {
         assert_eq!(ask(true, true, false, false), None);
         assert_eq!(ask(true, true, true, true), None);
         assert_eq!(ask(false, false, false, true), None);
+    }
+
+    #[test]
+    fn only_the_latest_queued_ask_counts() {
+        assert!(latest_ask(true, std::iter::empty()));
+        assert!(!latest_ask(true, [true, false].into_iter()), "a retry then a blur: let go");
+        assert!(latest_ask(false, [true].into_iter()));
     }
 
     #[test]
