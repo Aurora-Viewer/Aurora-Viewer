@@ -3390,11 +3390,13 @@ impl App {
                                     && !crate::demo::friend_join_late_flight_scenario()
                                     && !crate::demo::friend_join_custom_flight_scenario()),
                         });
-                        if let Some(ev) = self.world.apply(NetEvent::AgentMovementComplete {
+                        let movement_complete = NetEvent::AgentMovementComplete {
                             handle: *handle,
                             position: *position,
                             look_at: *look_at,
-                        }) {
+                        };
+                        self.frame_profile.note_network_event(&movement_complete);
+                        if let Some(ev) = self.world.apply(movement_complete) {
                             self.on_app_event(ev);
                         }
                     } else {
@@ -4568,10 +4570,6 @@ impl App {
         {
             recovery.arrived = true;
         }
-        // the profile timeline's login / network lane: milestones
-        // queue even while not recording, so a trace started after
-        // a failed arrival still shows its login (bounded)
-        self.frame_profile.note_network_event(&ev);
         if self.world.rlva_offer_event(&ev) || self.world.rlva_rename_event(&ev, Instant::now()) {
             if let NetEvent::InventoryEdited { request, .. } = ev {
                 self.world_edits.remove(&request);
@@ -14543,6 +14541,7 @@ impl App {
                         position,
                         look_at: Vec3::X,
                     };
+                    self.frame_profile.note_network_event(&ev);
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
                     }

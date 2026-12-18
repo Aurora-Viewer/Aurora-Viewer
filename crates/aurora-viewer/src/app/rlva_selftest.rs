@@ -40,6 +40,13 @@ impl App {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
+        // the timeline's login / network lane, noted here: before
+        // the world consumes the event (a handshake, capabilities,
+        // terrain and object updates never reach the app handler),
+        // at the time the session read it, however long it waited
+        // in the queue. Forwarded events are noted only here, never
+        // again in the app handler.
+        self.frame_profile.note_network_event_at(&event, sent);
         // (named only while profiling: a slow one says which event it was)
         let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
         let started = Instant::now();

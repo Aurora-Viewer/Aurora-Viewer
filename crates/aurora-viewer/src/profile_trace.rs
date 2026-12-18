@@ -167,6 +167,12 @@ type WorkerReading = (
 /// The last [`WINDOW_US`] of frames, in arrival order in each lane.
 pub struct Recorder {
     epoch: Option<Instant>,
+    /// The first recorded frame's start: what may enter the capture
+    /// (render packets, compiles, marks). Kept apart from `epoch`,
+    /// the timeline's origin, which an early login milestone can
+    /// move ahead of the first frame without admitting work that
+    /// started before recording began.
+    capture_at: Option<Instant>,
     seq: u64,
     frames: VecDeque<MainFrame>,
     renders: VecDeque<RenderSample>,
@@ -237,6 +243,7 @@ impl Default for Recorder {
     fn default() -> Self {
         Recorder {
             epoch: None,
+            capture_at: None,
             seq: 0,
             frames: VecDeque::new(),
             renders: VecDeque::new(),
@@ -739,8 +746,23 @@ impl Recorder {
         counts: FrameCounts,
         steps: Vec<(&'static str, f32)>,
     ) {
-        if self.epoch.is_none() {
-            self.epoch = Some(began);
+        if self.capture_at.is_none() {
+            self.capture_at = Some(began);
+            if self.epoch.is_none() {
+                self.epoch = Some(began);
+            } else if self.frames.is_empty()
+                && self.renders.is_empty()
+                && self.gpus.is_empty()
+                && self.workers.is_empty()
+                && self.scalars.is_empty()
+                && began < self.epoch.expect("just checked")
+            {
+                // milestones drained in with this frame set the
+                // origin; it is never later than the first frame's
+                // start, and nothing stored yet was measured
+                // against the later one
+                self.epoch = Some(began);
+            }
             // compiles that started before the capture began do not
             // belong to it (they were drained in with this frame)
             let before = self.compiles.len();
@@ -845,7 +867,7 @@ impl Recorder {
         // this only catches packets finished across the boundary)
         if stats
             .render_started
-            .is_some_and(|started| self.epoch.is_some_and(|epoch| started < epoch))
+            .is_some_and(|started| self.capture_at.is_some_and(|capture| started < capture))
         {
             return;
         }
@@ -1032,7 +1054,7 @@ impl Recorder {
         // a mark from before this capture (queued while unmeasured
         // and drained late) would export at the origin: reject it,
         // keeping marks of the capture's own first frames
-        if self.epoch.is_some_and(|epoch| at < epoch) {
+        if self.capture_at.is_some_and(|capture| at < capture) {
             return;
         }
         if self.marks.len() >= 4096 {
@@ -1229,10 +1251,10 @@ impl Recorder {
         // only compiles that started inside this capture belong to
         // it: a compile spanning the capture's start (or a previous
         // recording) is dropped, never back-dated into the trace
-        let epoch = self.epoch;
+        let capture = self.capture_at;
         let before = self.compiles.len();
         self.compiles
-            .extend(compiles.into_iter().filter(|c| epoch.is_none_or(|e| c.0 >= e)));
+            .extend(compiles.into_iter().filter(|c| capture.is_none_or(|e| c.0 >= e)));
         self.event_estimate += (self.compiles.len() - before) as u64;
         self.compiles.make_contiguous().sort_unstable_by_key(|c| c.1);
     }
@@ -3312,6 +3334,55 @@ mod tests {
             json.find("\"name\":\"AgentMovementComplete\"").expect("complete"),
         );
         assert!(login < circuit && circuit < complete, "time order: {json}");
+    }
+
+    #[test]
+    fn an_early_milestone_does_not_admit_work_from_before_the_capture() {
+        // the login milestone predates the first frame by seconds:
+        // it sets the timeline's origin, but a render packet that
+        // started after it and before the capture is still excluded
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.record_net_milestones(vec![(t0, "login accepted".to_string(), String::new())]);
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_secs(5),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let acquire = RENDER_PHASES.iter().position(|p| *p == "acquire").expect("phase");
+        let mut phases = [0.0; RENDER_PHASES.len()];
+        phases[acquire] = 1.0;
+        for (index, at) in [(41u64, Duration::from_secs(2)), (42u64, Duration::from_secs(6))] {
+            rec.record_render(&RenderStats {
+                frame_index: index,
+                render_started: Some(t0 + at),
+                cpu_phases: phases,
+                ..Default::default()
+            });
+        }
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"login accepted\""), "{json}");
+        assert!(!json.contains("\"frame\":41,"), "before the capture: {json}");
+        assert!(json.contains("\"frame\":42,"), "inside the capture: {json}");
+
+        // and a milestone drained in during the first frame never
+        // puts the origin past that frame's start
+        let mut rec = Recorder::default();
+        rec.record_net_milestones(vec![(
+            t0 + Duration::from_millis(5),
+            "circuit started".to_string(),
+            "main region".to_string(),
+        )]);
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(
+            json.contains("\"name\":\"circuit started\",\"cat\":\"network\",\"ph\":\"i\",\"s\":\"t\",\"ts\":5000"),
+            "{json}"
+        );
     }
 
     #[test]
