@@ -425,6 +425,15 @@ def compare(old_dir, out_dir, summary, top):
     return r
 
 
+def same_folder(a, b):
+    """Whether two paths name one folder, through a link or a junction
+    too."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:  # one of them does not exist yet
+        return os.path.realpath(a) == os.path.realpath(b)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--release', action='store_true', help='the release profile (default: dev)')
@@ -437,7 +446,7 @@ def main():
     args = parser.parse_args()
 
     profile_dir = os.path.join(ROOT, 'target', 'release' if args.release else 'debug')
-    if args.compare and os.path.abspath(args.compare) == os.path.abspath(args.out):
+    if args.compare and same_folder(args.compare, args.out):
         sys.exit('--compare needs a copy of the earlier run, not the --out folder this run rewrites')
     os.makedirs(args.out, exist_ok=True)
     # summary.json marks a finished run: gone until this one is written whole
