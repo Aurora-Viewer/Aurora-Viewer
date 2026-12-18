@@ -244,6 +244,10 @@ struct Sim {
     size: (u32, u32),
     seed: Option<String>,
     caps_requested: bool,
+    /// Status of the seed capability's last failed attempt (0: none
+    /// arrived), while it is asked for: a seed the simulator keeps
+    /// closing (404) through the login's circuit time-out (#956).
+    seed_last_status: Option<u16>,
     caps: Arc<HashMap<String, String>>,
     eq_task: Option<JoinHandle<()>>,
     /// The generation of `eq_task`: raised at every seed capability, so a
@@ -306,6 +310,7 @@ impl Sim {
             size: (256, 256),
             seed: None,
             caps_requested: false,
+            seed_last_status: None,
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_generation: 0,
@@ -623,16 +628,34 @@ fn send_item_reads(events: &crate::EventSender, reads: crate::inventory::ais::It
     }
 }
 
+/// One seed capability message: the request's result, or one failed
+/// attempt's status (0: none arrived) while it runs.
+enum SeedMsg {
+    Answer(Result<HashMap<String, String>, String>),
+    Failed(u16),
+}
+
 /// (simulator, seed asked, its capabilities or why they did not come)
-type CapsSender = mpsc::UnboundedSender<(SocketAddr, String, Result<HashMap<String, String>, String>)>;
+type CapsSender = mpsc::UnboundedSender<(SocketAddr, String, SeedMsg)>;
 
 /// One request of a seed capability, answered on the session loop (on_caps).
 async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String, second_life: bool) {
     let alive = tx.clone();
-    let r = caps::resolve_seed(&http, &seed, second_life, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
-        .await
-        .map_err(|e| e.to_string());
-    let _ = tx.send((addr, seed, r));
+    let failed_tx = tx.clone();
+    let failed_seed = seed.clone();
+    let r = caps::resolve_seed_reporting(
+        &http,
+        &seed,
+        second_life,
+        caps::SeedRetry::FIRESTORM,
+        move || !alive.is_closed(),
+        &move |status| {
+            let _ = failed_tx.send((addr, failed_seed.clone(), SeedMsg::Failed(status)));
+        },
+    )
+    .await
+    .map_err(|e| e.to_string());
+    let _ = tx.send((addr, seed, SeedMsg::Answer(r)));
 }
 
 /// The names of the capabilities `new` grants and `old` did not, for the
@@ -910,9 +933,12 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                     EqMessage::Features(sim, generation) => s.on_features(sim, generation),
                 }
             }
-            Some((addr, seed, caps)) = caps_rx.recv() => {
+            Some((addr, seed, msg)) = caps_rx.recv() => {
                 woke = Instant::now();
-                s.on_caps(addr, &seed, caps);
+                match msg {
+                    SeedMsg::Answer(caps) => s.on_caps(addr, &seed, caps),
+                    SeedMsg::Failed(status) => s.on_seed_failed(addr, &seed, status),
+                }
             }
             Some((callback, result)) = notecard_copy_rx.recv() => {
                 woke = Instant::now();
@@ -1150,6 +1176,7 @@ impl Session<'_> {
         }
         sim.seed = Some(seed);
         sim.caps_requested = false;
+        sim.seed_last_status = None;
         sim.caps = Arc::default();
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
@@ -1304,6 +1331,18 @@ impl Session<'_> {
             old.abort();
         }
         sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
+    }
+
+    /// One seed capability attempt failed with this status (0: none
+    /// arrived), while the request runs: remembered for the region's
+    /// current seed, so the circuit time-out can tell a seed the
+    /// simulator keeps closing (404) from any other silence (#956).
+    fn on_seed_failed(&mut self, addr: SocketAddr, seed: &str, status: u16) {
+        if let Some(sim) = self.sims.get_mut(&addr)
+            && sim.seed.as_deref() == Some(seed)
+        {
+            sim.seed_last_status = Some(status);
+        }
     }
 
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
@@ -2097,12 +2136,28 @@ impl Session<'_> {
         for addr in dead {
             let was_main = self.main == Some(addr);
             log::warn!("simulator {addr} timed out");
+            // The circuit time-out fires before the seed attempts run
+            // out (31 fast 404s take longer than SIM_TIMEOUT; seen on
+            // the grid at attempt 20): a login seed still answering
+            // 404 when the circuit dies is the previous session still
+            // closing (#956), told here because on_caps' ending (the
+            // exhausted attempts) would never be reached.
+            let dead_seed = was_main
+                && self.login_seed_unproven
+                && self
+                    .sims
+                    .get(&addr)
+                    .is_some_and(|sim| sim.caps.is_empty() && matches!(sim.seed_last_status, Some(404 | 410)));
             self.remove_sim(addr);
             if was_main {
                 emit(
                     self.sh,
                     NetEvent::Disconnected {
-                        reason: aurora_i18n::tr!("session-connection-to-the-region-was-lost").into(),
+                        reason: if dead_seed {
+                            aurora_i18n::tr!("session-login-previous-session-still-closing").into()
+                        } else {
+                            aurora_i18n::tr!("session-connection-to-the-region-was-lost").into()
+                        },
                         lost: true,
                     },
                 );
@@ -9802,6 +9857,57 @@ mod script_dialog_tests {
         no_logout_request(&main).await;
         assert!(!session.finished);
         assert!(!disconnected(&received));
+
+        // The circuit time-out (100 s) ends a login whose seed keeps
+        // answering 404 before the 31 attempts run out (they take
+        // longer; seen on the grid at attempt 20): the words are the
+        // still-closing ones, tracked from the failed attempts.
+        let disconnected_reason = |received: &crossbeam_channel::Receiver<(Instant, NetEvent)>| {
+            received.try_iter().find_map(|(_, event)| match event {
+                NetEvent::Disconnected { reason, .. } => Some(reason),
+                _ => None,
+            })
+        };
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 404);
+        session.sims.get_mut(&main_addr).expect("simulator").circuit.last_recv = Instant::now() - Duration::from_secs(101);
+        session.tick();
+        assert!(session.finished);
+        let reason = disconnected_reason(&received).expect("disconnection");
+        assert!(reason.contains("still logging out"), "{reason}");
+
+        // Another seed status through the time-out stays the lost words.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 503);
+        session.sims.get_mut(&main_addr).expect("simulator").circuit.last_recv = Instant::now() - Duration::from_secs(101);
+        session.tick();
+        assert!(session.finished);
+        let reason = disconnected_reason(&received).expect("disconnection");
+        assert!(!reason.contains("still logging out"), "{reason}");
+
+        // A proved login seed through the time-out stays the lost words.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.login_seed_unproven = false;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 404);
+        session.sims.get_mut(&main_addr).expect("simulator").circuit.last_recv = Instant::now() - Duration::from_secs(101);
+        session.tick();
+        assert!(session.finished);
+        let reason = disconnected_reason(&received).expect("disconnection");
+        assert!(!reason.contains("still logging out"), "{reason}");
+
+        // A failed attempt told for a seed since replaced is ignored.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/old", 404);
+        assert_eq!(session.sims[&main_addr].seed_last_status, None);
+        session.sims.get_mut(&main_addr).expect("simulator").circuit.last_recv = Instant::now() - Duration::from_secs(101);
+        session.tick();
+        assert!(session.finished);
+        let reason = disconnected_reason(&received).expect("disconnection");
+        assert!(!reason.contains("still logging out"), "{reason}");
     }
 
     /// A `ViewerStats` capability: the body of every POST it receives.

@@ -717,6 +717,21 @@ pub async fn resolve_seed(
     retry: SeedRetry,
     still_wanted: impl Fn() -> bool,
 ) -> Result<HashMap<String, String>, CapsError> {
+    resolve_seed_reporting(http, seed, second_life, retry, still_wanted, &|_| {}).await
+}
+
+/// As `resolve_seed`, calling `on_failed` with the reply status of every
+/// failed attempt (0 when none arrived): the session follows a seed the
+/// simulator keeps closing (404) while the attempts run, because its
+/// circuit time-out can end the login before they are exhausted.
+pub(crate) async fn resolve_seed_reporting(
+    http: &reqwest::Client,
+    seed: &str,
+    second_life: bool,
+    retry: SeedRetry,
+    still_wanted: impl Fn() -> bool,
+    on_failed: &(dyn Fn(u16) + Send + Sync),
+) -> Result<HashMap<String, String>, CapsError> {
     let req = Llsd::Array(requested_caps(second_life).map(Llsd::from).collect());
     // The seed itself may omit the scheme. libcurl would still POST it.
     let seed = crate::curl_url::ensure_scheme(seed);
@@ -748,6 +763,10 @@ pub async fn resolve_seed(
             },
             Err(e) => last_err = e,
         }
+        on_failed(match &last_err {
+            CapsError::Status(status) => *status,
+            _ => 0,
+        });
         log::warn!(
             "seed capability request failed (attempt {attempt} of {}): {last_err}",
             retry.attempts
@@ -1536,10 +1555,13 @@ mod tests {
                     }
                 }
                 let (status, body) = match replies.get(n).copied() {
-                    Some(200) => ("200 OK", to_xml(&llsd_map! { "ViewerAsset" => "http://127.0.0.1/asset" })),
-                    Some(0) => ("200 OK", to_xml(&Llsd::from("not a map"))),
-                    Some(503) | None => ("503 Service Unavailable", Vec::new()),
-                    Some(other) => panic!("no reply written for {other}"),
+                    Some(200) => (
+                        "200 OK".to_string(),
+                        to_xml(&llsd_map! { "ViewerAsset" => "http://127.0.0.1/asset" }),
+                    ),
+                    Some(0) => ("200 OK".to_string(), to_xml(&Llsd::from("not a map"))),
+                    Some(503) | None => ("503 Service Unavailable".to_string(), Vec::new()),
+                    Some(other) => (format!("{other} Error"), Vec::new()),
                 };
                 let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(head.as_bytes()).await;
@@ -1698,6 +1720,22 @@ mod tests {
             .await
             .expect_err("stopped");
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_seed_reports_each_failed_attempt_status_until_it_answers() {
+        use std::sync::{Arc, Mutex};
+        // two closures (404), then the capabilities
+        let (seed, _count) = seed_server(vec![404, 404, 200]).await;
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let seen = failed.clone();
+        let caps = resolve_seed_reporting(&client(), &seed, false, quick(31), || true, &move |status| {
+            seen.lock().expect("failed attempts").push(status);
+        })
+        .await
+        .expect("capabilities");
+        assert_eq!(caps.get("ViewerAsset").map(String::as_str), Some("http://127.0.0.1/asset"));
+        assert_eq!(*failed.lock().expect("failed attempts"), [404, 404]);
     }
 
     #[tokio::test]
