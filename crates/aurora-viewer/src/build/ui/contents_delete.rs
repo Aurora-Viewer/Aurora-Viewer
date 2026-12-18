@@ -86,7 +86,8 @@ impl CantModify {
 }
 
 /// Removes items of Build › Contents once confirmed (or without asking):
-/// the object must still be editable, and only the items still listed go.
+/// its contents must still be removable (`contents_removable`), and only
+/// the items still listed go.
 /// Firestorm's confirmed path (LLInventoryAction::onItemsRemovalConfirmation
 /// → LLFolderView::removeSelectedItems → LLTaskInvFVBridge::removeItem /
 /// removeBatch, llpanelobjectinventory.cpp) finds the object again and
@@ -96,7 +97,7 @@ pub fn delete_now(tool: &mut BuildTool, world: &World, object: Uuid, items: &[Uu
     let Some(idx) = world.objects.index_of_uuid(&object) else {
         return Ok(());
     };
-    if !tool.contents_editable(world, idx) {
+    if !tool.contents_removable(world, idx) {
         return Err(CantModify);
     }
     let listed: Vec<Uuid> = tool.contents.objects.get(&object).map_or_else(Vec::new, |inv| {

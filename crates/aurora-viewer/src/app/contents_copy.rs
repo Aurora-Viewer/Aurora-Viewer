@@ -223,7 +223,7 @@ impl ContentsCopies {
 
 impl App {
     /// Removes items listed in the Open window (asked or confirmed): only
-    /// those still listed, from an object still editable
+    /// those still listed, from an object whose contents may still be removed
     /// (`contents_delete::delete_now` for Build › Contents). The selection
     /// empties only now, so a Cancel keeps it, as in Firestorm.
     fn remove_open_contents(
@@ -234,7 +234,7 @@ impl App {
         let Some(idx) = self.world.objects.index_of_uuid(&object) else {
             return Ok(());
         };
-        if !self.build.contents_editable(&self.world, idx) {
+        if !self.build.contents_removable(&self.world, idx) {
             return Err(crate::build::ui::contents_delete::CantModify);
         }
         let Some(c) = self.interactions.contents.as_mut().filter(|c| c.target.object == object) else {
