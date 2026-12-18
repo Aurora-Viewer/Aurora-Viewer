@@ -64,6 +64,11 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-scroll-track-pages-help"),
             &field!(scroll_bars.track_click_pages),
         );
+        cx.toggle(
+            tr!("ui-options-scroll-autoscroll"),
+            tr!("ui-options-scroll-autoscroll-help"),
+            &field!(scroll_bars.middle_click_autoscroll),
+        );
     });
     cx.group(tr!("ui-options-interface-colors"), |cx| {
         if crate::high_contrast::current() {

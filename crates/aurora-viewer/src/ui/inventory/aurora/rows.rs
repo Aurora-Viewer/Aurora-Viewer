@@ -818,7 +818,9 @@ pub(in super::super) fn folder(
             st.selection.clear();
             st.selected = None;
         } else if r.middle_clicked() {
-            // Explorer's and Dolphin's middle click: a tab behind
+            // Explorer's and Dolphin's middle click: a tab behind, not
+            // the auto-scroll of Preferences › Accessibility › Scrolling
+            egui::scroll_area::stop_autoscroll(ui.ctx());
             super::tabs::open(st, prefs, id, false);
         }
         *open = false;

@@ -864,6 +864,7 @@ fn tile(
                 st.selection.clear();
                 st.selected = None;
             } else if r.middle_clicked() {
+                egui::scroll_area::stop_autoscroll(ui.ctx());
                 super::tabs::open(st, prefs, id, false);
             }
         }
