@@ -17,11 +17,15 @@ named on the issue by a team member (the "Member" badge beside their name).
 A comment that offers a file to download as a "fix" or a "diagnostic tool"
 (a zip on a file-sharing site, a chat attachment, a shortened link), above
 all from an account you do not know, is malware: do not open it, and ask on
-the issue when in doubt. If you ran it: delete it, run a full scan with
+the issue when in doubt. So is a command to paste in PowerShell, a terminal
+or the Run box (Win+R) that downloads and runs something: a team member may
+ask you to start the viewer with a setting, never to download and run
+anything. If you ran it: delete what it downloaded, run a full scan with
 your antivirus and change the passwords saved on that PC. The Issue lure
-guard workflow hides such comments when a new account writes them and warns
-the reporter ([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not
-catch everything.
+guard workflow hides such comments (a download when a new account writes
+it, a command whoever writes it) and warns the reporter
+([HUMANS.md](../HUMANS.md), "Issue lure guard"); it does not catch
+everything.
 
 ## Crash reports
 
@@ -35,7 +39,7 @@ words, whatever the Preferences say. "Connect to
 GitHub" starts the GitHub App's Device Flow (`crash/github.rs`): the tester
 enters the code shown on github.com, in their browser; the viewer never sees
 a password. "Publish on GitHub" then creates the issue in the tester's
-name, with no label (the crash triage below sets the type). "Open in the
+name, with no label (the crash triage below sets the type). "Open in
 browser" opens a new issue with the same title and text instead (text in
 the clipboard when the link would be too long).
 
@@ -71,7 +75,9 @@ repository's crash triage.
 What each part tells the one who fixes it:
 
 - **Crash**: `Rust panic`, `Native exception 0x…`, `Startup or event loop
-  failure`, `GPU not responding` (the graphics card still held a frame when
+  failure`, `Window refused by the graphics driver` (Linux, after DLSS frame
+  generation or Reflex: the driver refused the window for ten seconds and
+  the viewer closed), `GPU not responding` (the graphics card still held a frame when
   the session ended, the window answering: closed from the stall notice or
   by other means; the stack is the render thread's, waiting in the driver,
   and the row "GPU not responding" says for how long), `Freeze` (the window
@@ -111,7 +117,27 @@ What each part tells the one who fixes it:
   is not reported either. Nor is a new version that an update's helper
   ended before its first frame and rolled back, the previous version
   coming back with its "did not complete" notice; a rollback that could
-  not restore the previous version is still reported.
+  not restore the previous version is still reported. On Linux, where no
+  watcher outlives the viewer, a kernel line `Killed process <pid>` of the
+  out-of-memory killer, for the session's own process and dated from its
+  start on, or from its last sign of life when a clock set back during the
+  session dates the start later (its pid may have been another's before),
+  among the kernel records read for "OS GPU reset records" (`journalctl`,
+  or `dmesg` when the journal gives no kernel line and the system has not
+  restarted since),
+  makes it read "seen in the kernel log: the out-of-memory killer ended the
+  viewer", "at its memory limit (control group)" when the kernel names one.
+  After a restart only the journal is read, up to the next boot's start,
+  and with systemd 251 or later only the session's own boot, picked from
+  the list of boots (every boot up to the next one's start when it has no
+  line in the window and its journal ended before the window, or the list
+  gives no end). Where that list cannot be read in half a second (systemd
+  before 251), or no boot in it started before the session's end, the
+  query reads every boot up to the current one's start. The kernel line
+  stays local. No such line says nothing: the journal may be unreadable
+  to the user with `dmesg` restricted, the line pushed out by 1,000 later
+  kernel lines or outside the window, the viewer in a container with its
+  own process numbers, and systemd-oomd's kills are not kernel lines.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
@@ -121,21 +147,33 @@ What each part tells the one who fixes it:
   watcher (Linux) it is the viewer's last note, written every 5 s, so M
   can read up to 5 s low (0 for a session ended within 5 s of the window
   answering again).
+- **Startup step** (window never shown only): how far the start went
+  before the session ended: before the renderer, opening the graphics
+  card, making the render pipelines (with the count made, of about as
+  many as the last start on that card made), or renderer ready with no
+  frame shown yet. A start that showed no window for 90 s also has its
+  main and render threads' stacks saved, read again every 15 s while it
+  waits; the report gives the last ones under `### Stack`.
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
   what the report already has: the heavy effects first (contact shadows,
   GTAO, SSR…), video-memory headroom of 10 % or less, an overlay hook, a
   region change in the last 60 s, then the preset, driver and session
-  length. A list, not a diagnosis: no rating comes with it, since the order
+  length. The driver is the Vulkan driver's version, else the version
+  Windows lists for it (Intel's Vulkan driver gives none), and is left out
+  when neither is known. A list, not a diagnosis: no rating comes with it, since the order
   is a guess at weight and no crash statistics back it yet.
 - **GPU work at the loss**: the frame last submitted to the card and the
   last one it finished, each with its age at the loss, and what that says:
   a hang (the last frame not finished 0.5 s or more after its submission:
-  the driver reset the card; a real hang on an RTX 5070 Ti was declared
-  1.1 s after), a fault the driver found in a frame's work (the loss within
-  0.1 s of the submission, or after the frame ended), or undecided between
-  the two. Frame numbers and ages only. It describes the loss that began
+  the driver reset the card while it ran, and a real hang on an RTX 5070 Ti
+  was declared 1.1 s after; or the card finishing nothing for 0.5 s or
+  more while an earlier frame waited, however fresh the last submission,
+  in words of its own that name no frame), a fault the driver found in a
+  frame's work (the loss within 0.1 s of the submission and the card not
+  having gone 0.1 s without finishing anything while a frame waited, or
+  after the frame ended), or undecided between the two. Frame numbers and ages only. It describes the loss that began
   the end of the session: the first of the last losses less than five
   minutes apart, not a recovery's new device lost after it.
 - **GPU work at the later losses**: when the viewer recovered (or tried
@@ -175,9 +213,12 @@ What each part tells the one who fixes it:
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
   something): what the operating system noted of a GPU reset from two
-  minutes before to five minutes after the session's end. Linux: the kernel
-  lines of a GPU driver (`journalctl`, else `dmesg`), published as fixed
-  labels (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
+  minutes before to five minutes after the session's end (on Linux, up to
+  the next boot's start when the system restarted, the current boot's when
+  the list of boots cannot be read). Linux: the kernel lines of a GPU
+  driver (`journalctl`, or `dmesg` when the journal gives no kernel line
+  and the system has not restarted since), published as fixed labels
+  (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
   LiveKernelEvent 141 / 117 / 1a8, with their times. The row also says
   whether the query worked: collected, partial (one event channel
   unavailable), incomplete (a cap reached) or not collected and why. The
@@ -221,7 +262,18 @@ What each part tells the one who fixes it:
   reason wgpu gave, the class of its message, the first place that saw it),
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
-  and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+  and the card's memory in use by all programs and by the others (Windows), and the web page plugins running (how many,
+  and the seconds since the newest and the oldest started; 0 with none): each runs a Chromium of its own, whose GPU work
+  a loss can follow. Fixed words and numbers only.
+- **State at the GPU loss**: when the session ended on a GPU loss, the
+  rows of the Last state that had another value at the loss that began the
+  last run of losses (none in the 5 minutes before it, as the recovery counts
+  them), the frame rate, memory and counts included.
+  A recovery notes its new renderer, and after a second loss its safe
+  graphics, so the Last state then reads the recovery's preset and
+  effects, not the user's; without a recovery the section holds what the
+  Last state, noted every 5 seconds, had not caught up with (the loss
+  fields). The Risk factors come from this state.
 - **Recent warnings and errors**: the last 20, as
   `-<seconds before the end> s | level | Rust module | kind`, repeats folded
   (`(x3)`); the messages themselves stay in the local log.
@@ -277,11 +329,15 @@ family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
 (`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, viewer and
-watcher stopped together, ended from outside, or the exit code) and the
-window (never shown, not answering, answering). The version, the driver
-and the model inside the family stay out, so the reports of one group
-land on one issue, renamed for example
+unexpected shutdown adds how it ended (system restarted, out-of-memory
+kill, viewer and watcher stopped together, ended from outside, or the exit
+code) and the window (never shown, not answering, answering). A `Freeze`
+or a `GPU not responding` whose "End of session" row names the
+out-of-memory killer (Linux) is grouped the same way, as an unexpected
+shutdown by an out-of-memory kill: its stack is where the viewer waited
+while the system ran out of memory. The version, the driver and the model
+inside the family stay out, so the reports of one group land on one issue,
+renamed for example
 `Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of
 each duplicate on it also gives its risk factors (the settings that were
 on), so what tells the reports of a group apart stays visible.
@@ -365,12 +421,12 @@ after a lost response, to avoid duplicates.
 ### Data and files
 
 The form has two steps: prepare the report, then choose how to send it.
-The window offers three tabs: Description, Picture and Data. It is larger
+The window offers three tabs: Description, Image and Data. It is larger
 to leave room for the input fields; its dimensions stay limited to the
 space available on the screen.
 The four fields of Description stay visible together without scrolling the
 form at the normal size. Long texts scroll in their own input area. In
-Picture, the controls are on the left and the preview on the right.
+Image, the controls are on the left and the preview on the right.
 The tabs stay visible while scrolling. The Data tab lets the tester read
 and untick each piece of automatic information. The labels and the
 diagnostics follow the interface language each time they are displayed. The
@@ -399,7 +455,7 @@ limited to 16 MiB, decoded with dimension/memory limits and re-encoded as a
 PNG of at most 1920 pixels a side. Metadata, path and name of the original
 file are never attached. A screenshot can still contain visible names and
 chat: the tester must review it.
-After a first screenshot, changing "Include the interface in the picture"
+After a first screenshot, changing "Include interface in screenshot"
 takes the screenshot again automatically, without re-ticking its inclusion
 if the tester had excluded it.
 This option never replaces an image imported from a file.
@@ -429,7 +485,7 @@ Preferences, launch without the `--language` argument, which would force
 the language of the process.
 Test the unticked fields, the copy, the export, an image with removal then
 re-adding, a screenshot with and without the interface, the resizing and
-both languages. Change the text, choose Picture or Data, close then reopen
+both languages. Change the text, choose Image or Data, close then reopen
 from Report a bug: check that the text, the checkboxes, the image and the
 tab are kept. Also test the entry from the login screen and the Help menu.
 

@@ -35,11 +35,18 @@
 //! are blended though they look opaque) and the impostor cards; those
 //! blended faces then also receive them.
 //!
+//! What takes none: a surface turned from the light (`turned_from_light`,
+//! contact_shadows.wgsl). The march finds that surface itself in front of
+//! its ray, and on a rounded mesh, whose smooth normals still light the
+//! faces just past the edge of shade, each such face came out dark as a
+//! whole: steps of shade along the triangles of an avatar or of a dress.
+//!
 //! `AURORA_CONTACT_SHADOWS=0|1|alt|prepass|shell` overrides the setting for
 //! a comparison; `alt` switches every second, `prepass`: the prepass alone
 //! casts (before the blended faces and the cards were added), `shell`: the
 //! occluders are Bend's thin shell instead of [`OCCLUDER_DEPTH`] deep.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -471,9 +478,13 @@ fn without_shared(mut src: String) -> String {
         "    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n",
         "    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
     );
-    let reads = src.matches("depth_data[sample_index + i]").count();
-    assert_eq!(reads, 3, "contact shadows variant: the shared reads");
-    src = src.replace("depth_data[sample_index + i]", "stored_depth(wave, sample_index + i)");
+    let read = "depth_data[";
+    assert_eq!(src.matches(read).count(), 8, "contact shadows variant: the shared reads");
+    while let Some(at) = src.find(read) {
+        let end = at + src[at..].find(']').expect("contact shadows variant: a read's end");
+        let index = src[at + read.len()..end].to_owned();
+        src.replace_range(at..=end, &format!("stored_depth(wave, {index})"));
+    }
     src.push_str(&include_str!("shaders/contact_shadows_no_shared.wgsl").replace("\r\n", "\n"));
     src
 }
@@ -527,6 +538,21 @@ struct ParamsU {
     light: [f32; 4],
     wave_offset: [i32; 4],
     tuning: [f32; 4],
+    lens: [f32; 4],
+}
+
+/// The shader's `lens` for an image of `size` pixels drawn through `proj`
+/// (off its centre for a tiled photo, jittered under TAA): what a pixel is
+/// of the view's width and height a metre away, and the pixel the camera
+/// looks along (contact_shadows.wgsl `plane_normal`).
+pub(crate) fn lens(proj: Mat4, size: (u32, u32)) -> [f32; 4] {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    [
+        2.0 / (w * proj.x_axis.x),
+        2.0 / (h * proj.y_axis.y),
+        0.5 * w * (1.0 - proj.z_axis.x),
+        0.5 * h * (1.0 + proj.z_axis.y),
+    ]
 }
 
 /// The light of the frame as Bend takes it: the direction towards it (w =
@@ -575,7 +601,7 @@ impl Filter {
     /// the AMD RX 9000 cards ([`Variant::NoShared`]), which keep the filter
     /// without an atomic in workgroup memory, like their pass.
     fn new(device: &wgpu::Device, skip_lit: bool) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows filter"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/contact_shadows_filter.wgsl").into()),
         });
@@ -681,7 +707,7 @@ impl ContactShadows {
 
     /// [`Self::new`] with the window's shader of `variant`.
     pub(crate) fn with_variant(device: &wgpu::Device, variant: Variant) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows"),
             source: wgpu::ShaderSource::Wgsl(variant_source(variant).into()),
         });
@@ -770,7 +796,7 @@ impl ContactShadows {
             return;
         }
         let (count, hard) = self.samples;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("contact shadows (photo)"),
             source: wgpu::ShaderSource::Wgsl(photo_source(self.variant, count, hard).into()),
         });
@@ -899,8 +925,11 @@ impl ContactShadows {
     /// plane is `near` metres away, in an image `scale` times taller than
     /// the viewfinder's view of it (its pipeline, [`Self::prepare`]), before
     /// the encoder runs.
-    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], near: f32, scale: f32) {
+    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], proj: Mat4, scale: f32) {
         self.prepare(device, scale);
+        // an infinite reversed projection keeps its near plane there
+        // (centred or not: tiled photos)
+        let near = proj.w_axis.z;
         let (w, h) = (t.size.0 as i32, t.size.1 as i32);
         self.list = build_dispatch_list(light, [w, h], [0, 0], [w, h], WAVE_SIZE);
         let occluder = occluder_units(Override::from_env().occluder_depth(), near);
@@ -908,8 +937,21 @@ impl ContactShadows {
         for (i, d) in self.list.dispatches().iter().enumerate() {
             let u = ParamsU {
                 light: self.list.light,
-                wave_offset: [d.wave_offset[0], d.wave_offset[1], 0, 0],
+                // z: what `AURORA_RT_AB` takes out, 1 for the surfaces turned
+                // from the light shadowed as they were (`turned`), 2 for
+                // the faces of a pixel's own rounding casting on it
+                // (`beside`), 4 for a caster told lit from the march's own
+                // samples (`march`)
+                wave_offset: [
+                    d.wave_offset[0],
+                    d.wave_offset[1],
+                    i32::from(crate::rt_shadows::ab_turned_off())
+                        | i32::from(crate::rt_shadows::ab_beside_off()) << 1
+                        | i32::from(crate::rt_shadows::ab_march_off()) << 2,
+                    0,
+                ],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
+                lens: lens(proj, t.size),
             };
             let at = i * self.stride as usize;
             bytes[at..at + std::mem::size_of::<ParamsU>()].copy_from_slice(bytemuck::bytes_of(&u));
@@ -1272,7 +1314,7 @@ mod tests {
             assert!(!photo.contains(gone), "{gone}");
         }
         assert!(photo.contains(&format!("const SAMPLE_COUNT: i32 = {count};")));
-        assert_eq!(photo.matches("stored_depth(wave, sample_index + i)").count(), 3);
+        assert_eq!(photo.matches("stored_depth(wave, sample_index").count(), 8);
     }
 
     /// Each variant drops what it says and only that (the shaders' own
@@ -1288,7 +1330,7 @@ mod tests {
         for gone in ["var<workgroup>", "workgroupBarrier", "workgroupUniformLoad", "depth_data"] {
             assert!(!no_shared.contains(gone), "{gone}");
         }
-        assert_eq!(no_shared.matches("stored_depth(wave, sample_index + i)").count(), 3);
+        assert_eq!(no_shared.matches("stored_depth(wave, sample_index").count(), 8);
         assert!(variant_source(Variant::Short).contains("const SAMPLE_COUNT: i32 = 16;"));
     }
 
@@ -1304,6 +1346,12 @@ mod tests {
     }
 
     const RIG_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+    /// The projection the rig's depths are read through: a view 90 degrees
+    /// high, its near plane 0.1 m away.
+    fn rig_proj(w: u32, h: u32) -> Mat4 {
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, w as f32 / h as f32, 0.1)
+    }
 
     impl Rig {
         /// `None` without a GPU. `depth` is the body of a fragment shader
@@ -1460,7 +1508,7 @@ mod tests {
                 },
                 self.extent(),
             );
-            cs.write(&self.device, &self.queue, &t, light, 0.1, scale);
+            cs.write(&self.device, &self.queue, &t, light, rig_proj(w, h), scale);
             let mut encoder = self.device.create_command_encoder(&Default::default());
             cs.encode(&mut encoder, &t, false);
             self.queue.submit([encoder.finish()]);
@@ -1486,6 +1534,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_variants_that_keep_the_image_draw_bends_mask() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (320u32, 192u32);
         // a ground rising towards the camera, a box nearer, sky along the top
         let Some(rig) = Rig::new(
@@ -1566,6 +1615,142 @@ mod tests {
         }
     }
 
+    /// A rounded mesh's faces turned from the light: the ray of each of their
+    /// pixels goes under the faces between it and the light, which Bend's
+    /// march takes for a caster, so each such face came out dark as a whole
+    /// where its smooth normal still lit it: a stepped edge of shade along
+    /// the triangles of an avatar's chest or of a dress (2026-12-07, demo
+    /// `AURORA_DEMO_SHEER`). A ridge seen from in front, the light on its
+    /// left: its right side, turned from the light, takes no shadow from the
+    /// ridge itself, and its left side keeps the shadow of the box on it.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_face_turned_from_the_light_takes_no_shadow_of_its_own_mesh() {
+        let _gpu = crate::test_gpu::lock();
+        let (w, h) = (320u32, 192u32);
+        let Some(rig) = Rig::new(
+            w,
+            h,
+            "let ridge = select(0.052 - 0.0001 * (pos.x - 160.0), 0.02 + 0.0002 * pos.x, pos.x < 160.0);
+            let in_box = pos.x >= 60.0 && pos.x < 80.0 && pos.y >= 80.0 && pos.y < 112.0;
+            return select(ridge, ridge * 1.02, in_box);",
+        ) else {
+            return;
+        };
+        // the light in front of the camera, its point a screen's width to
+        // the left of the image at mid height
+        let light = [-3.0, 0.0, 0.0, 1.0];
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        for variant in [Variant::Bend, Variant::NoShared] {
+            let (raw, soft) = rig.run(variant, 1.0, light, 0);
+            // the side turned from the light, two pixels clear of the ridge
+            // and of the image's edges
+            let turned: Vec<(u32, u32)> = (4..h - 4).flat_map(|y| (164..w - 4).map(move |x| (x, y))).collect();
+            let dark = turned.iter().filter(|&&(x, y)| raw[at(x, y)] != 0).count();
+            assert_eq!(
+                dark,
+                0,
+                "{variant:?}: {dark} of {} pixels turned from the light are in contact shadow",
+                turned.len()
+            );
+            let dark = turned.iter().filter(|&&(x, y)| soft[at(x, y)] != 0).count();
+            assert_eq!(
+                dark, 0,
+                "{variant:?}: {dark} pixels turned from the light are in shadow after the filter"
+            );
+            // the box's shadow on the side that faces the light, right of it
+            let cast = (84..92)
+                .flat_map(|y| (81..86).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] > 128)
+                .count();
+            assert!(cast >= 20, "{variant:?}: {cast} of 40 pixels behind the box are in its shadow");
+            // and the rest of that side is lit
+            let lit = (4..h - 4)
+                .flat_map(|y| (4..56).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] == 0)
+                .count();
+            assert_eq!(
+                lit,
+                (h as usize - 8) * 52,
+                "{variant:?}: the side that faces the light, away from the box, is lit"
+            );
+        }
+    }
+
+    /// The depth of a valley seen from in front, its crease down the middle
+    /// of a 320 by 192 image and 3 m away: the left side rises towards the
+    /// camera at `left` degrees, the right side at `right`, and a box stands
+    /// on the right side.
+    fn valley(left: f32, right: f32) -> String {
+        format!(
+            "let side = select(vec2<f32>(-sin({r}), cos({r})), vec2<f32>(sin({l}), cos({l})), pos.x < 160.0);
+            let away = -3.0 * side.y / (side.x * (pos.x / 160.0 - 1.0) * (320.0 / 192.0) - side.y);
+            let in_box = pos.x >= 220.0 && pos.x < 240.0 && pos.y >= 80.0 && pos.y < 112.0;
+            return select(0.1 / away, 0.102 / away, in_box);",
+            l = left.to_radians(),
+            r = right.to_radians(),
+        )
+    }
+
+    /// The inside of a rounded shape, as a sky dome's wall seen from its
+    /// platform: the light skims the right side of a shallow valley, 10
+    /// degrees over it, and comes through the back of the left side, whose
+    /// faces follow the right side round (25 degrees between them). The
+    /// right side takes no shadow from the left one (`on_rounding`), which
+    /// drew a dark band along every such crease, and keeps the shadow of the
+    /// box on it. A left side that stands 73 degrees from it is a wall, and
+    /// still shadows its foot.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_face_takes_no_shadow_of_the_next_face_round_a_hollow() {
+        let _gpu = crate::test_gpu::lock();
+        let (w, h) = (320u32, 192u32);
+        // the light on the left, a little further from the camera than the
+        // crease's plane
+        let towards_light = Vec3::new(-3f32.to_radians().cos(), 0.0, -3f32.to_radians().sin());
+        let light = (rig_proj(w, h) * towards_light.extend(0.0)).to_array();
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        let beside = |raw: &[u8]| {
+            (4..h - 4)
+                .flat_map(|y| (162..172).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] != 0)
+                .count()
+        };
+        let Some(hollow) = Rig::new(w, h, &valley(12.0, 13.0)) else {
+            return;
+        };
+        let wall = Rig::new(w, h, &valley(60.0, 13.0)).expect("the second depth");
+        for variant in [Variant::Bend, Variant::NoShared] {
+            let (raw, soft) = hollow.run(variant, 1.0, light, 0);
+            // the right side, from two pixels clear of the crease to the box
+            let lit: Vec<(u32, u32)> = (4..h - 4).flat_map(|y| (162..216).map(move |x| (x, y))).collect();
+            let dark = lit.iter().filter(|&&(x, y)| raw[at(x, y)] != 0).count();
+            assert_eq!(
+                dark,
+                0,
+                "{variant:?}: {dark} of {} pixels beside the crease are in contact shadow",
+                lit.len()
+            );
+            let dark = lit.iter().filter(|&&(x, y)| soft[at(x, y)] != 0).count();
+            assert_eq!(
+                dark, 0,
+                "{variant:?}: {dark} pixels beside the crease are in shadow after the filter"
+            );
+            // the box's shadow, right of it
+            let cast = (84..92)
+                .flat_map(|y| (241..246).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] > 128)
+                .count();
+            assert!(cast >= 20, "{variant:?}: {cast} of 40 pixels behind the box are in its shadow");
+            let (raw, _) = wall.run(variant, 1.0, light, 0);
+            let foot = beside(&raw);
+            assert!(
+                foot >= 368,
+                "{variant:?}: {foot} of 1840 pixels at the wall's foot are in its shadow"
+            );
+        }
+    }
+
     /// A level view under a sun straight overhead, as mouselook starts at
     /// midday: the light's point is as far off screen as it gets, some 1e7
     /// pixels in a window 2048 high. A bare ground must come out lit
@@ -1575,6 +1760,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn a_ground_seen_level_under_an_overhead_sun_stays_lit() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (256u32, 2048u32);
         // the ground from the horizon at mid height down, sky above
         let Some(rig) = Rig::new(w, h, "return max(0.00005 * (pos.y - 1024.0), 0.0);") else {
@@ -1587,6 +1773,124 @@ mod tests {
                 let wrong = raw.iter().filter(|&&v| v != 0).count();
                 let rows = raw.chunks(w as usize).filter(|r| r.iter().any(|&v| v != 0)).count();
                 assert_eq!(wrong, 0, "{variant:?}, w {light_w}: {wrong} pixels in {rows} rows are not lit");
+            }
+        }
+    }
+    /// The wall of a sculpted sky dome seen from its platform, 500 m away,
+    /// as a megaprim's sculpt map makes it: 32 facets round, their corners
+    /// on the map's 8 bits, 4 to 15 degrees from one to the next, and each
+    /// sloping across the image as well as along it. Under a sun that skims
+    /// the wall, a facet it still reaches takes no shadow from the next ones
+    /// round, which are turned from it (`on_rounding`). The march used to
+    /// tell such a caster lit from three of its own samples and skip the
+    /// rule (`march_side`): the samples sit on pixel centres, off the
+    /// march's line, so their slope was the facet's along the image's major
+    /// axis alone, wrong by half or more where the facet slopes across it.
+    /// Each such facet edge kept a hatched dark band, 20 to 60 pixels wide:
+    /// 2.4 % of the pixels the sun reaches (2026-12-13, grid report: dark
+    /// bars, an L and a hatched strip on a weather dome's wall). A valley
+    /// that slopes along the march alone, as the test above draws, never
+    /// showed it. What is left, under one pixel in 2500, lies beside the
+    /// corners where several facets meet and no plane is the sample's own.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_facet_takes_no_shadow_of_the_next_one_round_whatever_way_it_slopes() {
+        let _gpu = crate::test_gpu::lock();
+        let (w, h) = (1024u32, 1536u32);
+        let (radius, side) = (500.0f32, 32i32);
+        let corner = |i: i32, j: i32| -> Vec3 {
+            let theta = j as f32 / (side - 1) as f32 * std::f32::consts::PI;
+            let phi = i.rem_euclid(side) as f32 / side as f32 * std::f32::consts::TAU;
+            let p = Vec3::new(theta.sin() * phi.cos(), theta.sin() * phi.sin(), theta.cos());
+            (((p * 0.5 + Vec3::splat(0.5)) * 255.0).round() / 255.0 - Vec3::splat(0.5)) * 2.0 * radius
+        };
+        // the part of the wall the view takes in, two triangles a quad
+        let mut facets: Vec<[Vec3; 3]> = Vec::new();
+        for i in -7..7 {
+            for j in 3..25 {
+                let (a, b, c, d) = (corner(i, j), corner(i + 1, j), corner(i + 1, j + 1), corner(i, j + 1));
+                facets.extend([[a, b, c], [a, c, d]]);
+            }
+        }
+        // the eye off the dome's centre, looking at the wall 25 degrees up
+        let eye = Vec3::new(-100.0, 40.0, -60.0);
+        let forward = Vec3::new(25f32.to_radians().cos(), 0.0, 25f32.to_radians().sin());
+        let right = forward.cross(Vec3::Z).normalize();
+        let up = right.cross(forward);
+        let aspect = w as f32 / h as f32;
+        let v3 = |v: Vec3| format!("vec3<f32>({:?}, {:?}, {:?})", v.x, v.y, v.z);
+        let corners: Vec<String> = facets.iter().flatten().map(|&p| v3(p - eye)).collect();
+        // each pixel's ray against every facet (Moller and Trumbore's
+        // test, the eye at the origin), the nearest one's distance drawn
+        let depth = format!(
+            "var facet = array<vec3<f32>, {n}>({corners});
+            let dir = {right} * ((pos.x / {w}.0 * 2.0 - 1.0) * {aspect:?}) + {up} * (1.0 - pos.y / {h}.0 * 2.0) + {forward};
+            var away = 1e30;
+            for (var k = 0; k < {count}; k++) {{
+                let a = facet[3 * k];
+                let e1 = facet[3 * k + 1] - a;
+                let e2 = facet[3 * k + 2] - a;
+                let p = cross(dir, e2);
+                let det = dot(e1, p);
+                let q = cross(-a, e1);
+                let u = dot(-a, p) / det;
+                let v = dot(dir, q) / det;
+                let t = dot(e2, q) / det;
+                if (abs(det) > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && t > 0.0 && t < away) {{ away = t; }}
+            }}
+            return select(0.1 / away, 0.0, away > 1e29);",
+            n = facets.len() * 3,
+            corners = corners.join(", "),
+            count = facets.len(),
+            right = v3(right),
+            up = v3(up),
+            forward = v3(forward),
+        );
+        let Some(rig) = Rig::new(w, h, &depth) else {
+            return;
+        };
+        // the same ray here, for the normal of the facet under each pixel
+        // (towards the inside of the dome), four pixels clear of the
+        // image's edges, where no plane can be read
+        let mut normals: Vec<Option<Vec3>> = vec![None; (w * h) as usize];
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                let dir =
+                    right * (((x as f32 + 0.5) / w as f32 * 2.0 - 1.0) * aspect) + up * (1.0 - (y as f32 + 0.5) / h as f32 * 2.0) + forward;
+                let mut best = (f32::MAX, None);
+                for t in &facets {
+                    let (e1, e2, s) = (t[1] - t[0], t[2] - t[0], eye - t[0]);
+                    let p = dir.cross(e2);
+                    let det = e1.dot(p);
+                    let q = s.cross(e1);
+                    let (u, v, away) = (s.dot(p) / det, dir.dot(q) / det, e2.dot(q) / det);
+                    if det.abs() > 1e-9 && u >= 0.0 && v >= 0.0 && u + v <= 1.0 && away > 0.0 && away < best.0 {
+                        let n = e1.cross(e2).normalize();
+                        best = (away, Some(if n.dot(t[0]) < 0.0 { n } else { -n }));
+                    }
+                }
+                normals[(y * w + x) as usize] = best.1;
+            }
+        }
+        // the sun `over` degrees above the plane of the wall ahead (under
+        // it: negative), `round` degrees round in that plane from level
+        for (round, over) in [(45f32, 2f32), (90.0, -4.0), (135.0, 2.0), (45.0, 15.0)] {
+            let (g, a) = (over.to_radians(), round.to_radians());
+            let sun = Vec3::new(-g.sin(), g.cos() * a.cos(), g.cos() * a.sin());
+            let light = (rig_proj(w, h) * Vec3::new(sun.dot(right), sun.dot(up), -sun.dot(forward)).extend(0.0)).to_array();
+            for variant in [Variant::Bend, Variant::NoShared] {
+                let (raw, _) = rig.run(variant, 1.0, light, 0);
+                // the facets the sun reaches by a degree or more
+                let reached = || normals.iter().zip(&raw).filter(|(n, _)| n.is_some_and(|n| n.dot(sun) >= 0.0175));
+                let (lit, dark) = (reached().count(), reached().filter(|(_, v)| **v != 0).count());
+                assert!(
+                    lit > 300_000,
+                    "{variant:?}, sun {round} round, {over} over: {lit} pixels of the wall face it"
+                );
+                assert!(
+                    dark * 2500 <= lit,
+                    "{variant:?}, sun {round} round, {over} over: {dark} of {lit} pixels the sun reaches are in the contact shadow of the next facets round"
+                );
             }
         }
     }

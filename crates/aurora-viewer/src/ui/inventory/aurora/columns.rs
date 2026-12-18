@@ -69,13 +69,8 @@ fn default_width(id: ColumnId, frame: Frame) -> f32 {
                 140.0
             }
         }
-        ColumnId::Worn => {
-            if wide {
-                104.0
-            } else {
-                80.0
-            }
-        }
+        // "Worn · Left Shoulder": the point is named at every width
+        ColumnId::Worn => 104.0,
         ColumnId::Count => 56.0,
     }
 }

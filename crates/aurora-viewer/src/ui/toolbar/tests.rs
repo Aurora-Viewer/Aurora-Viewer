@@ -1812,7 +1812,7 @@ fn commands(list: &[ToolButton]) -> Vec<&str> {
 
 /// LLToolBarView keeps a command in one toolbar: dropped in another it
 /// moves there; removed, it leaves the one it was in; Clear all empties
-/// the three, Restore defaults brings the skin's bottom toolbar back with
+/// the three, Reset to defaults brings the skin's bottom toolbar back with
 /// empty side ones and the looks' defaults (loadDefaultToolbars).
 #[test]
 fn toolbar_commands_stand_in_one_of_three_toolbars() {

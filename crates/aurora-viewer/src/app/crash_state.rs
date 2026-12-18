@@ -501,6 +501,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
     word(s.smooth_lod, "smooth-lod", None);
+    word(s.object_fade, "object-fade", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -590,6 +591,8 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
     let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
     word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    // MetalFX's frame interpolation, on a Mac, with any anti-aliasing
+    word(cfg!(target_os = "macos") && s.metalfx_fg, "metalfx-fg", None);
     word(hdr, "hdr", None);
     word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
     word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
@@ -665,6 +668,9 @@ struct Live {
     sample: Sample,
     /// How the GPU was lost, once it is.
     loss: Option<(&'static str, &'static str, &'static str)>,
+    /// The web page plugins running, at the loss itself: one that started
+    /// between the last note and the loss is the one that matters.
+    web_pages: aurora_media::WebPages,
 }
 
 impl Live {
@@ -681,6 +687,7 @@ impl Live {
             stall_ms,
         } = self.sample;
         state.loss = self.loss;
+        state.web_pages = (self.web_pages.running, self.web_pages.newest_s, self.web_pages.oldest_s);
         state.stall_ms = stall_ms;
         state.swapchain_10s = self.swapchain_10s;
         if self.headroom_min_mb.is_some() {
@@ -712,6 +719,7 @@ impl KeptState {
             self.lost = true;
             let mut kept = self.last.take().unwrap_or_else(fresh);
             live.apply(&mut kept);
+            self.last = Some(kept.clone());
             return Some(kept);
         }
         let state = fresh();
@@ -722,6 +730,12 @@ impl KeptState {
     /// The loss is noted and the state no longer changes.
     fn done(&self) -> bool {
         self.lost
+    }
+
+    /// The state as noted at the loss, or the last one before it when no
+    /// frame noted the loss yet.
+    pub(super) fn state(&self) -> Option<&crate::crash::State> {
+        self.last.as_ref()
     }
 }
 
@@ -745,6 +759,7 @@ impl App {
             headroom_min_mb: renderer.video_memory.tightest_headroom().map(|b| b >> 20),
             sample: self.crash_recent.note(now, lost),
             loss: if lost { aurora_render::loss_details() } else { None },
+            web_pages: aurora_media::WebPages::now(now),
         };
         let mut kept = std::mem::take(&mut self.crash_kept);
         let next = kept.next(lost, live, || self.crash_state_now(renderer, window, now, live));
@@ -895,9 +910,12 @@ mod tests {
             Some(state(85.0, 5))
         );
         assert!(kept.done());
+        // the state at the loss stays readable for the crash report
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
         // the seconds the viewer takes to close change nothing
         assert_eq!(kept.next(true, live(5), || state(15.0, 5)), None);
         assert_eq!(kept.next(false, live(9), || state(15.0, 9)), None);
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
     }
 
     /// Every switch on and every level at its top, DLSS chosen: one of the
@@ -946,6 +964,7 @@ mod tests {
             max_particles: 8192,
             attached_particles: true,
             occlusion_culling: true,
+            object_fade: true,
             texture_budget_auto: false,
             texture_budget_mb: 32_768,
             anisotropy: 16,
@@ -986,6 +1005,7 @@ mod tests {
             dlss_fg: true,
             dlss_reflex: 2,
             fsr_fg: true,
+            metalfx_fg: true,
             hdr_emissive: true,
             tonemapper: 1,
             ..Default::default()
@@ -1087,9 +1107,11 @@ mod tests {
             assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
         }
         // every word of the list is written by some choice: none is stale
-        // (FSR frame generation is never chosen on macOS)
+        // (FSR frame generation is never chosen on macOS, MetalFX's only
+        // there)
         for word in OPTION_WORDS {
-            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+            let skipped = if cfg!(target_os = "macos") { "fsr-fg" } else { "metalfx-fg" };
+            if *word == skipped {
                 continue;
             }
             assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
