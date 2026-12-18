@@ -4245,8 +4245,9 @@ the fog is off. Its demo scenes are `demo_fog.rs` (`AURORA_DEMO_FOG`).
 "Let Aurora decide the weather for you" (the Auto card, off by default) is
 `weather/auto/`: `model.rs` is a pure function of the grid's time
 (`ui/bars/clock.rs` `grid_time`), the place on the grid, its climate and the
-card's limits, giving the weather there now (a weather type per sky day, 4
-hours by default, chained from the days before; rain episodes on drifting
+card's limits, giving the weather there now (a weather type per weather
+day, `WEATHER_DAY`: one 4-hour clock for the whole grid whatever a region's
+own day cycle, chained from the days before; rain episodes on drifting
 cells of the grid, with their build-up, heavier spells and decay; a
 temperature and a humidity proxy for snow and fog); `climate.rs` scores a
 place (snowy, coast, island, desert, high, a snow line, the place's own
@@ -4256,9 +4257,9 @@ their heights (`world::terrain::Composition`), each layer's texture's mean
 colour (`TextureStreamer::want_colour` / `colour_of`, asked by
 `scene/terrain_surface.rs`, read by `Scene::ground_looks`) and the particle
 sources near (`ParticleManager::falling_near`). `forecast.rs` asks the model
-about the 12 hours and 6 sky days ahead for the window's Forecast card (the
+about the 12 hours and 6 weather days ahead for the window's Forecast card (the
 chance of rain is the share of the places around where it rains); the sun at
-any time comes from the sky day's own sun, sampled by `App::measure_climate`
+any time comes from the place's own sky day (its day cycle), sampled by `App::measure_climate`
 (`set_sun_table`), so a sped-up clock speeds the sun too. `mod.rs` (`AutoWeather`,
 `App::auto_weather`) eases the model's weather in frame by frame, eases a
 region's climate in over minutes after a crossing and takes it at once after

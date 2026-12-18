@@ -1,5 +1,5 @@
 //! The auto weather's forecast for the window (the Forecast card): the
-//! model (`model.rs`) asked about the hours and sky days ahead. It is
+//! model (`model.rs`) asked about the hours and weather days ahead. It is
 //! exact for the place, being the same function; the chance of rain is the
 //! share of the places around (a few kilometres either way) where it rains
 //! then, as a forecast's chance is, so that a shower passing nearby shows
@@ -11,9 +11,9 @@ use super::model::{self, DayType, Limits, Place, SkyDay, Sun};
 /// How far ahead the graph looks (s), and its step.
 pub const GRAPH_S: f64 = 12.0 * 3600.0;
 pub const GRAPH_STEP_S: f64 = 1200.0;
-/// How many sky days the tiles show, the current one first.
+/// How many weather days the tiles show, the current one first.
 pub const DAYS: usize = 6;
-/// Samples of each sky day for its tile.
+/// Samples of each weather day for its tile.
 const DAY_SAMPLES: usize = 12;
 /// How far the places around are (km).
 const AROUND_KM: f64 = 1.5;
@@ -34,7 +34,7 @@ pub struct Point {
     pub wind: f32,
 }
 
-/// A sky day's tile.
+/// A weather day's tile.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Day {
     pub start: f64,
@@ -57,7 +57,7 @@ pub struct Forecast {
 }
 
 /// The forecast at `place` from `unix`; `sun`: the sky's sun at a time.
-pub fn forecast(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, limits: &Limits, sun: impl Fn(f64) -> Sun) -> Forecast {
+pub fn forecast(place: &Place, unix: f64, climate: &Climate, limits: &Limits, sun: impl Fn(f64) -> Sun) -> Forecast {
     let around: Vec<Place> = (-1..=1)
         .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
         .map(|(dx, dy)| Place {
@@ -69,7 +69,7 @@ pub fn forecast(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, limit
         })
         .collect();
     let mut was_snow = false;
-    let at = |p: &Place, t: f64, was: bool| model::weather_at(p, t, day, climate, sun(t), limits, was);
+    let at = |p: &Place, t: f64, was: bool| model::weather_at(p, t, climate, sun(t), limits, was);
     let steps = (GRAPH_S / GRAPH_STEP_S).round() as usize;
     let mut points = Vec::with_capacity(steps + 1);
     // (on whole steps, so that the hours fall on points)
@@ -88,6 +88,8 @@ pub fn forecast(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, limit
             wind: here.wind.1,
         });
     }
+    // the weather's days (`model::WEATHER_DAY`), not the place's sky days
+    let day = model::WEATHER_DAY;
     let (today, _) = day.at(unix);
     let length = day.length();
     let mut days = Vec::with_capacity(DAYS);
@@ -177,19 +179,20 @@ mod tests {
         };
         let c = Climate::default();
         let l = Limits::default();
-        let f = forecast(&place, T0, &DAY, &c, &l, noon);
+        let f = forecast(&place, T0, &c, &l, noon);
         assert_eq!(f.points.len(), 37);
         assert_eq!(f.days.len(), DAYS);
         // each point is what the weather will be then
         for p in f.points.iter().step_by(6) {
-            let w = model::weather_at(&place, p.unix, &DAY, &c, noon(p.unix), &l, p.snow);
+            let w = model::weather_at(&place, p.unix, &c, noon(p.unix), &l, p.snow);
             assert!((w.intensity - p.intensity).abs() < 1e-6);
             assert!((0.0..=1.0).contains(&p.chance));
         }
-        // the tiles follow each other a sky day apart, the first holding now
-        assert!(f.days[0].start <= T0 && T0 < f.days[0].start + DAY.length_s);
+        // the tiles follow each other a weather day apart, the first holding now
+        let day = model::WEATHER_DAY;
+        assert!(f.days[0].start <= T0 && T0 < f.days[0].start + day.length_s);
         for d in f.days.windows(2) {
-            assert!((d[1].start - d[0].start - DAY.length_s).abs() < 1e-6);
+            assert!((d[1].start - d[0].start - day.length_s).abs() < 1e-6);
             assert!(d[0].low <= d[0].high);
         }
     }
@@ -204,11 +207,11 @@ mod tests {
         let c = Climate::default();
         let l = Limits::default();
         let mut t = T0;
-        while model::weather_at(&place, t, &DAY, &c, noon(t), &l, false).intensity < 0.2 {
+        while model::weather_at(&place, t, &c, noon(t), &l, false).intensity < 0.2 {
             t += 600.0;
             assert!(t < T0 + 86_400.0 * 60.0, "no rain in two months");
         }
-        let f = forecast(&place, t, &DAY, &c, &l, noon);
+        let f = forecast(&place, t, &c, &l, noon);
         assert!(f.points[0].chance > 0.0 && f.days[0].chance > 0.0);
     }
 

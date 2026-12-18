@@ -6,7 +6,9 @@
 //!
 //! Two layers, after the way real weather comes in spells:
 //!
-//! - each sky day (the region's day cycle, 4 hours by default) has a type,
+//! - each weather day (`WEATHER_DAY`: one 4-hour clock for the whole grid,
+//!   whatever a region's own day cycle; the place's own sun still decides
+//!   its warm and cold hours) has a type,
 //!   Clear to Stormy, picked by a Markov chain from the day before so that
 //!   days tend to persist; the chain is stepped forward from two weeks back,
 //!   so no history is stored. The types live on large cells of the grid
@@ -260,6 +262,20 @@ pub struct SkyDay {
     pub offset_s: f64,
 }
 
+/// The weather's own day: a day's type, the spells of dry and wet days
+/// and the kind of the showers change on one clock for the whole grid,
+/// the default sky's 4-hour day (`world::eep`'s day length and offset),
+/// whatever day cycle a region or a parcel sets. The weather is grid-wide,
+/// fronts and showers drifting across regions, so a day of its own per
+/// region would set neighbours on different days at a border, and make a
+/// fast region's spells last an hour and a slow one's a whole day (the
+/// human's decision of 2026-12-17). What the place's own day decides is its
+/// daylight: the sun the temperature and the dawn and evening fogs follow.
+pub const WEATHER_DAY: SkyDay = SkyDay {
+    length_s: crate::world::eep::DEFAULT_DAY_LENGTH,
+    offset_s: crate::world::eep::DEFAULT_DAY_OFFSET,
+};
+
 impl SkyDay {
     /// Which sky day `unix` falls in, and how far through it (0..1).
     pub fn at(&self, unix: f64) -> (i64, f64) {
@@ -503,8 +519,8 @@ struct TypeBlend {
     wet_before: f64,
 }
 
-fn type_blend(grid_km: [f64; 2], unix: f64, day: &SkyDay, lean: f64) -> TypeBlend {
-    let (d, frac) = day.at(unix);
+fn type_blend(grid_km: [f64; 2], unix: f64, lean: f64) -> TypeBlend {
+    let (d, frac) = WEATHER_DAY.at(unix);
     let gx = grid_km[0] / TYPE_CELL_KM - 0.5;
     let gy = grid_km[1] / TYPE_CELL_KM - 0.5;
     let (cx, cy) = (gx.floor(), gy.floor());
@@ -553,7 +569,7 @@ fn rain_factor(climate: &Climate, limits: &Limits) -> f64 {
 
 /// The rain episodes at a grid point: the four drifting shower cells
 /// around it, blended.
-fn episodes_at(grid_km: [f64; 2], unix: f64, day: &SkyDay, climate: &Climate, limits: &Limits) -> EpisodeNow {
+fn episodes_at(grid_km: [f64; 2], unix: f64, climate: &Climate, limits: &Limits) -> EpisodeNow {
     let factor = rain_factor(climate, limits);
     let heaviest = f64::from(limits.heaviest.clamp(0.1, 1.0));
     // the showers' frame drifts over the grid
@@ -574,7 +590,7 @@ fn episodes_at(grid_km: [f64; 2], unix: f64, day: &SkyDay, climate: &Climate, li
             continue;
         }
         let (i, j) = ((cx + dx) as i64, (cy + dy) as i64);
-        let cell = shower_cell(i, j, unix, day, factor, heaviest, lean);
+        let cell = shower_cell(i, j, unix, factor, heaviest, lean);
         // a shower's clouds reach wider than its rain: its rain only near
         // its middle, its clouds most of the way to the next cell's
         out.intensity += cell.intensity * smooth(0.25, 1.0, w);
@@ -593,7 +609,7 @@ fn lean(limits: &Limits) -> f64 {
 }
 
 /// One shower cell's episodes at `unix`: the strongest of those under way.
-fn shower_cell(i: i64, j: i64, unix: f64, day: &SkyDay, factor: f64, heaviest: f64, lean: f64) -> EpisodeNow {
+fn shower_cell(i: i64, j: i64, unix: f64, factor: f64, heaviest: f64, lean: f64) -> EpisodeNow {
     let now_slot = (unix / SLOT_S).floor() as i64;
     let back = (EPISODE_MAX_S / SLOT_S).ceil() as i64;
     let mut best = EpisodeNow::default();
@@ -615,7 +631,7 @@ fn shower_cell(i: i64, j: i64, unix: f64, day: &SkyDay, factor: f64, heaviest: f
             (i as f64 + 0.5) * SHOWER_CELL_KM + SHOWER_DRIFT_KM_S[0] * start,
             (j as f64 + 0.5) * SHOWER_CELL_KM + SHOWER_DRIFT_KM_S[1] * start,
         ];
-        let params = type_blend(centre, start, day, lean).params;
+        let params = type_blend(centre, start, lean).params;
         if u >= params.starts_per_hour * factor * SLOT_S / 3600.0 {
             continue;
         }
@@ -680,7 +696,6 @@ fn fog_at(
     damp: f64,
     temperature: f64,
     grid_km: [f64; 2],
-    day: &SkyDay,
 ) -> Option<Fog> {
     let c = climate;
     let h = f64::from(sun.height);
@@ -718,7 +733,7 @@ fn fog_at(
     // or moderate wind
     let coast = f64::from(c.coast);
     if coast > 0.2 {
-        let (d, _) = day.at(unix);
+        let (d, _) = WEATHER_DAY.at(unix);
         let cell = [
             (grid_km[0] / TYPE_CELL_KM).floor() as i64 as u64,
             (grid_km[1] / TYPE_CELL_KM).floor() as i64 as u64,
@@ -738,22 +753,23 @@ fn fog_at(
     best
 }
 
-/// The weather at `place` and `unix` (the grid's time, seconds), under the
-/// region's sky day, with its climate, the sun drawn and the user's limits.
+/// The weather at `place` and `unix` (the grid's time, seconds), with its
+/// climate, the place's own sun (its sky day's) and the user's limits; the
+/// weather's pattern runs on `WEATHER_DAY`.
 /// `was_snow`: whether snow fell the moment before (the rain–snow switch
 /// waits a degree either side, so that it does not flicker).
 #[allow(clippy::too_many_arguments)]
-pub fn weather_at(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, sun: Sun, limits: &Limits, was_snow: bool) -> Target {
+pub fn weather_at(place: &Place, unix: f64, climate: &Climate, sun: Sun, limits: &Limits, was_snow: bool) -> Target {
     let lean = lean(limits);
-    let types = type_blend(place.grid_km, unix, day, lean);
+    let types = type_blend(place.grid_km, unix, lean);
     let p = &types.params;
-    let ep = episodes_at(place.grid_km, unix, day, climate, limits);
+    let ep = episodes_at(place.grid_km, unix, climate, limits);
     // the cover: the type's range by slow noise, the episode's clouds over it
     let n = noise3(
         stream::COVER_NOISE,
         place.grid_km[0] / 3.0,
         place.grid_km[1] / 3.0,
-        unix / (day.length() * 0.75),
+        unix / (WEATHER_DAY.length() * 0.75),
     );
     let base = lerp(p.cover.0, p.cover.1, n);
     let mut cover = lerp(base, 0.97_f64.max(base), ep.gathered);
@@ -792,7 +808,7 @@ pub fn weather_at(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, sun
     // how dark: the rain, and a heavy sky
     let darkening = (0.65 * intensity + 0.35 * smooth(0.6, 1.0, cover)).min(1.0);
     let damp = (lerp(types.wet_before, p.wet, 0.5) + 0.6 * intensity).min(1.0);
-    let fog = fog_at(unix, climate, sun, gusts, intensity, damp, temperature, place.grid_km, day);
+    let fog = fog_at(unix, climate, sun, gusts, intensity, damp, temperature, place.grid_km);
     let day_type = DayType::from_index(
         types
             .weights
@@ -823,10 +839,6 @@ pub fn weather_at(place: &Place, unix: f64, day: &SkyDay, climate: &Climate, sun
 mod tests {
     use super::*;
 
-    const DAY: SkyDay = SkyDay {
-        length_s: 14_400.0,
-        offset_s: 57_600.0,
-    };
     const NOON: Sun = Sun {
         height: 0.8,
         rising: false,
@@ -842,7 +854,7 @@ mod tests {
     }
 
     fn at(p: &Place, t: f64, climate: &Climate) -> Target {
-        weather_at(p, t, &DAY, climate, NOON, &Limits::default(), false)
+        weather_at(p, t, climate, NOON, &Limits::default(), false)
     }
 
     #[test]
@@ -855,7 +867,7 @@ mod tests {
         }
     }
 
-    /// Rain per sky day over a year at a neutral place: how many days stay
+    /// Rain per weather day over a year at a neutral place: how many days stay
     /// dry, and how long the dry spells last.
     fn year(p: &Place, climate: &Climate, limits: &Limits) -> (f64, f64, f64) {
         let days = 365 * 2;
@@ -864,11 +876,11 @@ mod tests {
         let mut spell = 0;
         let mut rain_s = 0.0;
         for d in 0..days {
-            let start = T0 + f64::from(d) * DAY.length_s;
+            let start = T0 + f64::from(d) * WEATHER_DAY.length_s;
             let mut wet = false;
             // every 10 minutes
             for m in 0..24 {
-                let w = weather_at(p, start + f64::from(m) * 600.0, &DAY, climate, NOON, limits, false);
+                let w = weather_at(p, start + f64::from(m) * 600.0, climate, NOON, limits, false);
                 if w.intensity > 0.02 {
                     wet = true;
                     rain_s += 600.0;
@@ -886,14 +898,14 @@ mod tests {
         }
         let dry = f64::from(dry_days) / f64::from(days);
         let mean_spell = spells.iter().sum::<i32>() as f64 / spells.len().max(1) as f64;
-        (dry, mean_spell, rain_s / (f64::from(days) * DAY.length_s))
+        (dry, mean_spell, rain_s / (f64::from(days) * WEATHER_DAY.length_s))
     }
 
     #[test]
     fn a_year_has_dry_days_and_dry_spells() {
         let (dry, spell, raining) = year(&place(100.0, 100.0), &Climate::default(), &Limits::default());
         assert!((0.3..=0.45).contains(&dry), "dry days {dry}");
-        // two to five sky days (8 to 20 hours)
+        // two to five weather days (8 to 20 hours)
         assert!((2.0..=5.0).contains(&spell), "dry spells {spell} days");
         assert!(raining < 0.25, "raining {raining} of the time");
     }
@@ -1012,19 +1024,19 @@ mod tests {
             ..Default::default()
         };
         // a snowy place snows in July, unless never
-        assert!(weather_at(&p, july, &DAY, &snowy, NOON, &seasons, false).snow);
-        assert!(weather_at(&p, july, &DAY, &snowy, NOON, &places, false).snow);
-        assert!(!weather_at(&p, july, &DAY, &snowy, NOON, &never, false).snow);
+        assert!(weather_at(&p, july, &snowy, NOON, &seasons, false).snow);
+        assert!(weather_at(&p, july, &snowy, NOON, &places, false).snow);
+        assert!(!weather_at(&p, july, &snowy, NOON, &never, false).snow);
         // a neutral place never in July, sometimes on January nights
         let mut cold = 0;
         for h in 0..200 {
             let t = july + f64::from(h) * 3600.0;
-            assert!(!weather_at(&p, t, &DAY, &neutral, NOON, &seasons, false).snow);
+            assert!(!weather_at(&p, t, &neutral, NOON, &seasons, false).snow);
             let t = january_night + f64::from(h) * 3600.0 * 7.0;
-            if weather_at(&p, t, &DAY, &neutral, night, &seasons, false).snow {
+            if weather_at(&p, t, &neutral, night, &seasons, false).snow {
                 cold += 1;
             }
-            assert!(!weather_at(&p, t, &DAY, &neutral, night, &places, false).snow);
+            assert!(!weather_at(&p, t, &neutral, night, &places, false).snow);
         }
         assert!(cold > 10, "January nights snow sometimes ({cold} of 200)");
         // above the snow line
@@ -1033,8 +1045,8 @@ mod tests {
             snow_line: Some(60.0),
             ..Default::default()
         };
-        assert!(weather_at(&high, july, &DAY, &line, NOON, &places, false).snow);
-        assert!(!weather_at(&p, july, &DAY, &line, NOON, &places, false).snow);
+        assert!(weather_at(&high, july, &line, NOON, &places, false).snow);
+        assert!(!weather_at(&p, july, &line, NOON, &places, false).snow);
     }
 
     #[test]
@@ -1066,12 +1078,12 @@ mod tests {
         let autumn = T0 - 60.0 * 86_400.0;
         let mut foggy = 0;
         for d in 0..200 {
-            let t = autumn + f64::from(d) * DAY.length_s;
-            let w = weather_at(&p, t, &DAY, &forest, dawn, &Limits::default(), false);
+            let t = autumn + f64::from(d) * WEATHER_DAY.length_s;
+            let w = weather_at(&p, t, &forest, dawn, &Limits::default(), false);
             if w.fog.is_some_and(|f| f.kind == FogKind::Dawn) {
                 foggy += 1;
             }
-            assert!(weather_at(&p, t, &DAY, &desert, dawn, &Limits::default(), false).fog.is_none());
+            assert!(weather_at(&p, t, &desert, dawn, &Limits::default(), false).fog.is_none());
         }
         assert!(foggy > 10, "dawn fog on some mornings ({foggy} of 200)");
     }
@@ -1087,7 +1099,7 @@ mod tests {
         };
         for i in 0..3000 {
             let t = T0 + f64::from(i) * 613.0;
-            let w = weather_at(&p, t, &DAY, &c, NOON, &light, false);
+            let w = weather_at(&p, t, &c, NOON, &light, false);
             assert!(w.intensity <= 0.3 + 1e-4 && w.thunder.is_none(), "{w:?}");
         }
     }
