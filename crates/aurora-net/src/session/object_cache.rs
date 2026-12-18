@@ -349,6 +349,7 @@ mod tests {
             second_life: false,
             sims: addrs.map(|addr| (addr, Sim::new(addr, 10))).into(),
             next_eq_generation: 0,
+            seed_request_counter: 0,
             login_seed_unproven: false,
             main: Some(addrs[0]),
             last_run_sent: None,

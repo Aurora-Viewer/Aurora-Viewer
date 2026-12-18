@@ -352,6 +352,7 @@ mod tests {
             second_life: false,
             sims: [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
             next_eq_generation: 0,
+            seed_request_counter: 0,
             login_seed_unproven: false,
             main: Some(main_addr),
             last_run_sent: None,
