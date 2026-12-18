@@ -1,3 +1,11 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Ukrainian localization, translated from English.
 
 language-name = Українська
@@ -7633,7 +7641,6 @@ login-camera-limits-title = Обмеження камери знову ввім�
 login-camera-limits = Як і в класичному переглядачі, камера знову тримається в межах дальності промальовування й зупиняється перед стінами та об'єктами. Щоб знову вимкнути це: Налаштування › Камера › Поведінка, «Камера без обмежень» і «Вимкнути зіткнення камери».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Налаштування камери
-ui-perf-downloaded = Завантажено
 common-teleport-2 = Телепорт
 common-teleport-accepted = Телепорт прийнято…
 world-mod-teleporting = Телепортація…
@@ -7726,7 +7733,6 @@ common-empty-trash = Очистити Кошик
 ui-options-clear-cache = Очистити кеш
 ui-options-cache-folder = Розташування
 ui-options-cache-folder-help = Папка кешу. Нова папка застосовується під час наступного запуску; кеш у старій папці тоді видаляється й завантажується знову за потреби.
-ui-options-cache-folder-next-start = Під час наступного запуску: { $path } (поточний кеш буде видалено)
 ui-options-change-folder = Змінити папку
 ui-options-default-folder = Папка за замовчуванням
 ui-profile-real-life = Реальне життя
@@ -8925,7 +8931,6 @@ ui-bars-conversations-open = Відкрити розмови
 ui-bars-conversations-no-nearby-flash = Не блимати для чату поблизу
 ui-bars-unread = { $value0 }{ " (непрочитаних: " }{ $unread }{ ")" }
 ui-options-mb-of-video-memory-detected = { "Виявлено відеопам'яті: " }{ $value0 }{ " МБ" }
-ui-perf-active-queued = { "активні: " }{ $value0 }{ " · у черзі: " }{ $value1 }
 ui-environment-skies-waters-day-cycles = { "небо: " }{ $value0 }{ " · вода: " }{ $value1 }{ " · добові цикли: " }{ $value2 }
 ui-land-access-entries-imported = { "Імпортовано записів: " }{ $value0 }{ "." }
 build-mod-object-s-sent-to-trash = { "Переміщено в Кошик об'єктів: " }{ $value0 }

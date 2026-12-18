@@ -1327,6 +1327,10 @@ pub(super) fn execute(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
+    // a command chosen from a menu is the user's choice of the selection
+    // it acts on: a copied folder still waiting is not selected over it
+    // (`PendingSelect`)
+    st.drop_copied();
     let mut submit = |plan: Result<Mutation, String>| match plan {
         Ok(m) => actions.push(InvAction::Edit(m)),
         Err(reason) => {
