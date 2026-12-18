@@ -18,7 +18,8 @@
 
 use crate::world::objects::ObjectStore;
 use crate::world::{PlayingAnimation, World};
-use glam::{Mat4, Vec3};
+pub(super) use aurora_render::gpu_cull::transformed_box;
+use glam::{Mat4, Vec3, Vec3A};
 use std::collections::HashMap;
 use std::time::Instant;
 use uuid::Uuid;
@@ -98,29 +99,40 @@ pub fn members(objects: &ObjectStore, root: usize) -> Vec<usize> {
 pub struct Signals {
     playing: HashMap<Uuid, PlayingAnimation>,
     sources: HashMap<Uuid, HashMap<Uuid, Instant>>,
+    /// Exact inputs to the last merge, including each reporting prim and
+    /// both receipt times. An animation can restart with the same sequence.
+    received: Vec<(Uuid, PlayingAnimation)>,
+    ordered: Vec<PlayingAnimation>,
 }
 
 impl Signals {
     /// Merge per-object signals by maximum sequence, as LLControlAvatar does.
     /// Keep the controller's clocks when the same animation changes source.
-    pub fn update(&mut self, world: &World, root: usize) -> Vec<PlayingAnimation> {
+    pub fn update(&mut self, world: &World, root: usize) -> &[PlayingAnimation] {
+        let members = members(&world.objects, root);
+        let received = members
+            .iter()
+            .filter_map(|&i| world.objects.get(i))
+            .flat_map(|o| world.animations_of(&o.full_id).iter().map(move |a| (o.full_id, *a)));
+        if self.received.iter().copied().eq(received.clone()) {
+            return &self.ordered;
+        }
+        self.received.clear();
+        self.received.extend(received);
         let mut sequences = HashMap::<Uuid, PlayingAnimation>::new();
         let mut sources = HashMap::<Uuid, HashMap<Uuid, Instant>>::new();
-        for i in members(&world.objects, root) {
-            let Some(o) = world.objects.get(i) else { continue };
-            for a in world.animations_of(&o.full_id) {
-                sources.entry(a.id).or_default().insert(o.full_id, a.continuous_start);
-                sequences
-                    .entry(a.id)
-                    .and_modify(|s| {
-                        let continuous_start = s.continuous_start.min(a.continuous_start);
-                        if a.sequence > s.sequence || (a.sequence == s.sequence && a.sequence_start < s.sequence_start) {
-                            *s = *a;
-                        }
-                        s.continuous_start = continuous_start;
-                    })
-                    .or_insert(*a);
-            }
+        for &(object, a) in &self.received {
+            sources.entry(a.id).or_default().insert(object, a.continuous_start);
+            sequences
+                .entry(a.id)
+                .and_modify(|s| {
+                    let continuous_start = s.continuous_start.min(a.continuous_start);
+                    if a.sequence > s.sequence || (a.sequence == s.sequence && a.sequence_start < s.sequence_start) {
+                        *s = a;
+                    }
+                    s.continuous_start = continuous_start;
+                })
+                .or_insert(a);
         }
         let next: HashMap<_, _> = sequences
             .into_iter()
@@ -140,9 +152,10 @@ impl Signals {
             .collect();
         self.playing = next;
         self.sources = sources;
-        let mut signals: Vec<_> = self.playing.values().copied().collect();
-        signals.sort_unstable_by_key(|a| a.id);
-        signals
+        self.ordered.clear();
+        self.ordered.extend(self.playing.values().copied());
+        self.ordered.sort_unstable_by_key(|a| a.id);
+        &self.ordered
     }
 }
 
@@ -156,23 +169,31 @@ pub struct JointBounds {
 }
 
 pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option<Mat4>) -> Option<(Vec3, f32)> {
-    let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let (mut min, mut max) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
     let mut any = false;
     for b in bounds {
         let Some(m) = matrix(b.joint) else { continue };
+        if let Some((lo, hi)) = transformed_box(m, b.min, b.max) {
+            min = min.min(lo.into());
+            max = max.max(hi.into());
+            any = true;
+            continue;
+        }
         for x in [b.min.x, b.max.x] {
             for y in [b.min.y, b.max.y] {
                 for z in [b.min.z, b.max.z] {
                     let p = m.transform_point3(Vec3::new(x, y, z));
                     if p.is_finite() {
-                        min = min.min(p);
-                        max = max.max(p);
+                        // Keep Vec3's signed-zero tie handling on every platform.
+                        min = Vec3::from(min).min(p).into();
+                        max = Vec3::from(max).max(p).into();
                         any = true;
                     }
                 }
             }
         }
     }
+    let (min, max) = (Vec3::from(min), Vec3::from(max));
     any.then(|| ((min + max) * 0.5, ((max - min) * 0.5).length().max(0.05)))
 }
 
@@ -244,6 +265,120 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
         aurora_assets::legacy_triangle_order(&mut face.indices, face.vertices.len());
     }
     face
+}
+
+fn copy_demo_faces(faces: &[super::jobs::FaceData]) -> Vec<super::jobs::FaceData> {
+    faces
+        .iter()
+        .map(|f| {
+            f.as_ref().map(|f| super::jobs::FaceGeom {
+                vertices: f.vertices.clone(),
+                indices: f.indices.clone(),
+                skin: f.skin.clone(),
+            })
+        })
+        .collect()
+}
+
+struct ShirtBatch {
+    skin: aurora_assets::SkinInfo,
+    levels: Vec<(u8, super::jobs::PreparedGeom)>,
+}
+
+impl ShirtBatch {
+    fn prepare(rig: &super::anim::Rig, mode: crate::demo::crowd_skin::Mode, high: u32, varying: bool, wanted: u8) -> Self {
+        use super::jobs::PreparedGeom;
+        use crate::demo::crowd_skin::{garment, level_triangles};
+        let order = if varying { [3, 2, 1, 0] } else { [0, 1, 2, 3] };
+        let mut requested = order.into_iter().filter(|&lod| wanted & (1 << lod) != 0);
+        let first = requested.next().expect("at least one requested shirt level");
+        let (skin, faces, lo, hi) = garment(rig, if varying { level_triangles(high, first) } else { high }, mode);
+        let mut levels = Vec::with_capacity(4);
+        for lod in requested {
+            let geom = if varying {
+                let (_, faces, lo, hi) = garment(rig, level_triangles(high, lod), mode);
+                PreparedGeom::mesh(faces, lo, hi, None)
+            } else {
+                PreparedGeom::mesh(copy_demo_faces(&faces), lo, hi, None)
+            };
+            levels.push((lod, geom));
+        }
+        levels.insert(0, (first, PreparedGeom::mesh(faces, lo, hi, None)));
+        Self { skin, levels }
+    }
+}
+
+/// One private result for the offline scene. No staging slots are held while
+/// the renderer starts, and cancelling startup never blocks a sender.
+pub(crate) struct DemoShirts {
+    ready: std::sync::mpsc::Receiver<ShirtBatch>,
+    /// None on the first attempt, then the bit mask of failed levels.
+    retry_levels: Option<u8>,
+}
+
+impl DemoShirts {
+    const ALL: u8 = 0b1111;
+
+    pub(crate) fn start(scene: &super::Scene) -> Option<Self> {
+        Self::spawn(scene, None)
+    }
+
+    fn spawn(scene: &super::Scene, retry_levels: Option<u8>) -> Option<Self> {
+        let wanted = retry_levels.unwrap_or(Self::ALL);
+        let mode = crate::demo::crowd_skin::mode()?;
+        let (_, high) = crate::demo::crowd_worn()?;
+        let varying = crate::demo::crowd_skin::levels().is_some();
+        let rig = scene.avatar_lib.rig.clone();
+        let (send, ready) = std::sync::mpsc::channel();
+        scene.jobs.run_skipped_at_quit(move || {
+            let _ = send.send(ShirtBatch::prepare(&rig, mode, high, varying, wanted));
+        });
+        Some(Self { ready, retry_levels })
+    }
+
+    // When every level failed, let the single retry finish before the
+    // first sync. Otherwise an object waiting on one failed level would
+    // miss a different level becoming ready and have no fallback.
+    fn has_fallback(&self) -> bool {
+        self.retry_levels.is_some_and(|missing| missing != Self::ALL)
+    }
+
+    /// Advance the demo and its capture clock once a complete level is
+    /// available or the last attempt has finished.
+    pub(crate) fn poll(pending: &mut Option<Self>, scene: &mut super::Scene, renderer: &mut aurora_render::Renderer) -> bool {
+        let Some(job) = pending else { return true };
+        let batch = match job.ready.try_recv() {
+            Ok(batch) => batch,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return job.has_fallback(),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                log::error!("demo shirt preparation stopped");
+                *pending = None;
+                return true;
+            }
+        };
+        let id = crate::demo::CROWD_DENSE_MESH;
+        if job.retry_levels.is_none() {
+            scene.meshes.insert_demo_skin(id, batch.skin);
+        }
+        let mut missing = 0;
+        for (lod, geom) in batch.levels {
+            let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+            if job.retry_levels.is_some() && !scene.geom_failed(&key) {
+                continue;
+            }
+            scene.upload_geom(renderer, key, geom);
+            scene.pin_demo_shirt(key, |face| renderer.free_mesh(face));
+            if scene.geom_failed(&key) {
+                missing |= 1 << lod;
+            }
+        }
+        *pending = if missing != 0 && job.retry_levels.is_none() {
+            Self::spawn(scene, Some(missing))
+        } else {
+            None
+        };
+        pending.as_ref().is_none_or(Self::has_fallback)
+    }
 }
 
 impl super::Scene {
@@ -327,6 +462,25 @@ impl super::Scene {
         self.install_demo_rigged_mesh(renderer, id, None);
     }
 
+    // Both the initial upload and its single retry must free partial
+    // allocations before the next level can use the remaining space.
+    fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
+        let Some(entry) = self.geoms.get_mut(&key) else { return };
+        let super::GeomState::Ready(geom) = &entry.state else { return };
+        if geom.faces.len() != 3 || geom.faces.iter().any(Option::is_none) {
+            for &face in geom.faces.iter().flatten() {
+                free(face);
+            }
+            entry.state = super::GeomState::Failed;
+            log::warn!("demo shirt {key:?}: incomplete upload, discarding this level");
+        }
+        // Pin failures too. Once collected, a failed level would be requested
+        // again from a nonexistent asset and the fallback would stop counting.
+        if entry.refs == 0 {
+            self.geom_ref(key);
+        }
+    }
+
     /// The same skin with, for `dense`, that many triangles in spheres around
     /// the chest, a few centimeters apart (AURORA_DEMO_CROWD=<n>,<worn>: the
     /// triangle count of a worn mesh body, for the picking tests).
@@ -405,22 +559,12 @@ impl super::Scene {
                     Some(face)
                 })
                 .collect();
+            // Keep the full dense geometry at every distance, shared by the crowd.
             for lod in 0..4 {
-                let faces = faces
-                    .iter()
-                    .map(|f| {
-                        f.as_ref().map(|f| FaceGeom {
-                            vertices: f.vertices.clone(),
-                            indices: f.indices.clone(),
-                            skin: f.skin.clone(),
-                        })
-                    })
-                    .collect();
-                self.upload_geom(
-                    renderer,
-                    super::GeomKey::Mesh { id, lod, alt: 0 },
-                    super::jobs::PreparedGeom::new(faces, center - Vec3::splat(0.3), center + Vec3::splat(0.3), true, None),
-                );
+                let key = super::GeomKey::Mesh { id, lod, alt: 0 };
+                let radius = Vec3::splat(0.3);
+                let geom = super::jobs::PreparedGeom::mesh(copy_demo_faces(&faces), center - radius, center + radius, None);
+                self.upload_geom(renderer, key, geom);
             }
             return;
         }
@@ -892,6 +1036,116 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    #[test]
+    fn demo_shirt_can_advance_during_a_retry_only_with_a_complete_level() {
+        let (_send, ready) = std::sync::mpsc::channel();
+        let mut job = DemoShirts { ready, retry_levels: None };
+        assert!(!job.has_fallback());
+        for missing in 1..=DemoShirts::ALL {
+            job.retry_levels = Some(missing);
+            assert_eq!(job.has_fallback(), missing.count_ones() < 4);
+        }
+    }
+
+    #[test]
+    fn demo_shirt_batch_prepares_only_requested_levels_with_complete_streams() {
+        use crate::demo::crowd_skin::{Mode, level_triangles};
+        use crate::scene::jobs::FaceUpload;
+        let lib = AvatarLibrary::load();
+        for (varying, wanted, order) in [(false, 0b1111, &[0, 1, 2, 3][..]), (true, 0b0110, &[2, 1][..])] {
+            let high = if varying { 32_000 } else { 6_400 };
+            let batch = ShirtBatch::prepare(&lib.rig, Mode::Mix, high, varying, wanted);
+            assert_eq!(batch.levels.len(), order.len());
+            for ((lod, geom), &expected) in batch.levels.into_iter().zip(order) {
+                assert_eq!(lod, expected);
+                assert_eq!(geom.faces.len(), 3);
+                assert_eq!(geom.pick_faces.len(), 3);
+                assert!(geom.pick_faces.iter().all(Option::is_some));
+                assert!(!geom.joint_bounds.is_empty());
+                let mut indices = 0;
+                for face in geom.faces {
+                    let Some(FaceUpload::Memory(face)) = face else {
+                        panic!("shirt preparation must be complete before the renderer starts");
+                    };
+                    assert_eq!(face.skin.unwrap().len(), face.vertices.len());
+                    indices += face.indices.len();
+                }
+                let triangles = if varying { level_triangles(high, lod) } else { high };
+                assert_eq!(indices, 3 * triangles as usize);
+            }
+        }
+    }
+
+    #[test]
+    fn demo_shirt_frees_partial_uploads_and_keeps_its_fallback_across_geometry_collection() {
+        use crate::scene::{GEOM_KEEP_FRAMES, GeomKey, GeomState, GpuGeom, ObjGpu, Scene};
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let key = |lod| GeomKey::Mesh {
+            id: crate::demo::CROWD_DENSE_MESH,
+            lod,
+            alt: 0,
+        };
+        let face = |i: u32| aurora_render::MeshAlloc {
+            vertex_offset: i * 3,
+            vertex_count: 3,
+            index_offset: i * 3,
+            index_count: 3,
+        };
+        let ready = |faces| {
+            GeomState::Ready(Arc::new(GpuGeom {
+                faces,
+                min: Vec3::ZERO,
+                max: Vec3::ONE,
+                joint_bounds: vec![],
+                pick_faces: vec![],
+            }))
+        };
+        scene.geom_insert(key(1), ready(vec![Some(face(0)), Some(face(1)), Some(face(2))]));
+        scene.geom_insert(key(2), ready(vec![Some(face(3)), None, Some(face(4))]));
+        let mut freed = vec![];
+        for lod in [1, 2, 2] {
+            scene.pin_demo_shirt(key(lod), |f| freed.push(f));
+        }
+        assert_eq!(freed, [face(3), face(4)]);
+        assert_eq!(scene.geoms[&key(1)].refs, 1);
+        assert!(scene.geom_ready(&key(1)).is_some());
+        assert!(scene.geom_failed(&key(2)));
+        assert_eq!(scene.stand_in(key(2), None), Some(key(1)));
+        assert_eq!(scene.stand_in(key(1), None), None);
+
+        // An ordinary failed mesh expires. A shirt has no asset to fetch again.
+        let ordinary = GeomKey::Mesh {
+            id: Uuid::from_u128(9),
+            lod: 2,
+            alt: 0,
+        };
+        scene.geom_insert(ordinary, GeomState::Failed);
+        scene.frame += GEOM_KEEP_FRAMES + 1;
+        scene.collect_unused_geometry(|_| panic!("freed a pinned shirt face"));
+        assert!(!scene.geoms.contains_key(&ordinary));
+        let shirt = ObjGpu {
+            wanted_geom: Some(key(2)),
+            geom: Some(key(1)),
+            stand_in: scene.stand_in(key(2), Some(key(1))),
+            ..Default::default()
+        };
+        assert!(shirt.geometry_built());
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
+        // A retry inherits the existing pin. A second partial upload must
+        // still be discarded, without losing the complete fallback.
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![None, Some(face(5)), Some(face(6))]);
+        scene.pin_demo_shirt(key(2), |f| freed.push(f));
+        assert_eq!(freed, [face(3), face(4), face(5), face(6)]);
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
+        assert!(scene.geom_failed(&key(2)));
+        assert_eq!(scene.stand_in(key(2), shirt.geom), Some(key(1)));
+        // A complete upload of the requested level takes priority.
+        scene.geoms.get_mut(&key(2)).unwrap().state = ready(vec![Some(face(7)), Some(face(8)), Some(face(9))]);
+        scene.pin_demo_shirt(key(2), |_| panic!("freed a complete shirt level"));
+        assert_eq!(scene.geoms[&key(2)].refs, 1);
+        assert_eq!(scene.stand_in(key(2), shirt.geom), None);
+    }
+
     fn fixture() -> World {
         let mut w = World::new(Arc::new(AvatarLibrary::load()));
         for e in crate::demo::events().into_iter().chain(crate::demo::animesh_events()) {
@@ -906,6 +1160,50 @@ mod tests {
             .find(|(_, o)| o.key.local_id == local)
             .map(|(i, _)| i)
             .expect("fixture object")
+    }
+
+    #[test]
+    fn posed_bounds_match_eight_corners_with_reflections_and_extreme_transforms() {
+        let bounds = |min, max| JointBounds { joint: 0, min, max };
+        let ordinary = bounds(Vec3::new(-1.5, 0.0001, -3.2), Vec3::new(0.7, 4.1, 0.2));
+        let check = |m: Mat4, b: JointBounds| {
+            let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+            let mut any = false;
+            for x in [b.min.x, b.max.x] {
+                for y in [b.min.y, b.max.y] {
+                    for z in [b.min.z, b.max.z] {
+                        let p = m.transform_point3(Vec3::new(x, y, z));
+                        if p.is_finite() {
+                            min = min.min(p);
+                            max = max.max(p);
+                            any = true;
+                        }
+                    }
+                }
+            }
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            if let Some((lo, hi)) = transformed_box(m, b.min, b.max) {
+                assert!(any);
+                assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
+            }
+            let reference = any.then(|| (bits((min + max) * 0.5), ((max - min) * 0.5).length().max(0.05).to_bits()));
+            assert_eq!(posed_bounds(&[b], |_| Some(m)).map(|(c, r)| (bits(c), r.to_bits())), reference);
+        };
+        for i in 0..128 {
+            let t = i as f32 * 0.11;
+            let m = Mat4::from_scale_rotation_translation(
+                Vec3::new(-0.9, t.cos(), 1.1),
+                glam::Quat::from_rotation_x(t),
+                Vec3::new(120.0, -4.0, 2560.0),
+            ) * Mat4::from_rotation_y(0.7 * t);
+            assert!(transformed_box(m, ordinary.min, ordinary.max).is_some());
+            check(m, ordinary);
+        }
+        check(Mat4::IDENTITY, bounds(Vec3::splat(-0.0), Vec3::ZERO));
+        check(Mat4::IDENTITY, bounds(Vec3::splat(f32::NAN), Vec3::ONE));
+        check(Mat4::from_scale(Vec3::splat(f32::MAX)), bounds(Vec3::splat(0.1), Vec3::splat(2.0)));
+        check(Mat4::from_scale(Vec3::splat(f32::INFINITY)), ordinary);
+        check(Mat4::from_scale(Vec3::splat(f32::from_bits(1))), ordinary);
     }
 
     #[test]
@@ -1004,9 +1302,10 @@ mod tests {
         let child_id = w.objects.get(child).expect("child").full_id;
         let id = crate::demo::ANIMESH_ANIM;
         let mut signals = Signals::default();
-        let first = signals.update(&w, root);
+        let first = signals.update(&w, root).to_vec();
         assert_eq!(first.len(), 1); // Only the child has a signal.
         assert_eq!(first[0], w.animations_of(&child_id)[0]);
+        assert_eq!(signals.update(&w, root), first.as_slice());
         w.apply(NetEvent::AvatarAnimations {
             sources: Vec::new(),
             avatar: root_id,
@@ -1035,7 +1334,7 @@ mod tests {
             avatar: child_id,
             anims: vec![(id, 10)],
         });
-        let restarted = signals.update(&w, root);
+        let restarted = signals.update(&w, root).to_vec();
         assert!(restarted[0].continuous_start > first[0].continuous_start);
         w.apply(NetEvent::AvatarAnimations {
             sources: Vec::new(),
@@ -1049,6 +1348,13 @@ mod tests {
         });
         let between_frames = signals.update(&w, root);
         assert!(between_frames[0].continuous_start > restarted[0].continuous_start);
+        // A restart between consecutive updates can reuse both the
+        // animation UUID and sequence. Its receipt clocks must still win.
+        let at = between_frames[0].continuous_start + std::time::Duration::from_secs(1);
+        let same_sequence = PlayingAnimation::from_signal(id, 11, at, None);
+        w.animations.insert(child_id, vec![same_sequence]);
+        assert_eq!(signals.update(&w, root), &[same_sequence]);
+        assert_eq!(signals.update(&w, root), &[same_sequence]);
     }
 
     #[test]

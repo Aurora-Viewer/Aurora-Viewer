@@ -1,12 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/exogroupmutelist.cpp, newview/exogroupmutelist.h
 //     Copyright (C) 2012 Katharine Berry
 //     originally LGPL 2.1 only
-//   newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
+//   [Firestorm] newview/fsavatarsearchmenu.cpp, newview/fsavatarsearchmenu.h
 //     Copyright (c) 2014 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h, newview/llagent.cpp,
 //   newview/llagent.h, newview/llagentwearables.cpp,
 //   newview/llagentwearables.h, newview/llavataractions.cpp,
 //   newview/llavataractions.h, newview/llavatarlistitem.cpp,
@@ -28,40 +28,45 @@
 //   llprimitive/object_flags.h
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h,
+//     with changes by PanteraPolnocy (FS:PP, ban from all groups and group
+//     pinning) and Kitty Barnett (SL:KB, parcel and estate actions)
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
+//   [Firestorm] newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h,
 //   newview/fsscrolllistctrl.cpp
 //     Copyright (c) 2014 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
+//   [Firestorm] newview/fsfloateraddtocontactset.cpp, newview/fsfloateraddtocontactset.h,
 //   newview/fsfloatercontactsetconfiguration.cpp,
 //   newview/fspanelcontactsets.cpp
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
+//   [Firestorm] newview/fsnamelistavatarmenu.cpp, newview/fsnamelistavatarmenu.h
 //     Copyright (c) 2015 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
+//   [Firestorm] newview/fsradar.cpp, newview/fsradar.h, newview/fsradarmenu.cpp,
 //   newview/fsradarmenu.h, llui/fsregistrarutils.cpp, llui/fsregistrarutils.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
-//   newview/piemenu.cpp, newview/piemenu.h
+//   [Firestorm] newview/piemenu.cpp, newview/piemenu.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2011, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   [Firestorm] newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
 //   newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -577,6 +582,15 @@ pub enum CtxAction {
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
+    /// "Set Home to Here" (LLWorldSetHomeLocation): About Land's bottom bar.
+    SetHomeHere,
+    /// "Show on Map": the world map, centred on a global position (About
+    /// Land's bottom bar, like My Land's LLFloaterLandHoldings::buttonCore).
+    ShowPlaceOnMap {
+        x: f64,
+        y: f64,
+        z: f32,
+    },
     /// "Report Abuse" on a resident, an object or nothing (LLFloaterReporter).
     ReportAbuse(crate::report_abuse::ReportTarget),
     /// Block / unblock an object (LLMute::OBJECT).
@@ -699,6 +713,16 @@ pub enum CtxAction {
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser whatever the browser choice, after the same link checks.
     OpenUrlExternal(String),
+    /// A web link a built-in browser's page opened in a new window, right
+    /// after a press on that page (`ui/web_view.rs`, LLMediaCtrl
+    /// MEDIA_EVENT_CLICK_LINK_HREF → LLWeb::loadURL): `external` for the
+    /// "_external" target. The system browser always asks first
+    /// (LLWeb::loadURLExternal's WebLaunchExternalTarget), and a warning
+    /// already on screen is never replaced (`App::open_new_window_link`).
+    OpenNewWindowUrl {
+        url: String,
+        external: bool,
+    },
     /// A `secondlife:///app/...` command clicked in a text (`slapp.rs`).
     AppLink(crate::slapp::AppLink),
     TeleportToPlace(String, glam::Vec3),
@@ -734,6 +758,10 @@ pub enum CtxAction {
     LeaveGroup(Uuid),
     /// Block / unblock a group's chat (exoGroupMuteList).
     GroupChatBlocked(Uuid, bool),
+    /// List one of our groups in our profile or not, and receive its
+    /// notices or not (LLAgent::setUserGroupFlags, the other flag kept).
+    GroupInProfile(Uuid, bool),
+    GroupNotices(Uuid, bool),
     /// Contact sets and nicknames (LGGContactSets).
     ContactSet(crate::ui::contacts::SetEdit),
     /// "New contact set…" of an "Add to contact set" submenu: its name
@@ -1131,7 +1159,7 @@ fn avatar_menu_reporting(
         }
         return;
     }
-    let friend = world.social.friends.iter().find(|f| f.id == id).cloned();
+    let friend = world.social.friends.get(&id).cloned();
     let blocked = world.is_avatar_blocked(&id);
     let here = avatar_position(world, &id).is_some();
     let mappable = world.can_locate_avatar(id);
@@ -1583,6 +1611,9 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     if menu::item(ui, p, "pin-filled", pin) {
         act(CtxAction::PinGroup(id));
     }
+    // the row's bell already switches the notices, and "Block group chat"
+    // below is the chat switch: only the listing in our profile here
+    group_settings_rows(ui, p, world, id, false);
     let blocked = world.mutes.group_chat_muted(&id);
     if menu::check(ui, p, "message-off", aurora_i18n::tr!("ui-context-block-group-chat"), blocked, true) {
         act(CtxAction::GroupChatBlocked(id, !blocked));
@@ -1590,6 +1621,43 @@ pub fn group_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid) {
     menu::separator(ui, p);
     if menu::item_if(ui, p, "logout", aurora_i18n::tr!("common-quit"), world.rlva_can_leave_group(id)) {
         act(CtxAction::LeaveGroup(id));
+    }
+}
+
+/// Our own settings in one of our groups, as check rows of the Legacy
+/// lists' group menus: "Show in my profile", then with `notices_and_chat`
+/// "Receive group notices" and "Receive group chat". Nothing for a group we
+/// are not in. Firestorm and Alchemy offer them in the group profile
+/// (LLPanelGroupGeneral, "My Group Settings" / "Me") and the listing also as
+/// the eye button of the groups list's rows (LLGroupListItem::
+/// onVisibilityBtnClick, indra/newview/llgrouplist.cpp); none of them in
+/// menu_people_groups.xml. Visible difference: these menu rows are Aurora's,
+/// so that the Legacy lists reach the settings without the eye button. The
+/// one helper keeps the Legacy People menu ([`group_menu`]) and the
+/// contacts list's in step.
+pub fn group_settings_rows(ui: &mut egui::Ui, p: &Palette, world: &World, id: Uuid, notices_and_chat: bool) {
+    let Some((notices, profile)) = world.groups.group(&id).map(|g| (g.accept_notices, g.list_in_profile)) else {
+        return;
+    };
+    if menu::check(ui, p, "id-filled", aurora_i18n::tr!("people-groups-in-profile"), profile, true) {
+        request(ui.ctx(), CtxAction::GroupInProfile(id, !profile));
+    }
+    if !notices_and_chat {
+        return;
+    }
+    if menu::check(
+        ui,
+        p,
+        "bell-filled",
+        aurora_i18n::tr!("people-groups-receive-notices"),
+        notices,
+        true,
+    ) {
+        request(ui.ctx(), CtxAction::GroupNotices(id, !notices));
+    }
+    let chat = !world.mutes.group_chat_muted(&id);
+    if menu::check(ui, p, "messages-filled", aurora_i18n::tr!("people-groups-receive-chat"), chat, true) {
+        request(ui.ctx(), CtxAction::GroupChatBlocked(id, chat));
     }
 }
 
@@ -2012,13 +2080,32 @@ pub fn teleport_failed(ctx: &egui::Context, p: &Palette, world: &World, reason: 
 /// `dont_warn` is the "Do not warn me again" box. A dangerous link
 /// (`danger`: the reason, from `link_trust`) gets the red version, without
 /// that box: it always warns.
-pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_warn: &mut bool, danger: Option<&str>) -> Option<bool> {
+///
+/// `launch`: the question before the system browser opens a link a page
+/// opened in a new window, Firestorm's WebLaunchExternalTarget
+/// (notifications.xml, LLWeb::loadURLExternal): asked every time, without
+/// the "Do not warn me again" box.
+pub fn external_link_confirm(
+    ctx: &egui::Context,
+    p: &Palette,
+    url: &str,
+    dont_warn: &mut bool,
+    danger: Option<&str>,
+    launch: bool,
+) -> Option<bool> {
     use egui::RichText;
     let mut answer = None;
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("external_link_confirm")).show(ctx, |ui| {
         ui.set_width(380.0);
+        // the link status icons of docs/BRANDING.md, the question before the
+        // system browser included
         let (icon, col, title) = match danger {
             Some(_) => ("circle-x-filled", p.danger, aurora_i18n::tr!("ui-context-dangerous-link")),
+            None if launch => (
+                "alert-triangle-filled",
+                p.amber,
+                aurora_i18n::tr!("ui-context-open-in-your-web-browser"),
+            ),
             None => (
                 "alert-triangle-filled",
                 p.amber,
@@ -2038,15 +2125,9 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
             ui.label(RichText::new(why).size(12.5).strong().color(p.danger));
             ui.add_space(4.0);
         }
-        let text = match danger {
-            Some(_) => {
-                aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks")
-            }
-            None => {
-                aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not")
-            }
-        };
-        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
+        for line in external_link_lines(danger.is_some(), launch) {
+            crate::ui::widgets::dialog_text(ui, RichText::new(line.text()).size(12.5).color(p.muted));
+        }
         ui.add_space(6.0);
         ui.add(
             egui::Label::new(RichText::new(url).size(12.0).monospace().color(p.ink))
@@ -2054,7 +2135,7 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
                 .selectable(true),
         );
         ui.add_space(8.0);
-        if danger.is_none() {
+        if danger.is_none() && !launch {
             super::widgets::checkbox(
                 ui,
                 p,
@@ -2084,6 +2165,38 @@ pub fn external_link_confirm(ctx: &egui::Context, p: &Palette, url: &str, dont_w
         answer = Some(false);
     }
     answer
+}
+
+/// The paragraphs under the title of `external_link_confirm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkLine {
+    /// Aurora recommends against a dangerous link.
+    Danger,
+    /// A web page wants the system browser to open the address.
+    Launch,
+    /// The site is not one of the trusted ones.
+    Unknown,
+}
+
+impl LinkLine {
+    fn text(self) -> &'static str {
+        match self {
+            LinkLine::Danger => aurora_i18n::tr!("ui-context-aurora-recommends-against-opening-this-link-if-it-asks"),
+            LinkLine::Launch => aurora_i18n::tr!("ui-context-a-web-page-wants-to-open-this-address-in-your"),
+            LinkLine::Unknown => aurora_i18n::tr!("ui-context-this-link-leads-to-a-site-that-is-not"),
+        }
+    }
+}
+
+/// A dangerous link the system browser would open says both: the danger, then
+/// that "Visit anyway" opens the system browser (`launch`).
+fn external_link_lines(danger: bool, launch: bool) -> Vec<LinkLine> {
+    match (danger, launch) {
+        (true, true) => vec![LinkLine::Danger, LinkLine::Launch],
+        (true, false) => vec![LinkLine::Danger],
+        (false, true) => vec![LinkLine::Launch],
+        (false, false) => vec![LinkLine::Unknown],
+    }
 }
 
 /// The answer to a place link naming another grid.
@@ -2174,6 +2287,18 @@ fn pie_hover_sound(hovered: Option<usize>, use_pie: bool, force_list: bool) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dangerous_link_for_the_system_browser_says_where_it_opens() {
+        assert_eq!(
+            external_link_lines(true, true),
+            [LinkLine::Danger, LinkLine::Launch],
+            "the danger, then that the system browser opens it"
+        );
+        assert_eq!(external_link_lines(true, false), [LinkLine::Danger]);
+        assert_eq!(external_link_lines(false, true), [LinkLine::Launch]);
+        assert_eq!(external_link_lines(false, false), [LinkLine::Unknown]);
+    }
 
     /// What has the keyboard focus when Delete is pressed.
     #[derive(Clone, Copy, PartialEq)]

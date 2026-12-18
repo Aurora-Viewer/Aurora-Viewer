@@ -12,6 +12,8 @@
 //   newview/llviewermenufile.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel UDP-Msg, inventory over
+//     UDP for OpenSim)
 //   newview/llfloaterscriptrecover.cpp
 //     Copyright (c) 2011-2012, Kitty Barnett
 //     originally LGPL 2.1

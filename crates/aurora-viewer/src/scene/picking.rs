@@ -1171,12 +1171,17 @@ impl Scene {
                 return None;
             }
             let f = f.as_ref()?;
-            counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            // (the Geometry traces count their own tests below: through
+            // a hierarchy they test no triangles one by one)
+            if mode != FacePick::Geometry {
+                counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+            }
             Some(FaceTris {
                 face,
                 positions: &f.positions,
                 uvs: &f.uvs,
                 indices: &f.indices,
+                accel: Some(&f.accel),
             })
         });
         if matches!(mode, FacePick::Left | FacePick::LeftBlend | FacePick::Edit) && !g.hud && g.owner_avatar.is_none() {
@@ -1255,7 +1260,67 @@ impl Scene {
         // LLVolume::lineSegmentIntersect rejects back-facing triangles.
         // Collisions still use both sides; interactions follow what is drawn.
         if mode == FacePick::Geometry {
-            return pick::ray_faces(faces, model, ray.0, ray.1);
+            // The support traces (foot placement) test the same meshes
+            // every frame: through the faces' hierarchies when built,
+            // asking for them as the hover search does (pick_accel.rs);
+            // until then every triangle, as `pick::ray_faces` did.
+            let inv = model.inverse();
+            let origin = inv.transform_point3(ray.0);
+            let dir = inv.transform_vector3(ray.1);
+            let mut best: Option<pick::FaceHit> = None;
+            for f in faces {
+                let bound = best.as_ref().map_or(f32::INFINITY, |b| b.t);
+                let accel = if f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
+                    f.accel.and_then(|a| a.for_ray(&self.jobs, &geom, f.face))
+                } else {
+                    None
+                };
+                let found = if let Some(accel) = accel {
+                    counts.hierarchies.fetch_add(1, Relaxed);
+                    accel.nearest_hit(f.positions, f.indices, origin, dir, true, bound)
+                } else {
+                    counts.triangles.fetch_add(f.indices.len() as u64 / 3, Relaxed);
+                    let mut bound = bound;
+                    let mut found = None;
+                    for tri in f.indices.as_chunks::<3>().0 {
+                        let p = |i: u16| f.positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                        let (Some(p0), Some(p1), Some(p2)) = (p(tri[0]), p(tri[1]), p(tri[2])) else {
+                            continue;
+                        };
+                        if let Some(hit) = pick::ray_triangle(origin, dir, p0, p1, p2, true)
+                            && hit.t > 0.0
+                            && hit.t < bound
+                        {
+                            bound = hit.t;
+                            found = Some((hit, *tri));
+                        }
+                    }
+                    found
+                };
+                if let Some((hit, tri)) = found {
+                    let uv_of = |i: u16| f.uvs.get(i as usize).map(|a| Vec2::from_array(*a)).unwrap_or(Vec2::ZERO);
+                    let uv = uv_of(tri[0]) * (1.0 - hit.u - hit.v) + uv_of(tri[1]) * hit.u + uv_of(tri[2]) * hit.v;
+                    let normal = inv.transpose().transform_vector3(hit.e1.cross(hit.e2)).normalize_or_zero();
+                    let duv1 = uv_of(tri[1]) - uv_of(tri[0]);
+                    let duv2 = uv_of(tri[2]) - uv_of(tri[0]);
+                    let uv_det = duv1.x * duv2.y - duv1.y * duv2.x;
+                    let binormal = if uv_det.abs() > 1e-8 {
+                        model
+                            .transform_vector3((hit.e2 * duv1.x - hit.e1 * duv2.x) / uv_det)
+                            .normalize_or_zero()
+                    } else {
+                        Vec3::ZERO
+                    };
+                    best = Some(pick::FaceHit {
+                        face: f.face,
+                        t: hit.t,
+                        uv,
+                        normal,
+                        binormal,
+                    });
+                }
+            }
+            return best;
         }
         pick::ray_faces_with_sidedness(faces, model, ray.0, ray.1, |face| self.face_double_sided(world, o, face))
     }
@@ -1498,14 +1563,7 @@ impl Scene {
                 })
             };
             let accel = if large && f.indices.len() >= pick_accel::MIN_TRIANGLES * 3 {
-                f.accel.get_or_ask(|| {
-                    let geom = geom.clone();
-                    self.jobs.run(move || {
-                        if let Some(Some(f)) = geom.pick_faces.get(face) {
-                            f.accel.build(&f.positions, &f.indices);
-                        }
-                    });
-                })
+                f.accel.for_ray(&self.jobs, &geom, face)
             } else {
                 None
             };
@@ -2027,7 +2085,7 @@ impl Scene {
             let object = &self.gpu[idx];
             // A deforming or anchored volume can move beyond its static
             // bounds. A bent planet is outside the straight-ray test too.
-            self.planet_radius.is_some() || object.anchor.is_some() || self.flexibles.contains_key(&idx) || ray_may_hit(object, ray)
+            self.planet_radius.is_some() || self.anchors.of(idx).is_some() || self.flexibles.contains_key(&idx) || ray_may_hit(object, ray)
         })
     }
 
@@ -4086,6 +4144,48 @@ pub(crate) mod tests {
             o.update_flags = flags;
             assert_eq!(targets(&world, &mut scene), Some(front), "special cursor {click_action}/{flags:#x}");
         }
+    }
+
+    #[test]
+    fn the_menu_pick_reaches_ignore_huds_only_in_build() {
+        let (mut world, mut scene, front, back) = scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        for (idx, x) in [(front, 1.0), (back, 3.0)] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.parent_id = parent;
+            o.state = 31u8.rotate_left(4);
+            o.position = Vec3::new(x, 0.0, 0.0);
+            o.click_action = crate::interaction::code::NONE;
+            o.update_flags = 0;
+            let g = &mut scene.gpu[idx];
+            g.hud = true;
+            g.owner_avatar = Some(own);
+            g.center = o.position;
+            g.radius = 1.0;
+        }
+        scene.index_objects();
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let cursor = (640.0, 360.0);
+        let menu = |world: &World, scene: &Scene, build_open: bool| scene.hud_menu_pick(world, cursor, build_open).map(|(idx, _, _)| idx);
+        // Both plain prims: the menu takes the front one either way.
+        assert_eq!(menu(&world, &scene, false), Some(front));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // The front prim ignores clicks (#6417): with Build closed the menu
+        // falls through to the prim behind it, with Build open the front
+        // prim keeps the menu, and the Edit tool's pick is unchanged.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), Some(back));
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        assert_eq!(scene.hud_edit_pick(&world, cursor).unwrap().0, front);
+        // Both ignore: closed reaches the world behind (no HUD hit), open
+        // still takes the front prim for editing.
+        world.objects.get_mut(back).unwrap().click_action = crate::interaction::code::IGNORE;
+        assert_eq!(menu(&world, &scene, false), None);
+        assert_eq!(menu(&world, &scene, true), Some(front));
+        // A plain front prim takes the menu again with Build closed.
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::NONE;
+        assert_eq!(menu(&world, &scene, false), Some(front));
     }
 
     #[test]

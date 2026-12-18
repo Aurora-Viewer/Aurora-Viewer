@@ -3,6 +3,9 @@
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (Catznip viewer, group chat snooze) and
+//     Ansariel Hiller (FS:Ansariel, group chat snooze and snooze duration per
+//     group)
 //   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
