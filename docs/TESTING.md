@@ -17462,7 +17462,9 @@ What the inventory must show with these scenarios:
   AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` (and the
   shadows and the reflections on, which the traced reflections need: as
   saved, or `AURORA_SHADOWS=3 AURORA_SSR=1`), under TAA
-  (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`): the panels
+  (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`, with
+  `AURORA_DLSS=0` or `AURORA_METALFX=0` where the saved settings have DLSS
+  or MetalFX on: they would draw in FSR's place): the panels
   keep the dark room's colours in an even sheen, with no bright dot, and
   nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady+mask,off` (the switch of
   the counts below: the three changes taken out) the two most polished
