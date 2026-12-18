@@ -17,6 +17,7 @@
 //! for the render thread (`wait_render`, both inside the `render` lap) and
 //! how long the render thread waited for a packet (`rt_idle`).
 
+use aurora_net::NetEvent;
 use aurora_render::gpu_outside::GpuOutside;
 use aurora_render::light_tiles::LightCulling;
 use aurora_render::{BlendDiscard, GpuElement, MemoryWork, RENDER_PHASES, RenderStats, thread_cpu};
@@ -1388,6 +1389,17 @@ pub struct FrameProfile {
     /// next dump, manual or at exit, writes it instead of refusing
     /// "not recording"). A new recording supersedes it.
     trace_snapshot: Option<crate::profile_trace::Recorder>,
+    /// Login / network milestones observed while no recording was
+    /// on (or since the last frame drained them): drained into the
+    /// recorder at the next recorded frame or dump, so turning the
+    /// timeline on after a failed arrival still exports its login.
+    /// Bounded (the recorder's cap), oldest dropped first; a
+    /// milestone is a handful per arrival, so always queuing them
+    /// costs nothing measurable without a recording.
+    net_pending: std::collections::VecDeque<(Instant, String, String)>,
+    /// Which firsts of the current arrival the timeline has
+    /// reported (see `profile_trace::NetArrivalSeen`).
+    net_seen: crate::profile_trace::NetArrivalSeen,
 }
 
 // (the laps of a frame are bits of a u32)
@@ -1673,6 +1685,8 @@ impl FrameProfile {
             trace_detached_writers: Vec::new(),
             trace_results: std::collections::VecDeque::new(),
             trace_snapshot: None,
+            net_pending: std::collections::VecDeque::new(),
+            net_seen: crate::profile_trace::NetArrivalSeen::default(),
         }
     }
 
@@ -1739,6 +1753,49 @@ impl FrameProfile {
     pub fn note_mark(&mut self, name: &str, detail: &str) {
         if let Some(rec) = &mut self.trace {
             rec.record_mark(name, detail);
+        }
+    }
+
+    /// A login / network milestone for the timeline's
+    /// `login / network` lane, queued whether or not a recording is
+    /// on: the queue is bounded and drained into the next recording
+    /// (see `net_pending`), so a login that happened before P7 was
+    /// switched on is still in the trace dumped after it fails.
+    pub fn note_network(&mut self, name: &str, detail: &str) {
+        self.note_network_at(Instant::now(), name, detail);
+    }
+
+    fn note_network_at(&mut self, at: Instant, name: &str, detail: &str) {
+        if self.net_pending.len() >= crate::profile_trace::NET_MILESTONE_CAP {
+            self.net_pending.pop_front();
+        }
+        self.net_pending.push_back((at, name.to_string(), detail.to_string()));
+    }
+
+    /// The milestone a network event earns (`profile_trace` maps
+    /// them), queued like [`Self::note_network`]. Called for every
+    /// event the app applies: the mapping is a match, and only the
+    /// firsts of an arrival queue anything.
+    pub fn note_network_event(&mut self, ev: &NetEvent) {
+        if let Some((name, detail)) = crate::profile_trace::net_milestone_for(ev, &mut self.net_seen) {
+            self.note_network_at(Instant::now(), &name, &detail);
+        }
+    }
+
+    /// Hand the queued milestones to the recording (or to a kept
+    /// failed capture awaiting its retry dump), whichever a dump
+    /// would write; with neither, they stay queued for the next one.
+    fn drain_net_pending(&mut self) {
+        if self.net_pending.is_empty() {
+            return;
+        }
+        let pending: Vec<(Instant, String, String)> = self.net_pending.drain(..).collect();
+        if let Some(rec) = &mut self.trace {
+            rec.record_net_milestones(pending);
+        } else if let Some(rec) = &mut self.trace_snapshot {
+            rec.record_net_milestones(pending);
+        } else {
+            self.net_pending.extend(pending);
         }
     }
 
@@ -1847,6 +1904,10 @@ impl FrameProfile {
         // dump that finished since the last poll has already kept
         // or superseded the retry snapshot
         self.apply_trace_results();
+        // milestones queued since the last recorded frame ride
+        // this dump (above, a still-writing refusal keeps them
+        // queued for the retry)
+        self.drain_net_pending();
         // a failed write's kept recording retries here when no live
         // recording is on
         let (rec, from_snapshot) = match self.trace.take() {
@@ -2157,6 +2218,10 @@ impl FrameProfile {
         self.trace_writer = other.trace_writer.take();
         self.trace_results = std::mem::take(&mut other.trace_results);
         self.trace_snapshot = other.trace_snapshot.take();
+        // the queued network milestones and what the arrival
+        // already reported cross with the recording
+        self.net_pending = std::mem::take(&mut other.net_pending);
+        self.net_seen = other.net_seen;
         self.trace_dumped = other.trace_dumped;
         self.live = other.live;
         self.frame_began = other.frame_began.take();
@@ -2343,7 +2408,15 @@ impl FrameProfile {
         // finished packets since the last frame, in finish order:
         // both results of a two-result call keep their samples
         let ready = aurora_render::drain_ready_packets();
+        // login / network milestones queued since the last recorded
+        // frame (reaching back to before this recording started)
+        let net_pending: Vec<(Instant, String, String)> = if self.trace.is_some() {
+            self.net_pending.drain(..).collect()
+        } else {
+            Vec::new()
+        };
         if let Some(rec) = &mut self.trace {
+            rec.record_net_milestones(net_pending);
             if !compiles.is_empty() {
                 rec.record_compiles(compiles);
             }
@@ -3782,6 +3855,32 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("the carried recording wrote");
         assert!(text.contains("\"traceEvents\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn milestones_queued_before_recording_reach_its_trace() {
+        // the login happened before P7 was switched on: its
+        // milestones queue (bounded) and drain into the recording
+        // when it starts, ahead of its first frame
+        let mut p = FrameProfile::new(false);
+        p.note_network_event(&NetEvent::Disconnected {
+            reason: "connection lost".to_string(),
+            lost: true,
+        });
+        p.note_network("login started", "");
+        assert_eq!(p.net_pending.len(), 2);
+        p.set_trace(true);
+        p.drain_net_pending();
+        let json = p.trace.as_ref().expect("recording").to_json();
+        assert!(json.contains("\"name\":\"login / network\""), "{json}");
+        assert!(json.contains("\"name\":\"disconnected\""), "{json}");
+        assert!(json.contains("\"name\":\"login started\""), "{json}");
+        let (gone, started) = (
+            json.find("\"name\":\"disconnected\"").expect("disconnect"),
+            json.find("\"name\":\"login started\"").expect("login"),
+        );
+        assert!(gone < started, "queue order kept: {json}");
+        p.set_trace(false);
     }
 
     #[test]

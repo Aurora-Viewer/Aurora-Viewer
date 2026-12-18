@@ -23,6 +23,7 @@
 
 use crate::frame_profile::{Lap, Part, Parts};
 use crate::sys_probe::{GroupTime, ProcessMemory};
+use aurora_net::{NetEvent, NetMilestoneKind};
 use aurora_render::{GpuElement, GpuSpans, RENDER_PHASES, RenderStats, thread_cpu};
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
@@ -191,6 +192,13 @@ pub struct Recorder {
     /// scanning the ring every recorded frame would put that scan
     /// on the main thread the trace measures.
     event_estimate: u64,
+    /// Login / network milestones on their own lane, in time order.
+    /// Unlike the frame ring they are not pruned by the time window
+    /// or the event cap: a login that fails seconds after the world
+    /// appears must still read in a trace dumped afterwards, while
+    /// frames from before the window are long gone. Bounded alone
+    /// (`NET_MILESTONE_CAP`), oldest dropped first.
+    net_milestones: std::collections::VecDeque<(Instant, String, String)>,
     /// Page-fault counter at the previous probe sample (the rate is
     /// the difference over the interval).
     last_page_faults: Option<u32>,
@@ -241,6 +249,7 @@ impl Default for Recorder {
             scalars: std::collections::HashMap::new(),
             scalars_order: std::collections::VecDeque::new(),
             event_estimate: 0,
+            net_milestones: std::collections::VecDeque::new(),
             last_page_faults: None,
             header_gpu: None,
             header_fg: None,
@@ -273,6 +282,15 @@ impl Drop for Recorder {
 /// overlap the next frame's work.
 const AGGREGATED_TID: u32 = 18;
 
+/// Track id of the `login / network` lane (19 is free: compile lanes
+/// are 5..=17 and 20 and up for direct makes).
+const NET_TID: u32 = 19;
+
+/// Milestones kept per recording and in the profiler's pending queue
+/// before a recording starts: a login is a dozen, so this covers
+/// dozens of arrivals, and dropping the oldest is the bound.
+pub(crate) const NET_MILESTONE_CAP: usize = 1024;
+
 /// Track id of a compile worker's lane (the batch makes pipelines on
 /// at most 12 workers; `u32::MAX` is the making thread's fallback).
 /// Render phases laid inside their parent's slice (the parent's
@@ -297,6 +315,161 @@ fn nested_parent(name: &str) -> Option<&'static str> {
 /// marker: the crossing upward (a burst arriving faster than the
 /// pump drains it), once per crossing.
 const NET_SPIKE_QUEUE: usize = 1000;
+
+/// What of one arrival the timeline has already reported: the first
+/// capabilities, terrain and object updates are milestones, their
+/// repetitions are not. Reset when a new region becomes the main one.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct NetArrivalSeen {
+    caps: bool,
+    terrain: bool,
+    objects: bool,
+}
+
+impl NetArrivalSeen {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+/// A reason written into a trace: a server's kick text can carry
+/// anything, so a URL-like token is redacted and the whole is cut
+/// short. (The viewer's own disconnect reasons are short sentences
+/// of ours; the detail is for telling them apart.)
+fn safe_detail(text: &str) -> String {
+    let mut out = String::new();
+    for token in text.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        // a capability URL (or any address with a scheme) never
+        // belongs in a shared trace
+        out.push_str(if token.contains("://") { "[redacted]" } else { token });
+        if out.chars().count() >= 120 {
+            break;
+        }
+    }
+    out.chars().take(120).collect()
+}
+
+/// The login / network milestone a network event earns on the
+/// `login / network` lane, if any, with its detail. Only what the
+/// viewer observed: an acceptance, a handshake, a status, a count.
+/// Capability values, credentials and addresses never enter it.
+pub(crate) fn net_milestone_for(ev: &NetEvent, seen: &mut NetArrivalSeen) -> Option<(String, String)> {
+    let one = |name: &str| Some((name.to_string(), String::new()));
+    match ev {
+        NetEvent::LoggedIn(_) => {
+            seen.reset();
+            one("login accepted")
+        }
+        NetEvent::MainRegionChanged { .. } | NetEvent::TeleportFinished { .. } => {
+            seen.reset();
+            None
+        }
+        NetEvent::RegionHandshake(_) => one("region handshake"),
+        NetEvent::AgentMovementComplete { .. } => one("AgentMovementComplete"),
+        NetEvent::Capabilities { caps, .. } => {
+            let name = if seen.caps { "capabilities updated" } else { "capabilities seeded" };
+            seen.caps = true;
+            Some((name.to_string(), format!("{} capabilities", caps.len())))
+        }
+        NetEvent::Terrain { patches, .. } => {
+            if seen.terrain {
+                None
+            } else {
+                seen.terrain = true;
+                Some(("first terrain received".to_string(), format!("{} patches", patches.len())))
+            }
+        }
+        NetEvent::ObjectUpdates { objects, .. } => {
+            if seen.objects {
+                None
+            } else {
+                seen.objects = true;
+                Some(("first object update received".to_string(), format!("{} objects", objects.len())))
+            }
+        }
+        NetEvent::LoginFailed {
+            mfa_required,
+            tos_required,
+            critical_required,
+            bad_credentials,
+            previous_session,
+            next_server,
+            unencrypted_server,
+            ..
+        } => {
+            // the category, not the server's text: the text is the
+            // dialog's, and a refusal can echo the account name
+            let why = if *bad_credentials {
+                "bad credentials"
+            } else if *previous_session {
+                "previous session still logging out"
+            } else if *tos_required {
+                "terms required"
+            } else if *critical_required {
+                "critical message required"
+            } else if *mfa_required {
+                "two-factor required"
+            } else if next_server.is_some() {
+                "redirected to another login server"
+            } else if unencrypted_server.is_some() {
+                "unencrypted login server"
+            } else {
+                "refused"
+            };
+            Some(("login failed".to_string(), why.to_string()))
+        }
+        NetEvent::LoginCanceled => one("login cancelled"),
+        NetEvent::Disconnected { reason, lost } => Some(("disconnected".to_string(), {
+            let kind = if *lost { "lost" } else { "ended by the grid" };
+            let text = safe_detail(reason);
+            if text.is_empty() {
+                kind.to_string()
+            } else {
+                format!("{kind}: {text}")
+            }
+        })),
+        NetEvent::LoggedOut => one("logged out"),
+        NetEvent::NetworkMilestone(m) => {
+            let name = match m.kind {
+                NetMilestoneKind::CircuitStarted => "circuit started",
+                NetMilestoneKind::CircuitAcknowledged => "circuit acknowledged",
+                NetMilestoneKind::CircuitGivenUp => "circuit given up",
+                NetMilestoneKind::CompleteAgentMovementSent => "CompleteAgentMovement sent",
+                NetMilestoneKind::CapabilitiesFailed => "capabilities failed",
+                NetMilestoneKind::EventQueueStarted => "event queue started",
+                NetMilestoneKind::EventQueueFirstReply => "event queue first response",
+                NetMilestoneKind::EventQueueClosed => "event queue closed",
+                NetMilestoneKind::EventQueueLost => "event queue lost",
+            };
+            let mut detail = String::new();
+            let mut add = |part: String| {
+                if !detail.is_empty() {
+                    detail.push_str(", ");
+                }
+                detail.push_str(&part);
+            };
+            // every milestone says which region it belongs to: a
+            // neighbour's queue or circuit is context, the main
+            // region's is the arrival itself
+            add(if m.main {
+                "main region".to_string()
+            } else {
+                "neighbour region".to_string()
+            });
+            if let Some(status) = m.status {
+                add(format!("status {status}"));
+            }
+            if let Some(ms) = m.ms {
+                add(format!("{ms} ms"));
+            }
+            Some((name.to_string(), detail))
+        }
+        _ => None,
+    }
+}
 
 fn compile_tid(worker: u32) -> u32 {
     if worker == u32::MAX {
@@ -822,6 +995,31 @@ impl Recorder {
         }
     }
 
+    /// Login / network milestones drained from the profiler's
+    /// pending queue: placed on their own lane, kept (bounded)
+    /// outside the frame ring and the event cap, so a recording
+    /// started before the login — or one that collects milestones
+    /// queued while it was off — still shows the arrival after the
+    /// frames that carried it have aged out of the window. The
+    /// capture's origin becomes the earliest milestone still
+    /// pending, ahead of its first frame, when none is set yet:
+    /// the frames' own starts were measured from the first frame,
+    /// so the origin only moves before any frame is recorded.
+    pub fn record_net_milestones(&mut self, incoming: Vec<(Instant, String, String)>) {
+        if incoming.is_empty() {
+            return;
+        }
+        if self.epoch.is_none() {
+            self.epoch = incoming.iter().map(|(at, _, _)| *at).min();
+        }
+        self.net_milestones.extend(incoming);
+        self.net_milestones.make_contiguous().sort_unstable_by_key(|m| m.0);
+        if self.net_milestones.len() > NET_MILESTONE_CAP {
+            let excess = self.net_milestones.len() - NET_MILESTONE_CAP;
+            self.net_milestones.drain(..excess);
+        }
+    }
+
     /// An instant mark on the main lane (a teleport starting, a
     /// settings change), with a short detail such as the destination.
     pub fn record_mark(&mut self, name: &str, detail: &str) {
@@ -1122,6 +1320,10 @@ impl Recorder {
         for tid in compile_lanes {
             meta(out, &mut first, &compile_lane_name(tid), tid);
         }
+        // the login / network lane, only when a milestone rides it
+        if !self.net_milestones.is_empty() {
+            meta(out, &mut first, "login / network", NET_TID);
+        }
         // the aggregated lane, only when a total rides it
         if self.frames.iter().any(|f| {
             f.parts
@@ -1151,6 +1353,17 @@ impl Recorder {
             let _ = write!(
                 out,
                 "{{\"name\":\"{name}\",\"cat\":\"main\",\"ph\":\"i\",\"s\":\"t\",\"ts\":{ts},\"pid\":1,\"tid\":1,\"args\":{args}}}"
+            );
+        };
+        // one instant marker on the login / network lane
+        let instant_net = |out: &mut dyn OutSink, first: &mut bool, name: &str, ts: u64, args: &str| {
+            if !*first {
+                out.push_char(',');
+            }
+            *first = false;
+            let _ = write!(
+                out,
+                "{{\"name\":\"{name}\",\"cat\":\"network\",\"ph\":\"i\",\"s\":\"t\",\"ts\":{ts},\"pid\":1,\"tid\":{NET_TID},\"args\":{args}}}"
             );
         };
         // slow frames: over twice the window's median frame, and over
@@ -1445,6 +1658,18 @@ impl Recorder {
                 step_cursor += dur;
             }
             steps_end = step_cursor;
+        }
+        // login / network milestones, on their own lane at their
+        // observed instants, whether or not frames from their time
+        // are still retained: they are what a trace dumped after a
+        // failed arrival is opened for
+        for (at, name, detail) in &self.net_milestones {
+            let args = if detail.is_empty() {
+                "{}".to_string()
+            } else {
+                format!("{{\"detail\":\"{}\"}}", json_escape(detail))
+            };
+            instant_net(out, &mut first, &json_escape(name), self.at(*at), &args);
         }
         // pipeline compiles, on their workers' lanes at their actual
         // start and end (a worker makes them one at a time, so its
@@ -3033,6 +3258,135 @@ mod tests {
         let json = rec.to_json();
         assert!(!json.contains("\"name\":\"teleport\""), "{json}");
         assert!(json.contains("\"frame\":2,"), "{json}");
+    }
+
+    #[test]
+    fn net_milestones_outlive_the_frame_ring_and_keep_their_order() {
+        // a login queued before the first frame (the arrival itself)
+        // must still read after the frames around it aged out of
+        // the 20 s window: the dump after a failed arrival is the
+        // trace's reason to exist
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        rec.record_net_milestones(vec![
+            (t0 + Duration::from_secs(2), "AgentMovementComplete".to_string(), String::new()),
+            (t0, "login accepted".to_string(), String::new()),
+            (
+                t0 + Duration::from_secs(1),
+                "circuit started".to_string(),
+                "main region".to_string(),
+            ),
+        ]);
+        let (laps, cycles) = frame(1.0, 0.0);
+        rec.record_main(
+            t0 + Duration::from_secs(5),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        rec.record_main(
+            t0 + Duration::from_secs(60),
+            &laps,
+            &cycles,
+            &Parts::default(),
+            FrameCounts::default(),
+            Vec::new(),
+        );
+        let json = rec.to_json();
+        assert!(json.contains("\"name\":\"login / network\""), "{json}");
+        assert!(!json.contains("\"frame\":1,"), "the first frame aged out: {json}");
+        assert!(json.contains("\"frame\":2,"), "{json}");
+        let at = |name: &str| {
+            let start = json.find(&format!("\"name\":\"{name}\"")).expect(name);
+            let ts = json[start..].find("\"ts\":").expect("ts") + start + 5;
+            json[ts..].split(',').next().expect("ts value").parse::<u64>().expect("ts number")
+        };
+        assert_eq!(at("login accepted"), 0, "{json}");
+        assert_eq!(at("circuit started"), 1_000_000, "{json}");
+        assert_eq!(at("AgentMovementComplete"), 2_000_000, "{json}");
+        let (login, circuit, complete) = (
+            json.find("\"name\":\"login accepted\"").expect("login"),
+            json.find("\"name\":\"circuit started\"").expect("circuit"),
+            json.find("\"name\":\"AgentMovementComplete\"").expect("complete"),
+        );
+        assert!(login < circuit && circuit < complete, "time order: {json}");
+    }
+
+    #[test]
+    fn net_events_map_to_milestones_without_sensitive_details() {
+        let mut seen = NetArrivalSeen::default();
+        let caps = |n: usize| NetEvent::Capabilities {
+            handle: 1,
+            caps: Arc::new(
+                (0..n)
+                    .map(|i| (format!("Cap{i}"), format!("https://example.invalid/{i}")))
+                    .collect(),
+            ),
+        };
+        // seeded once per arrival, updated after; a new main region
+        // (a teleport or crossing) starts the firsts again
+        assert_eq!(
+            net_milestone_for(&caps(3), &mut seen),
+            Some(("capabilities seeded".to_string(), "3 capabilities".to_string()))
+        );
+        assert_eq!(
+            net_milestone_for(&caps(4), &mut seen),
+            Some(("capabilities updated".to_string(), "4 capabilities".to_string()))
+        );
+        // (an empty batch still carries the flag logic: the first
+        // object update of the arrival is the milestone)
+        let objects = || NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: Vec::new(),
+        };
+        assert_eq!(
+            net_milestone_for(&objects(), &mut seen).map(|(n, _)| n),
+            Some("first object update received".to_string())
+        );
+        assert_eq!(net_milestone_for(&objects(), &mut seen), None);
+        assert_eq!(net_milestone_for(&NetEvent::MainRegionChanged { handle: 2 }, &mut seen), None);
+        assert_eq!(
+            net_milestone_for(&objects(), &mut seen).map(|(n, _)| n),
+            Some("first object update received".to_string())
+        );
+        // a refusal is its category, never the server's text (which
+        // can echo the account): no name, no address in the detail
+        let failed = NetEvent::LoginFailed {
+            error: "refused for Jane Doe at https://example.invalid/x".to_string(),
+            mfa_required: false,
+            tos_required: false,
+            critical_required: false,
+            bad_credentials: true,
+            previous_session: false,
+            next_server: None,
+            unencrypted_server: None,
+        };
+        assert_eq!(
+            net_milestone_for(&failed, &mut seen),
+            Some(("login failed".to_string(), "bad credentials".to_string()))
+        );
+        // a disconnect reason keeps its sentence but a URL-like
+        // token is redacted
+        let gone = NetEvent::Disconnected {
+            reason: "kicked; see https://example.invalid/cap/secret-token now".to_string(),
+            lost: false,
+        };
+        let (_, detail) = net_milestone_for(&gone, &mut seen).expect("milestone");
+        assert!(detail.starts_with("ended by the grid: kicked; see [redacted]"), "{detail}");
+        assert!(!detail.contains("://") && !detail.contains("secret-token"), "{detail}");
+        // a session milestone: kind, region and status, no address
+        let closed = NetEvent::NetworkMilestone(aurora_net::NetMilestone {
+            kind: NetMilestoneKind::EventQueueClosed,
+            status: Some(404),
+            ms: None,
+            main: false,
+        });
+        assert_eq!(
+            net_milestone_for(&closed, &mut seen),
+            Some(("event queue closed".to_string(), "neighbour region, status 404".to_string()))
+        );
     }
 
     #[test]
