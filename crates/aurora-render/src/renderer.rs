@@ -17412,8 +17412,13 @@ impl Backend {
         // inside passes, those take the one before them
         let marks_written = std::cell::Cell::new(0b11u64);
         // the GPU pass markers at the marks that end a pass, timer or not
-        // (gpu_diagnostics, AURORA_GPU_MARKERS=1)
-        let pass_markers = self.lost.gpu_markers().and_then(|r| r.frame(index));
+        // (gpu_diagnostics, AURORA_GPU_MARKERS=1); the window's frames only,
+        // the second camera and the headset's eyes sharing the device
+        let pass_markers = if self.external {
+            None
+        } else {
+            self.lost.gpu_markers().and_then(|r| r.frame())
+        };
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
@@ -22311,6 +22316,10 @@ impl Backend {
         // (a rejected submit ran none of the frame's passes, its copy included)
         let rejected = crate::device_lost::gpu_errors() != errors;
         self.gpu_frames.submitted(index, submission);
+        // the markers' buffer lives until the GPU is through this frame
+        if let Some(markers) = pass_markers {
+            markers.submitted(&self.queue);
+        }
         #[cfg(windows)]
         if !self.external
             && let Some((dlss, _)) = self.taa.as_mut().and_then(|t| t.dlss.as_mut())

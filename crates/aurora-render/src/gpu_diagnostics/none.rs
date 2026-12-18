@@ -14,7 +14,7 @@ impl Recorder {
     pub(crate) fn has_markers(&self) -> bool {
         false
     }
-    pub(crate) fn frame(self: &Arc<Self>, _index: u64) -> Option<FrameMarkers> {
+    pub(crate) fn frame(self: &Arc<Self>) -> Option<FrameMarkers> {
         None
     }
 }
@@ -27,6 +27,7 @@ impl FrameMarkers {
     pub(crate) fn take(&self, tail: wgpu::CommandEncoder) -> Vec<wgpu::CommandEncoder> {
         vec![tail]
     }
+    pub(crate) fn submitted(self, _queue: &wgpu::Queue) {}
 }
 
 pub fn first_loss() -> Option<Report> {

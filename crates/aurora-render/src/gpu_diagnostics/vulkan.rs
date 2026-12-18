@@ -428,6 +428,9 @@ pub(super) struct Markers {
     /// The buffer's words, mapped for the device's life (an address, so
     /// that the recorder crosses threads).
     mapped: usize,
+    /// Never submitted: its status says whether Vulkan lost the device, the
+    /// fault report's own check, with or without the fault report.
+    loss_probe: vk::Fence,
 }
 
 impl Markers {
@@ -453,6 +456,7 @@ impl Markers {
             buffer: vk::Buffer::null(),
             memory: vk::DeviceMemory::null(),
             mapped: 0,
+            loss_probe: vk::Fence::null(),
         };
         // SAFETY: the physical device belongs to this live instance.
         let properties = unsafe { instance.get_physical_device_memory_properties(hal.raw_physical_device()) };
@@ -472,6 +476,7 @@ impl Markers {
         let size = (PASS_COUNT * 4) as u64;
         // SAFETY: (the caller's)
         unsafe {
+            self.loss_probe = self.raw.create_fence(&vk::FenceCreateInfo::default(), None)?;
             self.buffer = self.raw.create_buffer(
                 &vk::BufferCreateInfo::default()
                     .size(size)
@@ -521,6 +526,13 @@ impl Markers {
         }
     }
 
+    /// Vulkan lost the device (wgpu also calls a device lost for errors of
+    /// its own, the GPU still running then).
+    pub(super) fn device_lost(&self) -> bool {
+        // SAFETY: a live fence of this device, never submitted.
+        unsafe { self.raw.get_fence_status(self.loss_probe) == Err(vk::Result::ERROR_DEVICE_LOST) }
+    }
+
     /// The words as the GPU left them. After a loss only: Vulkan leaves
     /// their values undefined, which the reader checks
     /// (model.rs `pass_at_loss`).
@@ -540,9 +552,10 @@ impl Markers {
 
 impl Drop for Markers {
     fn drop(&mut self) {
-        // SAFETY: the buffer and memory are this device's, no longer used
-        // by the GPU (the device is idle or lost when its last holder
-        // goes), and dropped before `owner` lets the device go.
+        // SAFETY: the fence, buffer and memory are this device's, no
+        // longer used by the GPU (each submitted frame holds the recorder
+        // until the GPU is through it, FrameMarkers::submitted), and dropped
+        // before `owner` lets the device go.
         unsafe {
             if self.mapped != 0 {
                 self.raw.unmap_memory(self.memory);
@@ -552,6 +565,9 @@ impl Drop for Markers {
             }
             if self.memory != vk::DeviceMemory::null() {
                 self.raw.free_memory(self.memory, None);
+            }
+            if self.loss_probe != vk::Fence::null() {
+                self.raw.destroy_fence(self.loss_probe, None);
             }
         }
         let _ = &self.owner;
@@ -785,6 +801,8 @@ mod tests {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU completion");
             let words = markers.words();
             assert_eq!(&words[..4], &[42, 42, 41, 0], "{name}");
+            // a running device is never read as lost
+            assert!(!markers.device_lost(), "{name}");
             assert_eq!(
                 super::super::model::pass_at_loss(&words, 42),
                 (super::super::model::MarkerStatus::InPass, 2),

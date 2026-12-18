@@ -1,6 +1,6 @@
 //! The first loss's fault report and pass markers, read on a thread of
 //! their own.
-use super::model::{FaultStatus, MarkerStatus, Report, pass_at_loss};
+use super::model::{MarkerStatus, Report, pass_at_loss};
 use super::vulkan;
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -33,7 +33,8 @@ pub(crate) struct Recorder {
     at_start: Report,
     native: Option<vulkan::Native>,
     markers: Option<vulkan::Markers>,
-    /// The newest frame number given to the markers (none can be higher).
+    /// The newest frame number given to the markers (none can be higher);
+    /// counted here, one renderer writing them.
     sent: AtomicU32,
 }
 
@@ -93,12 +94,15 @@ impl Recorder {
         self.markers.is_some()
     }
 
-    /// The markers of the frame `index`, `None` when they are off.
-    pub(crate) fn frame(self: &Arc<Self>, index: u64) -> Option<FrameMarkers> {
+    /// The markers of the next frame, `None` when they are off. Called by
+    /// one renderer, once a frame.
+    pub(crate) fn frame(self: &Arc<Self>) -> Option<FrameMarkers> {
         self.markers.as_ref()?;
-        // (0 is a word no frame has written)
-        let number = (index as u32).wrapping_add(1).max(1);
-        self.sent.fetch_max(number, Ordering::Relaxed);
+        // 1 and up: 0 is the word of a pass no frame has finished (after
+        // 2^32 frames, over two years at 60 fps, it starts again at 1)
+        let previous = self.sent.load(Ordering::Relaxed);
+        let number = previous.checked_add(1).unwrap_or(1);
+        self.sent.store(number, Ordering::Relaxed);
         Some(FrameMarkers {
             recorder: self.clone(),
             number,
@@ -156,6 +160,14 @@ impl FrameMarkers {
         parts.push(tail);
         parts
     }
+
+    /// The frame is submitted: the recorder, and with it the markers'
+    /// buffer, is kept until the GPU is through it (a quit or a renderer
+    /// made again can drop every other holder sooner).
+    pub(crate) fn submitted(self, queue: &wgpu::Queue) {
+        let recorder = self.recorder;
+        queue.on_submitted_work_done(move || drop(recorder));
+    }
 }
 
 struct Job {
@@ -197,12 +209,12 @@ fn read(job: Job) {
     if job.confirmed
         && let Some(markers) = &job.recorder.markers
     {
-        // the fault report's own check, where there is one: wgpu calls a
-        // device lost for errors of its own, and the GPU still runs then
-        if report.fault == FaultStatus::Unconfirmed {
-            report.markers = MarkerStatus::Unconfirmed;
-        } else {
+        // wgpu calls a device lost for errors of its own too, the GPU still
+        // writing markers then
+        if markers.device_lost() {
             (report.markers, report.pass) = pass_at_loss(&markers.words(), job.recorder.sent.load(Ordering::Relaxed));
+        } else {
+            report.markers = MarkerStatus::Unconfirmed;
         }
     }
     log::info!("Driver fault report after the loss: {}", report.text());
@@ -220,5 +232,6 @@ fn read(job: Job) {
     // the lost device's last holder may be this job, once the renderer
     // is gone: dropped as a lost backend is (device_lost.rs, #3915)
     let recorder = job.recorder;
-    crate::device_lost::drop_guarded(job.confirmed, move || drop(recorder));
+    let read = job.confirmed && (recorder.native.is_some() || recorder.markers.is_some());
+    crate::device_lost::drop_guarded(read, move || drop(recorder));
 }
