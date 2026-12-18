@@ -17394,14 +17394,19 @@ What the inventory must show with these scenarios:
   AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`, under TAA
   (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`): the panels
   keep the dark room's colours in an even sheen, with no bright dot, and
-  nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady,off` the two most polished
+  nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady+mask,off` (the switch of
+  the counts below: the three changes taken out) the two most polished
   ones are strewn with dots, pink and cyan where a pixel's mirror ray
   meets a neon, that change at every frame. Two counts on the right panel
   (8,925 pixels). At frame 2500, the pixels more than 25 levels over the
-  median of the 7 × 7 around them: 696 under TAA, 318 under FSR with 88
+  median of the 7 × 7 around them: 696 under TAA, 317 under FSR with 88
   over 50 levels; none without the switch. Over frames 2500 to 2535, the
   pixels whose brightest level less their darkest passes 16: 2,079 under
-  TAA, 3,484 under FSR with 208 over 80; none without the switch. A grain
+  TAA, 3,484 under FSR with 208 over 80; none without the switch. Under
+  FSR most of it came from its reactive mask, which marked the
+  reflections (the `mask` name of `AURORA_RT_AB`): with
+  `AURORA_RT_AB=grain+steady,off`, the mask right, 79 pixels move there,
+  and 35, 242, 19, 12 and 14 in the scenes below. A grain
   a pixel cannot resolve is a roughness: the reflections read it as one
   (object.wgsl `eval_material_base`), from the map itself and at a point
   the anti-aliasing's jitter does not move, so that a still pixel keeps
@@ -17419,7 +17424,7 @@ What the inventory must show with these scenarios:
   the start position), as a pebbled leather or a hammered metal seen from
   a few metres. The same counts over frames 2500 to 2535: no pixel of the
   right panel moves by more than 16 levels, under TAA or under FSR, the
-  relief soft in an even sheen; with `AURORA_RT_AB=grain+steady,off`
+  relief soft in an even sheen; with the switch
   1,130 move under TAA, and 2,403 under FSR with 136 over 80. This is the
   scene of the grain's measure: taken between the frame's samples (the
   turn of the mapped normal from a pixel to the next), it followed the
@@ -17430,25 +17435,34 @@ What the inventory must show with these scenarios:
   An 8-bit map cannot tell such a grain from its own rounding (common.wgsl
   `toksvig_variance`): it keeps its mirror rays, and their memory steadies
   it. Over the same frames 110 pixels of the right panel move by more than
-  16 levels under TAA (3 by more than 40), 619 under FSR (46 by more than
-  40, none by more than 80): a faint shimmer in the lamp's image. With
-  the switch: 906 and 5,590, 2,018 of them by more than 80.
+  16 levels under TAA (3 by more than 40): a faint shimmer in the lamp's
+  image; 3 under FSR, none by more than 40. With the switch: 906 and
+  5,590, 2,018 of them by more than 80 under FSR.
   **`close`**: the same grain a quarter of a time across a panel, each
   texel 28 mm and a dozen pixels wide, as a hammered rim seen from near: a
   relief the pixels resolve, which keeps its mirror rays. Over frames 2500
   to 2535 under TAA, no pixel of the right panel moves by more than 40
   levels and a handful by more than 16 (2 of 8,925); with
-  `AURORA_RT_AB=grain+steady,off` 529 move by more than 16 and 23 by more
-  than 40, the relief's glints crawling in a still view. Under FSR 48
-  move by more than 16 (3 by more than 40), 621 with the switch (26 by
-  more than 80); with the traced reflections off (`AURORA_RT_REFLECTIONS=0`)
-  893 do: what is left is the upscaler's own on a relief of that size.
+  the switch 529 move by more than 16 and 23 by more
+  than 40, the relief's glints crawling in a still view. Under FSR one
+  moves by more than 16, 620 with the switch (26 by more than 80), and
+  48 with `AURORA_RT_AB=mask,off`, the mask alone as it was.
   Without an anti-aliasing (`AURORA_AA=0`) nothing moves either way: the
   frame's offset is what sent each mirror ray elsewhere. **`rods`**: our
   avatar faces the east wall, the rods to its left, 1, 2.5 and 5 pixels
   wide. Over the same frames 4 of their pixels move by more than 16 levels
-  under TAA, 170 with the switch; under FSR 119 (16 by more than 40), 478
-  with the switch, and 544 with the traced reflections off. Check with
+  under TAA, 170 with the switch; under FSR none, 478 with the switch
+  (200 by more than 40), and 119 with `AURORA_RT_AB=mask,off`.
+  **`large`**: the pebbled map a tenth of a time across a panel, each
+  pebble 28 cm and some thirty pixels wide: every pebble a mirror that
+  shows a part of the room, a lamp's outline here and there, as a
+  polished frame's wrinkles seen from a hand's width. Over the same
+  frames under FSR no pixel of the right panel moves by more than 16
+  levels; 752 with the switch (66 by more than 80) and 131 with
+  `AURORA_RT_AB=mask,off` (4 by more than 80), beads of dots crawling
+  along the lamps' outlines: the scene of the mask's change. Under TAA
+  8 move by more than 16 (none by more than 40), 295 with the switch.
+  Check with
   them `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole
   and as sharp, their outlines smoother; no pixel 30 levels from the
   picture of `AURORA_RT_AB=steady,off`), `AURORA_DEMO_SATIN=1` (the same
