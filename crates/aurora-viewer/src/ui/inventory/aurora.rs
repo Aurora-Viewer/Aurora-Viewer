@@ -732,6 +732,10 @@ fn explorer_list(
     if shown == view::ExplorerView::List {
         rows::header(ui, p, frame, list_id, prefs, st.tab, &mut st.column_fit);
         frame.columns = prefs.explorer;
+        // a sort a column title just chose cancels a copied folder still
+        // waiting, before its reveal below would move the explorer
+        st.sees_shared_view(prefs);
+        st.drop_stale_pending();
     }
     st.aurora = Some(frame);
     ui.add_space(2.0);
@@ -2452,6 +2456,58 @@ mod tests {
         assert_eq!(h.st.tab, 0);
         assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's parent");
         assert!(h.st.pending_select.is_none());
+        assert_ne!(h.st.selected, Some(folder));
+    }
+
+    /// Review of PR #5711: a column title sorts the Details list in the
+    /// frame the copy's reply lands, before the waiting folder's first
+    /// reveal: the new sort cancels it there, and the explorer stays in its
+    /// folder instead of going to the copied folder's parent.
+    #[test]
+    fn a_header_sort_in_the_frame_a_copy_arrives_keeps_the_explorer_where_it_is() {
+        use view::{SortColumn, SortHeader};
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        let root = h.inv.root;
+        let here = h
+            .inv
+            .folders
+            .values()
+            .filter(|f| f.info.parent == root && f.info.type_default < 0)
+            .map(|f| f.info.id)
+            .min()
+            .expect("a folder of the user's");
+        h.st.browse = here;
+        let folder = Uuid::from_u128(7_000_001);
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.frames(3);
+        assert_eq!(h.st.browse, here);
+        let kind = SortHeader::Column(SortColumn::Kind);
+        let pos = h
+            .ctx
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique(("inventory_column_title", kind))))
+            .expect("the Details list's titles")
+            .center();
+        let before = h.prefs.sort_for(h.st.tab);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(pos)]);
+        h.run(vec![button(true)]);
+        h.st.show_copied_folder(&h.inv, &h.prefs, folder);
+        h.run(vec![button(false)]);
+        assert_ne!(h.prefs.sort_for(h.st.tab), before, "the title sorted");
+        assert!(h.st.pending_select.is_none(), "the sort cancels the copied folder");
+        assert_eq!(h.st.browse, here, "the explorer stays in its folder");
+        h.frames(3);
+        assert_eq!(h.st.browse, here);
         assert_ne!(h.st.selected, Some(folder));
     }
 
