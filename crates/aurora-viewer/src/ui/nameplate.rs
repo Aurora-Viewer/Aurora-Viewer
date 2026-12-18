@@ -33,7 +33,7 @@ use uuid::Uuid;
 
 pub(crate) mod aurora;
 pub(crate) mod combo;
-mod declutter;
+pub(super) mod declutter;
 mod fidget;
 mod linden;
 pub(crate) mod mark;
