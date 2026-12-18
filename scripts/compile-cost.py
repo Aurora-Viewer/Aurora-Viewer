@@ -25,8 +25,12 @@ Usage (from the repository root):
     python scripts/compile-cost.py --compare <dir>     # against an earlier run's folder
     python scripts/compile-cost.py --parse-only --keep # the kept .ll files again
 
-The report and its CSV files go to `target/compile-cost/` (`--out`); the .ll
-files are deleted once read, unless `--keep`. Copies are counted the same in
+The report and its CSV files go to `compile-cost/` in Cargo's target folder
+(`--out`); the .ll files are deleted once read, unless `--keep`, and
+`--parse-only` reads again only those of a build that reached the link. One
+run at a time in a checkout: a run deletes the profile's .ll files before it
+builds. `scripts/test-compile-cost.py` tests the script without a build.
+Copies are counted the same in
 both profiles; lines differ a little (the release profile inlines more), so
 compare runs of the same profile and features. The build goes through the
 build gate like any other (AGENTS.md, section 5, "Build slots"); a release
@@ -57,6 +61,8 @@ REF = re.compile(r'!(\d+)')
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 COLOUR = re.compile(r'\x1b\[[0-9;]*m')
 LINE_SUFFIX = re.compile(r':\d+$')
+# in the profile folder: the .ll files of the last build that reached the link
+IR_LIST = 'compile-cost-ir.txt'
 
 
 def unquote(value):
@@ -276,6 +282,35 @@ def ir_files(profile_dir, since=0.0):
     return sorted(found)
 
 
+def target_dir():
+    """Cargo's target folder: the repository's `target/`, unless
+    CARGO_TARGET_DIR or a Cargo config moves it (`cargo metadata` follows
+    both)."""
+    command = ['cargo', 'metadata', '--format-version', '1', '--no-deps']
+    try:
+        done = subprocess.run(command, cwd=ROOT, capture_output=True, text=True,
+                              encoding='utf-8', errors='replace')
+        return json.loads(done.stdout)['target_directory']
+    except OSError as e:
+        sys.exit(f'cargo not found: {e}')
+    except (ValueError, KeyError, TypeError):
+        sys.stderr.write(done.stderr)
+        sys.exit(f'`{" ".join(command)}` exited with {done.returncode} without the target folder: see its errors above')
+
+
+def kept_files(profile_dir):
+    """The .ll files of the last build that reached the link, for
+    --parse-only: never those a failed build left."""
+    listing = os.path.join(profile_dir, IR_LIST)
+    if not os.path.isfile(listing):
+        sys.exit(f'no IR of a finished build under {profile_dir}: run without --parse-only, with --keep')
+    with open(listing, encoding='utf-8') as f:
+        files = [line.rstrip('\n') for line in f if line.strip()]
+    if not files or not all(os.path.isfile(p) for p in files):
+        sys.exit(f'{listing} names .ll files that are gone: run without --parse-only, with --keep')
+    return files
+
+
 def build(args, profile_dir):
     command = ['cargo', 'rustc', '--locked', '-p', 'aurora-viewer', '--bin', 'aurora-viewer']
     if args.release:
@@ -283,6 +318,9 @@ def build(args, profile_dir):
     if args.features:
         command += ['--features', args.features]
     command += ['--', '--emit=llvm-ir', '-Cno-prepopulate-passes', '-Cpasses=name-anon-globals']
+    listing = os.path.join(profile_dir, IR_LIST)
+    if os.path.exists(listing):
+        os.remove(listing)
     for old in ir_files(profile_dir):
         os.remove(old)
     print('$ ' + ' '.join(command), flush=True)
@@ -306,6 +344,8 @@ def build(args, profile_dir):
     if code:
         # a rustc killed while writing leaves a cut .ll file: `parse` refuses it
         print(f'cargo exited with {code} at the link: expected, the link has no objects to link', flush=True)
+    with open(listing, 'w', encoding='utf-8') as f:
+        f.write(''.join(p + '\n' for p in files))
     return files, seconds, ' '.join(command)
 
 
@@ -396,7 +436,10 @@ def compare(old_dir, out_dir, summary, top):
     def load(d):
         # a function is its name and its file: an edit above it moves its
         # line, not what it is (same-named functions of a file differ by
-        # their path, `impl$N` and `closure$N` included)
+        # their path, `impl$N` and `closure$N` included). Two nested
+        # functions of one name in sibling blocks of the same function share
+        # that key and are added up: their net change is shown, where a key
+        # with the line would show every function an edit moved as changed
         rows = collections.defaultdict(lambda: [0, 0])
         with open(os.path.join(d, 'ir-functions.csv'), encoding='utf-8', newline='') as f:
             for row in csv.DictReader(f):
@@ -451,14 +494,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--release', action='store_true', help='the release profile (default: dev)')
     parser.add_argument('--features', help="the viewer crate's features, as for cargo")
-    parser.add_argument('--out', default=os.path.join(ROOT, 'target', 'compile-cost'), help='folder of the report')
+    parser.add_argument('--out', help="folder of the report (default: compile-cost in Cargo's target folder)")
     parser.add_argument('--top', type=int, default=80, help='rows of the longest lists')
     parser.add_argument('--keep', action='store_true', help='keep the .ll files (several GB)')
-    parser.add_argument('--parse-only', action='store_true', help='read the kept .ll files again, without building')
+    parser.add_argument('--parse-only', action='store_true', help='read the .ll files kept by --keep again, without building')
     parser.add_argument('--compare', metavar='DIR', help="an earlier run's folder (a copy of its --out)")
     args = parser.parse_args()
 
-    profile_dir = os.path.join(ROOT, 'target', 'release' if args.release else 'debug')
+    target = target_dir()
+    profile_dir = os.path.join(target, 'release' if args.release else 'debug')
+    args.out = args.out or os.path.join(target, 'compile-cost')
     if args.compare:
         if same_folder(args.compare, args.out):
             sys.exit('--compare needs a copy of the earlier run, not the --out folder this run rewrites')
@@ -470,9 +515,7 @@ def main():
         os.remove(marker)
     seconds, command = None, None
     if args.parse_only:
-        files = ir_files(profile_dir)
-        if not files:
-            sys.exit(f'no .ll file of the viewer crate under {profile_dir}: run without --parse-only, with --keep')
+        files = kept_files(profile_dir)
     else:
         files, seconds, command = build(args, profile_dir)
     lines, summary = report(files, args.out, args.top)
@@ -488,7 +531,7 @@ def main():
         json.dump(summary, f, indent=1)
     os.replace(marker + '.tmp', marker)
     if not args.keep and not args.parse_only:
-        for path in files:
+        for path in files + [os.path.join(profile_dir, IR_LIST)]:
             os.remove(path)
     print('\n'.join(lines))
     print(f'\nreport: {os.path.join(args.out, "ir-report.txt")}')

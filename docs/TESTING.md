@@ -19200,6 +19200,14 @@ deleted once read.
   `target/compile-cost`): lines, copies, and the functions that moved most.
 - A release run takes the build gate's slot like any build, about 20 GB of
   memory and 7 GB of disk while it runs.
+- One run at a time in a worktree: a run deletes the profile's IR files
+  before it builds. `--keep` keeps them, and `--parse-only` reads them again,
+  only those of a build that reached the link.
+- The folders follow Cargo's target folder (`target/` unless
+  `CARGO_TARGET_DIR` moves it).
+- `python scripts/test-compile-cost.py` tests the script on small IR samples
+  and a stand-in for cargo, in about a second, without a build: run it after
+  a change to the script.
 
 What to do with the list: AGENTS.md, section 5, "A helper generic over a
 closure is a thin shell".
