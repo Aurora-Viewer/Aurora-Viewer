@@ -24856,8 +24856,10 @@ mod tests {
     /// the anti-aliasing's jitter: the same answer at every frame of a still
     /// view. Measured between the frame's jittered samples it changed with
     /// each, and a polished pebbled frame took a mirror ray on one frame in
-    /// nine: flashes at the jitter's pace. `AURORA_RT_AB`'s `grain` takes it
-    /// out again.
+    /// nine: flashes at the jitter's pace. The widened roughness stays one
+    /// the glossy rays take whole: past it the probes' image, which is not
+    /// the room's own, showed a grained panel paler than the dark room
+    /// around it. `AURORA_RT_AB`'s `grain` takes it out again.
     #[test]
     fn a_normal_maps_grain_widens_the_roughness_the_reflections_read() {
         let object = crate::object_wgsl();
@@ -24867,6 +24869,10 @@ mod tests {
         assert!(common.contains("const GRAIN_TEXELS_FROM: f32 = 0.5;"));
         assert!(common.contains("const GRAIN_TEXELS_ALL: f32 = 1.0;"));
         assert!(common.contains("const GRAIN_LOD: f32 = 1.0;"));
+        // (the grain leaves the face to the glossy rays, which show the room:
+        // no further than the roughness their share is whole to)
+        assert!(common.contains("const GRAIN_ROUGH_MAX: f32 = 0.45;"));
+        assert!(include_str!("shaders/ssr.wgsl").contains("(1.0 - smoothstep(0.45, 0.6, roughness))"));
         assert!(common.contains("fn frame_jitter() -> vec2<f32> {"));
         assert!(common.contains("return frame.tex_lod.zw;"));
         for line in [
@@ -24876,7 +24882,7 @@ mod tests {
             "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
             "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
             "let grain = toksvig_variance(length(wide)) * share;",
-            "m.own_roughness = specular_aa_roughness(m.roughness, grain);",
+            "m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));",
         ] {
             assert!(object.contains(line), "object.wgsl lacks `{line}`");
         }
@@ -24885,7 +24891,7 @@ mod tests {
         // (the reflections' roughness is set before the highlights' widens
         // the material's)
         let own = object
-            .find("m.own_roughness = specular_aa_roughness(m.roughness, grain);")
+            .find("m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));")
             .expect("the grain's line");
         let highlights = object
             .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")

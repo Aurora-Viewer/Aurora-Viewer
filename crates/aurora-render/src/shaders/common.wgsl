@@ -2283,6 +2283,12 @@ const GRAIN_TEXELS_ALL: f32 = 1.0;
 // changes smoothly from a pixel to the next (no dot of mirror in a grained
 // face, no dot of grain in a mirror).
 const GRAIN_LOD: f32 = 1.0;
+// The widest roughness a grain gives the reflections: the one to which the
+// glossy rays' share is whole (ssr.wgsl `gloss_share`). A polished face with
+// a grain then reflects, blurred, the room its rays meet. Past it the
+// probes' image takes over, which is not the room's own: a grained panel
+// showed paler than the dark room around it.
+const GRAIN_ROUGH_MAX: f32 = 0.45;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {

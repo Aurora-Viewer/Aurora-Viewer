@@ -2529,13 +2529,13 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // with light strips, under any anti-aliasing). Such a relief is a
     // roughness the pixel cannot resolve: the variance of the map's normals
     // within the pixel widens the roughness the reflections read, as it
-    // widens the highlights', and the pixel takes the glossy rays or the
-    // probes' image. Neither the face's own turn (a polished rim keeps its
-    // mirror ray, #5745) nor a relief drawn over several pixels
-    // (`GRAIN_TEXELS_FROM`: the far slope of a bump mirrors a whole image,
-    // AURORA_DEMO_GLOSSY_BUMPS) does. Whatever the specular anti-aliasing's
-    // setting: this chooses the reflection a pixel can show, not the width
-    // of a highlight.
+    // widens the highlights', and the pixel takes the glossy rays, which
+    // show it the room blurred (no further: `GRAIN_ROUGH_MAX`). Neither the
+    // face's own turn (a polished rim keeps its mirror ray, #5745) nor a
+    // relief drawn over several pixels (`GRAIN_TEXELS_FROM`: the far slope
+    // of a bump mirrors a whole image, AURORA_DEMO_GLOSSY_BUMPS) does.
+    // Whatever the specular anti-aliasing's setting: this chooses the
+    // reflection a pixel can show, not the width of a highlight.
     //
     // The variance is read from the map itself: the shortening of its
     // normals (`toksvig_variance`) a level above the one whose texels are a
@@ -2568,7 +2568,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
         let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
         let grain = toksvig_variance(length(wide)) * share;
-        m.own_roughness = specular_aa_roughness(m.roughness, grain);
+        m.own_roughness = max(m.roughness, min(specular_aa_roughness(m.roughness, grain), GRAIN_ROUGH_MAX));
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {

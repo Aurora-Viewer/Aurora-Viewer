@@ -16117,7 +16117,8 @@ What the inventory must show with these scenarios:
     the roughness the reflections choose their rays by, by the variance of
     its normals within the pixel, read from the map itself at a point the
     anti-aliasing's jitter does not move (object.wgsl
-    `eval_material_base`, `GRAIN_TEXELS_FROM`, `GRAIN_LOD`); then the
+    `eval_material_base`, `GRAIN_TEXELS_FROM`, `GRAIN_LOD`), no further
+    than the glossy rays take whole (`GRAIN_ROUGH_MAX`); then the
     material's own, as since #5745: a polished surface with a fine grain
     sends one mirror ray a pixel and shows bright dots where a few of them
     meet a lamp (the demos of `AURORA_DEMO_GLITTER=1` and `pebble`).
@@ -17379,31 +17380,34 @@ What the inventory must show with these scenarios:
   avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
   AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`, under TAA
   (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`): the panels
-  show an even sheen, with no bright dot, and nothing in them moves in a
-  still view. With `AURORA_RT_AB=grain+steady,off` the two most polished
+  keep the dark room's colours in an even sheen, with no bright dot, and
+  nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady,off` the two most polished
   ones are strewn with dots, pink and cyan where a pixel's mirror ray
   meets a neon, that change at every frame. Two counts on the right panel
   (8,925 pixels). At frame 2500, the pixels more than 25 levels over the
   median of the 7 × 7 around them: 696 under TAA, 318 under FSR with 88
   over 50 levels; none without the switch. Over frames 2500 to 2535, the
   pixels whose brightest level less their darkest passes 16: 2,079 under
-  TAA, 3,483 under FSR with 209 over 80; none without the switch. A grain
+  TAA, 3,484 under FSR with 208 over 80; none without the switch. A grain
   a pixel cannot resolve is a roughness: the reflections read it as one
   (object.wgsl `eval_material_base`), from the map itself and at a point
   the anti-aliasing's jitter does not move, so that a still pixel keeps
-  one roughness. Check with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps
+  one roughness. That roughness stops where the glossy rays' share is
+  whole (common.wgsl `GRAIN_ROUGH_MAX`): the panel reflects the room
+  itself, blurred, and its mean colour stays the one of the picture with
+  the switch (36, 23, 29 against 36, 27, 30 on the right panel); left to
+  the probes' image past it, the panels showed a pale grey (50, 47, 47)
+  in the dark room. Check with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps
   are drawn over many pixels and must mirror as before (the same picture
   with and without `AURORA_RT_AB=grain,off`), `AURORA_DEMO_SATIN=1` (the
-  same strips; on the far ones, where the relief's texels pass under a
-  pixel, some 850 pixels of 80,000 differ by more than 10 levels and 40
-  by more than 30) and `AURORA_DEMO_CHROME_RIM=1` (the same rim).
+  same strips: 6 pixels of 80,000 differ by more than 10 levels) and `AURORA_DEMO_CHROME_RIM=1` (the same rim).
   **`pebble`**: a pebbled map (512 texels a side, smooth pebbles of 16
   with flat tops and creases between them, about three pixels each from
   the start position), as a pebbled leather or a hammered metal seen from
   a few metres. The same counts over frames 2500 to 2535: no pixel of the
-  right panel moves by more than 16 levels, under TAA or under FSR, and
-  the relief shows in an even sheen; with `AURORA_RT_AB=grain+steady,off`
-  1,131 move under TAA, and 2,407 under FSR with 136 over 80. This is the
+  right panel moves by more than 16 levels, under TAA or under FSR, the
+  relief soft in an even sheen; with `AURORA_RT_AB=grain+steady,off`
+  1,130 move under TAA, and 2,403 under FSR with 136 over 80. This is the
   scene of the grain's measure: taken between the frame's samples (the
   turn of the mapped normal from a pixel to the next), it followed the
   jitter, a pebble's flat top read as a mirror on one frame of the
@@ -17413,7 +17417,7 @@ What the inventory must show with these scenarios:
   An 8-bit map cannot tell such a grain from its own rounding (common.wgsl
   `toksvig_variance`): it keeps its mirror rays, and their memory steadies
   it. Over the same frames 110 pixels of the right panel move by more than
-  16 levels under TAA (3 by more than 40), 620 under FSR (46 by more than
+  16 levels under TAA (3 by more than 40), 619 under FSR (46 by more than
   40, none by more than 80): a faint shimmer in the lamp's image. With
   the switch: 906 and 5,590, 2,018 of them by more than 80.
   **`close`**: the same grain a quarter of a time across a panel, each
@@ -17421,7 +17425,7 @@ What the inventory must show with these scenarios:
   relief the pixels resolve, which keeps its mirror rays. Over frames 2500
   to 2535 under TAA, no pixel of the right panel moves by more than 40
   levels and a handful by more than 16 (2 of 8,925); with
-  `AURORA_RT_AB=grain+steady,off` 530 move by more than 16 and 23 by more
+  `AURORA_RT_AB=grain+steady,off` 529 move by more than 16 and 23 by more
   than 40, the relief's glints crawling in a still view. Under FSR 48
   move by more than 16 (3 by more than 40), 621 with the switch (26 by
   more than 80); with the traced reflections off (`AURORA_RT_REFLECTIONS=0`)
@@ -17430,7 +17434,7 @@ What the inventory must show with these scenarios:
   frame's offset is what sent each mirror ray elsewhere. **`rods`**: our
   avatar faces the east wall, the rods to its left, 1, 2.5 and 5 pixels
   wide. Over the same frames 4 of their pixels move by more than 16 levels
-  under TAA, 170 with the switch; under FSR 122 (15 by more than 40), 479
+  under TAA, 170 with the switch; under FSR 119 (16 by more than 40), 478
   with the switch, and 544 with the traced reflections off. Check with
   them `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole
   and as sharp, their outlines smoother; no pixel 30 levels from the
