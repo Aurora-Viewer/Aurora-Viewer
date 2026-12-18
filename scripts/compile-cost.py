@@ -54,6 +54,8 @@ HEX = re.compile(r'\\(\\|[0-9A-Fa-f]{2})')
 LEGACY_HASH = re.compile(r'17h[0-9a-f]{16}E$')
 META_ID = re.compile(r'^!(\d+) = ')
 REF = re.compile(r'!(\d+)')
+QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
+COLOUR = re.compile(r'\x1b\[[0-9;]*m')
 
 
 def unquote(value):
@@ -192,7 +194,8 @@ def parse(path):
                     meta[m.group(1)] = (m.group(2), m.group(3))
                     # the nodes the report reads point forward too (a
                     # subprogram to its file and scope)
-                    used = max(used, max(map(int, REF.findall(m.group(3))), default=-1))
+                    refs = REF.findall(QUOTED.sub('', m.group(3)))
+                    used = max(used, max(map(int, refs), default=-1))
                 m = META_ID.match(line)
                 if m:
                     last_id = max(last_id, int(m.group(1)))
@@ -283,15 +286,25 @@ def build(args, profile_dir):
         os.remove(old)
     print('$ ' + ' '.join(command), flush=True)
     start = time.time()
-    code = subprocess.call(command, cwd=ROOT)
+    # cargo's messages go on to the terminal as they come, and are read for
+    # the link: rustc links once every codegen unit is written, so a link
+    # error is the only failure that leaves the whole IR
+    linked = False
+    with subprocess.Popen(command, cwd=ROOT, stderr=subprocess.PIPE, text=True,
+                          encoding='utf-8', errors='replace') as cargo:
+        for line in cargo.stderr:
+            sys.stderr.write(line)
+            linked = linked or COLOUR.sub('', line).startswith('error: linking with')
+        code = cargo.wait()
     seconds = time.time() - start
     files = ir_files(profile_dir, start - 1)
     if not files:
         sys.exit(f'cargo exited with {code} and wrote no .ll file: see its errors above')
+    if code and not linked:
+        sys.exit(f'cargo exited with {code} before the link: the IR may lack codegen units, see its errors above')
     if code:
-        # expected: the link has no objects to link; a rustc that failed
-        # earlier leaves a cut .ll file, which `parse` refuses
-        print(f'cargo exited with {code}: expected, the link has no objects to link', flush=True)
+        # a rustc killed while writing leaves a cut .ll file: `parse` refuses it
+        print(f'cargo exited with {code} at the link: expected, the link has no objects to link', flush=True)
     return files, seconds, ' '.join(command)
 
 
@@ -375,7 +388,10 @@ def report(files, out_dir, top):
 def compare(old_dir, out_dir, summary, top):
     """Lines and functions against an earlier run, and the functions that
     moved the most."""
-    with open(os.path.join(old_dir, 'summary.json'), encoding='utf-8') as f:
+    marker = os.path.join(old_dir, 'summary.json')
+    if not os.path.isfile(marker):
+        sys.exit(f'{old_dir}: no summary.json, not a finished run (it is written last)')
+    with open(marker, encoding='utf-8') as f:
         old = json.load(f)
 
     def load(d):
@@ -421,7 +437,13 @@ def main():
     args = parser.parse_args()
 
     profile_dir = os.path.join(ROOT, 'target', 'release' if args.release else 'debug')
+    if args.compare and os.path.abspath(args.compare) == os.path.abspath(args.out):
+        sys.exit('--compare needs a copy of the earlier run, not the --out folder this run rewrites')
     os.makedirs(args.out, exist_ok=True)
+    # summary.json marks a finished run: gone until this one is written whole
+    marker = os.path.join(args.out, 'summary.json')
+    if os.path.exists(marker):
+        os.remove(marker)
     seconds, command = None, None
     if args.parse_only:
         files = ir_files(profile_dir)
@@ -434,12 +456,13 @@ def main():
         summary['command'] = command
         summary['build_seconds'] = round(seconds)
         lines.insert(0, f'{command}\nbuild to IR: {seconds:.0f} s (one build of the crate, its LLVM optimisation skipped)\n')
-    with open(os.path.join(args.out, 'summary.json'), 'w', encoding='utf-8') as f:
-        json.dump(summary, f, indent=1)
     if args.compare:
         lines += compare(args.compare, args.out, summary, args.top)
     with open(os.path.join(args.out, 'ir-report.txt'), 'w', encoding='utf-8') as f:
         f.write('\n'.join(lines) + '\n')
+    with open(marker + '.tmp', 'w', encoding='utf-8') as f:
+        json.dump(summary, f, indent=1)
+    os.replace(marker + '.tmp', marker)
     if not args.keep and not args.parse_only:
         for path in files:
             os.remove(path)
