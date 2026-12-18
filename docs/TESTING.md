@@ -17434,14 +17434,19 @@ What the inventory must show with these scenarios:
   frame, each moved half way back to where the last real frame had it by
   the camera's motion, hidden where the real frame hid it; the HUD
   attachments and the windows stay the real frame's. To see it:
-  `AURORA_DEMO_CROWD=30 AURORA_AA=7 AURORA_FG_PROTO=present
-  AURORA_FPS_LIMIT=60` and a camera that turns
-  (`AURORA_DEMO_CAMERA=drift,…`): with the variable, the tags step once
+  `AURORA_DEMO_CROWD=30 AURORA_DEMO_POS=150,127 AURORA_AA=7
+  AURORA_FG_PROTO=present AURORA_FPS_LIMIT=60
+  AURORA_DEMO_CAMERA=drift,960,620,10,12,1200` (the crowd's plates, the
+  camera turning round our avatar): with the variable, the tags step once
   every two frames shown while the heads move at each; without, they
-  follow the heads. With `AURORA_FG_PROTO_DIR` and `AURORA_FG_PROTO_FRAMES`,
-  compare a tag's place in `shown_live_<n>` with its places in
-  `shown_<n-1>` and `shown_<n>`: half way between them, less half the
-  avatar's own motion in a frame (the labels move with the camera alone).
+  follow the heads. With `AURORA_FG_PROTO_DIR` and
+  `AURORA_FG_PROTO_FRAMES=900-907`, compare a tag's place in
+  `shown_live_<n>` with its places in `shown_<n-1>` and `shown_<n>`: half
+  way between them (0.03 of the step on average on 2026-12-18, against
+  0.51 with the variable), less half the avatar's own motion in a frame
+  (the labels move with the camera alone). With `AURORA_PROFILE=1` the
+  copies and the second label pass are in `g_interface` (about 0.11 ms a
+  drawn frame at 1920 x 1080 on an RTX 4090).
   Windows' DLSS frame generation (Streamline) recomposes the interface
   itself: its labels stay where the real frame has them.
 - **`AURORA_SSIL=1|0|alt`**: Preferences › Graphics › Indirect light
