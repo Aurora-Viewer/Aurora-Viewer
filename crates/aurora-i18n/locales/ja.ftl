@@ -5483,6 +5483,7 @@ ui-options-camera-the-camera-follows-the-object-it-is-focused-on = 焦点を合�
 app-inventory-thumbnail-invalid-capture = キャプチャが無効です。
 ui-land-dialogs-deeding-this-parcel-requires-the-group-to-permanently-have = この区画をグループに譲渡するには、グループが十分な土地利用クレジットを継続的に保有する必要があります。{ $contribution }{ "購入価格は所有者に返金されません。譲渡した土地を売却すると、売上はグループメンバーに均等に分配されます。\u000A\u000Aこの" }{ $value0 }{ "㎡の土地をグループ「" }{ $group }に譲渡しますか？
 session-connection-to-the-region-was-lost = リージョンとの接続が失われました。
+session-login-previous-session-still-closing = リージョンではまだ以前のセッションを終了しているため、このログインは完了できませんでした。1〜2分ほど待ってからもう一度お試しください。
 ui-inventory-controls-trash = ごみ箱
 ui-inventory-dialogs-trash-contains-a-worn-item = ごみ箱に装着中のアイテムがあります。
 build-ui-object-a-mesh-shape-cannot-be-edited-here = ここではメッシュ形状を編集できません。

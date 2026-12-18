@@ -722,6 +722,21 @@ pub async fn resolve_seed(
     retry: SeedRetry,
     still_wanted: impl Fn() -> bool,
 ) -> Result<HashMap<String, String>, CapsError> {
+    resolve_seed_reporting(http, seed, second_life, retry, still_wanted, &|_| {}).await
+}
+
+/// As `resolve_seed`, calling `on_failed` with the reply status of every
+/// failed attempt (0 when none arrived): the session follows a seed the
+/// simulator keeps closing (404) while the attempts run, because its
+/// circuit time-out can end the login before they are exhausted.
+pub(crate) async fn resolve_seed_reporting(
+    http: &reqwest::Client,
+    seed: &str,
+    second_life: bool,
+    retry: SeedRetry,
+    still_wanted: impl Fn() -> bool,
+    on_failed: &(dyn Fn(u16) + Send + Sync),
+) -> Result<HashMap<String, String>, CapsError> {
     let req = Llsd::Array(requested_caps(second_life).map(Llsd::from).collect());
     // The seed itself may omit the scheme. libcurl would still POST it.
     let seed = crate::curl_url::ensure_scheme(seed);
@@ -753,6 +768,10 @@ pub async fn resolve_seed(
             },
             Err(e) => last_err = e,
         }
+        on_failed(match &last_err {
+            CapsError::Status(status) => *status,
+            _ => 0,
+        });
         log::warn!(
             "seed capability request failed (attempt {attempt} of {}): {last_err}",
             retry.attempts
@@ -806,13 +825,23 @@ pub struct EqEvent {
     pub body: Llsd,
 }
 
-/// What an event queue hands to the session.
+/// What the capability tasks of a region hand to the session. The generation
+/// is the event queue's own (see `Sim::eq_generation`): a message from a
+/// queue since replaced by a new seed capability carries an old one.
 #[derive(Debug, Clone)]
 pub enum EqMessage {
     Event(EqEvent),
     /// The poll of this simulator stopped after too many errors in a row:
     /// nothing it sends through the queue will arrive any more.
-    Lost(std::net::SocketAddr),
+    Lost(std::net::SocketAddr, u64),
+    /// The simulator closed its queue (404/410): the poll is cancelled, as
+    /// LLEventPollImpl does. The session decides whether that ends anything.
+    /// `answered` is whether any poll of this queue ever got a reply (a
+    /// held poll counts): a queue the simulator cancels ahead of a teleport
+    /// has answered, one seeded for an agent already gone has not.
+    Closed(std::net::SocketAddr, u64, bool),
+    /// This region's SimulatorFeatures arrived for this queue generation.
+    Features(std::net::SocketAddr, u64),
 }
 
 /// Which request of the grid a reading of its clock came from (the log
@@ -970,6 +999,14 @@ enum Next {
     GiveUp,
 }
 
+/// Whether a poll that ended as `end` after lasting `held` proves the
+/// queue existed: a reply, or one the simulator held (then timeout,
+/// gateway status, or a cut connection). A held 404/410 is the
+/// simulator closing the queue, not proof it ever existed.
+fn poll_answered(end: PollEnd, held: Duration) -> bool {
+    end == PollEnd::Reply || (held >= MIN_HELD && !matches!(end, PollEnd::Status(404 | 410)))
+}
+
 /// What to do after a poll that lasted `held`, with `errors` counted in a
 /// row before it (LLEventPollImpl::eventPollCoro). A poll the simulator held
 /// and that then ended without events is the normal "no event": a timeout,
@@ -1002,12 +1039,16 @@ pub async fn event_queue_loop(
     http: reqwest::Client,
     url: String,
     sim: std::net::SocketAddr,
+    generation: u64,
     tx: mpsc::UnboundedSender<EqMessage>,
     stats: std::sync::Arc<crate::NetStats>,
 ) {
     use std::sync::atomic::Ordering;
     let mut ack: Llsd = Llsd::Undef;
     let mut errors = 0u32;
+    // Whether any poll of this queue was ever answered by the simulator
+    // (a reply, or one held until it timed out): the queue existed.
+    let mut answered = false;
     loop {
         if tx.is_closed() {
             return;
@@ -1053,6 +1094,9 @@ pub async fn event_queue_loop(
             Err(e) => (PollEnd::Transport, e.without_url().to_string()),
         };
         let held = started.elapsed();
+        if poll_answered(end, held) {
+            answered = true;
+        }
         match after_poll(end, held, &mut errors) {
             Next::Again => {
                 if end != PollEnd::Reply {
@@ -1061,6 +1105,7 @@ pub async fn event_queue_loop(
             }
             Next::Closed => {
                 log::info!("event queue for {sim} closed ({why})");
+                let _ = tx.send(EqMessage::Closed(sim, generation, answered));
                 return;
             }
             Next::Wait(wait) => {
@@ -1081,7 +1126,7 @@ pub async fn event_queue_loop(
             Next::GiveUp => {
                 stats.eq_errors.fetch_add(1, Ordering::Relaxed);
                 log::warn!("event queue for {sim}: {why}, giving up after {MAX_ERRORS} errors in a row");
-                let _ = tx.send(EqMessage::Lost(sim));
+                let _ = tx.send(EqMessage::Lost(sim, generation));
                 return;
             }
         }
@@ -1182,6 +1227,22 @@ mod tests {
         assert_eq!(errors, 3);
     }
 
+    #[test]
+    fn a_held_closing_status_does_not_prove_the_queue_existed() {
+        // a reply always does, held or not
+        assert!(poll_answered(PollEnd::Reply, FAST));
+        // held gateway statuses, timeouts and cuts do
+        for end in [PollEnd::Status(502), PollEnd::Timeout, PollEnd::Transport] {
+            assert!(poll_answered(end, HELD), "{end:?}");
+            assert!(!poll_answered(end, FAST), "{end:?}");
+        }
+        // a held 404/410 is the simulator closing the queue, never proof
+        for end in [PollEnd::Status(404), PollEnd::Status(410)] {
+            assert!(!poll_answered(end, HELD), "{end:?}");
+            assert!(!poll_answered(end, FAST), "{end:?}");
+        }
+    }
+
     /// Serve canned HTTP replies, one connection each; `None` cuts the
     /// connection without a reply.
     async fn poll_server(replies: Vec<Option<Vec<u8>>>) -> (String, tokio::task::JoinHandle<Vec<String>>) {
@@ -1246,14 +1307,18 @@ mod tests {
         let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
         let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
         let stats = std::sync::Arc::new(crate::NetStats::default());
-        event_queue_loop(http, url, sim, tx, stats.clone()).await;
+        event_queue_loop(http, url, sim, 7, tx, stats.clone()).await;
         let snap = stats.snapshot();
         assert_eq!((snap.eq_errors, snap.eq_idle_polls), (1, 0));
         let Some(EqMessage::Event(e)) = rx.recv().await else {
             panic!("event");
         };
         assert_eq!((e.sim, e.message.as_str(), e.body["n"].as_i32()), (sim, "TeleportFinish", 1));
-        assert!(rx.recv().await.is_none(), "a closed queue is not a lost one");
+        // the simulator closed its queue: told as Closed, not Lost (the
+        // session decides whether that ends anything); this queue answered
+        // (the events above), so it is marked answered
+        assert!(matches!(rx.recv().await, Some(EqMessage::Closed(closed, 7, true)) if closed == sim));
+        assert!(rx.recv().await.is_none());
         let bodies = server.await.expect("server");
         assert_eq!(bodies.len(), 4);
         let acks: Vec<i32> = bodies
@@ -1262,6 +1327,20 @@ mod tests {
             .collect();
         // the ack of the events is repeated until a reply brings a new id
         assert_eq!(acks, [0, 7, 7, 7]);
+    }
+
+    #[tokio::test]
+    async fn a_queue_closed_on_its_first_poll_is_unanswered() {
+        // seeded for an agent already gone (#956): the first poll is
+        // answered 404, so no poll of this queue was ever answered
+        let (url, server) = poll_server(vec![reply("404 Not Found", b"")]).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
+        let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
+        event_queue_loop(http, url, sim, 3, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+        server.await.expect("server");
+        assert!(matches!(rx.recv().await, Some(EqMessage::Closed(closed, 3, false)) if closed == sim));
+        assert!(rx.recv().await.is_none());
     }
 
     /// The `Date` of the event queue's quick replies reaches the viewer's
@@ -1288,7 +1367,7 @@ mod tests {
             let (tx, _rx) = mpsc::unbounded_channel();
             let sim: std::net::SocketAddr = "127.0.0.1:9".parse().expect("address");
             let http = reqwest::Client::builder().no_proxy().build().expect("HTTP client");
-            event_queue_loop(http, url, sim, tx, std::sync::Arc::new(crate::NetStats::default())).await;
+            event_queue_loop(http, url, sim, 7, tx, std::sync::Arc::new(crate::NetStats::default())).await;
             server.await.expect("server");
         };
         let now = Duration::ZERO;
@@ -1505,10 +1584,13 @@ mod tests {
                     }
                 }
                 let (status, body) = match replies.get(n).copied() {
-                    Some(200) => ("200 OK", to_xml(&llsd_map! { "ViewerAsset" => "http://127.0.0.1/asset" })),
-                    Some(0) => ("200 OK", to_xml(&Llsd::from("not a map"))),
-                    Some(503) | None => ("503 Service Unavailable", Vec::new()),
-                    Some(other) => panic!("no reply written for {other}"),
+                    Some(200) => (
+                        "200 OK".to_string(),
+                        to_xml(&llsd_map! { "ViewerAsset" => "http://127.0.0.1/asset" }),
+                    ),
+                    Some(0) => ("200 OK".to_string(), to_xml(&Llsd::from("not a map"))),
+                    Some(503) | None => ("503 Service Unavailable".to_string(), Vec::new()),
+                    Some(other) => (format!("{other} Error"), Vec::new()),
                 };
                 let head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
                 let _ = socket.write_all(head.as_bytes()).await;
@@ -1667,6 +1749,22 @@ mod tests {
             .await
             .expect_err("stopped");
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_seed_reports_each_failed_attempt_status_until_it_answers() {
+        use std::sync::{Arc, Mutex};
+        // two closures (404), then the capabilities
+        let (seed, _count) = seed_server(vec![404, 404, 200]).await;
+        let failed = Arc::new(Mutex::new(Vec::new()));
+        let seen = failed.clone();
+        let caps = resolve_seed_reporting(&client(), &seed, false, quick(31), || true, &move |status| {
+            seen.lock().expect("failed attempts").push(status);
+        })
+        .await
+        .expect("capabilities");
+        assert_eq!(caps.get("ViewerAsset").map(String::as_str), Some("http://127.0.0.1/asset"));
+        assert_eq!(*failed.lock().expect("failed attempts"), [404, 404]);
     }
 
     #[tokio::test]

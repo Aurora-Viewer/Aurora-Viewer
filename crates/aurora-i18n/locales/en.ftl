@@ -5572,6 +5572,7 @@ ui-options-camera-the-camera-follows-the-object-it-is-focused-on = The camera fo
 app-inventory-thumbnail-invalid-capture = Invalid capture.
 ui-land-dialogs-deeding-this-parcel-requires-the-group-to-permanently-have = Deeding this parcel requires the group to permanently have enough land use credit.{ $contribution }{ " The purchase price is not refunded to the owner. If deeded land is sold, the proceeds are split equally among group members.\u000A\u000ADeed these " }{ $value0 }{ " m² of land to group “" }{ $group }”?
 session-connection-to-the-region-was-lost = Connection to the region was lost.
+session-login-previous-session-still-closing = The region is still logging out your previous session, so this login could not be completed. Please try again in a minute or two.
 ui-inventory-controls-trash = Trash
 ui-inventory-dialogs-trash-contains-a-worn-item = Trash contains a worn item.
 build-ui-object-a-mesh-shape-cannot-be-edited-here = A mesh shape cannot be edited here.

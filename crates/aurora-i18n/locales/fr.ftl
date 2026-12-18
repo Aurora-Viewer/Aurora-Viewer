@@ -5581,6 +5581,7 @@ ui-options-camera-the-camera-follows-the-object-it-is-focused-on = La caméra su
 app-inventory-thumbnail-invalid-capture = La capture est invalide.
 ui-land-dialogs-deeding-this-parcel-requires-the-group-to-permanently-have = La cession de cette parcelle requiert que le groupe dispose en permanence d'un crédit suffisant pour payer les frais d'occupation de terrain.{ $contribution }{ " Le prix d'achat du terrain n'est pas remboursé au propriétaire. Si une parcelle cédée est vendue, son prix de vente est redistribué à part égale entre les membres du groupe.\u000A\u000ACéder ces " }{ $value0 }{ " m² de terrain au groupe '" }{ $group }' ?
 session-connection-to-the-region-was-lost = La connexion avec la région a été perdue.
+session-login-previous-session-still-closing = La région ferme encore votre session précédente, ce login n'a donc pas pu aboutir. Veuillez réessayer dans une minute ou deux.
 ui-inventory-controls-trash = La corbeille
 ui-inventory-dialogs-trash-contains-a-worn-item = La corbeille contient un élément porté.
 build-ui-object-a-mesh-shape-cannot-be-edited-here = La forme d'un mesh ne se modifie pas ici.
