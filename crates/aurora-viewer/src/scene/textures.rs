@@ -10260,7 +10260,7 @@ mod tests {
             e.cache_state = 0;
             TextureStreamer::settle(&mut self.s.todo, &mut self.s.counts, id, &mut e);
             self.s.entries.insert(id, e);
-            self.s.update(&self.jobs, &self.fetcher, None);
+            self.s.update(&self.jobs, &self.fetcher, None, &mut Parts::default());
             let until = Instant::now() + Duration::from_secs(10);
             while (self.s.entries[&id].cache_state == 1 || self.jobs.pending() > 0) && Instant::now() < until {
                 if let Ok(result) = self.results.recv_timeout(Duration::from_millis(20)) {
@@ -10343,7 +10343,7 @@ mod tests {
             s.entries.insert(id, e);
         }
         // The current-thread runtime never runs the fetcher.
-        s.update(&b.jobs, &b.fetcher, Some("https://offline.invalid/"));
+        s.update(&b.jobs, &b.fetcher, Some("https://offline.invalid/"), &mut Parts::default());
         assert_eq!(s.decodes, s.max_decodes);
         assert!(s.entries[&partial].fetching && !s.entries[&partial].decoding);
         assert!(!s.entries[&complete].fetching && !s.entries[&complete].decoding);
@@ -10476,7 +10476,7 @@ mod tests {
         b.s.on_job(JobResult::TextureFailed { id, rejection: None });
         assert!(!b.dir.join(CacheWrites::REJECTED).exists(), "no disk work on the first failure");
         b.s.entries.get_mut(&id).unwrap().retry_at = None;
-        b.s.update(&b.jobs, &b.fetcher, None);
+        b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
         let retry = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(
             &retry,
@@ -11156,7 +11156,7 @@ mod tests {
         let e = b.s.entries.get_mut(&id).unwrap();
         assert_eq!(e.cache_state, 0);
         assert!(e.retry_at.take().is_some());
-        b.s.update(&b.jobs, &b.fetcher, None);
+        b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
         b.s.on_job(b.results.recv_timeout(Duration::from_secs(10)).unwrap());
         let e = &b.s.entries[&id];
         assert_eq!(&**e.data, b"fresh");
@@ -11175,7 +11175,7 @@ mod tests {
         b.range_error(id);
         for retry in [false, true] {
             assert!(b.s.entries.get_mut(&id).unwrap().retry_at.take().is_some());
-            b.s.update(&b.jobs, &b.fetcher, None);
+            b.s.update(&b.jobs, &b.fetcher, None, &mut Parts::default());
             let result = b.results.recv_timeout(Duration::from_secs(10)).unwrap();
             let JobResult::TextureFailed { rejection, .. } = &result else {
                 panic!("invalid JPEG 2000")
