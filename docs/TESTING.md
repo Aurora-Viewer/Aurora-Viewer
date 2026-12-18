@@ -20990,9 +20990,10 @@ backlog, list candidates visited and draws emitted, network events
 queued, the oldest applied event's age and the events applied) and
 packet counts (draws, shadow draws, triangles, particles)
 ride counter tracks every fourth frame; every frame also carries
-`frame_ms`, `work_ms` (without its limiter and between laps), `fps`
-(1000/frame_ms), `pacing_ms` (the limiter and between laps alone, so
-vsync waiting reads apart from real work) and `off_cpu_ms` (the laps'
+`frame_ms`, `work_ms` (without the waited share of its limiter and
+between laps, so on-CPU between work still counts), `fps`
+(1000/frame_ms), `pacing_ms` (the waited shares of the limiter and
+between laps alone, so vsync waiting reads apart from real work) and `off_cpu_ms` (the laps'
 off-CPU shares summed) counters. Every packet also carries two
 totals: `render_ms`, the sum of its phases, and `gpu_ms`, the sum of
 its GPU spans. A frame over twice the window's median (and over 16 ms)

@@ -500,10 +500,39 @@ pub enum Part {
     EventsInventory,
     /// Network follow-up: skeleton resets applied (`Events`).
     EventsSkeleton,
+    /// The frame's work after its `Tail` lap was taken: the recorder
+    /// and summary bookkeeping, the deep profile, monitor and crash
+    /// checks of the previous frame, carried into this frame's
+    /// `Between` lap (the parts are taken at the frame's end, so this
+    /// cost rides the next frame's parts, as its lap time rides the
+    /// next frame's `Between` lap).
+    AfterTail,
+    /// The polls before the `Between` lap: updater, notices,
+    /// credentials, render info, media pack, inventory images, outfit
+    /// HD and the click check (`Between`).
+    BetweenPolls,
+    /// Parcel music, wind and thunder on the main thread
+    /// (`AgentCamera`).
+    AgentAudio,
+    /// World sounds placed for the listener: their updates, occlusion
+    /// and reverb (part of the sound routing call, inside
+    /// `update_sounds`) (`AgentCamera`).
+    AgentSounds,
+    /// Labelled-object refresh before the interface (`UiPrep`).
+    UiPrepLabels,
+    /// Map footprints refreshed before the interface, jobs run inline
+    /// included (`UiPrep`).
+    UiPrepFootprints,
+    /// What is under the cursor: the hover pick and its GPU readback
+    /// (`Hover`).
+    HoverPick,
+    /// The wait for the GPU to finish the last frame, inside the
+    /// limiter's pacing (`Limiter`); recorded only above a threshold.
+    GpuWait,
 }
 
 impl Part {
-    pub const ALL: [Part; 105] = [
+    pub const ALL: [Part; 113] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -583,6 +612,8 @@ impl Part {
         Part::ListsPaused,
         Part::ListsHuds,
         Part::AgentSetup,
+        Part::AgentAudio,
+        Part::AgentSounds,
         Part::AgentMove,
         Part::AgentMatrices,
         Part::AgentCull,
@@ -613,10 +644,26 @@ impl Part {
         Part::EventsApply,
         Part::EventsInventory,
         Part::EventsSkeleton,
+        Part::AfterTail,
+        Part::BetweenPolls,
+        Part::UiPrepLabels,
+        Part::UiPrepFootprints,
+        Part::HoverPick,
+        Part::GpuWait,
     ];
 
     /// Prefix of the part's key in the summary: its segment.
     fn prefix(self) -> &'static str {
+        // the parts appended after `EventsSkeleton` sit in segments
+        // their discriminant order does not name
+        match self {
+            Part::AfterTail | Part::BetweenPolls => return "b_",
+            Part::AgentAudio | Part::AgentSounds => return "a_",
+            Part::UiPrepLabels | Part::UiPrepFootprints => return "u_",
+            Part::HoverPick => return "h_",
+            Part::GpuWait => return "m_",
+            _ => {}
+        }
         match self as usize {
             i if i < Part::ParamsScreen as usize => "s_",
             i if i < Part::ExtrasLoading as usize => "p_",
@@ -739,6 +786,14 @@ impl Part {
             Part::EventsApply => "apply",
             Part::EventsInventory => "inventory",
             Part::EventsSkeleton => "skeleton",
+            Part::AfterTail => "after_tail",
+            Part::BetweenPolls => "polls",
+            Part::AgentAudio => "audio",
+            Part::AgentSounds => "sounds",
+            Part::UiPrepLabels => "prep_labels",
+            Part::UiPrepFootprints => "prep_footprints",
+            Part::HoverPick => "hover_pick",
+            Part::GpuWait => "gpu_wait",
         }
     }
 }
@@ -853,6 +908,14 @@ impl Part {
             Part::EventsApply => "n_apply",
             Part::EventsInventory => "n_inventory",
             Part::EventsSkeleton => "n_skeleton",
+            Part::AfterTail => "b_after_tail",
+            Part::BetweenPolls => "b_polls",
+            Part::AgentAudio => "a_audio",
+            Part::AgentSounds => "a_sounds",
+            Part::UiPrepLabels => "u_prep_labels",
+            Part::UiPrepFootprints => "u_prep_footprints",
+            Part::HoverPick => "h_hover_pick",
+            Part::GpuWait => "m_gpu_wait",
         }
     }
 
@@ -948,6 +1011,11 @@ impl Part {
             Part::RenderPre | Part::RenderPacket | Part::RenderWait | Part::RenderInline | Part::RenderPost => Lap::Render,
             Part::PoseSetup | Part::PosePrep | Part::PoseEval | Part::PosePublish => Lap::Poses,
             Part::EventsDrain | Part::EventsApply | Part::EventsInventory | Part::EventsSkeleton => Lap::Events,
+            Part::AfterTail | Part::BetweenPolls => Lap::Between,
+            Part::AgentAudio | Part::AgentSounds => Lap::AgentCamera,
+            Part::UiPrepLabels | Part::UiPrepFootprints => Lap::UiPrep,
+            Part::HoverPick => Lap::Hover,
+            Part::GpuWait => Lap::Limiter,
         }
     }
 
@@ -1653,9 +1721,12 @@ impl FrameProfile {
 
     /// A window resize in the trace (its new size); ignored while
     /// not recording.
-    pub fn note_resize(&mut self, width: u32, height: u32) {
+    /// A window resize worked on since `started`: the mark stands at
+    /// the handler's start and its detail carries the rebuild's
+    /// duration; ignored while not recording.
+    pub fn note_resize_at(&mut self, started: Instant, width: u32, height: u32) {
         if let Some(rec) = &mut self.trace {
-            rec.record_resize(width, height);
+            rec.record_resize_at(started, width, height, started.elapsed().as_secs_f32() * 1000.0);
         }
     }
 
@@ -3391,13 +3462,13 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_water=0.00 p_water_follow=0.00 p_water_advance=0.00 p_water_crash=0.00 p_water_drip=0.00 p_water_update=0.00 p_water_ground=0.00 p_water_shelter=0.00 p_water_shore=0.00 p_water_bake=0.00 p_water_submit=0.00 p_water_collect=0.00 p_water_bake_worker=0.00 p_water_contacts=0.00 p_water_held=0.00 p_water_scan=2.00 p_water_ride=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_usage=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_part_tail=0.00 p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | l_overlays=0.00 l_terrain=0.00 l_avatars=0.00 l_candidates=0.00 l_faces=0.00 l_merge=0.00 l_usage=0.00 l_preview=0.00 l_weeds=0.00 l_paused=0.00 l_huds=3.00 | a_setup=0.00 a_audio=0.00 a_sounds=0.00 a_move=0.00 a_matrices=0.00 a_cull=0.00 a_still=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         // the reordered parts keep their own values (not their
         // neighbours' in the trace order)
         assert!(l.contains("p_water_scan=2.00"), "{l}");
         assert!(l.contains("l_huds=3.00"), "{l}");
         assert!(
-            l.contains(" u_pass=0.85 | m_pre=0.00 m_packet=0.00 m_wait=0.00 m_inline=0.00 m_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
+            l.contains(" u_pass=0.85 | m_pre=0.00 m_packet=0.00 m_wait=0.00 m_inline=0.00 m_post=0.00 | v_pose_setup=0.00 v_pose_prep=0.00 v_pose_eval=0.00 v_pose_publish=0.00 | n_drain=0.00 n_apply=0.00 n_inventory=0.00 n_skeleton=0.00 | b_after_tail=0.00 b_polls=0.00 | u_prep_labels=0.00 u_prep_footprints=0.00 | h_hover_pick=0.00 | m_gpu_wait=0.00 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
         );
         let segment = |name: &str| l.split(name).nth(1).and_then(|s| s.split(" |").next()).unwrap_or_default();

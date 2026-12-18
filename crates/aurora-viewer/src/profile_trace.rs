@@ -846,13 +846,17 @@ impl Recorder {
     /// A window resize as an instant mark (its new size): each
     /// resize rebuilds the render targets, and one mark per size
     /// keeps a drag's burst of events from flooding the lane.
-    pub fn record_resize(&mut self, width: u32, height: u32) {
+    /// A window resize at the handler's start instant, with the
+    /// rebuild's duration in the detail: each resize rebuilds the
+    /// render targets, and one mark per size keeps a drag's burst of
+    /// events from flooding the lane.
+    pub fn record_resize_at(&mut self, at: Instant, width: u32, height: u32, ms: f32) {
         if self.resize_marked == Some((width, height)) {
             return;
         }
         self.resize_marked = Some((width, height));
-        let detail = format!("{width}x{height}");
-        self.record_mark("window resized", &detail);
+        let detail = format!("{width}x{height}, {ms:.1} ms");
+        self.record_mark_at(at, "window resized", &detail);
     }
 
     /// One extra header field (the region at dump time); a repeated
@@ -1264,11 +1268,14 @@ impl Recorder {
                 instant(out, &mut first, &name, frame.start_us, &args);
             }
             if total_us > 0 {
+                // only the waited share of the pacing laps is pacing:
+                // their on-CPU share (the between polls, the after-tail
+                // work, a GPU wait that found work to do) is work time
                 let pacing_us: u64 = frame
                     .laps
                     .iter()
                     .filter(|&&(lap, _, _)| lap == Lap::Limiter || lap == Lap::Between)
-                    .map(|&(_, ms, _)| us(ms))
+                    .map(|&(_, _, off)| us(off))
                     .sum();
                 let work_us = total_us.saturating_sub(pacing_us);
                 counter(
@@ -1742,6 +1749,24 @@ mod tests {
             json.contains("\"name\":\"u_bars\",\"cat\":\"main\",\"ph\":\"X\",\"ts\":2000,\"dur\":1000"),
             "{json}"
         );
+    }
+
+    #[test]
+    fn between_on_cpu_time_counts_as_work_not_pacing() {
+        // a 6 ms between lap with 4 ms on-CPU (polls, after-tail
+        // work): only the waited 2 ms is pacing, so work_ms keeps
+        // the on-CPU share instead of dropping the whole lap
+        let t0 = Instant::now();
+        let mut rec = Recorder::default();
+        let mut laps = vec![0.0; Lap::ALL.len()];
+        laps[Lap::Between as usize] = 6.0;
+        laps[Lap::Events as usize] = 2.0;
+        let mut cycles = vec![0; Lap::ALL.len()];
+        cycles[Lap::Between as usize] = (4.0 * aurora_render::thread_cpu::cycles_per_ms()) as u64;
+        rec.record_main(t0, &laps, &cycles, &Parts::default(), FrameCounts::default(), Vec::new());
+        let json = rec.to_json();
+        assert!(json.contains("\"pacing_ms\":2.000"), "{json}");
+        assert!(json.contains("\"work_ms\":6.000"), "{json}");
     }
 
     #[test]
@@ -2945,9 +2970,9 @@ mod tests {
         // next change still replaces it (and marks once)
         rec.set_context("region", "mixed");
         rec.set_context("region", "Third (7, 8, 9)");
-        rec.record_resize(800, 600);
-        rec.record_resize(800, 600);
-        rec.record_resize(1024, 768);
+        rec.record_resize_at(t0, 800, 600, 2.5);
+        rec.record_resize_at(t0, 800, 600, 2.5);
+        rec.record_resize_at(t0, 1024, 768, 0.5);
         // a presentation mode changed mid-recording reads "mixed"
         // (sticky), not the newest value over the earlier baseline
         rec.set_context("present_mode", "Fifo");
@@ -2966,8 +2991,8 @@ mod tests {
         assert!(json.contains("\"detail\":\"Third (7, 8, 9)\""), "{json}");
         assert!(json.contains("\"region\":\"Third (7, 8, 9)\""), "{json}");
         assert_eq!(json.matches("\"name\":\"window resized\"").count(), 2, "{json}");
-        assert!(json.contains("\"detail\":\"800x600\""), "{json}");
-        assert!(json.contains("\"detail\":\"1024x768\""), "{json}");
+        assert!(json.contains("\"detail\":\"800x600, 2.5 ms\""), "{json}");
+        assert!(json.contains("\"detail\":\"1024x768, 0.5 ms\""), "{json}");
         assert!(json.contains("\"present_mode\":\"mixed\""), "{json}");
         assert!(json.contains("\"metal_recommended_mb\":\"mixed\""), "{json}");
         assert!(json.contains("\"metal_allocated_at_renderer_start_mb\":\"mixed\""), "{json}");
