@@ -139,6 +139,7 @@ mod exposure;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;
+mod fg_labels;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;

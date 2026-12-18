@@ -35,6 +35,12 @@
 //! the next ([`History`]) and accumulated as the scene's colour is
 //! (`steady` in shaders/labels.wgsl). Without jitter the test is the
 //! frame's own, as before.
+//!
+//! Frame generation shows a frame of its own between two real ones, made
+//! from the scene before the labels (fg_labels.rs): the labels are drawn
+//! on it again, each moved where that frame has it
+//! ([`LabelDepth::render_moved`]), so that they move with the heads at the
+//! rate frames are shown, not at the rate they are drawn.
 
 use crate::gpu_alloc::{Backoff, grow_upload_buffer};
 use crate::pipeline_cache::CachedPipelines;
@@ -123,6 +129,7 @@ fn beacon_line_depth_tracks_both_ends_and_clips_the_near_plane() {
         size: [900, 900],
         jitter: Vec2::ZERO,
         steady: None,
+        to_last: Mat4::IDENTITY,
     };
     let a = Vec3::new(-1.0, 0.0, -2.0);
     let b = Vec3::new(1.0, 0.0, -10.0);
@@ -149,6 +156,7 @@ fn move_guide_depth_stays_accurate_across_the_camera_plane_in_both_directions() 
         size: [900, 900],
         jitter: Vec2::ZERO,
         steady: None,
+        to_last: Mat4::IDENTITY,
     };
     let pivot = Vec3::new(1.0, 0.0, -5.0);
     let a = pivot + Vec3::Z * 256.0;
@@ -177,6 +185,49 @@ struct Vertex {
     uv: [f32; 2],
     color: [u8; 4],
     depth: f32,
+    /// Where it stands on frame generation's frame, from where it is
+    /// drawn, in pixels (y down): [`half_way_back`] ([`LabelDepth::render_moved`]).
+    shift: [f32; 2],
+}
+
+/// Where a point drawn this frame at `ndc` (clip space without the
+/// jitter, divided) stands on the frame frame generation makes half way
+/// between the last frame and this one, the camera alone moving (`to_last`:
+/// this frame's clip space to the last frame's, renderer.rs
+/// `camera_reproj`): half the way back to its place in the last frame, in
+/// pixels of a surface of `size` (y down). Zero where the last frame's
+/// camera had it behind it.
+pub(crate) fn half_way_back(to_last: Mat4, ndc: Vec3, size: [u32; 2]) -> Vec2 {
+    let was = to_last * ndc.extend(1.0);
+    if !was.is_finite() || was.w <= 1e-6 {
+        return Vec2::ZERO;
+    }
+    let back = (Vec2::new(was.x, was.y) / was.w - Vec2::new(ndc.x, ndc.y)) * 0.5;
+    let shift = Vec2::new(back.x * 0.5 * size[0] as f32, -back.y * 0.5 * size[1] as f32);
+    if shift.is_finite() { shift } else { Vec2::ZERO }
+}
+
+/// [`half_way_back`] for a label that stands at `at`, the whole label
+/// moved by its point's shift in whole pixels: egui lays the text of a
+/// label on whole pixels, and a fraction of a pixel more would blur it on
+/// the generated frames alone (each frame shown a little sharper or softer
+/// than the next). Zero for a point behind the camera (not on screen).
+fn label_shift(at: Vec3, view: &LabelView) -> Vec2 {
+    let clip = view.view_proj * at.extend(1.0);
+    if !clip.is_finite() || clip.w <= 1e-6 {
+        return Vec2::ZERO;
+    }
+    half_way_back(view.to_last, clip.truncate() / clip.w, view.size).round()
+}
+
+/// [`half_way_back`] for a vertex of a line drawn in the world (`depth` at
+/// its point, [`Along`]): each end moves by its own point's, unrounded
+/// (a line has no text, and its rounded ends would bend its feathering).
+fn vertex_shift(pos: egui::Pos2, depth: f32, view: &LabelView) -> Vec2 {
+    let [w, h] = view.size.map(|side| side.max(1) as f32);
+    let px = Vec2::new(pos.x, pos.y) * view.pixels_per_point;
+    let ndc = Vec3::new(px.x / w * 2.0 - 1.0, 1.0 - px.y / h * 2.0, depth);
+    half_way_back(view.to_last, ndc, view.size)
 }
 
 #[repr(C)]
@@ -254,6 +305,10 @@ pub(crate) struct LabelView {
     pub jitter: Vec2,
     /// Some while the scene's depth is jittered.
     pub steady: Option<Steady>,
+    /// This frame's clip space, without the jitter, to the last frame's
+    /// (renderer.rs `camera_reproj`, the identity after a cut): where frame
+    /// generation's frame has each label ([`half_way_back`]).
+    pub to_last: Mat4,
 }
 
 /// `clip` in whole pixels of a surface of `size`, as egui-wgpu's
@@ -277,6 +332,8 @@ fn collect(
     draws: &mut Vec<Draw>,
 ) {
     let mut depth = NEVER_HIDDEN;
+    // (what stands nowhere is not moved: drawn where it is, as before)
+    let mut shift = Vec2::ZERO;
     let mut along = None;
     for p in primitives {
         match &p.primitive {
@@ -288,6 +345,7 @@ fn collect(
                         // (behind the camera: its label is not on screen)
                         .filter(|clip| clip.w > 1e-6)
                         .map_or(NEVER_HIDDEN, |clip| clip.z / clip.w);
+                    shift = at.map_or(Vec2::ZERO, |at| label_shift(at, view));
                 } else if let Some(Along(a, b)) = c.callback.downcast_ref::<Along>() {
                     along = line_plane(*a, *b, view);
                 }
@@ -295,11 +353,21 @@ fn collect(
             Primitive::Mesh(mesh) => {
                 if let Some(scissor) = scissor(p.clip_rect, view.pixels_per_point, view.size).filter(|_| !mesh.indices.is_empty()) {
                     let (first_vertex, first_index) = (vertices.len(), indices.len());
-                    vertices.extend(mesh.vertices.iter().map(|v| Vertex {
-                        pos: [v.pos.x, v.pos.y],
-                        uv: [v.uv.x, v.uv.y],
-                        color: v.color.to_array(),
-                        depth: along.map_or(depth, |line| depth_along(line, v.pos)),
+                    vertices.extend(mesh.vertices.iter().map(|v| {
+                        let (depth, shift) = match along {
+                            Some(line) => {
+                                let depth = depth_along(line, v.pos);
+                                (depth, vertex_shift(v.pos, depth, view))
+                            }
+                            None => (depth, shift),
+                        };
+                        Vertex {
+                            pos: [v.pos.x, v.pos.y],
+                            uv: [v.uv.x, v.uv.y],
+                            color: v.color.to_array(),
+                            depth,
+                            shift: shift.to_array(),
+                        }
                     }));
                     // The marks keep the labels in meshes of their own.
                     // Here the depth is in the vertices: what follows a mesh
@@ -337,6 +405,18 @@ pub(crate) struct LabelDepth {
     /// The pipeline of a jittered frame (`fs_steady_*`), which also writes
     /// the part shown into the history.
     steady_pipeline: wgpu::RenderPipeline,
+    /// The labels again on frame generation's frame, each moved to that
+    /// frame's moment ([`Self::render_moved`]): without and with the
+    /// history, which they read as this frame's pass did and do not write.
+    /// Made at their first use: most sessions never generate a frame.
+    moved: Option<Moved>,
+    /// What the moved pipelines are made from.
+    module: wgpu::ShaderModule,
+    texture_layout: wgpu::BindGroupLayout,
+    format: wgpu::TextureFormat,
+    /// The history this frame's pass read, for [`Self::render_moved`]: the
+    /// index of its view, None when the frame took its own test.
+    moved_history: Option<usize>,
     layout: wgpu::BindGroupLayout,
     history_layout: wgpu::BindGroupLayout,
     /// Made while the scene's depth is jittered, let go once it is not.
@@ -376,6 +456,87 @@ pub(crate) fn skip(primitives: &mut [ClippedPrimitive]) {
             p.clip_rect = egui::Rect::NOTHING;
         }
     }
+}
+
+/// [`LabelDepth::render_moved`]'s pipelines (`fs_moved_*`).
+struct Moved {
+    pipeline: wgpu::RenderPipeline,
+    steady_pipeline: wgpu::RenderPipeline,
+}
+
+/// The labels' vertices, as [`Vertex`] lays them out.
+const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 5] =
+    wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32, 4 => Float32x2];
+
+/// The entry points' name for a surface of `format`: egui's colours are in
+/// gamma space, written as they are or turned linear for an sRGB target.
+fn framebuffer(format: wgpu::TextureFormat) -> &'static str {
+    if format.is_srgb() {
+        "linear_framebuffer"
+    } else {
+        "gamma_framebuffer"
+    }
+}
+
+/// The surface's target: egui's blend, premultiplied alpha.
+fn surface_target(format: wgpu::TextureFormat) -> wgpu::ColorTargetState {
+    wgpu::ColorTargetState {
+        format,
+        blend: Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        }),
+        write_mask: wgpu::ColorWrites::ALL,
+    }
+}
+
+/// A pipeline of the labels' shader: its vertex and fragment `entries`.
+fn label_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    label: &str,
+    groups: &[Option<&wgpu::BindGroupLayout>],
+    entries: (&str, &str),
+    targets: &[Option<wgpu::ColorTargetState>],
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: groups,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(entries.0),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES,
+            })],
+            compilation_options: Default::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(entries.1),
+            targets,
+            compilation_options: Default::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -469,72 +630,22 @@ impl LabelDepth {
                 count: None,
             }],
         });
-        // egui's: premultiplied alpha
-        let surface = wgpu::ColorTargetState {
-            format,
-            blend: Some(wgpu::BlendState {
-                color: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                alpha: wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-            }),
-            write_mask: wgpu::ColorWrites::ALL,
-        };
-        let make = |label: &str, groups: &[Option<&wgpu::BindGroupLayout>], entry: &str, targets: &[Option<wgpu::ColorTargetState>]| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: groups,
-                immediate_size: 0,
-            });
-            device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some("vs_main"),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Uint32, 3 => Float32],
-                    })],
-                    compilation_options: Default::default(),
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(entry),
-                    targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let framebuffer = if format.is_srgb() {
-            "linear_framebuffer"
-        } else {
-            "gamma_framebuffer"
-        };
-        let pipeline = make(
+        let pipeline = label_pipeline(
+            device,
+            &module,
             "labels",
             &[Some(&layout), Some(&texture_layout)],
-            &format!("fs_main_{framebuffer}"),
-            &[Some(surface.clone())],
+            ("vs_main", &format!("fs_main_{}", framebuffer(format))),
+            &[Some(surface_target(format))],
         );
-        let steady_pipeline = make(
+        let steady_pipeline = label_pipeline(
+            device,
+            &module,
             "labels steady",
             &[Some(&layout), Some(&texture_layout), Some(&history_layout)],
-            &format!("fs_steady_{framebuffer}"),
+            ("vs_main", &format!("fs_steady_{}", framebuffer(format))),
             &[
-                Some(surface),
+                Some(surface_target(format)),
                 Some(wgpu::ColorTargetState {
                     format: HISTORY_FORMAT,
                     blend: Some(HISTORY_BLEND),
@@ -545,6 +656,11 @@ impl LabelDepth {
         LabelDepth {
             pipeline,
             steady_pipeline,
+            moved: None,
+            module,
+            texture_layout,
+            format,
+            moved_history: None,
             layout,
             history_layout,
             history: None,
@@ -591,6 +707,7 @@ impl LabelDepth {
         self.indices.clear();
         self.draws.clear();
         self.steady_frame = None;
+        self.moved_history = None;
         let steady = view.steady.filter(|_| self.steady_enabled);
         if steady.is_none() {
             // no jitter (none, FXAA, SMAA, MSAA): the frame's own test
@@ -769,13 +886,31 @@ impl LabelDepth {
             }
             None => pass.set_pipeline(&self.pipeline),
         }
+        self.draw(&mut pass, bind_group, egui, true);
+        drop(pass);
+        self.moved_history = None;
+        if let Some(frame) = self.steady_frame
+            && let Some(history) = &mut self.history
+        {
+            self.moved_history = Some(1 - history.write);
+            history.written = Some(frame);
+            history.write = 1 - history.write;
+        }
+    }
+
+    /// The prepared meshes, in order, with `bind_group` and the textures of
+    /// `egui`; `warn`: a missing texture is logged (once a frame, by the
+    /// frame's own pass).
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>, bind_group: &wgpu::BindGroup, egui: &egui_wgpu::Renderer, warn: bool) {
         pass.set_bind_group(0, bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buffer.slice(..));
         pass.set_index_buffer(self.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         let (mut scissor, mut bound) = (None, None);
         for draw in &self.draws {
             let Some(texture) = egui.texture(&draw.texture) else {
-                log::warn!("label texture missing: {:?}", draw.texture);
+                if warn {
+                    log::warn!("label texture missing: {:?}", draw.texture);
+                }
                 continue;
             };
             if scissor.replace(draw.scissor) != Some(draw.scissor) {
@@ -787,13 +922,81 @@ impl LabelDepth {
             }
             pass.draw_indexed(draw.indices.clone(), draw.base_vertex, 0..1);
         }
-        drop(pass);
-        if let Some(frame) = self.steady_frame
-            && let Some(history) = &mut self.history
-        {
-            history.written = Some(frame);
-            history.write = 1 - history.write;
+    }
+
+    /// The labels [`Self::render`] drew this frame, drawn again over
+    /// `target` (frame generation's frame, in the surface's format), each
+    /// where that frame has it: moved by the camera half the way back to
+    /// the last frame (`Vertex::shift`), the scene's avatars and objects
+    /// being moved the same way by the interpolation. Each fragment shows
+    /// the part the scene left this frame at the place it was drawn, read
+    /// from there: what hid or showed a label hides or shows it the same,
+    /// and its glass, read at the same place too, carries the blurred scene
+    /// that was under it. The history is read as the frame's pass read it,
+    /// never written. False when nothing was drawn (no labels this frame).
+    pub fn render_moved(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        egui: &egui_wgpu::Renderer,
+    ) -> bool {
+        // (its pipelines draw into the surface's format; its view of `target`
+        // is the default one)
+        if self.bind_group.is_none() || !self.any() || target.texture().format() != self.format {
+            return false;
         }
+        if self.moved.is_none() {
+            let groups = [Some(&self.layout), Some(&self.texture_layout)];
+            let steady_groups = [Some(&self.layout), Some(&self.texture_layout), Some(&self.history_layout)];
+            let fragment = |kind: &str| format!("fs_moved_{kind}{}", framebuffer(self.format));
+            self.moved = Some(Moved {
+                pipeline: label_pipeline(
+                    device,
+                    &self.module,
+                    "labels moved",
+                    &groups,
+                    ("vs_moved", &fragment("")),
+                    &[Some(surface_target(self.format))],
+                ),
+                steady_pipeline: label_pipeline(
+                    device,
+                    &self.module,
+                    "labels moved steady",
+                    &steady_groups,
+                    ("vs_moved", &fragment("steady_")),
+                    &[Some(surface_target(self.format))],
+                ),
+            });
+        }
+        let (Some(moved), Some((_, bind_group))) = (&self.moved, &self.bind_group) else {
+            return false;
+        };
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("world labels moved"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        match self.moved_history.zip(self.history.as_ref()) {
+            Some((read, history)) => {
+                pass.set_pipeline(&moved.steady_pipeline);
+                pass.set_bind_group(2, &history.reads[read], &[]);
+            }
+            None => pass.set_pipeline(&moved.pipeline),
+        }
+        self.draw(&mut pass, bind_group, egui, false);
+        true
     }
 }
 
@@ -839,6 +1042,7 @@ mod tests {
             size: [8, 8],
             jitter: Vec2::ZERO,
             steady: None,
+            to_last: Mat4::IDENTITY,
         };
         let mesh = |vertices| {
             vec![ClippedPrimitive {
@@ -906,6 +1110,7 @@ mod tests {
             size: [800, 600],
             jitter: Vec2::ZERO,
             steady: None,
+            to_last: Mat4::IDENTITY,
         }
     }
 
@@ -1213,5 +1418,148 @@ mod tests {
         assert_eq!(scissor(clip, 1.5, [800, 600]), Some([0, 31, 151, 569]));
         assert_eq!(scissor(Rect::NOTHING, 1.0, [800, 600]), None);
         assert_eq!(scissor(Rect::EVERYTHING, 1.0, [800, 600]), Some([0, 0, 800, 600]));
+    }
+
+    /// `render_moved` makes its pipelines at its first use, from these
+    /// names: one missing would only show on a frame generated with labels.
+    #[test]
+    fn the_moved_entry_points_are_there_for_both_framebuffers() {
+        let module = naga::front::wgsl::parse_str(include_str!("shaders/labels.wgsl")).expect("the shader parses");
+        let has = |name: &str| module.entry_points.iter().any(|e| e.name == name);
+        assert!(has("vs_moved"));
+        for format in [wgpu::TextureFormat::Bgra8Unorm, wgpu::TextureFormat::Bgra8UnormSrgb] {
+            for kind in ["", "steady_"] {
+                let name = format!("fs_moved_{kind}{}", framebuffer(format));
+                assert!(has(&name), "{name}");
+            }
+        }
+        // the vertex buffer's last attribute is the shift `vs_moved` reads
+        let moved = module.entry_points.iter().find(|e| e.name == "vs_moved").expect("checked");
+        assert_eq!(moved.function.arguments.len(), VERTEX_ATTRIBUTES.len());
+        assert_eq!(
+            VERTEX_ATTRIBUTES.last().map(|a| (a.offset, a.format)),
+            Some((std::mem::offset_of!(Vertex, shift) as u64, wgpu::VertexFormat::Float32x2))
+        );
+    }
+
+    /// The view of [`view`] after the camera moved from `eye` looking
+    /// along `toward`: its view-projection.
+    fn camera(eye: Vec3, toward: Vec3) -> Mat4 {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 800.0 / 600.0, 0.1);
+        proj * glam::camera::rh::view::look_at_mat4(eye, eye + toward, Vec3::Z)
+    }
+
+    /// Where `vp` draws `at` on the 800 x 600 surface, in pixels (y down).
+    fn pixel(vp: Mat4, at: Vec3) -> Vec2 {
+        let c = vp * at.extend(1.0);
+        Vec2::new((c.x / c.w * 0.5 + 0.5) * 800.0, (0.5 - c.y / c.w * 0.5) * 600.0)
+    }
+
+    /// `view` with the last frame's camera at `last` (the renderer's
+    /// `camera_reproj`).
+    fn after(last: Mat4) -> LabelView {
+        let mut v = view();
+        v.to_last = (last.as_dmat4() * v.view_proj.as_dmat4().inverse()).as_mat4();
+        v
+    }
+
+    fn ndc(vp: Mat4, at: Vec3) -> Vec3 {
+        let c = vp * at.extend(1.0);
+        c.truncate() / c.w
+    }
+
+    #[test]
+    fn the_generated_frame_has_a_point_half_way_to_its_last_place() {
+        // the camera turned, then moved sideways and back: near and far
+        // points move apart, each half its own way back
+        for last in [
+            camera(Vec3::ZERO, Vec3::new(1.0, 0.08, 0.02)),
+            camera(Vec3::new(0.0, -0.4, 0.1), Vec3::X),
+            camera(Vec3::new(-0.3, 0.2, 0.0), Vec3::new(1.0, -0.05, 0.0)),
+        ] {
+            let v = after(last);
+            for at in [Vec3::new(3.0, 0.5, 0.3), Vec3::new(40.0, -6.0, 2.0), Vec3::new(9.0, 2.0, -1.0)] {
+                let (now, was) = (pixel(v.view_proj, at), pixel(last, at));
+                let shift = half_way_back(v.to_last, ndc(v.view_proj, at), v.size);
+                assert!(
+                    (now + shift).distance((now + was) * 0.5) < 1e-2,
+                    "{at}: {shift} from {now} toward {was}"
+                );
+            }
+        }
+        let still = view();
+        assert_eq!(
+            half_way_back(still.to_last, ndc(still.view_proj, Vec3::new(3.0, 0.5, 0.3)), still.size),
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
+    fn a_point_the_last_camera_had_behind_it_does_not_move() {
+        // the camera stepped past the point and turned round
+        let v = after(camera(Vec3::new(5.0, 0.0, 0.0), Vec3::X));
+        assert_eq!(
+            half_way_back(v.to_last, ndc(v.view_proj, Vec3::new(3.0, 0.1, 0.0)), v.size),
+            Vec2::ZERO
+        );
+        let mut broken = view();
+        broken.to_last = Mat4::from_cols_array(&[f32::NAN; 16]);
+        assert_eq!(half_way_back(broken.to_last, Vec3::new(0.1, 0.2, 0.01), broken.size), Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_label_moves_whole_by_its_points_shift_in_whole_pixels() {
+        let last = camera(Vec3::ZERO, Vec3::new(1.0, 0.1, 0.03));
+        let v = after(last);
+        let (near, far) = (Vec3::new(5.0, 0.0, 1.0), Vec3::new(40.0, 3.0, 1.0));
+        let mut primitives = labels(&[Some(far), Some(near), None]);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, &v, &mut vertices, &mut indices, &mut draws);
+        // the square before any mark and the one after `None` stand
+        // nowhere: drawn where they are
+        for (square, at) in [(0, None), (1, Some(far)), (2, Some(near)), (3, None)] {
+            let shifts: Vec<_> = vertices.iter().filter(|v| square_of(v) == square).map(|v| v.shift).collect();
+            assert!(!shifts.is_empty(), "square {square}");
+            assert!(shifts.iter().all(|s| *s == shifts[0]), "square {square} moves whole");
+            let want = at.map_or(Vec2::ZERO, |at| ((pixel(last, at) - pixel(v.view_proj, at)) * 0.5).round());
+            assert_eq!(Vec2::from(shifts[0]), want, "square {square}");
+            assert!(shifts[0].iter().all(|c| c.fract() == 0.0), "square {square}: whole pixels");
+        }
+        // (the camera's turn moves both a fair way: the test means something)
+        assert!(Vec2::from(vertices.iter().find(|v| square_of(v) == 2).map(|v| v.shift).unwrap_or_default()).length() > 5.0);
+    }
+
+    #[test]
+    fn each_point_of_a_line_moves_by_its_own_shift() {
+        // the camera moved sideways: the line's near end moves more
+        let last = camera(Vec3::new(0.0, 0.5, 0.0), Vec3::X);
+        let v = after(last);
+        let (a, b) = (Vec3::new(2.0, -0.5, 0.0), Vec3::new(30.0, -0.5, 0.0));
+        let ctx = egui::Context::default();
+        let [pa, pb] = [a, b].map(|p| pixel(v.view_proj, p));
+        let mut output = ctx.run_ui(Default::default(), |_| {
+            world_line_at(&ctx, a, b);
+            ctx.layer_painter(egui::LayerId::background())
+                .line_segment([pos2(pa.x, pa.y), pos2(pb.x, pb.y)], egui::Stroke::new(1.0, Color32::WHITE));
+            crate::end_world_labels(&ctx);
+        });
+        output.textures_delta.clear();
+        let mut primitives = ctx.tessellate(output.shapes, output.pixels_per_point);
+        let end = crate::ui_world::take_end(&mut primitives);
+        primitives.truncate(end);
+        let (mut vertices, mut indices, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+        collect(&mut primitives, &v, &mut vertices, &mut indices, &mut draws);
+        let end_shift = |p: Vec2| {
+            let nearest = vertices
+                .iter()
+                .min_by(|x, y| Vec2::from(x.pos).distance(p).total_cmp(&Vec2::from(y.pos).distance(p)))
+                .expect("the line is drawn");
+            Vec2::from(nearest.shift)
+        };
+        for (end, at) in [(pa, a), (pb, b)] {
+            let want = (pixel(last, at) - pixel(v.view_proj, at)) * 0.5;
+            assert!(end_shift(end).distance(want) < 0.5, "{at}: {} against {want}", end_shift(end));
+        }
+        assert!(end_shift(pa).length() > 2.0 * end_shift(pb).length(), "the near end moves more");
     }
 }

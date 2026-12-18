@@ -3350,6 +3350,8 @@ pub(crate) struct Backend {
     /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
     /// test modes of AURORA_FG_PROTO.
     frame_gen: Option<crate::frame_gen::FrameGen>,
+    /// Its world labels moved to the generated frame's moment (fg_labels.rs).
+    fg_labels: crate::fg_labels::FgLabels,
     /// Frame generation is not available on this device (not Vulkan).
     frame_gen_refused: bool,
     /// The last change of the window's size: frame generation pauses while
@@ -7832,6 +7834,7 @@ impl Backend {
             motion_debug,
             lights_debug,
             frame_gen,
+            fg_labels: Default::default(),
             frame_gen_refused: false,
             frame_gen_resized: None,
             fg_release_owed: None,
@@ -15270,7 +15273,7 @@ impl Backend {
                 .as_mut()
                 .filter(|_| snapshot.is_none() && !external_output && !self.external)
             {
-                fg.present(&self.device, &self.queue, index);
+                fg.present(&self.device, &self.queue, index, None);
                 stats.presented = true;
             }
             let captured = capture.and_then(|capture| self.read_capture(capture, false));
@@ -21742,7 +21745,7 @@ impl Backend {
         // only: nothing is generated, `fg_on` false)
         let fg_frame = (fg_held.is_some() || (fg_presented && fg_on)) && dlss_cmds.is_some() && self.ui_blur.is_none();
         if fg_frame {
-            if let Some(fg) = &self.fg {
+            if let Some(fg) = &mut self.fg {
                 fg.copy_hudless(&self.device, &mut encoder, &surface_view);
             }
             prof.mark("fg hudless");
@@ -21884,6 +21887,7 @@ impl Backend {
                         size,
                         jitter: depth_jitter,
                         steady: label_steady,
+                        to_last: Mat4::from_cols_array_2d(&main.motion_reproj),
                     },
                 );
             } else {
@@ -21971,6 +21975,20 @@ impl Backend {
             }
         } else if labels_end > 0 && ui.is_some() && self.label_depth.any() {
             self.label_depth.render(&mut encoder, &surface_view, &self.egui);
+            // frame generation: the window's image with the world labels,
+            // before the HUD attachments and the windows, to draw them on
+            // the generated frame where it has them (fg_labels.rs). Not
+            // under a modal's blur: its whole frame is interface
+            if self.ui_blur.is_none() && crate::fg_labels::enabled() {
+                if let FrameTarget::Offscreen(window) = &surface_tex
+                    && self.frame_gen.as_ref().is_some_and(|fg| fg.generated_picture().is_some())
+                {
+                    self.fg_labels.capture(&self.device, &mut encoder, window, index, self.lost.get());
+                }
+                if fg_frame && let Some(fg) = &mut self.fg {
+                    fg.copy_labelled(&self.device, &mut encoder, &surface_view, self.lost.get());
+                }
+            }
         }
         if !f.rlva_overlays.is_empty() {
             self.rlva_overlays
@@ -22376,7 +22394,12 @@ impl Backend {
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("DLSS FG present"),
             });
-            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated);
+            // (its world labels moved onto it first: fg_labels.rs)
+            let moved = fg_generated
+                && fg
+                    .moved_target(&self.device, &mut encoder)
+                    .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
+            fg.present_into(&self.device, &mut encoder, &held.texture, fg_generated, moved);
             fg_cmds.push(encoder.finish());
             if fg_ran {
                 fg_cmds.extend(fg.encode_dump(&self.device));
@@ -22389,7 +22412,10 @@ impl Backend {
                 label: Some("DLSS FG for the presenter"),
             });
             if fg_generated && let Some(shown) = fg.shown() {
-                fg.present_into(&self.device, &mut encoder, shown, true);
+                let moved = fg
+                    .moved_target(&self.device, &mut encoder)
+                    .is_some_and(|target| self.label_depth.render_moved(&self.device, &mut encoder, target, &self.egui));
+                fg.present_into(&self.device, &mut encoder, shown, true, moved);
             }
             fg.for_presenter(&mut encoder, fg_generated);
             fg_cmds.push(encoder.finish());
@@ -22450,6 +22476,15 @@ impl Backend {
                 // MetalFX's frame between this one and the last, after
                 // every pass of the frame (metalfx_fg.rs)
                 extra_cmds.extend(self.frame_gen.as_mut().into_iter().flat_map(|fg| fg.take_commands(index)));
+                // then the world labels drawn on the generated frame where
+                // it has them, for its present (fg_labels.rs)
+                if let Some(generated) = self.frame_gen.as_ref().and_then(|fg| fg.generated_picture())
+                    && let Some(commands) = self.fg_labels.encode_moved(&self.device, index, generated, |encoder, target| {
+                        self.label_depth.render_moved(&self.device, encoder, target, &self.egui)
+                    })
+                {
+                    extra_cmds.push(commands);
+                }
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
                     && span_begin.is_some()
@@ -22618,7 +22653,7 @@ impl Backend {
                             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                                 label: Some("DLSS FG present real"),
                             });
-                            fg.present_into(&self.device, &mut encoder, &t.texture, false);
+                            fg.present_into(&self.device, &mut encoder, &t.texture, false, false);
                             crate::device_lost::submit_tracked(&self.lost, &self.queue, index, std::iter::once(encoder.finish()));
                             fg.presented_generated += 1;
                             fg.presented_real += 1;
@@ -22667,12 +22702,16 @@ impl Backend {
             .as_mut()
             .filter(|_| snapshot.is_none() && !external_output && !self.external)
         {
-            fg.present(&self.device, &self.queue, index);
+            fg.present(&self.device, &self.queue, index, self.fg_labels.shown(index));
             stats.presented = true;
             // (the real image reaches the screen later: the pacing thread's
             // mean delay added)
             let added = fg.added_latency_ms();
             stats.input_ms = input_at.map(|at| at.elapsed().as_secs_f32() * 1000.0 + added);
+        }
+        // (its labels' copies go with frame generation's own images)
+        if window_frame && self.frame_gen.as_ref().is_none_or(|fg| !fg.presenting()) {
+            self.fg_labels.free();
         }
         if window_frame {
             self.publish_fg_status(if cfg!(windows) { fg_on } else { fg_linux });
