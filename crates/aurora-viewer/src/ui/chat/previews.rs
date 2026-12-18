@@ -27,9 +27,11 @@
 //! from the menu is saved in the settings.
 
 use super::{LineEnv, Seg, segments, web_target};
+use crate::link_preview::video_save::{Command as SaveCommand, Outcome as SaveOutcome, Phase as SavePhase, Progress as SaveProgress};
 use crate::link_preview::{self as lp, Content, Failure, Place, Start, Target};
 use crate::theme::Palette;
 use crate::ui::web_view::WebView;
+use crate::ui::widgets;
 use crate::world::{ChatLine, Origin};
 use egui::{Color32, RichText, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -53,10 +55,10 @@ const MAX_CARDS: usize = 3;
 const MAX_ENTRIES: usize = 48;
 /// Downloads at once.
 const MAX_IN_FLIGHT: usize = 4;
-/// A video's card is wider than a picture's by this.
-const VIDEO_EXTRA: f32 = 20.0;
-/// Width of a video playing in its card, against the card's.
-const PLAYING_SCALE: f32 = 1.375;
+/// Start a video once most of its picture is visible. Keep it playing
+/// through small shifts at the edge of the scroll area.
+const AUTOPLAY_START_VISIBLE: f32 = 0.5;
+const AUTOPLAY_KEEP_VISIBLE: f32 = 0.15;
 const BUTTON: f32 = 26.0;
 const PLAY: f32 = 56.0;
 /// The player window's default width, and the height of its title bar
@@ -143,6 +145,7 @@ impl Shown {
 }
 
 enum Entry {
+    Post(lp::PostInfo, Option<Shown>),
     /// Asked for, waiting for a download slot.
     Queued,
     Loading,
@@ -153,8 +156,12 @@ enum Entry {
         thumbnail: Option<Shown>,
         /// Width over height of the video.
         aspect: f32,
-        /// A video file, not a YouTube video.
+        /// A direct clip or hosted video. YouTube has its own player.
         clip: Option<lp::Clip>,
+    },
+    OversizedVideo {
+        clip: lp::Clip,
+        size: u64,
     },
     Failed(Failure),
 }
@@ -165,6 +172,29 @@ struct Cached {
     used: u64,
 }
 
+#[test]
+fn refreshing_a_failed_preview_uses_the_normal_queue_once() {
+    let mut previews = Previews::default();
+    let url = "https://www.reddit.com/comments/demo123/";
+    let target = Target::Page(lp::Service::Reddit);
+    previews.cache.insert(
+        url.to_owned(),
+        Cached {
+            entry: Entry::Failed(Failure::Unavailable),
+            used: 1,
+        },
+    );
+    let ctx = egui::Context::default();
+    previews.refresh(url, &ctx);
+    assert!(!previews.cache.contains_key(url));
+    previews.request(url, &target, true, 2);
+    previews.refresh(url, &ctx);
+    previews.request(url, &target, true, 2);
+    assert!(matches!(previews.cache[url].entry, Entry::Queued));
+    assert!(matches!(previews.queue.front(), Some((link, Target::Page(lp::Service::Reddit), true)) if link == url));
+    assert_eq!(previews.queue.len(), 1);
+}
+
 /// A video playing, in its card or in the player window.
 struct Playing {
     key: u64,
@@ -172,16 +202,66 @@ struct Playing {
     title: String,
     web: WebView,
     window: bool,
+    /// Last pass and whether the originating card fits the embedded player.
+    inline_target: Option<(u64, bool)>,
+    muted: bool,
+    automatic: bool,
+    native_video: bool,
+    tiktok: bool,
+    tiktok_original: bool,
     /// The pass its card last drew it in.
     drawn: u64,
     /// Width over height of the video: the card and the window keep it.
     aspect: f32,
+    /// Minimum width of the provider's player, when it imposes one.
+    minimum_width: f32,
     /// The window was given the video's shape since this video started
     /// playing in it.
     fitted: bool,
     /// What the player window adds around the picture (its title bar), as
     /// last measured: its edges keep the picture's shape while dragged.
     chrome: Vec2,
+}
+
+impl Playing {
+    fn tiktok_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        if !self.tiktok || self.tiktok_original {
+            return;
+        }
+        let Some(post) = lp::Clip::of(&self.link).and_then(|clip| clip.tiktok_post()) else {
+            return;
+        };
+        if let Some(failure) = lp::tiktok_failure(&self.web.location) {
+            ui.label(match failure {
+                lp::TikTokFailure::Playback => aurora_i18n::tr!("ui-chat-preview-tiktok-unavailable"),
+                lp::TikTokFailure::RateLimited => aurora_i18n::tr!("ui-chat-preview-tiktok-rate-limited"),
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let size = Vec2::splat(28.0);
+            let in_aurora = aurora_i18n::tr!("ui-chat-preview-tiktok-open-here");
+            if widgets::glass_action_icon(ui, p, "app-window-filled", in_aurora, size, p.ink)
+                .on_hover_text(in_aurora)
+                .clicked()
+            {
+                // Start a fresh top-level document so the old iframe cannot
+                // remain in the player while the publisher page loads.
+                self.web = WebView::default();
+                self.web.navigate(&post);
+                self.tiktok_original = true;
+                self.window = true;
+                self.inline_target = None;
+                let work = crate::ui::layout::work_area(ui.ctx());
+                crate::ui::widgets::size_floater(ui.ctx(), PLAYER_WINDOW, tiktok_post_window_size(work.size()));
+            }
+            if widgets::glass_action_icon(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open"), size, p.ink)
+                .on_hover_text(link_tip(&post, false))
+                .clicked()
+            {
+                open_preview_in_system_browser(ui.ctx(), &post);
+            }
+        });
+    }
 }
 
 /// What the player needs of the app: the media plugins, the browser's
@@ -198,15 +278,15 @@ impl WebEnv {
     /// Draw the player. The plugin's browser starts muted
     /// (MediaPluginCEF::mCurVolume), so it gets the volume every frame: the
     /// plugin sends it only when it changes.
-    fn show(&self, web: &mut WebView, ui: &mut egui::Ui, p: &Palette, size: Vec2) {
-        web.show(ui, p, self.paths.as_ref(), &self.browser, None, size);
-        if let Some(plugin) = web.plugin_mut() {
-            plugin.set_volume(self.volume);
+    fn show(&self, player: &mut Playing, ui: &mut egui::Ui, p: &Palette, size: Vec2) {
+        player.web.show(ui, p, self.paths.as_ref(), &self.browser, None, size);
+        if let Some(plugin) = player.web.plugin_mut() {
+            plugin.set_volume(if player.muted { 0.0 } else { self.volume });
         }
     }
 }
 
-type Answer = (String, Result<Content, Failure>);
+type Answer = (String, Option<u64>, Result<Content, Failure>);
 
 /// The previews of the Conversations window (part of `ChatUi`).
 pub struct Previews {
@@ -221,6 +301,8 @@ pub struct Previews {
     /// A site whose previews the resident hid from a card's menu, for the
     /// app to add to the settings.
     pub hide_site: Option<String>,
+    /// The persisted autoplay preference changed from a card's menu.
+    pub autoplay_change: Option<bool>,
     /// `AURORA_DEMO_PREVIEW_PLAY=card|window`: the first video card drawn
     /// plays there by itself.
     pub demo_play: Option<lp::Player>,
@@ -236,9 +318,14 @@ pub struct Previews {
     clients: Option<(reqwest::Client, reqwest::Client)>,
     /// Messages whose preview was asked for (their "Show" clicked).
     asked: HashSet<u64>,
+    adult_asked: HashSet<u64>,
+    /// Changing this generation cancels adult fetches and invalidates late answers.
+    adult_generation: tokio::sync::watch::Sender<u64>,
     hidden: HashSet<u64>,
     /// Blurred pictures clicked.
     revealed: HashSet<u64>,
+    /// A card explicitly stopped while it remains visible.
+    stopped: Option<(u64, u64)>,
     playing: Option<Playing>,
     lightbox: Option<Lightbox>,
     /// Ctrl+W of Conversations' window outside, taken for the picture at
@@ -258,6 +345,7 @@ impl Default for Previews {
             demo: false,
             web: None,
             hide_site: None,
+            autoplay_change: None,
             demo_play: None,
             open_settings: false,
             cache: HashMap::new(),
@@ -268,8 +356,11 @@ impl Default for Previews {
             runtime: None,
             clients: None,
             asked: HashSet::new(),
+            adult_asked: HashSet::new(),
+            adult_generation: tokio::sync::watch::channel(0).0,
             hidden: HashSet::new(),
             revealed: HashSet::new(),
+            stopped: None,
             playing: None,
             lightbox: None,
             close_asked: None,
@@ -329,6 +420,21 @@ fn megabytes(bytes: u64) -> String {
 }
 
 impl Previews {
+    pub fn configure(&mut self, settings: &lp::Settings, adult_allowed: bool) {
+        let adult_enabled = settings.adult_previews && adult_allowed;
+        if self.settings.adult_previews && !adult_enabled {
+            self.adult_generation
+                .send_modify(|generation| *generation = generation.wrapping_add(1));
+            self.queue.retain(|(url, _, _)| !lp::adult_link(url));
+            self.cache.retain(|url, _| !lp::adult_link(url));
+            for key in self.adult_asked.drain() {
+                self.revealed.remove(&key);
+            }
+        }
+        self.settings.clone_from(settings);
+        self.settings.adult_previews = adult_enabled;
+    }
+
     /// A native minimize event can arrive while no player UI is being drawn.
     pub fn set_volume(&mut self, volume: f32) {
         if let Some(web) = &mut self.web {
@@ -337,7 +443,7 @@ impl Previews {
         if let Some(player) = &mut self.playing
             && let Some(plugin) = player.web.plugin_mut()
         {
-            plugin.set_volume_immediate(volume);
+            plugin.set_volume_immediate(if player.muted { 0.0 } else { volume });
         }
     }
 
@@ -364,15 +470,15 @@ impl Previews {
     /// Before the conversation's editor and shortcuts receive keys.
     pub(super) fn lightbox_keys(&mut self, ctx: &egui::Context) {
         let owner = egui::Id::unique("conversations");
+        let lightbox = owner.with("image_enlargement");
         let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
         let asked = self.close_asked.take() == Some(frame);
         if self.enlarged()
             && (asked
                 || (ctx.memory(|m| m.top_modal_layer()).is_none()
-                    && (crate::ui::close_key::take(ctx, egui::Id::unique("conversations"))
-                        || (ctx
-                            .top_layer_id()
-                            .is_none_or(|layer| layer.id == owner || layer.id == owner.with("image_enlargement"))
+                    && (crate::ui::close_key::take(ctx, owner)
+                        || ((ctx.top_layer_id().is_none_or(|layer| layer.id == owner || layer.id == lightbox)
+                            || ctx.memory(|m| m.has_focus(lightbox.with("canvas"))))
                             && ctx.input_mut(|i| {
                                 i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
                                     || i.consume_key(egui::Modifiers::COMMAND, egui::Key::W)
@@ -409,6 +515,10 @@ impl Previews {
 
     /// Keep the image within its owning conversation, including when resized.
     pub(super) fn lightbox(&mut self, ctx: &egui::Context, p: &Palette, bounds: Option<egui::Rect>) {
+        if !self.settings.adult_previews && self.lightbox.as_ref().is_some_and(|view| lp::adult_link(&view.url)) {
+            self.close_lightbox(ctx);
+            return;
+        }
         let Some(bounds) = bounds else {
             self.close_lightbox(ctx);
             return;
@@ -420,7 +530,7 @@ impl Previews {
 
     fn enlarge(&mut self, ctx: &egui::Context, url: &str, trusted_only: bool, window: bool) {
         let Some(Cached {
-            entry: Entry::Picture(shown),
+            entry: Entry::Picture(shown) | Entry::Post(_, Some(shown)),
             ..
         }) = self.cache.get(url)
         else {
@@ -456,10 +566,20 @@ impl Previews {
     /// Answers in, downloads out; the player of a card no longer drawn
     /// stops. Once per frame, before the lines are drawn.
     pub fn update(&mut self, ctx: &egui::Context) {
-        while let Ok((url, result)) = self.rx.try_recv() {
+        while let Ok((url, generation, result)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
+            if generation.is_some_and(|g| g != *self.adult_generation.borrow()) {
+                continue;
+            }
             let entry = match result {
                 Ok(Content::Picture(p)) => Entry::Picture(Shown::new(ctx, &url, p)),
+                Ok(Content::Post(post, picture)) => Entry::Post(
+                    post,
+                    picture.map(|(picture, source)| Shown {
+                        source: Some(source),
+                        ..Shown::new(ctx, &url, picture)
+                    }),
+                ),
                 Ok(Content::Page {
                     picture,
                     source,
@@ -477,12 +597,13 @@ impl Previews {
                     clip: None,
                 },
                 Ok(Content::Clip(c)) => Entry::Video {
-                    title: String::new(),
-                    channel: String::new(),
+                    title: c.title,
+                    channel: c.channel,
                     thumbnail: c.thumbnail.map(|p| Shown::new(ctx, &url, p)),
                     aspect: c.aspect.unwrap_or(DEFAULT_ASPECT),
                     clip: Some(c.clip),
                 },
+                Ok(Content::OversizedVideo { clip, size }) => Entry::OversizedVideo { clip, size },
                 Err(f) => Entry::Failed(f),
             };
             if let Some(c) = self.cache.get_mut(&url) {
@@ -548,7 +669,30 @@ impl Previews {
         self.queue.push_back((url.to_owned(), target.clone(), trusted_only));
     }
 
+    fn can_refresh(&self, url: &str) -> bool {
+        self.playing.as_ref().is_none_or(|playing| playing.link != url)
+            && self.cache.get(url).is_some_and(|cached| {
+                matches!(
+                    cached.entry,
+                    Entry::Post(..) | Entry::Video { .. } | Entry::Failed(Failure::Unavailable)
+                )
+            })
+    }
+
+    fn refresh(&mut self, url: &str, ctx: &egui::Context) {
+        if self.can_refresh(url) {
+            self.cache.remove(url);
+            ctx.request_repaint();
+        }
+    }
+
     fn start(&mut self, url: String, target: Target, trusted_only: bool) {
+        let adult_request = lp::adult_link(&url).then(|| {
+            let mut cancel = self.adult_generation.subscribe();
+            let generation = *cancel.borrow_and_update();
+            (generation, cancel)
+        });
+        let generation = adult_request.as_ref().map(|(generation, _)| *generation);
         if let Some(c) = self.cache.get_mut(&url) {
             c.entry = Entry::Loading;
         }
@@ -556,7 +700,8 @@ impl Previews {
             // made here, no network; a "loading…" file never arrives
             if !url.rsplit('/').next().unwrap_or("").starts_with("loading") {
                 self.in_flight += 1;
-                let _ = self.tx.send((url.clone(), lp::demo(&target, &url)));
+                let result = lp::demo(&target, &url);
+                let _ = self.tx.send((url, generation, result));
             }
             return;
         }
@@ -584,18 +729,25 @@ impl Previews {
         let tx = self.tx.clone();
         self.in_flight += 1;
         rt.spawn(async move {
-            let result = match &target {
-                Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
-                Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
-                // nothing reaches the site before it plays
-                Target::Clip(clip) => Ok(Content::Clip(lp::ClipInfo {
-                    clip: clip.clone(),
-                    thumbnail: None,
-                    aspect: None,
-                })),
-                Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
+            let fetch = async {
+                let content = match &target {
+                    Target::Picture => lp::fetch_picture(&client, &url).await.map(Content::Picture),
+                    Target::Video(v) => lp::fetch_video(&client, v).await.map(Content::Video),
+                    Target::Clip(clip) => lp::fetch_clip(&client, clip).await.map(Content::Clip),
+                    Target::Page(_) => lp::fetch_page(&client, &url, trusted_only).await,
+                }?;
+                Ok(lp::check_video_preview_size(&client, content).await)
             };
-            let _ = tx.send((url, result));
+            let result = if let Some((_, mut cancel)) = adult_request {
+                tokio::select! {
+                    biased;
+                    _ = cancel.changed() => Err(Failure::Unavailable),
+                    result = fetch => result,
+                }
+            } else {
+                fetch.await
+            };
+            let _ = tx.send((url, generation, result));
         });
     }
 
@@ -609,16 +761,10 @@ impl Previews {
         if line.origin != Origin::Live {
             return 0.0;
         }
-        let w = self.settings.size.width();
-        links(text)
+        let has_preview = links(text)
             .iter()
-            .filter_map(|url| lp::decide(&self.settings, self.place, sender(line), url).map(|(target, _)| (url, target)))
-            .map(|(url, target)| match target {
-                // a Gyazo page may lead to a video capture
-                Target::Picture | Target::Page(_) if !matches!(self.cache.get(url).map(|c| &c.entry), Some(Entry::Video { .. })) => w,
-                _ => w + VIDEO_EXTRA,
-            })
-            .fold(0.0, f32::max)
+            .any(|url| lp::decide(&self.settings, self.place, sender(line), url).is_some());
+        if has_preview { self.settings.size.width() } else { 0.0 }
     }
 
     /// A video of the viewer's own choosing may play in the player window:
@@ -647,8 +793,15 @@ impl Previews {
             title: title.to_owned(),
             web,
             window: true,
+            inline_target: None,
+            muted: false,
+            automatic: false,
+            native_video: false,
+            tiktok: false,
+            tiktok_original: false,
             drawn: 0,
             aspect: DEFAULT_ASPECT,
+            minimum_width: 0.0,
             fitted: false,
             chrome: Vec2::new(0.0, TITLE_BAR),
         });
@@ -671,12 +824,22 @@ impl Previews {
     /// longer drawn (conversation closed or changed, scrolled away) stops.
     /// Every frame, from the app.
     pub fn player_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        if self.image_window.as_mut().is_some_and(|view| view.window(ctx, p)) {
+        if self
+            .image_window
+            .as_mut()
+            .is_some_and(|view| (!self.settings.adult_previews && lp::adult_link(&view.url)) || view.window(ctx, p))
+        {
             self.image_window = None;
         }
         let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
-        if self.playing.as_ref().is_some_and(|v| !v.window && pass > v.drawn + 2) {
+        if self.playing.as_ref().is_some_and(|v| {
+            (!self.settings.adult_previews && lp::adult_link(&v.link))
+                || (!v.window && (pass > v.drawn + 2 || (v.automatic && !self.settings.autoplay_video)))
+        }) {
             self.playing = None;
+        }
+        if self.stopped.is_some_and(|(_, seen)| pass.saturating_sub(seen) > 2) {
+            self.stopped = None;
         }
         let Some(v) = self.playing.as_mut().filter(|v| v.window) else {
             return;
@@ -690,21 +853,61 @@ impl Previews {
             v.title.clone()
         };
         let mut open = true;
-        let (mut browser, mut copy_link, mut settings) = (false, false, false);
+        let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
-        let default = window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8);
+        let can_dock = !v.tiktok_original && v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
+        let dock_height = if can_dock { 27.0 } else { 0.0 };
+        let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
+        let default = if v.tiktok_original {
+            tiktok_post_window_size(work.size())
+        } else {
+            window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8)
+        }
+        .max(minimum);
         let pos = work.center() - default * 0.5;
-        let body = crate::ui::widgets::Floater::new(PLAYER_WINDOW, title, pos, default)
+        let browser_tip = link_tip(&v.link, false);
+        let copy_tip = link_tip(&v.link, true);
+        let mut floater = crate::ui::widgets::Floater::new(PLAYER_WINDOW, title, pos, default);
+        if v.native_video {
+            floater = floater.action(
+                if v.muted { "volume-off" } else { "volume" },
+                sound_action(v.muted),
+                &mut toggle_sound,
+            );
+        }
+        floater = floater
             .action("settings-filled", aurora_i18n::tr!("ui-chat-preview-settings"), &mut settings)
-            .action("external-link-filled", &link_tip(&v.link, false), &mut browser)
-            .action("link-filled", &link_tip(&v.link, true), &mut copy_link)
-            .flush_body()
-            .keep_aspect(v.aspect, v.chrome)
-            .show(ctx, p, &mut open, |ui| {
-                let size = ui.available_size().max(Vec2::splat(64.0));
-                web.show(&mut v.web, ui, p, size);
-                size
-            });
+            .action("external-link-filled", &browser_tip, &mut browser)
+            .action("link-filled", &copy_tip, &mut copy_link)
+            .flush_body();
+        if v.tiktok_original {
+            // The browser surface follows the floater's size, including when
+            // a drag makes it smaller than the previous frame's surface.
+            floater = floater.steady_size();
+        } else {
+            floater = floater.keep_aspect(v.aspect, v.chrome);
+        }
+        floater.min_size = floater.min_size.max(minimum);
+        let body = floater.show(ctx, p, &mut open, |ui| {
+            if can_dock {
+                let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), dock_height), egui::Sense::hover());
+                let button = row.shrink2(Vec2::new(8.0, 2.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(button), |ui| {
+                    dock = ui.small_button(aurora_i18n::tr!("ui-chat-preview-dock")).clicked();
+                });
+            }
+            v.tiktok_actions(ui, p);
+            let mut size = ui.available_size();
+            if v.native_video {
+                size.y -= ui.spacing().interact_size.y;
+            }
+            let size = size.max(Vec2::splat(64.0));
+            web.show(v, ui, p, size);
+            if v.native_video {
+                native_video_control(ui, &mut v.web);
+            }
+            size
+        });
         // the window keeps the video's shape (#848): its edges hold it at
         // every frame of a drag (#941); outside a drag its height follows
         // its width when another video starts in it, or when the title
@@ -721,6 +924,7 @@ impl Previews {
             v.chrome = (outer.size() - body).max(Vec2::ZERO);
         }
         if let (Some(_), Some(outer)) = (body, outer)
+            && !v.tiktok_original
             && !ctx.input(|i| i.pointer.any_down())
             && !crate::ui::widgets::floater_minimized(ctx, PLAYER_WINDOW)
         {
@@ -731,14 +935,25 @@ impl Previews {
             } else {
                 (outer.width().max(160.0), work.height() * 0.8)
             };
-            let want = window_size(width, v.chrome, v.aspect, max_height);
+            let want = window_size(width, v.chrome, v.aspect, max_height).max(minimum);
             if (want - outer.size()).abs().max_elem() > 1.5 {
                 crate::ui::widgets::size_floater(ctx, PLAYER_WINDOW, want);
             }
             v.fitted = true;
         }
+        if dock {
+            continue_in_chat(v, ctx, pass);
+        }
+        if toggle_sound {
+            v.muted = !v.muted;
+            v.automatic = false;
+        }
         if browser {
-            super::open_web_link(ctx, &v.link);
+            if v.tiktok {
+                open_preview_in_system_browser(ctx, &v.link);
+            } else {
+                super::open_web_link(ctx, &v.link);
+            }
         }
         if copy_link {
             ctx.copy_text(v.link.clone());
@@ -747,6 +962,7 @@ impl Previews {
             self.open_settings = true;
         }
         if !open {
+            self.stopped = Some((v.key, pass));
             self.playing = None;
         }
     }
@@ -763,6 +979,21 @@ fn window_size(width: f32, chrome: Vec2, aspect: f32, max_height: f32) -> Vec2 {
         picture = ((max_height - chrome.y).max(90.0) * aspect).max(160.0 - chrome.x);
     }
     Vec2::new((picture + chrome.x).round(), (chrome.y + picture / aspect).round())
+}
+
+fn tiktok_post_window_size(work: Vec2) -> Vec2 {
+    // The original is TikTok's desktop page, including its navigation and
+    // post details. Leave the portrait ratio to the embedded player.
+    (work * 0.9).min(Vec2::new(920.0, 720.0)).round()
+}
+
+#[test]
+fn tiktok_post_has_room_for_the_desktop_page_and_fits_the_screen() {
+    assert_eq!(tiktok_post_window_size(Vec2::new(1440.0, 900.0)), Vec2::new(920.0, 720.0));
+    for screen in [Vec2::new(1440.0, 900.0), Vec2::new(800.0, 640.0), Vec2::new(360.0, 400.0)] {
+        let size = tiktok_post_window_size(screen);
+        assert!(size.x <= screen.x && size.y <= screen.y);
+    }
 }
 
 /// A video's size in a card `width` wide: within a square of that side, as
@@ -803,6 +1034,9 @@ pub(super) fn text<'a>(pv: Option<&Previews>, line: &ChatLine, text: &'a str, wi
             let Some((_, start)) = lp::decide(&pv.settings, pv.place, sender(line), url) else {
                 return false;
             };
+            if lp::blurred_until_clicked(url) {
+                return false;
+            }
             let k = key(line, url);
             if pv.hidden.contains(&k) || (start == Start::Ask && !pv.asked.contains(&k)) {
                 return false;
@@ -865,9 +1099,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
         hidden_line(ui, p, pv, k);
         return;
     }
-    if start == Start::Ask && !pv.asked.contains(&k) {
-        if ask_card(ui, p, url, target, width + VIDEO_EXTRA) {
-            pv.asked.insert(k);
+    let asked = if lp::adult_link(url) { &mut pv.adult_asked } else { &mut pv.asked };
+    if start == Start::Ask && !asked.contains(&k) {
+        if ask_card(ui, p, url, target, width) {
+            asked.insert(k);
         }
         return;
     }
@@ -887,11 +1122,10 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
     let resp = match (&cached.entry, target) {
         (Entry::Queued | Entry::Loading, Target::Picture | Target::Page(_)) => placeholder(ui, p, Vec2::new(width, (width * 0.75).round())),
         (Entry::Queued | Entry::Loading, Target::Video(_) | Target::Clip(_)) => {
-            let w = width + VIDEO_EXTRA;
-            placeholder(ui, p, Vec2::new(w, (w * 9.0 / 16.0).round()))
+            placeholder(ui, p, Vec2::new(width, (width * 9.0 / 16.0).round()))
         }
         (Entry::Picture(shown), _) => {
-            let out = picture(ui, p, shown, url, width, blur);
+            let out = picture(ui, p, shown, url, width, blur, false);
             if !blur && pv.demo && pv.demo_zoom.as_deref() == Some("links") {
                 let button = BUTTON.min((out.resp.rect.width() - 32.0) / 5.0);
                 note_link_hover(
@@ -936,19 +1170,108 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
             }
             out.resp
         }
-        // a YouTube video, a clip, or the clip a Gyazo page leads to
+        (Entry::Post(post, image), _) => {
+            let mut reveal = false;
+            let reddit = matches!(target, Target::Page(lp::Service::Reddit));
+            let mut reddit_picture = None;
+            let frame = egui::Frame::new()
+                .fill(p.raised)
+                .corner_radius(ui.visuals().window_corner_radius)
+                .inner_margin(10)
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    if reddit {
+                        if !post.channel.is_empty() {
+                            ui.label(RichText::new(&post.channel).size(11.5).color(p.muted));
+                        }
+                        if ui.link(RichText::new(&post.title).strong()).clicked() {
+                            open_preview_in_system_browser(ui.ctx(), url);
+                        }
+                        if ui.link(aurora_i18n::tr!("ui-chat-preview-open-reddit")).clicked() {
+                            open_preview_in_system_browser(ui.ctx(), url);
+                        }
+                    } else {
+                        ui.label(RichText::new(&post.title).strong().color(p.ink));
+                        if !post.channel.is_empty() {
+                            ui.label(RichText::new(&post.channel).size(11.5).color(p.muted));
+                        }
+                    }
+                    if !post.summary.is_empty() {
+                        if pv.place == Place::Group && pv.settings.blur_groups && !pv.revealed.contains(&k) {
+                            reveal |= ui.small_button(aurora_i18n::tr!("ui-chat-preview-show")).clicked();
+                        } else {
+                            ui.label(RichText::new(&post.summary).color(p.ink));
+                        }
+                    }
+                    if !reddit && crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
+                        super::open_web_link(ui.ctx(), url);
+                    }
+                    if reddit && let Some(image) = image {
+                        reddit_picture = Some(picture(ui, p, image, url, width, blur, !image.animated()));
+                    }
+                });
+            if let Some(image) = image {
+                let out = reddit_picture.unwrap_or_else(|| picture(ui, p, image, url, width, blur, false));
+                match out.action {
+                    Some(Action::Reveal) => reveal = true,
+                    Some(Action::Copy) => clipboard::request(ui.ctx(), &image.copy),
+                    Some(Action::CopyLink) => ui.ctx().copy_text(url.to_owned()),
+                    Some(Action::Open) if reddit => open_preview_in_system_browser(ui.ctx(), url),
+                    Some(Action::Open) => super::open_web_link(ui.ctx(), url),
+                    Some(Action::Enlarge) => enlarge = true,
+                    Some(Action::Window) => window = true,
+                    Some(Action::Hide) => {
+                        pv.hidden.insert(k);
+                    }
+                    None => {}
+                }
+                if reveal {
+                    pv.revealed.insert(k);
+                }
+                out.resp
+            } else {
+                if reveal {
+                    pv.revealed.insert(k);
+                }
+                frame.response
+            }
+        }
+        // A hosted video, a direct clip, or a clip found on a service page.
         (Entry::Video { .. }, _) => {
-            let video = match target {
-                Target::Video(video) => Some(video.clone()),
-                _ => None,
-            };
-            video_card(ui, p, pv, k, url, video.as_ref(), width + VIDEO_EXTRA);
+            video_card(ui, p, pv, k, url, target, width, start == Start::Load && !blur);
+            return;
+        }
+        (Entry::OversizedVideo { clip, size }, _) => {
+            let id = egui::Id::unique(("save_chat_video", k));
+            let limit = megabytes(lp::MAX_VIDEO_PREVIEW_BYTES);
+            let bytes = megabytes(*size);
+            let title = aurora_i18n::tr!("ui-chat-preview-large-video", size = bytes.as_str());
+            let note = aurora_i18n::tr!("ui-chat-preview-large-video-open", limit = limit.as_str());
+            compact_card(ui, p, width, "player-play-filled", &title, &note, |ui| {
+                if crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
+                    open_preview_in_system_browser(ui.ctx(), url);
+                }
+                if let Some(source) = clip.download_url() {
+                    video_save_button(ui, p, id, source);
+                }
+            });
+            show_video_save(ui, p, id);
             return;
         }
         (Entry::Failed(Failure::TooLarge(size)), _) => {
             let size = *size;
-            too_large(ui, p, url, size, width + VIDEO_EXTRA);
+            too_large(ui, p, url, size, width);
             return;
+        }
+        (Entry::Failed(Failure::Unavailable), Target::Page(_) | Target::Clip(_)) => {
+            let row = ui.horizontal(|ui| {
+                ui.label(RichText::new(aurora_i18n::tr!("ui-chat-preview-unavailable")).color(p.muted));
+                ui.small_button(aurora_i18n::tr!("ui-chat-preview-retry")).clicked()
+            });
+            if row.inner {
+                pv.refresh(url, ui.ctx());
+            }
+            row.response
         }
         // not a picture, unavailable: the link stays a link
         _ => return,
@@ -956,7 +1279,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
     if enlarge || window {
         pv.enlarge(ui.ctx(), url, trusted_only, window);
     }
-    card_menu(&resp, p, pv, k, url);
+    card_menu(&resp, p, pv, k, url, false, false);
 }
 
 /// Exercise the actual hovered Copy button, including platform clipboard delivery.
@@ -1058,7 +1381,7 @@ fn paint_icon(painter: &egui::Painter, icon: &str, rect: egui::Rect, color: Colo
     super::thread::paint_icon(painter, icon, rect, color);
 }
 
-/// A square button over a picture; true when clicked.
+/// A square button over media; true when clicked.
 fn overlay_button(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, icon: &str, tip: &str) -> bool {
     let resp = ui.interact(
         rect,
@@ -1074,12 +1397,13 @@ fn overlay_button(ui: &mut egui::Ui, p: &Palette, rect: egui::Rect, icon: &str, 
         egui::Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
         p.ink,
     );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.on_hover_text(tip).clicked()
 }
 
 /// A picture's card: the picture (or its blur), the GIF mark, and the
 /// buttons while hovered.
-fn picture(ui: &mut egui::Ui, p: &Palette, shown: &Shown, url: &str, width: f32, blur: bool) -> PictureOut {
+fn picture(ui: &mut egui::Ui, p: &Palette, shown: &Shown, url: &str, width: f32, blur: bool, opens_post: bool) -> PictureOut {
     let size = shown.fit(width);
     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
     let radius = ui.visuals().window_corner_radius;
@@ -1144,6 +1468,9 @@ fn picture(ui: &mut egui::Ui, p: &Palette, shown: &Shown, url: &str, width: f32,
             ("external-link-filled", link_tip(url, false), Action::Open),
             ("link-filled", link_tip(url, true), Action::CopyLink),
         ] {
+            if opens_post && matches!(act, Action::Window) {
+                continue;
+            }
             let b = egui::Rect::from_min_size(egui::pos2(x, y), Vec2::splat(button));
             if overlay_button(ui, p, b, icon, &tip) {
                 action = Some(act);
@@ -1152,12 +1479,20 @@ fn picture(ui: &mut egui::Ui, p: &Palette, shown: &Shown, url: &str, width: f32,
         }
     }
     if action.is_none() && resp.clicked() {
-        action = Some(Action::Enlarge);
+        action = Some(if opens_post { Action::Open } else { Action::Enlarge });
     }
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::ZoomIn)
-        .on_hover_text(aurora_i18n::tr!("ui-chat-preview-enlarge"));
+    let resp = if opens_post {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(link_tip(url, false))
+    } else {
+        resp.on_hover_cursor(egui::CursorIcon::ZoomIn)
+            .on_hover_text(aurora_i18n::tr!("ui-chat-preview-enlarge"))
+    };
     PictureOut { resp, action }
+}
+
+fn open_preview_in_system_browser(ctx: &egui::Context, url: &str) {
+    crate::ui::context::request(ctx, crate::ui::context::CtxAction::OpenUrlExternal(url.to_owned()));
 }
 
 fn link_tip(url: &str, copy: bool) -> String {
@@ -1275,8 +1610,12 @@ fn too_large(ui: &mut egui::Ui, p: &Palette, url: &str, size: Option<u64>, width
 /// A YouTube video (`video`) or a clip: its picture with the play button,
 /// its title and channel (a clip: its site); playing, the player in place of
 /// the picture with its buttons under it.
-fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, video: Option<&lp::Video>, width: f32) {
+fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, target: &Target, width: f32, allow_autoplay: bool) {
     let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
+    let video = match target {
+        Target::Video(video) => Some(video),
+        _ => None,
+    };
     let Some(Cached {
         entry: Entry::Video {
             title,
@@ -1292,40 +1631,58 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     };
     let aspect = *aspect;
     let clip = clip.clone();
+    let minimum_width = clip.as_ref().map_or(0.0, lp::Clip::minimum_width);
+    let provider_click = clip.as_ref().is_some_and(lp::Clip::requires_player_click);
+    let native_video = clip.as_ref().is_some_and(lp::Clip::native_video);
+    let tiktok = clip.as_ref().is_some_and(lp::Clip::is_tiktok);
+    let download = clip.as_ref().and_then(lp::Clip::download_url);
+    let save_id = egui::Id::unique(("save_chat_video", k));
     if clip.is_none() && video.is_none() {
         return;
     }
     let title = if title.is_empty() {
-        if clip.is_some() {
-            aurora_i18n::tr!("ui-chat-preview-clip")
+        if let Some(clip) = &clip {
+            clip.fallback_title()
         } else {
-            aurora_i18n::tr!("ui-chat-preview-video")
+            aurora_i18n::tr!("ui-chat-preview-video").to_owned()
         }
-        .to_owned()
     } else {
         title.clone()
     };
     let channel = match (&clip, channel.is_empty()) {
-        (Some(_), _) => lp::host(url).unwrap_or_default(),
+        (Some(_), true) => lp::host(url).unwrap_or_default(),
+        (Some(_), false) => format!("{channel} · {}", lp::host(url).unwrap_or_default()),
         (None, true) => "YouTube".to_owned(),
         (None, false) => format!("{channel} · YouTube"),
     };
-    let here = pv.playing.as_ref().filter(|v| v.key == k).map(|v| v.window);
-    let width = if here == Some(false) {
-        (width * PLAYING_SCALE).min(ui.available_width().max(width))
-    } else {
-        width
-    };
+    let active = pv.playing.as_ref().filter(|v| v.key == k);
+    let here = active.map(|v| v.window);
+    // Provider minimums apply only while using that provider in the chat.
+    // A clip coming into view must not resize its own card by starting.
+    let playing_width = width.max(minimum_width).min(ui.available_width().max(width));
+    let fits_inline = active.is_none_or(|v| !v.tiktok_original)
+        && video_size(playing_width, aspect).x >= active.map_or(minimum_width, |v| v.minimum_width);
+    let width = if here == Some(false) { playing_width } else { width };
     // the video in its own shape; the card no narrower than its text needs
     let size = video_size(width, aspect);
-    let card_width = size.x.max(MIN_VIDEO_CARD.min(width));
+    let reddit_post = matches!(target, Target::Page(lp::Service::Reddit));
+    let card_width = if reddit_post {
+        width
+    } else {
+        size.x.max(MIN_VIDEO_CARD.min(width))
+    };
     // the player's buttons show while the pointer is over the card (#848)
     let hover_id = ui.scope_id().with(("video_card_hover", k));
     let last = ui.ctx().data(|d| d.get_temp::<egui::Rect>(hover_id));
     let over = last.is_some_and(|r| ui.rect_contains_pointer(r));
     let shown = ui.ctx().animate_bool(hover_id, over);
+    let blur_poster = lp::blurred_until_clicked(url)
+        || (pv.place == Place::Group
+            && pv.settings.blur_groups
+            && (clip.as_ref().is_some_and(lp::Clip::hosted) || matches!(target, Target::Page(lp::Service::Imgur))));
     let mut play = false;
-    let (mut detach, mut stop, mut settings) = (false, false, false);
+    let mut visible = false;
+    let (mut detach, mut stop, mut settings, mut dock) = (false, false, false, false);
     let resp = egui::Frame::new()
         .fill(p.raised)
         .corner_radius(ui.visuals().window_corner_radius)
@@ -1334,6 +1691,13 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             ui.spacing_mut().item_spacing.y = 0.0;
             let (row, _) = ui.allocate_exact_size(Vec2::new(card_width, size.y), egui::Sense::hover());
             let area = egui::Rect::from_center_size(row.center(), size);
+            let visible_area = area.intersect(ui.clip_rect());
+            let visible_fraction = if visible_area.is_positive() {
+                visible_area.area() / area.area()
+            } else {
+                0.0
+            };
+            visible = visible_fraction > AUTOPLAY_START_VISIBLE;
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(area)
@@ -1341,8 +1705,10 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             );
             match (here, pv.playing.as_mut(), pv.web.as_ref()) {
                 (Some(false), Some(v), Some(web)) => {
-                    v.drawn = pass;
-                    web.show(&mut v.web, &mut child, p, size);
+                    if visible_fraction > AUTOPLAY_KEEP_VISIBLE || !v.automatic {
+                        v.drawn = pass;
+                    }
+                    web.show(v, &mut child, p, size);
                 }
                 _ => {
                     let ui = &mut child;
@@ -1356,7 +1722,8 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                                 sw: 0,
                                 se: 0,
                             };
-                            egui::Image::new(&t.frames[0].0)
+                            let texture = if blur_poster { &t.blurred } else { &t.frames[0].0 };
+                            egui::Image::new(texture)
                                 .uv(thumbnail_uv(t.size, aspect))
                                 .corner_radius(corners)
                                 .paint_at(ui, rect);
@@ -1403,13 +1770,29 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                         );
                         if resp
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .on_hover_text(aurora_i18n::tr!("ui-chat-preview-play"))
+                            .on_hover_text(if provider_click {
+                                aurora_i18n::tr!("ui-chat-preview-load-player")
+                            } else {
+                                aurora_i18n::tr!("ui-chat-preview-play")
+                            })
                             .clicked()
                         {
                             play = true;
                         }
                     }
                 }
+            }
+            if here == Some(false)
+                && let Some(v) = &mut pv.playing
+                && v.native_video
+            {
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    native_video_control(ui, &mut v.web);
+                    if crate::ui::widgets::icon_button(ui, p, if v.muted { "volume-off" } else { "volume" }, sound_action(v.muted), true) {
+                        v.muted = !v.muted;
+                    }
+                });
             }
             egui::Frame::new()
                 .inner_margin(egui::Margin {
@@ -1419,24 +1802,62 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     bottom: 10,
                 })
                 .show(ui, |ui| {
+                    if here == Some(false)
+                        && let Some(player) = pv.playing.as_mut().filter(|v| v.key == k)
+                    {
+                        player.tiktok_actions(ui, p);
+                    }
                     ui.horizontal(|ui| {
                         // room kept for the buttons while it plays here, so
                         // the title does not move when they appear
-                        let buttons = if here == Some(false) { 5.0 } else { 2.0 } * (20.0 + 6.0);
+                        let buttons = (match here {
+                            Some(false) => 5.0,
+                            Some(true) if fits_inline && visible => 3.0,
+                            _ => 2.0,
+                        } + if download.is_some() { 1.0 } else { 0.0 })
+                            * (20.0 + 6.0);
                         ui.vertical(|ui| {
                             ui.set_width((ui.available_width() - buttons).max(60.0));
                             ui.spacing_mut().item_spacing.y = 2.0;
-                            ui.add(egui::Label::new(RichText::new(&title).size(13.5).strong().color(p.ink)).truncate());
+                            let title = RichText::new(&title).size(13.5).strong();
+                            if reddit_post {
+                                let text = title.color(ui.visuals().hyperlink_color);
+                                if ui
+                                    .add(egui::Label::new(text).wrap().sense(egui::Sense::click()))
+                                    .on_hover_text(link_tip(url, false))
+                                    .clicked()
+                                {
+                                    open_preview_in_system_browser(ui.ctx(), url);
+                                }
+                            } else {
+                                ui.add(egui::Label::new(title.color(p.ink)).truncate());
+                            }
                             ui.add(egui::Label::new(RichText::new(&channel).size(11.5).color(p.muted)).truncate());
                         });
                         if shown > 0.01 {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.multiply_opacity(shown);
                                 if crate::ui::widgets::icon_button(ui, p, "external-link-filled", &link_tip(url, false), true) {
-                                    super::open_web_link(ui.ctx(), url);
+                                    if reddit_post || tiktok {
+                                        open_preview_in_system_browser(ui.ctx(), url);
+                                    } else {
+                                        super::open_web_link(ui.ctx(), url);
+                                    }
                                 }
                                 if crate::ui::widgets::icon_button(ui, p, "link-filled", &link_tip(url, true), true) {
                                     ui.ctx().copy_text(url.to_owned());
+                                }
+                                if let Some(source) = download {
+                                    video_save_button(ui, p, save_id, source);
+                                }
+                                if here == Some(true) && fits_inline && visible {
+                                    dock = crate::ui::widgets::icon_button(
+                                        ui,
+                                        p,
+                                        "messages-filled",
+                                        aurora_i18n::tr!("ui-chat-preview-dock"),
+                                        true,
+                                    );
                                 }
                                 if here != Some(false) {
                                     return;
@@ -1466,14 +1887,58 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                         }
                     });
                 });
+            if download.is_some() {
+                show_video_save(ui, p, save_id);
+            }
         })
         .response;
     ui.ctx().data_mut(|d| d.insert_temp(hover_id, resp.rect));
     if pv.demo && pv.demo_zoom.as_deref() == Some("links") {
         note_link_hover(ui, resp.rect, egui::pos2(resp.rect.right() - 18.0, resp.rect.bottom() - 26.0));
     }
-    let demo = pv.playing.is_none().then(|| pv.demo_play.take()).flatten();
-    if play || demo.is_some() {
+    if visible && let Some(v) = pv.playing.as_mut().filter(|v| v.key == k) {
+        v.inline_target = Some((pass, fits_inline));
+        if !fits_inline && !v.window {
+            v.window = true;
+            v.fitted = false;
+        }
+    }
+    let stopped = pv
+        .stopped
+        .filter(|(key, seen)| *key == k && pass.saturating_sub(*seen) <= 2)
+        .is_some();
+    if stopped && visible {
+        pv.stopped = Some((k, pass));
+    }
+    let demo = (pv.playing.is_none() && !lp::adult_link(url))
+        .then(|| pv.demo_play.take())
+        .flatten();
+    let automatic = !play
+        && demo.is_none()
+        && allow_autoplay
+        && visible
+        && pv.settings.autoplay_video
+        && pv.settings.player == lp::Player::InCard
+        && minimum_width == 0.0
+        && !provider_click
+        && !native_video
+        && pv.playing.is_none()
+        && !stopped
+        && video.is_none()
+        && crate::link_trust::classify(url) == crate::link_trust::Trust::Trusted
+        // Trusting the post does not allow an automatic media request to a
+        // different host that the resident has not trusted.
+        && download.is_none_or(|media| crate::link_trust::classify(media) == crate::link_trust::Trust::Trusted);
+    let needs_browser = play && minimum_width > 0.0 && {
+        let work = crate::ui::layout::work_area(ui.ctx());
+        minimum_width > work.width() || minimum_width / aspect + TITLE_BAR > work.height()
+    };
+    if needs_browser {
+        super::open_web_link(ui.ctx(), url);
+    } else if play || demo.is_some() || automatic {
+        if stopped {
+            pv.stopped = None;
+        }
         let mut options = pv.settings.player_options(aurora_i18n::language());
         // AURORA_DEMO_VIDEO_VOLUME=<0-100>: the level a video starts at,
         // as if kept from an earlier one
@@ -1487,30 +1952,231 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             web: {
                 let mut web = WebView::default();
                 match (&clip, video) {
-                    (Some(clip), _) => web.navigate(&clip.player_page(&options, k)),
+                    (Some(clip), _) => {
+                        let page = clip.player_page(&options, k);
+                        if native_video {
+                            web.navigate_video(&page);
+                        } else {
+                            web.navigate(&page);
+                        }
+                    }
                     (None, Some(video)) => web.navigate(&video.player_page(&options)),
                     (None, None) => {}
                 }
                 web
             },
-            window: demo.unwrap_or(pv.settings.player) == lp::Player::Window,
+            window: minimum_width > 0.0 || demo.unwrap_or(pv.settings.player) == lp::Player::Window,
+            inline_target: Some((pass, fits_inline)),
+            muted: false,
+            automatic,
+            native_video,
+            tiktok,
+            tiktok_original: false,
             drawn: pass,
             aspect,
+            minimum_width,
             fitted: false,
             chrome: Vec2::new(0.0, TITLE_BAR),
         });
+        ui.ctx().request_repaint();
+    }
+    if dock && let Some(v) = pv.playing.as_mut().filter(|v| v.key == k) {
+        continue_in_chat(v, ui.ctx(), pass);
     }
     if detach && let Some(v) = pv.playing.as_mut() {
         v.window = true;
+        v.automatic = false;
         v.fitted = false;
     }
     if stop {
+        pv.stopped = Some((k, pass));
         pv.playing = None;
     }
     if settings {
         pv.open_settings = true;
     }
-    card_menu(&resp, p, pv, k, url);
+    let right_click = ui.rect_contains_pointer(resp.rect) && ui.input(|input| input.pointer.secondary_clicked());
+    card_menu(&resp, p, pv, k, url, true, right_click);
+}
+
+fn continue_in_chat(player: &mut Playing, ctx: &egui::Context, pass: u64) {
+    let window = egui::Id::unique(PLAYER_WINDOW);
+    if crate::outside::wanted(ctx, window) {
+        crate::outside::want(ctx, window, false);
+    }
+    player.window = false;
+    player.drawn = pass;
+    ctx.request_repaint();
+}
+
+fn native_video_control(ui: &mut egui::Ui, web: &mut WebView) {
+    if let Some(plugin) = web.plugin_mut() {
+        let playing = plugin.status() == aurora_media::MediaStatus::Playing;
+        let label = if playing {
+            aurora_i18n::tr!("ui-chat-preview-pause")
+        } else {
+            aurora_i18n::tr!("ui-chat-preview-play")
+        };
+        if ui.small_button(label).clicked() {
+            if playing {
+                plugin.pause();
+            } else {
+                plugin.start(1.0);
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+enum VideoSaveStatus {
+    ChoosingFile,
+    Active(tokio::sync::watch::Sender<SaveCommand>, SaveProgress),
+    Finished(SaveOutcome),
+}
+
+fn video_save_label(outcome: SaveOutcome) -> &'static str {
+    use aurora_i18n::tr;
+    match outcome {
+        SaveOutcome::Saved => tr!("ui-chat-preview-video-saved"),
+        SaveOutcome::Cancelled => tr!("ui-chat-preview-save-cancelled"),
+        SaveOutcome::Exists => tr!("ui-chat-preview-video-exists"),
+        SaveOutcome::DiskFull => tr!("ui-chat-preview-save-disk-full"),
+        SaveOutcome::FileTooLarge => tr!("ui-chat-preview-save-file-too-large"),
+        SaveOutcome::FileError => tr!("ui-chat-preview-save-file-error"),
+        SaveOutcome::Unavailable => tr!("ui-chat-preview-save-unavailable"),
+        SaveOutcome::Changed => tr!("ui-chat-preview-save-changed"),
+        SaveOutcome::Offline => tr!("ui-chat-preview-save-connection"),
+        SaveOutcome::Idle => tr!("ui-chat-preview-save-idle"),
+    }
+}
+
+fn video_save_button(ui: &mut egui::Ui, p: &Palette, id: egui::Id, url: &str) {
+    let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(id));
+    let (tip, enabled) = match status {
+        Some(VideoSaveStatus::Finished(outcome)) => (video_save_label(outcome), true),
+        Some(_) => (aurora_i18n::tr!("ui-chat-preview-saving-video"), false),
+        None => (aurora_i18n::tr!("ui-chat-preview-save-video"), true),
+    };
+    if crate::ui::widgets::icon_button(ui, p, "download-filled", tip, enabled) {
+        save_video(ui.ctx().clone(), id, url.to_owned());
+    }
+}
+
+fn show_video_save(ui: &mut egui::Ui, p: &Palette, id: egui::Id) {
+    let Some(status) = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(id)) else {
+        return;
+    };
+    let VideoSaveStatus::Active(command, progress) = status else {
+        if let VideoSaveStatus::Finished(outcome) = status {
+            ui.label(video_save_label(outcome));
+        }
+        return;
+    };
+    let requested = *command.borrow();
+    let label = match (requested, progress.phase) {
+        (SaveCommand::Cancel, _) => aurora_i18n::tr!("ui-chat-preview-save-cancelling"),
+        (SaveCommand::Pause, _) => aurora_i18n::tr!("ui-chat-preview-save-paused"),
+        (_, SavePhase::Reconnecting) => aurora_i18n::tr!("ui-chat-preview-save-reconnecting"),
+        _ => aurora_i18n::tr!("ui-chat-preview-saving-video"),
+    };
+    ui.label(label);
+    let written = megabytes(progress.written);
+    if let Some(total) = progress.total.filter(|total| *total > 0) {
+        let length = megabytes(total);
+        let text = aurora_i18n::tr!("ui-chat-preview-save-progress", written = written.as_str(), total = length.as_str());
+        let width = ui.available_width();
+        ui.push_id(id, |ui| {
+            crate::ui::widgets::progress(ui, p, "video_save", progress.written as f32 / total as f32, width, &text, None);
+        });
+    } else if progress.written > 0 {
+        ui.label(written);
+    }
+    let enabled = requested != SaveCommand::Cancel;
+    ui.horizontal_wrapped(|ui| {
+        if progress.can_pause {
+            let (label, next) = if requested == SaveCommand::Pause {
+                (aurora_i18n::tr!("ui-chat-preview-save-resume"), SaveCommand::Run)
+            } else {
+                (aurora_i18n::tr!("ui-chat-preview-pause"), SaveCommand::Pause)
+            };
+            if ui.add_enabled(enabled, egui::Button::new(label).small()).clicked() {
+                let _ = command.send(next);
+            }
+        }
+        if ui
+            .add_enabled(enabled, egui::Button::new(aurora_i18n::tr!("common-cancel")).small())
+            .clicked()
+        {
+            let _ = command.send(SaveCommand::Cancel);
+        }
+    });
+}
+
+fn save_video(ctx: egui::Context, id: egui::Id, url: String) {
+    let start = ctx.data_mut(|data| {
+        if matches!(
+            data.get_temp::<VideoSaveStatus>(id),
+            Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..))
+        ) {
+            return false;
+        }
+        data.insert_temp(id, VideoSaveStatus::ChoosingFile);
+        true
+    });
+    if !start {
+        return;
+    }
+    std::thread::spawn(move || {
+        let name = reqwest::Url::parse(&url)
+            .ok()
+            .and_then(|url| {
+                let name = url.path_segments()?.next_back()?;
+                (!name.is_empty()
+                    && name.len() <= 100
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+                .then(|| name.to_owned())
+            })
+            .unwrap_or_else(|| "video.mp4".to_owned());
+        let result = rfd::FileDialog::new()
+            .set_title(aurora_i18n::tr!("ui-chat-preview-save-video"))
+            .set_file_name(name)
+            .save_file()
+            .map(|path| {
+                let (command, receiver) = tokio::sync::watch::channel(SaveCommand::Run);
+                let report = |progress| {
+                    ctx.data_mut(|data| data.insert_temp(id, VideoSaveStatus::Active(command.clone(), progress)));
+                    ctx.request_repaint();
+                };
+                report(SaveProgress {
+                    written: 0,
+                    total: None,
+                    can_pause: false,
+                    phase: SavePhase::Downloading,
+                });
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_or(SaveOutcome::FileError, |runtime| {
+                        runtime.block_on(lp::video_save::save(&url, &path, receiver, report))
+                    })
+            });
+        ctx.data_mut(|data| {
+            if let Some(outcome) = result {
+                data.insert_temp(id, VideoSaveStatus::Finished(outcome));
+            } else {
+                data.remove::<VideoSaveStatus>(id);
+            }
+        });
+        ctx.request_repaint();
+    });
+}
+
+fn sound_action(muted: bool) -> &'static str {
+    if muted {
+        aurora_i18n::tr!("ui-chat-preview-unmute")
+    } else {
+        aurora_i18n::tr!("ui-chat-preview-mute")
+    }
 }
 
 /// `AURORA_DEMO_VIDEO_VOLUME=<0-100>` (demo only): the player's starting level.
@@ -1527,14 +2193,51 @@ fn demo_video_volume() -> Option<u8> {
 
 /// Right click on a card: open, copy the link, hide this preview, hide the
 /// previews of its site.
-fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url: &str) {
+fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url: &str, video: bool, right_click: bool) {
     let site = lp::host(url).unwrap_or_default();
-    crate::ui::menu::context_menu(resp, p, |ui| {
+    let direct = pv
+        .cache
+        .get(url)
+        .and_then(|cached| match &cached.entry {
+            Entry::Video { clip: Some(clip), .. } => clip.download_url(),
+            _ => None,
+        })
+        .map(str::to_owned);
+    let status_id = egui::Id::unique(("save_chat_video", k));
+    crate::ui::menu::context_menu_also(resp, p, right_click, |ui| {
         if crate::ui::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
             super::open_web_link(ui.ctx(), url);
         }
         if crate::ui::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
             ui.ctx().copy_text(url.to_owned());
+        }
+        if pv.can_refresh(url) && crate::ui::menu::item(ui, p, "refresh", aurora_i18n::tr!("ui-chat-preview-retry")) {
+            pv.refresh(url, ui.ctx());
+        }
+        if let Some(url) = &direct {
+            let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(status_id));
+            if !matches!(status, Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..)))
+                && crate::ui::menu::item(ui, p, "download-filled", aurora_i18n::tr!("ui-chat-preview-save-video"))
+            {
+                save_video(ui.ctx().clone(), status_id, url.clone());
+            }
+        }
+        if video {
+            if crate::ui::menu::check(
+                ui,
+                p,
+                "player-play-filled",
+                aurora_i18n::tr!("ui-chat-preview-autoplay"),
+                pv.settings.autoplay_video,
+                true,
+            ) {
+                pv.settings.autoplay_video = !pv.settings.autoplay_video;
+                pv.stopped = None;
+                pv.autoplay_change = Some(pv.settings.autoplay_video);
+            }
+            if crate::ui::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ui-chat-preview-settings")) {
+                pv.open_settings = true;
+            }
         }
         crate::ui::menu::separator(ui, p);
         if crate::ui::menu::item(ui, p, "eye-off", aurora_i18n::tr!("ui-chat-preview-hide")) {
@@ -1551,7 +2254,7 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
             pv.hide_site = Some(site.clone());
         }
     });
-    super::line_menu::inline(resp);
+    super::line_menu::inline_popup(&resp.ctx, resp.id.with("context_menu"));
 }
 
 #[cfg(test)]
