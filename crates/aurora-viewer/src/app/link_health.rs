@@ -55,6 +55,8 @@ impl App {
     /// The session ended: a lost link offers to reconnect where the user was
     /// (a kick does not), a region restart keeps its own message.
     pub(super) fn on_disconnected(&mut self, reason: &str, lost: bool) {
+        // a full region's wait ends with the circuit (teleport_wait.rs)
+        self.world.teleport_wait_stop(crate::world::teleport_wait::Stop::SessionLost);
         self.session_ended();
         let restart = self.restart_disconnect();
         let place = if lost && restart.is_none() {

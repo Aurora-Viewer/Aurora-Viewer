@@ -8252,6 +8252,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
+| `AURORA_DEMO_TELEPORT_FULL[=<cap>]` | A neighbour refuses teleports as a full region for 90 s: "Wait for a spot" |
 | `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
 | `AURORA_DEMO_SLURLS=1\|offer` | Place links with their region rating badges, one region looked up |
@@ -12089,6 +12090,17 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   they are. `:accept` presses the prompt's first button at frame 760
   (the log shows `demo: the rating prompt accepted`); capture after about
   frame 1000 to see the arrival and its notice.
+- **`AURORA_DEMO_TELEPORT_FULL[=<cap>]`** (40 by default): a teleport to a
+  neighbouring region (the world map's Teleport on Boreal Lagoon) is refused
+  as a full region (AlertInfo `FullRegionTryAgain`) for 90 s after the
+  first refusal. The map shows `cap` avatars there, one fewer after 45 s
+  and two fewer after 90 s. The card "Region full" asks "… is full. Wait
+  for a spot to open?"; Wait turns it into "Waiting to teleport to", the
+  time waited and "39 / 40 avatars" (or "Checking…"). Expect one teleport
+  near the first minute that is still refused (the log shows `teleport
+  wait: … still full, cap Some(39)` with `RUST_LOG=aurora_viewer=debug`),
+  the clock going on, then a second one that arrives and closes the card.
+  Cancel, or a teleport of your own, ends the wait at once.
 - **`AURORA_DEMO_HOME=ok|refused|region|fail|udp|forbidden[:set]`**: the
   demo region answers World › Set Home to Here (also the right click of the
   home button). `ok` (the default): the capability keeps the place in whole
