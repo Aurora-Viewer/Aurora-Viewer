@@ -1971,6 +1971,12 @@ impl InventoryUi {
             return None;
         }
 
+        // the only selected row Ctrl-clicked away leaves `selected` set:
+        // nothing is selected, so no root entry
+        if self.selection.is_empty() {
+            return None;
+        }
+
         Some(root)
     }
 

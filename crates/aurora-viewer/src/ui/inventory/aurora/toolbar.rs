@@ -1221,6 +1221,7 @@ mod tests {
         let mut st = InventoryUi {
             browse: Uuid::from_u128(2),
             selected: Some(Uuid::from_u128(3)),
+            selection: [Uuid::from_u128(3)].into(),
             ..Default::default()
         };
         assert_eq!(st.new_folder_target(&inv, inv.root, Some(Layout::Wide)), (st.browse, false));
@@ -1232,6 +1233,13 @@ mod tests {
         // a list with no empty space left gives no other way to reach (#5827)
         let chosen = st.new_folder_target(&inv, inv.root, Some(Layout::Compact));
         assert_eq!(st.top_folder_target(&inv, inv.root, chosen), Some(inv.root));
+
+        // the only selected row Ctrl-clicked away: nothing is selected, so
+        // no root entry beside New folder
+        st.selection.clear();
+        assert_eq!(st.top_folder_target(&inv, inv.root, chosen), None);
+        st.selection.insert(Uuid::from_u128(3));
+
         // the explorer creates in the folder it shows: no second entry
         let shown = st.new_folder_target(&inv, inv.root, Some(Layout::Wide));
         assert_eq!(st.top_folder_target(&inv, inv.root, shown), None);
