@@ -273,16 +273,20 @@ or reuses someone's asset or its id.
   Copyright" and continuation lines included, no e-mail address); each
   licence is the header's ("only" only when the header says it, "or later",
   BSD, Boost, MIT, Beer-Ware; two notices when the header holds two). Compare
-  with the headers themselves (section 2).
+  with the headers themselves (section 2). A followed change that sits inside
+  a contributor tag of the source (`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`,
+  `<AW: …>`…) or that a reference viewer's commit credits to someone names
+  that person under the entry (`with changes by …`).
 - **A3 Port comment**: a new ported module or function names its viewer and
   its source (`Port of … (Second Life viewer, indra/…, originally …)`); a
   feature that follows Firestorm or Alchemy says which and why, where the two
   differ; a change that follows a behaviour without porting code names the
   class and its file. ➖ when nothing follows those viewers.
 - **A4 NOTICE.md**: an author other than Linden Research or The Phoenix
-  Firestorm Project is in "Authors of the ported code" with the Aurora files
-  that follow them; code under another licence has its section and its notice;
-  a renamed or moved file takes its credit along.
+  Firestorm Project, and every contributor a block names (`with changes by`),
+  is in "Authors of the ported code" with the Aurora files that follow them;
+  code under another licence has its section and its notice; a renamed or
+  moved file takes its credit along.
 - **A5 Dependencies and bundled files**: a `Cargo.lock` change comes with
   `THIRD-PARTY-LICENSES.md` regenerated, and a new licence with its line in
   `packaging/licenses/about.toml`; every font, image, sound or icon added

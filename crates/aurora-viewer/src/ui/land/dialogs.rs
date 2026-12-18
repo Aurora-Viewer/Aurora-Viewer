@@ -33,6 +33,14 @@ use aurora_net::{ParcelInfo, parcel_flags as pf};
 use egui::{RichText, Vec2};
 use uuid::Uuid;
 
+/// A text of the parcel read in full: Overview's "Read the covenant" and
+/// the description's "More".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    Covenant,
+    Description,
+}
+
 pub(super) enum Confirm {
     Deed,
     Release,
@@ -252,7 +260,7 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
         // the callbacks drop the highlight and send the parcel again so
         // its counts refresh
         world.land.unhighlight();
-        world.land.update(|_| {});
+        world.land.send_again();
     };
     match c {
         Confirm::Release => world
@@ -316,7 +324,9 @@ fn accept(c: Confirm, parcel: &ParcelInfo, world: &mut World) {
             info(world, aurora_i18n::tr!("ui-land-dialogs-objects-of-owners-returned").into());
             returned(world, RT_LIST, owners.iter().map(|o| o.id).collect());
         }
-        Confirm::ResetEnvironment => world.land.environment(|local_id| LandCommand::EnvironmentReset { local_id }),
+        Confirm::ResetEnvironment => world
+            .land
+            .environment(world.main_region, |local_id| LandCommand::EnvironmentReset { local_id }),
     }
 }
 
@@ -344,6 +354,12 @@ fn right_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 /// OK / Cancel (or Yes / No) at the bottom right; Some(true) for OK.
+/// The name typed before Deed or Abandon: the land's own, spaces and case
+/// aside. A land without a name takes none.
+fn typed_matches(typed: &str, name: &str) -> bool {
+    typed.trim().to_lowercase() == name.trim().to_lowercase()
+}
+
 fn buttons(ui: &mut egui::Ui, p: &Palette, ok: &str, cancel: &str, ok_enabled: bool) -> Option<bool> {
     let mut out = None;
     ui.add_space(6.0);
@@ -375,6 +391,40 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
             });
             (open && !done).then_some(Dialog::Message(msg))
         }
+        Dialog::Read(what) => {
+            let Some(parcel) = parcel else {
+                return;
+            };
+            let (title, text) = match what {
+                Reading::Covenant => (
+                    aurora_i18n::tr!("ui-land-overview-covenant"),
+                    world
+                        .land
+                        .covenant
+                        .as_ref()
+                        .filter(|c| c.handle == v.handle)
+                        .and_then(|c| c.text.clone())
+                        .unwrap_or_default(),
+                ),
+                Reading::Description => (aurora_i18n::tr!("ui-land-read-description"), parcel.desc.clone()),
+            };
+            let mut done = false;
+            let open = window(ctx, p, title, 560.0, |ui| {
+                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                    // selectable, as Firestorm's read-only text editors are (#5416)
+                    ui.add(
+                        egui::Label::new(RichText::new(&text).size(13.0).color(p.ink))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+                ui.add_space(6.0);
+                right_row(ui, |ui| {
+                    done = super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
+                });
+            });
+            (open && !done).then_some(Dialog::Read(what))
+        }
         Dialog::Confirm(c) => {
             let Some(parcel) = parcel else {
                 return;
@@ -397,6 +447,43 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                 }
                 Some(false) => None,
                 None => open.then_some(Dialog::Confirm(c)),
+            }
+        }
+        // Deed and Abandon on the Aurora window: the land's name typed
+        // first, so a slip of the mouse cannot give the land away (stricter
+        // than the reference viewers' OK / Cancel)
+        Dialog::Typed { action, mut typed } => {
+            let Some(parcel) = parcel else {
+                return;
+            };
+            let text = question(&action, &parcel, world);
+            let name = parcel.name.trim().to_owned();
+            let mut answer = None;
+            let open = window(ctx, p, aurora_i18n::tr!("common-about-land"), 440.0, |ui| {
+                ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.ink)).wrap());
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("ui-land-m-type-name", name = name.clone()))
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                ui.add_space(4.0);
+                super::super::widgets::text_field(ui, true, &mut typed, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(f32::INFINITY).hint_text(name.as_str())
+                });
+                let ok = match action {
+                    Confirm::Deed => aurora_i18n::tr!("common-deed"),
+                    _ => aurora_i18n::tr!("common-abandon-land"),
+                };
+                answer = buttons(ui, p, ok, aurora_i18n::tr!("common-cancel"), typed_matches(&typed, &name));
+            });
+            match answer {
+                Some(true) => {
+                    accept(action, &parcel, world);
+                    None
+                }
+                Some(false) => None,
+                None => open.then_some(Dialog::Typed { action, typed }),
             }
         }
         Dialog::GroupPicker => {
@@ -458,7 +545,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                             crate::ui::widgets::TextPolicy::Digits,
                         ),
                     );
-                    dim(ui, p, "heures");
+                    dim(ui, p, aurora_i18n::tr!("ui-land-m-unit-hours"));
                 });
                 answer = buttons(ui, p, aurora_i18n::tr!("common-ok"), aurora_i18n::tr!("common-cancel"), true);
             });
@@ -906,7 +993,7 @@ fn environment_picker(ui: &mut egui::Ui, p: &Palette, world: &mut World, f: &mut
             _ => (-1, -1),
         };
         let (track, flags) = (f.track, settings_flags(owner_mask));
-        world.land.environment(|local_id| LandCommand::EnvironmentApply {
+        world.land.environment(world.main_region, |local_id| LandCommand::EnvironmentApply {
             local_id,
             track,
             asset,
