@@ -18965,7 +18965,12 @@ checks; until a later layer fixes it, launch `gpu` with
 `VK_KHRONOS_VALIDATION_GPUAV_DESCRIPTOR_CHECKS=false`,
 `VK_KHRONOS_VALIDATION_GPUAV_POST_PROCESS_DESCRIPTOR_INDEXING=false` and
 `VK_KHRONOS_VALIDATION_GPUAV_BUFFER_ADDRESS_OOB=false`. Its other checks
-still run.
+still run. Neither value reaches the two Vulkan instances that wgpu does
+not create itself: in VR, the OpenXR runtime's, and on Windows with DLSS,
+the one made through Streamline (`dlss.rs`). On those the layer is not
+loaded and the viewer runs unchecked without saying so. Validate without
+VR, and on Windows with `AURORA_DLSS=0`; on Linux, DLSS's instance is
+wgpu's and is checked.
 
 ## Profiling
 
