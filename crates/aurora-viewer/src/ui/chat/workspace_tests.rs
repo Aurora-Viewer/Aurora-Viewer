@@ -3722,3 +3722,189 @@ fn an_emoji_of_the_picker_takes_the_caret_after_it() {
         );
     }
 }
+
+/// A conversation that comes in below the list's view is named at its edge
+/// in every style ("1" in the rail); the click brings its entry in sight
+/// without opening it, and the button goes.
+#[test]
+fn an_unread_conversation_out_of_the_list_is_named_at_its_edge() {
+    let kira = Uuid::from_u128(0x999);
+    for (style, width) in [
+        (ChatStyle::Aurora, 760.0),
+        (ChatStyle::Compact, 760.0),
+        (ChatStyle::Aurora, 460.0),
+        (ChatStyle::Bubbles, 760.0),
+        (ChatStyle::Legacy, 760.0),
+    ] {
+        let case = format!("{style:?} {width}");
+        let mut h = Harness::new(style);
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 400.0));
+        for n in 0..20 {
+            let id = Uuid::from_u128(0x100 + n);
+            h.world.social.names.insert(id, format!("Other {n}"));
+            h.world.conversation_line(id, line("Other", id, ChatKind::Im, "test"));
+        }
+        h.world.social.names.insert(JANE, "Jane".into());
+        h.world.social.names.insert(BOB, "Bob".into());
+        h.world.social.names.insert(kira, "Kira Vale".into());
+        h.world.conversation_line(kira, line("Kira Vale", kira, ChatKind::Im, "test"));
+        // the last of the list, read: nothing to tell
+        for s in &mut h.world.social.ims {
+            s.unread = 0;
+        }
+        h.st.select_tab(Some(JANE));
+        let label = if width < 500.0 {
+            "1".to_owned()
+        } else {
+            h.world.session_title(&kira)
+        };
+        assert!(label == "1" || label.contains("Kira"), "{case}: {label}");
+        // (the entry itself, in the rows below the view, is not painted)
+        let pills = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().filter(|t| t.source == label).count();
+        for _ in 0..20 {
+            h.frame(Vec::new());
+        }
+        let texts = h.settle();
+        let before = pills(&texts);
+        h.world.social.session_mut(kira).unread = 1;
+        for _ in 0..20 {
+            h.frame(Vec::new());
+        }
+        let texts = h.settle();
+        assert!(pills(&texts) > before, "{case}: named");
+        h.click(last(&texts, &label).center());
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(h.st.selected, Some(JANE), "{case}: not opened");
+        assert_eq!(h.world.social.session_mut(kira).unread, 1, "{case}: not read");
+        assert!(h.st.out_of_view.is_idle(), "{case}: in sight, the button goes");
+    }
+}
+
+/// Unread conversations above and below the part of the list in sight have
+/// a button each, at its two edges; each leads to its own side.
+#[test]
+fn unread_conversations_on_both_sides_have_a_button_each() {
+    let other = |n: u128| Uuid::from_u128(0x100 + n);
+    for (style, width) in [(ChatStyle::Aurora, 760.0), (ChatStyle::Aurora, 460.0), (ChatStyle::Legacy, 760.0)] {
+        let case = format!("{style:?} {width}");
+        let mut h = Harness::new(style);
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 400.0));
+        for n in 0..20 {
+            h.world.social.names.insert(other(n), format!("Other {n}"));
+            h.world.conversation_line(other(n), line("Other", other(n), ChatKind::Im, "test"));
+        }
+        for s in &mut h.world.social.ims {
+            s.unread = 0;
+        }
+        h.settle();
+        h.st.open(other(10));
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        h.world.social.session_mut(other(0)).unread = 1;
+        h.world.social.session_mut(other(19)).unread = 1;
+        for _ in 0..20 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(
+            h.st.out_of_view.targets(),
+            [Some(other(0)), Some(other(19))],
+            "{case}: one at each edge"
+        );
+        let label = |n: u128| if width < 500.0 { "1".to_owned() } else { format!("Other {n}") };
+        // the buttons are painted after the entries, the top one first
+        let texts = h.settle();
+        h.click(last(&texts, &label(19)).center());
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(h.st.out_of_view.targets(), [Some(other(0)), None], "{case}: the last one in sight");
+        let texts = h.settle();
+        h.click(last(&texts, &label(0)).center());
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        assert_eq!(
+            h.st.out_of_view.targets(),
+            [None, Some(other(19))],
+            "{case}: the first one in sight"
+        );
+    }
+}
+
+/// The window with twenty conversations, the first one shown, and the last
+/// `unread` of them unread, out of the view of its list.
+fn unread_below(style: ChatStyle, width: f32, unread: u128) -> Harness {
+    let mut h = Harness::new(style);
+    crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(width, 400.0));
+    for n in 0..20 {
+        let id = Uuid::from_u128(0x100 + n);
+        h.world.social.names.insert(id, format!("Other {n}"));
+        h.world.conversation_line(id, line("Other", id, ChatKind::Im, "test"));
+    }
+    h.world.social.names.insert(JANE, "Jane".into());
+    h.world.social.names.insert(BOB, "Bob".into());
+    h.st.select_tab(Some(JANE));
+    h.settle();
+    for s in &mut h.world.social.ims {
+        s.unread = 0;
+    }
+    for n in 20 - unread..20 {
+        h.world.social.session_mut(Uuid::from_u128(0x100 + n)).unread = 1;
+    }
+    for _ in 0..20 {
+        h.frame(Vec::new());
+    }
+    h
+}
+
+/// A press on the button that moves is not the entry's beneath it: no
+/// conversation is picked up. Under the pointer, its tooltip says who
+/// waits, not whose entry it covers.
+#[test]
+fn a_press_on_the_out_of_view_button_leaves_the_entry_beneath() {
+    for (style, width) in [(ChatStyle::Aurora, 760.0), (ChatStyle::Aurora, 460.0), (ChatStyle::Legacy, 760.0)] {
+        let case = format!("{style:?} {width}");
+        let mut h = unread_below(style, width, 1);
+        let texts = h.settle();
+        let label = if width < 500.0 { "1" } else { "Other 19" };
+        let at = last(&texts, label).center();
+        h.frame(vec![egui::Event::PointerMoved(at)]);
+        let mut tip = Vec::new();
+        for _ in 0..90 {
+            tip = h.frame(Vec::new());
+        }
+        // the tooltip has two lines: how many, then who
+        let tip: Vec<_> = tip.iter().filter(|t| t.source.contains('\n')).collect();
+        assert!(tip.iter().any(|t| t.source.ends_with("\nOther 19")), "{case}: who waits");
+        let press = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.frame(vec![press(at, true)]);
+        for step in 1..8 {
+            let to = at - egui::vec2(0.0, step as f32 * 6.0);
+            h.frame(vec![egui::Event::PointerMoved(to)]);
+            assert!(!h.st.reorder.carrying(), "{case}: no entry is carried");
+        }
+        h.frame(vec![press(at - egui::vec2(0.0, 42.0), false)]);
+        h.settle();
+        assert_eq!(h.st.selected, Some(JANE), "{case}: nothing opened");
+    }
+}
+
+/// The rail has room for one digit beside the arrow: past nine, "9+",
+/// painted whole.
+#[test]
+fn the_rail_counts_the_unread_out_of_view_up_to_nine() {
+    for (unread, label) in [(9, "9"), (10, "9+"), (12, "9+")] {
+        let mut h = unread_below(ChatStyle::Aurora, 460.0, unread);
+        let texts = h.settle();
+        let text = texts.iter().rev().find(|t| t.source == label).expect("the number is painted");
+        assert!(!text.cut, "{unread}: whole");
+    }
+}

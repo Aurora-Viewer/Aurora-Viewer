@@ -6580,6 +6580,10 @@ ui-chat-latest-new = { $count ->
     [one] { $count } new message
    *[other] { $count } new messages
     }
+ui-chat-unread-out-of-view = { $count ->
+    [one] { $count } unread conversation
+   *[other] { $count } unread conversations
+    }
 ui-chat-blocked-hidden = { $count ->
     [one] { $count } message hidden
    *[other] { $count } messages hidden

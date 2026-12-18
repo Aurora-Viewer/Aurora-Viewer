@@ -16901,6 +16901,15 @@ impl App {
                 }
             }
         }
+        // AURORA_DEMO_UNREAD_OUT: what came in is read, then some write
+        if self.demo
+            && let Some(scene) = crate::demo::unread_out::scene()
+        {
+            crate::demo::unread_out::step(&mut self.world, scene, self.frame_count);
+            if self.frame_count == crate::demo::unread_out::READ_AT {
+                self.chat_ui.open(scene.shown());
+            }
+        }
         // AURORA_DEMO_CONV_OPTIONS: the group, the conference, Tess's IM
         if self.demo && crate::demo::conv_options::scene().is_some() {
             let agent = self.world.agent_id;
@@ -26366,6 +26375,17 @@ impl ApplicationHandler for App {
                 self.panels.chat = true;
                 self.chat_ui.selected = Some(crate::demo::DEMO_GROUP1);
                 self.chat_ui.show_profile = true;
+            }
+            // AURORA_DEMO_UNREAD_OUT=<who>[:<style>]: a window too low for
+            // its list
+            if let Some(scene) = crate::demo::unread_out::scene() {
+                self.panels.chat = true;
+                self.panels.perf = false;
+                self.panels.people = false;
+                self.panels.inventory = false;
+                self.chat_ui.demo_style = Some(scene.style);
+                self.chat_ui.open(scene.shown());
+                ui::widgets::place_floater(&self.egui_ctx, "conversations", egui::pos2(460.0, 230.0), scene.size());
             }
             // AURORA_DEMO_CONV_OPTIONS=<style>[:on]: the window closed (the
             // offline messages open it with the option), at a known size

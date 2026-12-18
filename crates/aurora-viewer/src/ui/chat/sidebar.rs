@@ -370,7 +370,8 @@ pub(super) fn show(
     // the list's top to the bottom of its second entry, as this frame lays
     // it out (headings and spacing included); the scroll offset moves both
     let mut two = TwoEntries::default();
-    egui::ScrollArea::vertical()
+    st.out_of_view.begin();
+    let list = egui::ScrollArea::vertical()
         .id_salt("conversation_column")
         .max_height(list_h)
         .auto_shrink([false, false])
@@ -525,6 +526,7 @@ pub(super) fn show(
                         picked.resp.scroll_to_me(None);
                         st.reveal = None;
                     }
+                    st.out_of_view.entry(id, kind, &name, unread, &picked.resp);
                     super::conv_menu::demo_mark(ui.ctx(), world, st, Some(id), picked.resp.rect);
                     super::conv_menu::attach(&picked.resp, p, world, actions, Some(id));
                     st.reorder.row(world, id, &picked.resp);
@@ -603,6 +605,8 @@ pub(super) fn show(
                 }
             }
         });
+    st.out_of_view
+        .show(ui, p, world, pics, images, list.inner_rect, st.reorder.carrying());
     if voice {
         voice_panel(ui, p, world, st, actions, rail);
     }

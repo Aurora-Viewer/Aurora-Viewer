@@ -6485,6 +6485,10 @@ ui-chat-latest-new = { $count ->
     [one] 新着メッセージ{ $count }件
    *[other] 新着メッセージ{ $count }件
     }
+ui-chat-unread-out-of-view = { $count ->
+    [one] 未読の会話{ $count }件
+   *[other] 未読の会話{ $count }件
+    }
 ui-chat-blocked-hidden = { $count ->
     [one] 非表示のメッセージ{ $count }件
    *[other] 非表示のメッセージ{ $count }件

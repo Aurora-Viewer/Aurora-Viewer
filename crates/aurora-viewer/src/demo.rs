@@ -493,6 +493,9 @@ pub mod tortured_prims;
 /// Fast camera turns (AURORA_DEMO_TURN).
 #[path = "demo_turn.rs"]
 pub mod turn;
+/// Unread conversations out of the list's view (AURORA_DEMO_UNREAD_OUT).
+#[path = "demo_unread_out.rs"]
+pub mod unread_out;
 /// A hall hung with lace curtains crossing one another, and glowing
 /// strings among them (AURORA_DEMO_VEILS).
 #[path = "demo_veils.rs"]
@@ -4236,6 +4239,8 @@ pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
                             ("Aurora", "Demo", "")
                         } else if let Some(long) = long_name(id) {
                             long
+                        } else if let Some(resident) = unread_out::name(id) {
+                            resident
                         } else if let Some(resident) = people::name(id) {
                             resident
                         } else if let Some(resident) = tags::name(id) {
@@ -8061,6 +8066,9 @@ pub fn events() -> Vec<NetEvent> {
     }
     if many_conversations_scenario() {
         ev.extend(many_conversation_events(agent));
+    }
+    if unread_out::scene().is_some() {
+        ev.extend(unread_out::login_events(agent));
     }
     if bubbles_scenario().is_some() {
         ev.extend(bubbles_events());
