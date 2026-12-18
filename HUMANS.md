@@ -170,17 +170,15 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   included: a summary comment and inline findings, set by
   `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
   see; a code owner approves its changes). It does not approve on its own,
-  never commits, and keeps its summary out of the description. **Its
-  threads block the merge** until they are resolved (the `main` ruleset
-  requires it): your agents answer each finding in its thread, with the
-  fix or the reason to leave it, and talk with it until CodeRabbit
-  resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
-  the open ones, `-Reply` answers one). They never close its threads
-  themselves; if it holds to a finding they think wrong, they ask you.
-  `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
-  push and no thread is open; a PR opened before CodeRabbit came needs a
-  comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. Outside
+  never commits, and keeps its summary out of the description. **It is
+  advisory**: nothing waits on its review or its threads before a merge
+  (the `main` ruleset does not require threads to be resolved). Your
+  agents still answer each finding in its thread, with the fix or the
+  reason to leave it (`./scripts/review-threads.ps1 -Pr <n>` lists the
+  open ones, `-Reply` answers one), and their review says what they left
+  and why. They never close its threads themselves; a finding they are
+  unsure of comes to you. A paused CodeRabbit needs a comment
+  `@coderabbitai resume`. Outside
   contributors talk with it on their own PRs too (answers in its threads,
   commands); the reviewer reads those exchanges, answers where the author
   does not, and tells you about a wrong learning. What anyone writes in
