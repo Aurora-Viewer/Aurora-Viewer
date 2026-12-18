@@ -52,6 +52,8 @@ pub struct Watchdog {
     pub deny_locked_replacement: bool,
     pub known: BTreeMap<Uuid, Attachment>,
     pub sources: BTreeMap<Uuid, Uuid>,
+    // Inventory IDs survive a re-wear. Detach belongs to a specific root UUID.
+    pub(super) issuer_roots: BTreeMap<Uuid, Uuid>,
     pub pending: BTreeMap<Uuid, Reattach>,
     pub rejected: BTreeSet<Uuid>,
     pub wears: BTreeMap<Uuid, Wear>,
@@ -320,14 +322,15 @@ impl super::super::World {
             return;
         }
         let current = self.rlva_attachment_snapshot();
-        let bindings: Vec<_> = self
-            .rlva
-            .rules
-            .keys()
-            .filter_map(|source| self.rlva_attachment_item(*source).map(|item| (*source, item)))
-            .collect();
-        self.rlva.watchdog.sources.extend(bindings);
-        self.rlva.watchdog.sources.retain(|source, _| self.rlva.rules.contains_key(source));
+        let active = self.rlva.active_issuers();
+        for &source in &active {
+            if let Some(item) = self.rlva_attachment_item(source) {
+                self.rlva.watchdog.sources.insert(source, item);
+            }
+            self.rlva_bind_attachment_root(source);
+        }
+        self.rlva.watchdog.issuer_roots.retain(|source, _| active.contains(source));
+        self.rlva.watchdog.sources.retain(|source, _| active.contains(source));
         let inputs = self.rlva_lock_inputs(current.iter().map(|(item, attachment)| (*item, attachment.point)));
         let known: Vec<_> = self.rlva.watchdog.known.iter().map(|(item, a)| (*item, a.point)).collect();
         let pending: Vec<_> = self

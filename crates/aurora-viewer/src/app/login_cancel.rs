@@ -29,7 +29,7 @@
 //! queued behind a previous session's end), or with the answer that crossed
 //! the cancel; a logout ends with `LoggedOut` within its 6 seconds.
 use super::App;
-use aurora_net::{NetCommand, NetEvent};
+use aurora_net::NetEvent;
 
 /// The app's side of a cancel: where it stands, and whether the network side
 /// runs a session that a logout would end.
@@ -116,7 +116,7 @@ impl App {
     /// screen comes back, busy until the session is over.
     pub(super) fn cancel_loading(&mut self) {
         self.release_bridge();
-        self.net.send(NetCommand::Logout);
+        self.net.logout();
         let canceled = aurora_i18n::tr!("app-login-canceled").into();
         self.back_to_login(Some(canceled));
         if self.demo || !self.login_cancel.live {

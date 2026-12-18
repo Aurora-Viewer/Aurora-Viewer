@@ -301,7 +301,7 @@ fn rlva_accepted_teleport_request_is_answered_under_showloc() {
         to: vec![FRIEND],
         message: String::new(),
     };
-    w.rlva_send_boundary(&mut own, Uuid::nil());
+    assert_eq!(w.rlva_send_boundary(&mut own, Uuid::nil()), Boundary::Dropped);
     assert!(matches!(&own, NetCommand::OfferTeleport { to, .. } if to.is_empty()), "{own:?}");
     // @accepttprequest answers at once, the same way
     say(&mut w, A, "accepttprequest=n");

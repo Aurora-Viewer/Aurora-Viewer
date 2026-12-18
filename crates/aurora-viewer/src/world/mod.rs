@@ -5809,7 +5809,7 @@ impl World {
         let inventory = &self.inventory;
         let shared_folder = |path: &str| rlva::shared_folder_exists(inventory, path);
         if controller_allowed && self.rlva.receive_with(&c, Some(&shared_folder)) {
-            self.rlva_resolve_sources();
+            self.rlva_resolve_sources(c.source_id);
             self.rlva_sync_environment_lock();
             self.inventory.rlva_preview_mask = self.rlva.preview_mask();
             self.refresh_rlva_privacy();

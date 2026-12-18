@@ -89,7 +89,7 @@ impl Default for Preferences {
 impl Preferences {
     /// RlvBehaviourDictionary::addEntry's experimental feature gate.
     pub(super) fn command_available(&self, name: &str) -> bool {
-        self.experimental_commands || !EXPERIMENTAL.contains(&name)
+        self.experimental_commands || !super::dictionary::experimental(name)
     }
     pub(super) fn replace(&self, name: &str, replace: bool) -> bool {
         let prefix = if replace {
@@ -104,38 +104,6 @@ impl Preferences {
         }
     }
 }
-
-const EXPERIMENTAL: &[&str] = &[
-    "allowidle",
-    "viewtransparent",
-    "viewwireframe",
-    "sendchannel_except",
-    "sendgesture",
-    "shownearby",
-    "showself",
-    "showselfhead",
-    "tplocal",
-    "setcam_avdistmin",
-    "setcam_avdistmax",
-    "setcam_origindistmin",
-    "setcam_origindistmax",
-    "setcam_focus",
-    "setcam_fov",
-    "setcam_mode",
-    "getaddattachnames",
-    "getaddoutfitnames",
-    "getattachnames",
-    "getcam_avdist",
-    "getcam_avdistmin",
-    "getcam_avdistmax",
-    "getcam_fov",
-    "getcam_fovmin",
-    "getcam_fovmax",
-    "getcam_textures",
-    "getoutfitnames",
-    "getremattachnames",
-    "getremoutfitnames",
-];
 
 #[cfg(test)]
 mod tests {
