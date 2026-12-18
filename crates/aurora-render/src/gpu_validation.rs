@@ -1,11 +1,10 @@
-//! `AURORA_GPU_VALIDATION` on the Vulkan instances the viewer makes itself,
-//! outside wgpu-hal: the VR runtime's (`xr_device.rs`) and, on Windows with
-//! DLSS, the one made through Streamline (`dlss.rs`). wgpu-hal sets the
+//! `AURORA_GPU_VALIDATION` on the Vulkan instance the viewer makes itself,
+//! outside wgpu-hal, for the VR runtime (`xr_device.rs`). wgpu-hal sets the
 //! Khronos layer up on its own instances only, and its message logger cannot
 //! be handed to `Instance::from_raw` from outside (its fields are private).
-//! So these instances ask for the same layer and validation features as its
-//! `init_with_callback`, and log the layer's messages through a messenger of
-//! their own, worded as wgpu-hal words them (wgpu-hal `vulkan/instance.rs`),
+//! So this instance asks for the same layer and validation features as its
+//! `init_with_callback`, and logs the layer's messages through a messenger of
+//! its own, worded as wgpu-hal words them (wgpu-hal `vulkan/instance.rs`),
 //! so the log reads the same whichever instance the device came from.
 
 use std::ffi::{CStr, c_char, c_void};

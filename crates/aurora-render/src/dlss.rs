@@ -3691,6 +3691,19 @@ mod imp {
             Ok((raw, rr)) => {
                 INSTANCE.store(true, Ordering::Relaxed);
                 RR_INSTANCE.store(rr, Ordering::Relaxed);
+                // Linux's is wgpu-hal's own, with the layer when asked.
+                // Windows' stays without it: once the instance has the
+                // layer and debug_utils, Streamline 2.14 registers its own
+                // messenger, which passes each message to its log as a
+                // printf format, and the `%` of SPIR-V messages crash it
+                #[cfg(windows)]
+                if let Some(text) = crate::main_thread::validation_unreached(
+                    desc.flags,
+                    "the Vulkan instance made through Streamline for DLSS",
+                    "start with AURORA_DLSS=0",
+                ) {
+                    log::warn!("{text}");
+                }
                 // SAFETY: `raw` is a live Vulkan instance made with wgpu's
                 // own instance flags and extensions, handed over whole
                 Some(unsafe { wgpu::Instance::from_hal::<Vulkan>(raw) })
@@ -3751,8 +3764,8 @@ mod imp {
     /// `vkGetInstanceProcAddr`, so that Streamline sees it made, and the
     /// device and swapchains made from it (wgpu-hal loads every function
     /// through the instance). Made as wgpu-hal's `init_with_callback`
-    /// makes it, the validation layer and its messenger included when the
-    /// flags ask for them (gpu_validation.rs). Under the lock (`held`).
+    /// makes it, without the validation layer and its messenger. Under the
+    /// lock (`held`).
     #[cfg(windows)]
     fn made(
         lib: &sl::Lib,
@@ -3799,51 +3812,16 @@ mod imp {
             .engine_name(c"wgpu-hal")
             .engine_version(2)
             .api_version(api);
-        let create = |validation: Option<&crate::gpu_validation::Validation>| {
-            let layers = validation.map_or_else(Vec::new, crate::gpu_validation::Validation::layers);
-            let mut features = validation.and_then(crate::gpu_validation::Validation::features);
-            let mut create = vk::InstanceCreateInfo::default()
-                .application_info(&app)
-                .enabled_layer_names(&layers)
-                .enabled_extension_names(&pointers);
-            if let Some(features) = features.as_mut() {
-                create = create.push_next(features);
-            }
-            // SAFETY: the create info and its pointees live through the
-            // call; every extension is the loader's (wgpu-hal's list keeps
-            // only those, `instance_extensions` checked the library's), the
-            // layer too (`Validation::wanted` found it)
-            unsafe { entry.create_instance(&create, None) }.map_err(|e| format!("vkCreateInstance: {e}"))
-        };
-        // the validation layer when AURORA_GPU_VALIDATION asks for it; an
-        // instance refused with it is made without, so DLSS still draws
-        let mut validation = crate::gpu_validation::Validation::wanted(&entry, desc.flags);
-        let raw = match validation.as_ref().map(|v| create(Some(v))) {
-            Some(Ok(raw)) => raw,
-            Some(Err(e)) => {
-                log::warn!("AURORA_GPU_VALIDATION: {e} with the validation layer through Streamline");
-                validation = None;
-                create(None)?
-            }
-            None => create(None)?,
-        };
-        if validation.is_none()
-            && let Some(text) = crate::main_thread::validation_unreached(
-                desc.flags,
-                "the Vulkan instance made through Streamline for DLSS",
-                "start with AURORA_DLSS=0",
-            )
-        {
-            log::warn!("{text}");
-        }
-        // SAFETY: `raw` was made from `entry` with this validation and
-        // wgpu's desired extensions, which have VK_EXT_debug_utils under it
-        let messenger = validation.and_then(|validation| unsafe { validation.messenger(&entry, &raw, &extensions) });
-        let drop_callback = messenger.map(|messenger| messenger.drop_callback(raw.clone()));
+        let create = vk::InstanceCreateInfo::default()
+            .application_info(&app)
+            .enabled_extension_names(&pointers);
+        // SAFETY: the create info and its pointees live through the call;
+        // every extension is the loader's (wgpu-hal's list keeps only
+        // those, `instance_extensions` checked the library's)
+        let raw = unsafe { entry.create_instance(&create, None) }.map_err(|e| format!("vkCreateInstance: {e}"))?;
         // SAFETY: `raw` was made from `entry` with `api`, wgpu's flags and
         // a superset of `desired_extensions`; wgpu-hal destroys it (no
-        // callback) or the messenger's callback does, after the messenger,
-        // through the interposer, which only passes that on
+        // callback), through the interposer, which only passes that on
         unsafe {
             wgpu::hal::vulkan::Instance::from_raw(
                 entry,
@@ -3855,7 +3833,7 @@ mod imp {
                 desc.flags,
                 desc.memory_budget_thresholds,
                 optimus,
-                drop_callback,
+                None,
             )
         }
         .map(|raw| (raw, rr))

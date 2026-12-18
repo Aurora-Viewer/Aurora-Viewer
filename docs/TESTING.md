@@ -19083,17 +19083,18 @@ checks; until a later layer fixes it, launch `gpu` with
 `VK_KHRONOS_VALIDATION_GPUAV_DESCRIPTOR_CHECKS=false`,
 `VK_KHRONOS_VALIDATION_GPUAV_POST_PROCESS_DESCRIPTOR_INDEXING=false` and
 `VK_KHRONOS_VALIDATION_GPUAV_BUFFER_ADDRESS_OOB=false`. Its other checks
-still run. Both values also reach the two Vulkan instances that wgpu does
-not create itself: in VR, the OpenXR runtime's, and on Windows with DLSS,
-the one made through Streamline (`dlss.rs`; on Linux, DLSS's instance is
-wgpu's own). They load the same layer with
-the same checks, and the layer's messages reach the log in wgpu's words
-(`gpu_validation.rs`). If that instance cannot be made with the layer (the
-runtime or Streamline refuses it, or the layer is not installed), it is made
-without, and the log says so in a warning that starts
+still run. Both values also reach the Vulkan instance of the OpenXR
+runtime in VR, which wgpu does not create itself: it loads the same layer
+with the same checks, and the layer's messages reach the log in wgpu's
+words (`gpu_validation.rs`). If the runtime refuses the layer, or it is not
+installed, that instance is made without it. On Windows with DLSS, the
+instance made through Streamline (`dlss.rs`) is never given the layer:
+Streamline's own message handler crashes on the layer's messages. Either
+way the log says so in a warning that starts
 `AURORA_GPU_VALIDATION: … is made without the validation layer`; it names that
 instance only (one that finds no GPU gives way to a plain instance, which is
-checked). Validate such a run without VR, or on Windows with `AURORA_DLSS=0`.
+checked). Validate such a run without VR, or on Windows with `AURORA_DLSS=0`;
+on Linux, DLSS's instance is wgpu's and is checked.
 
 ## Build and test internals
 
