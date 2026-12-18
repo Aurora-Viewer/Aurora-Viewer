@@ -71,6 +71,16 @@ pub fn pack_snorm(v: f32) -> i8 {
 /// Steps of a packed tangent's angle around its normal.
 const TANGENT_STEPS: f32 = 127.0;
 
+#[inline]
+fn tangent_step(angle: f32) -> i32 {
+    // atan2 lies in [-PI, PI]. A single addition wraps a negative
+    // angle. Keep the original division and round the nonnegative
+    // step at the same half threshold as pack_skin_weight.
+    let turn = if angle < 0.0 { angle + std::f32::consts::TAU } else { angle };
+    let twice = (turn / std::f32::consts::TAU * (2.0 * TANGENT_STEPS)) as i32;
+    ((twice + 1) >> 1) % TANGENT_STEPS as i32
+}
+
 /// The normal a vertex shader reads from a snorm8 normal, unit length.
 fn unpacked_normal(normal: [i8; 4]) -> Option<Vec3> {
     let n = Vec3::new(normal[0] as f32, normal[1] as f32, normal[2] as f32) / 127.0;
@@ -108,8 +118,7 @@ pub fn pack_tangent(normal: [i8; 4], t: [f32; 3], hand: f32) -> i8 {
     let (b1, b2) = tangent_basis(n);
     let (x, y) = (t.dot(b1), t.dot(b2));
     let angle = if x * x + y * y > 1e-12 { y.atan2(x) } else { 0.0 };
-    let step = (angle.rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
-    let code = (step + 1) as i8;
+    let code = (tangent_step(angle) + 1) as i8;
     if hand < 0.0 { -code } else { code }
 }
 
@@ -3677,6 +3686,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn tangent_codes_match_float_round_across_zero_and_at_every_half_step() {
+        use std::f32::consts::{PI, TAU};
+        let check = |a: f32| {
+            let expected = (a.rem_euclid(TAU) / TAU * TANGENT_STEPS).round() as i32 % TANGENT_STEPS as i32;
+            assert_eq!(tangent_step(a), expected, "{a:?}");
+        };
+        for i in 0..127 {
+            let tie = (i as f32 + 0.5) / TANGENT_STEPS * TAU;
+            let a = if tie > PI { tie - TAU } else { tie };
+            for angle in [a.next_down(), a, a.next_up()] {
+                check(angle);
+            }
+        }
+        for angle in [-PI, -f32::from_bits(1), -0.0, 0.0, f32::from_bits(1), PI] {
+            check(angle);
+        }
+    }
 
     #[test]
     fn packed_normals_match_float_round_at_every_signed_half_step() {

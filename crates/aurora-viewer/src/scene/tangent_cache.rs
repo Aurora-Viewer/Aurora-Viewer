@@ -258,19 +258,18 @@ impl Store {
 
 fn cacheable(face: &MeshFace, bind: Option<Mat4>) -> bool {
     let count = face.positions.len();
+    // Reduce each contiguous stream without branching per coordinate.
+    // A bitwise AND lets the compiler check several floats at a time.
+    let finite = |values: &[f32]| values.iter().fold(true, |good, v| good & v.is_finite());
     face.normals.len() == count
         && face.uvs.len() == count
         && face.indices.len().is_multiple_of(3)
         && bind.is_none_or(|m| m.is_finite())
         && face.normalized_scale.is_none_or(|s| s.iter().all(|v| v.is_finite() && *v > 0.0))
         && face.indices.iter().copied().max().is_some_and(|i| usize::from(i) < count)
-        && face
-            .positions
-            .as_flattened()
-            .iter()
-            .chain(face.normals.as_flattened())
-            .chain(face.uvs.as_flattened())
-            .all(|v| v.is_finite())
+        && finite(face.positions.as_flattened())
+        && finite(face.normals.as_flattened())
+        && finite(face.uvs.as_flattened())
 }
 
 // Hash the decoded inputs, including the actual reconstructed normals of
@@ -428,16 +427,19 @@ mod tests {
             assert!(!cacheable(&f, Some(Mat4::from_scale(Vec3::splat(bad)))));
             f.normalized_scale = Some([bad, 1., 1.]);
             assert!(!cacheable(&f, None));
-            for change in 0..4 {
-                let mut f = panels(MIN_CORNERS / 12);
-                match change {
-                    0 => f.positions[0][0] = bad,
-                    1 => f.normals[0][2] = bad,
-                    2 => f.uvs[0][1] = bad,
-                    _ => f.indices[0] = u16::MAX,
+            let n = f.positions.len();
+            for i in [0, n / 2, n - 1] {
+                for change in 0..4 {
+                    let mut f = panels(MIN_CORNERS / 12);
+                    match change {
+                        0 => f.positions[i][0] = bad,
+                        1 => f.normals[i][2] = bad,
+                        2 => f.uvs[i][1] = bad,
+                        _ => f.indices[i] = u16::MAX,
+                    }
+                    assert!(!cacheable(&f, None));
+                    assert!(store.weld(&f, &mut vertices, None).is_none());
                 }
-                assert!(!cacheable(&f, None));
-                assert!(store.weld(&f, &mut vertices, None).is_none());
             }
         }
         let mut f = panels(MIN_CORNERS / 12);
