@@ -139,6 +139,12 @@ GPU. A crash (exception code, panic,
 native or out-of-memory trace), a GPU stall or loss, a freeze, a window that
 never answered, a session whose sign of life (`alive.txt`) is missing, and any
 viewer without the tag or outside the demo, are reported as before.
+One race remains: if another viewer starts with the same crash root at the
+moment of the kill, and its recovery claims the session before the watcher
+does, that viewer shows the crash window and the watcher leaves the session
+alone. Whichever claims first owns the session, so this is expected, not a
+regression; give each test viewer its own crash root (`AURORA_DEMO_CRASH_DIR`)
+to avoid it.
 
 ## Windows SLurl handoff
 
