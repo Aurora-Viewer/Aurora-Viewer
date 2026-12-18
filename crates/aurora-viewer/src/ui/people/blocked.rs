@@ -290,11 +290,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
 
 /// An entry's note and date, when the block notes are on.
 pub(super) fn note_of<'a>(world: &'a crate::world::World, m: &Mute) -> Option<&'a Note> {
-    world
-        .block_notes
-        .enabled
-        .then(|| world.block_notes.get(&Key::of_mute(m)))
-        .flatten()
+    world.block_notes.enabled.then(|| world.block_notes.get(&Key::of_mute(m))).flatten()
 }
 
 /// A row's second line with the block notes on: what it is, its date, and

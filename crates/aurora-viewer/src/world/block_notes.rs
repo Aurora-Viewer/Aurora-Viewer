@@ -41,7 +41,11 @@ impl Key {
     }
 
     pub fn of_mute(m: &Mute) -> Key {
-        if m.kind == MuteType::ByName { Key::Name(m.name.clone()) } else { Key::Id(m.id) }
+        if m.kind == MuteType::ByName {
+            Key::Name(m.name.clone())
+        } else {
+            Key::Id(m.id)
+        }
     }
 }
 
