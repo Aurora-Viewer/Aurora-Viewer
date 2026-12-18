@@ -459,6 +459,16 @@ see the news item in the viewer **before** merging, launch it with
      and set your git identity in the repository: your GitHub user name and
      your "noreply" address (your e-mail stays private).
 
+3. **Join the team's plan.** The tasks are followed in the AV project on
+   It's a Plan (AGENTS.md section 6), not in the repository. Ask the
+   project's owner for an invitation to project AV, accept it from the
+   e-mail or from It's a Plan, then add It's a Plan as a connector of your
+   agents' tool (in the Claude app: Settings › Connectors, a custom
+   connector with the address It's a Plan gives for its MCP server), and
+   sign in to it there. Without it, your agents cannot read or update the
+   plan: they then write what is left in the pull request's "Limits and
+   follow-up", and the maintainer who merges it files it in AV.
+
 **No Git yet?** In a command prompt opened in the project folder, this
 command installs everything, Git included, then opens the tools (it first
 shows what it is going to do and asks where to install):

@@ -713,7 +713,9 @@ answers.
   on the grid; no one in the other columns, so clear it when the item
   leaves In Progress. When you stop without an open PR,
   move it back: to Grid check if what is left is the grid check; otherwise
-  to Todo if it has a priority, to Backlog if it has none. Never move an
+  to Todo if it meets the Todo rule below (a priority, and its GitHub issue
+  Todo or In progress on the board, or Urgent or High work), to Backlog if
+  it does not. Never move an
   In Progress item assigned to someone else: when it looks abandoned (no
   open PR, no board issue In progress, nothing new for a week), ask its
   assignee in a comment, and the project manager decides.
