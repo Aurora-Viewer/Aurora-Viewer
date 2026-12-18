@@ -1139,7 +1139,7 @@ fn friend_table(
     let list_h = fill_height(ui, DEFAULT_TAB_H - 50.0).max(60.0);
     egui::Frame::new().fill(p.field.gamma_multiply(0.6)).show(ui, |ui| {
         ui.set_width(width);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("friend_list")
             .auto_shrink([false, false])
             .max_height(list_h)
@@ -1604,7 +1604,7 @@ fn group_list(
             ui.set_width(list_w);
             // the rows leave the scroll bar its strip
             let rows_w = list_w - widgets::scroll_strip(ui);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("group_list")
                 .auto_shrink([false, false])
                 .max_height(list_h)
@@ -2010,7 +2010,7 @@ fn sets_tab(
             let list_h = (fill_height(ui, DEFAULT_TAB_H - 60.0) - footer_or_default(st.sets_footer)).max(60.0);
             let list = egui::Frame::new().fill(p.field.gamma_multiply(0.6)).show(ui, |ui| {
                 ui.set_width(list_w);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("contact_set_list")
                     .auto_shrink([false, false])
                     .max_height(list_h)
