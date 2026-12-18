@@ -13,14 +13,15 @@
 //!   theme's widget colours, as before.
 //! - A press on the track moves a page towards it, repeating while held,
 //!   as on macOS, Windows and GTK; off, the handle jumps to the press.
-//! - Shift held while dragging the handle moves one line per point, for
-//!   long lists.
+//! - Shift held while dragging the handle moves four times slower than a
+//!   plain drag, and at most one line per point on long lists.
 //! - A page or a line of the bar glides there in egui's scroll animation
 //!   (at once with Reduce motion, `theme::apply_motion`).
 //! - Middle-click auto-scroll, off by default, as in web browsers: the
 //!   middle button pressed in a list moves it towards the pointer, faster
-//!   the further it goes; a click keeps it going until the next click or
-//!   Escape. Where the middle click already means something (the inventory
+//!   the further it goes; a click keeps it going until the next click,
+//!   Escape, the wheel, or the pointer going over another window, the
+//!   world or out of the viewer. It only starts in the window in front. Where the middle click already means something (the inventory
 //!   explorer's folders and tabs), that meaning wins
 //!   (`egui::scroll_area::stop_autoscroll`).
 //! - Always on: the scroll range stays what it was when a drag starts, so
@@ -68,7 +69,8 @@ pub struct ScrollBars {
     pub high_visibility: bool,
     /// A button at each end of the bar, a line per press; off by default.
     pub arrow_buttons: bool,
-    /// Shift held while dragging the handle: one line per point; on.
+    /// Shift held while dragging the handle: four times slower, at most a
+    /// line per point; on.
     pub fine_drag: bool,
     /// A press on the track moves a page (on), or the handle jumps to it.
     pub track_click_pages: bool,
