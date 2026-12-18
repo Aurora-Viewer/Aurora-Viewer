@@ -5230,6 +5230,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_CLOUDS=fair\|broken\|stratocumulus\|overcast` | Volumetric clouds (Preferences › Aurora › Clouds on) under a fixed sky of that cloud type |
 | `AURORA_DEMO_CLOUDS_PITCH=<degrees>` | Camera pitch of `AURORA_DEMO_CLOUDS` (default 12; 2 shows the clouds at the horizon) |
 | `AURORA_DEMO_HORIZON=<eye height m>[:flat\|:<radius km>]` | Planet curvature on (the Earth's radius, or the one given; `flat` off) and a level view over the void sea from that height |
+| `AURORA_DEMO_PLANET=<radius km>` | Planet curvature on a test planet of that radius, down to 1 km, with the demo's own view |
 | `AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]` | Far terrain over a made-up coast of some thousands of regions (hills, mountains, islands, regions never seen), seen from that height |
 | `AURORA_DEMO_FAR_SURVEY=<file.png>` | With `AURORA_DEMO_FAR_TERRAIN`: writes what was surveyed of the demo region from above |
 | `AURORA_DEMO_NIGHT_SKY=real\|legacy[:<azimuth>,<elevation>]` | The night sky's stars at midnight, the camera looking at the sky |
@@ -5971,9 +5972,22 @@ both open states and the selection count. Capture at frame 620.
   water. What to look at: flat, the sea runs out to the middle of the
   picture; curved, it ends at a sharp horizon just under the middle, with
   the sky below it (from 10 m on the Earth only ~0.1°, 2 px at 1080p; from
-  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
+  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 150 km are raised to it; `AURORA_DEMO_PLANET` goes smaller). The sea
   has no seam or step where the region's cells meet the far slabs, and
   nothing in the region moves. Capture from `AURORA_CAPTURE_FRAMES=800`.
+- **`AURORA_DEMO_PLANET=<radius km>`**: draws the demo on a planet of that
+  radius for this launch, down to 1 km, under the setting's 150 km
+  (`demo_horizon.rs`); the setting itself is left as it is (never saved),
+  and the demo's own view and scenarios are kept.
+  On a 2 km planet a thing 100 m away is drawn 2.5 m low, so whatever does
+  not follow the bend shows on the plaza: with `AURORA_DEMO_TAGS=1` the
+  far avatars' name tags sit on their heads, not over them;
+  `AURORA_DEMO_HOVER="x,y"` on a far prim highlights that prim, not what
+  is behind it; `AURORA_DEMO_BUILD=move,object:<id>` puts the arrows on a far
+  object; and nothing pops out at the bottom of the picture when the camera
+  turns (`AURORA_DEMO_CAMERA=drift,…`). Combine with
+  `AURORA_DEMO_CAM="yaw,pitch,dist"` to look across the plaza. Capture from
+  `AURORA_CAPTURE_FRAMES=700`.
 - **`AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]`**: far terrain on
   for this launch (in memory) over a made-up coast around the demo region
   (`demo_far_terrain.rs`): some 11,000 regions answer the world map's

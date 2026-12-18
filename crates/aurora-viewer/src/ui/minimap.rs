@@ -2422,7 +2422,7 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
     let painter = super::hud::world_painter(ctx);
     let screen = ctx.content_rect();
     let inner = screen.shrink2(vec2(40.0, 60.0));
-    let clip = proj.view_proj * base.extend(1.0);
+    let clip = proj.clip(base);
     let (at, on_screen, direction) = beacon_marker(clip, inner, proj)?;
     // LLTracker::renderBeacon draws two colours: above the destination and
     // below it down to altitude zero. Clip each column before perspective
@@ -2434,7 +2434,7 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
         (Vec3::new(base.x, base.y, 0.0), p.marks.violet_light),
     ] {
         if end != base
-            && let Some([a, b]) = beacon_segment(clip, proj.view_proj * end.extend(1.0), proj)
+            && let Some([a, b]) = beacon_segment(clip, proj.clip(end), proj)
         {
             painter.line_segment([a, b], Stroke::new(16.0, color.gamma_multiply(0.12)));
             painter.line_segment([a, b], Stroke::new(8.0, color.gamma_multiply(0.25)));
@@ -2781,6 +2781,7 @@ mod beacon_tests {
 
     fn projector(ppp: f32) -> super::super::hud::Projector {
         super::super::hud::Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::IDENTITY,
             width: 1600.0,
             height: 900.0,

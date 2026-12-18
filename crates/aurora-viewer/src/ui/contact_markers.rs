@@ -258,14 +258,14 @@ fn place(
     distance: f32,
     dt: f32,
 ) -> Option<Placed> {
-    let root = proj.view_proj * entry.position.extend(1.0);
+    let root = proj.clip(entry.position);
     let tag_anchor = scene.name_tag_anchor(id, entry.position);
-    let head = proj.view_proj * tag_anchor.extend(1.0);
+    let head = proj.clip(tag_anchor);
     let above = anchor == MarkerAnchor::AboveName;
     // as `Projector::project_name_tag`: above the root, not above a head
     // that perspective moves sideways
     let clip = if !above {
-        proj.view_proj * chest(world, scene, id, now, entry.position, tag_anchor).extend(1.0)
+        proj.clip(chest(world, scene, id, now, entry.position, tag_anchor))
     } else if root.w > 0.05 && head.w > 0.05 {
         Vec4::new(root.x / root.w * head.w, head.y, head.z, head.w)
     } else {

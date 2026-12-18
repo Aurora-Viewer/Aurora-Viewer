@@ -10,6 +10,7 @@ fn geometry(tool: Tool, basis: Quat, ppp: f32, edge_on: bool) -> Geometry {
         };
     let view = glam::camera::rh::view::look_to_mat4(eye, (pivot - eye).normalize(), Vec3::Z);
     let proj = Projector {
+        curvature: aurora_render::curvature::Curvature::FLAT,
         view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(0.8, 16.0 / 9.0, 0.05) * view,
         width: 1600.0,
         height: 900.0,
@@ -30,6 +31,7 @@ fn rolled_geometry(basis: Quat, roll: f32, aside: Vec3) -> Geometry {
     let up = Quat::from_axis_angle(direction, roll) * Vec3::Z;
     let view = glam::camera::rh::view::look_to_mat4(eye, direction, up);
     let proj = Projector {
+        curvature: aurora_render::curvature::Curvature::FLAT,
         view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(0.8, 16.0 / 9.0, 0.05) * view,
         width: 1600.0,
         height: 900.0,

@@ -1625,14 +1625,14 @@ fn ruler(ui: &mut egui::Ui, p: &Palette, d: &mut Director, width: f32, restricte
 
 /// A world segment over everything.
 fn line(painter: &egui::Painter, proj: &Projector, a: Vec3, b: Vec3, stroke: Stroke) {
-    if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+    if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
         painter.line_segment(segment, stroke);
     }
 }
 
 /// A world segment that the scene in front of it hides.
 fn depth_line(ctx: &egui::Context, painter: &egui::Painter, proj: &Projector, a: Vec3, b: Vec3, stroke: Stroke) {
-    if let Some(segment) = super::minimap::beacon_segment(proj.view_proj * a.extend(1.0), proj.view_proj * b.extend(1.0), proj) {
+    if let Some(segment) = super::minimap::beacon_segment(proj.clip(a), proj.clip(b), proj) {
         aurora_render::world_line_at(ctx, a, b);
         painter.line_segment(segment, stroke);
     }
@@ -2177,6 +2177,7 @@ mod tests {
         let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(0.0, 1.0, -0.1).normalize(), Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, SCREEN.x / SCREEN.y, 0.1);
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: proj * view,
             width: SCREEN.x,
             height: SCREEN.y,
@@ -2259,6 +2260,7 @@ mod tests {
         let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(0.0, 1.0, -0.1).normalize(), Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, SCREEN.x / SCREEN.y, 0.1);
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: proj * view,
             width: SCREEN.x,
             height: SCREEN.y,
@@ -2413,6 +2415,7 @@ mod tests {
             ..Default::default()
         };
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: glam::Mat4::IDENTITY,
             width: SCREEN.x,
             height: SCREEN.y,

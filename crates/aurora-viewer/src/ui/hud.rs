@@ -27,6 +27,7 @@
 use crate::scene::Scene;
 use crate::theme::Palette;
 use crate::world::World;
+use aurora_render::curvature::Curvature;
 use egui::{Align2, Color32, FontId, Pos2};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -72,6 +73,10 @@ pub struct Projector {
     pub width: f32,
     pub height: f32,
     pub ppp: f32,
+    /// The planet's bend the world is drawn with (`Curvature::bend`): the
+    /// labels, tags and beacons stand where their objects are drawn, not
+    /// where they are on the flat region (flat: off).
+    pub curvature: Curvature,
 }
 
 impl Projector {
@@ -84,12 +89,24 @@ impl Projector {
             width: size[0],
             height: size[1],
             ppp: ctx.pixels_per_point(),
+            curvature: Curvature::FLAT,
         }
     }
 
+    /// The same, for a world drawn on a planet bent by `curvature`.
+    pub fn bent(self, curvature: Curvature) -> Self {
+        Self { curvature, ..self }
+    }
+
     /// World -> egui points (None if behind the camera / off-screen).
+    /// The clip position of a point of the flat region, where the bent
+    /// world draws it (the guides, beacons and outlines painted over it).
+    pub fn clip(&self, p: Vec3) -> glam::Vec4 {
+        self.view_proj * self.curvature.bend(p).extend(1.0)
+    }
+
     pub fn project(&self, p: Vec3) -> Option<(Pos2, f32)> {
-        let c = self.view_proj * p.extend(1.0);
+        let c = self.view_proj * self.curvature.bend(p).extend(1.0);
         if c.w <= 0.05 {
             return None;
         }
@@ -103,8 +120,8 @@ impl Projector {
     /// Deliberate difference from LLVOAvatar::idleCalcNameTagPosition
     /// (indra/newview/llvoavatar.cpp): head motion never sets the centre.
     pub fn project_name_tag(&self, root: Vec3, anchor: Vec3) -> Option<Pos2> {
-        let root = self.view_proj * root.extend(1.0);
-        let anchor = self.view_proj * anchor.extend(1.0);
+        let root = self.view_proj * self.curvature.bend(root).extend(1.0);
+        let anchor = self.view_proj * self.curvature.bend(anchor).extend(1.0);
         if root.w <= 0.05 || anchor.w <= 0.05 {
             return None;
         }
@@ -129,7 +146,10 @@ pub struct NameTag {
     pub id: uuid::Uuid,
     pub rect: egui::Rect,
     /// The plane used by labels.wgsl: constant camera depth across the tag,
-    /// rather than a sphere centred on its avatar's current position.
+    /// rather than a sphere centred on its avatar's current position. On a
+    /// bent planet it stays on the flat region: the cursor rays are lifted
+    /// back to it (`cursor_ray`), and the click is weighed against the
+    /// scene's depth picks, also given back on the flat region.
     pub at: Vec3,
     pub normal: Vec3,
     /// Where the resident's contact-set marker lands on the plate.
@@ -1387,6 +1407,7 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let icons = super::super::icons::Icons::default();
         let proj = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::from_scale(Vec3::splat(1.0 / 512.0)),
             width: 1600.0,
             height: 900.0,
@@ -1491,6 +1512,7 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let icons = super::super::icons::Icons::default();
         let proj = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::from_scale(Vec3::splat(1.0 / 512.0)),
             width: 1600.0,
             height: 900.0,
@@ -1581,6 +1603,7 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let icons = super::super::icons::Icons::default();
         let proj = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::from_scale(Vec3::splat(1.0 / 512.0)),
             width: 1600.0,
             height: 900.0,
@@ -1739,6 +1762,7 @@ mod tests {
                 let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
                 for ppp in [1.0, 1.5, 2.0] {
                     let proj = Projector {
+                        curvature: aurora_render::curvature::Curvature::FLAT,
                         view_proj: projection * view,
                         width: 1280.0,
                         height: 800.0,
@@ -1762,6 +1786,7 @@ mod tests {
     #[test]
     fn name_tag_visibility_uses_the_combined_screen_position() {
         let proj = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: Mat4::IDENTITY,
             width: 1280.0,
             height: 800.0,
@@ -1777,6 +1802,7 @@ mod tests {
         assert!(proj.project_name_tag(root, Vec3::new(0.0, 2.0, 0.0)).is_none());
 
         let perspective = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1),
             ..proj
         };

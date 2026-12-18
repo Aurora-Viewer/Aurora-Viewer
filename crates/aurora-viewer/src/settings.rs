@@ -2521,6 +2521,17 @@ pub(crate) const FONT_SCALE_MAX: f32 = 2.0;
 pub(crate) const BLOOM_STRENGTH: f32 = 0.5;
 /// Planet curvature's radius (km): the Earth's, and the slider's range.
 pub(crate) const PLANET_RADIUS_KM: f32 = aurora_render::curvature::EARTH_RADIUS / 1000.0;
+/// The radius's quick sizes (km, whole as the slider's steps): "SL-like",
+/// the world map's globe (167 km), and "Earth-like", the Earth's. The slider
+/// snaps to them within 5 %.
+pub(crate) const PLANET_RADIUS_SL_KM: f32 = 167.0;
+pub(crate) const PLANET_RADIUS_SNAPS: [f32; 2] = [PLANET_RADIUS_SL_KM, PLANET_RADIUS_KM];
+
+/// `km` snapped to a quick size it is within 5 % of.
+pub(crate) fn snap_planet_radius(km: f32) -> f32 {
+    PLANET_RADIUS_SNAPS.into_iter().find(|s| (km / s).ln().abs() < 0.05).unwrap_or(km)
+}
+
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
 
@@ -3967,7 +3978,12 @@ impl Settings {
 
     /// The radius of the planet the world is drawn on (m), None while the
     /// curvature is off (FrameParams::curvature).
+    /// The offline demo's test planet (`AURORA_DEMO_PLANET`) replaces it for
+    /// that launch, without touching the setting (never saved).
     pub(crate) fn planet_radius(&self) -> Option<f32> {
+        if let Some(km) = crate::demo::horizon::test_planet_km() {
+            return Some(km * 1000.0);
+        }
         self.planet_curvature.then_some(self.planet_radius_km * 1000.0)
     }
 
@@ -5804,12 +5820,21 @@ mod tests {
     }
 
     #[test]
+    fn the_planet_radius_snaps_to_its_quick_sizes() {
+        use super::{PLANET_RADIUS_KM, PLANET_RADIUS_SL_KM, snap_planet_radius};
+        assert_eq!(snap_planet_radius(160.0), PLANET_RADIUS_SL_KM);
+        assert_eq!(snap_planet_radius(6500.0), PLANET_RADIUS_KM);
+        assert_eq!(snap_planet_radius(1000.0), 1000.0);
+        assert_eq!(snap_planet_radius(150.0), 150.0);
+    }
+
+    #[test]
     fn planet_curvature_is_off_by_default_on_the_earth_and_kept_on_its_slider() {
         let s = super::Settings::default();
         assert!(!s.planet_curvature);
         assert_eq!(s.planet_radius(), None);
         assert_eq!(s.planet_radius_km, 6371.0);
-        for (asked, kept) in [(1.0, 1000.0), (6371.0, 6371.0), (1.0e9, 100_000.0), (f32::NAN, 6371.0)] {
+        for (asked, kept) in [(1.0, 150.0), (6371.0, 6371.0), (1.0e9, 100_000.0), (f32::NAN, 6371.0)] {
             let s = super::Settings {
                 planet_curvature: true,
                 planet_radius_km: asked,

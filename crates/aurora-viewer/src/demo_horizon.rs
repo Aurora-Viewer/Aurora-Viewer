@@ -6,6 +6,12 @@
 //! the south over the void water. Flat, the sea runs out to the middle of the
 //! picture; curved, it ends at the horizon's dip under it (0.1° from 10 m,
 //! 0.56° from 300 m on the Earth), with the sky below.
+//!
+//! `AURORA_DEMO_PLANET=<radius km>` puts the demo on a test planet of that
+//! radius, down to 1 km (the setting stops at 150 km), without touching the
+//! setting (`Settings::planet_radius` gives it), and keeps the demo's own
+//! view: things 100 m away are drawn 5 m low on a 1 km planet, so the
+//! name tags, picks, gizmos and culling show whether they follow the bend.
 
 use glam::Vec3;
 use std::sync::OnceLock;
@@ -50,14 +56,35 @@ fn parse(value: &str) -> Option<Scenario> {
     Some(Scenario { height, radius_km })
 }
 
-/// The setting as the scenario wants it (`apply_test_overrides`).
+/// The test planet's radius (km), None outside demo mode or when unset.
+pub fn test_planet_km() -> Option<f32> {
+    static R: OnceLock<Option<f32>> = OnceLock::new();
+    *R.get_or_init(|| {
+        std::env::var_os("AURORA_DEMO")?;
+        parse_planet(&std::env::var("AURORA_DEMO_PLANET").ok()?)
+    })
+}
+
+fn parse_planet(value: &str) -> Option<f32> {
+    let km = value.trim().parse::<f32>().ok().filter(|r| r.is_finite() && *r > 0.0)?;
+    Some(km.clamp(
+        aurora_render::curvature::RADIUS_TEST_MIN / 1000.0,
+        *crate::settings::PLANET_RADIUS_KM_RANGE.end(),
+    ))
+}
+
+/// The setting as the scenarios want it (`apply_test_overrides`).
 pub fn apply(settings: &mut crate::settings::Settings) {
-    let Some(s) = scenario() else {
-        return;
-    };
-    settings.planet_curvature = s.radius_km.is_some();
-    if let Some(r) = s.radius_km {
-        settings.planet_radius_km = r;
+    if let Some(s) = scenario() {
+        settings.planet_curvature = s.radius_km.is_some();
+        if let Some(r) = s.radius_km {
+            settings.planet_radius_km = r;
+        }
+    }
+    // (the test planet stays out of the settings: `Settings::planet_radius`
+    // gives it, and the renderer is let draw it)
+    if let Some(r) = test_planet_km() {
+        aurora_render::curvature::allow_test_radius(r * 1000.0);
     }
 }
 
@@ -104,8 +131,17 @@ mod tests {
             })
         );
         // within the setting's radii, as the renderer draws them
-        assert_eq!(parse("10:50").and_then(|s| s.radius_km), Some(1000.0));
+        assert_eq!(parse("10:50").and_then(|s| s.radius_km), Some(150.0));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:-5"), None);
+    }
+
+    #[test]
+    fn the_test_planet_goes_down_to_one_kilometre() {
+        assert_eq!(parse_planet("2"), Some(2.0));
+        assert_eq!(parse_planet("0.1"), Some(1.0));
+        assert_eq!(parse_planet("1e9"), Some(100_000.0));
+        assert_eq!(parse_planet("-3"), None);
+        assert_eq!(parse_planet("small"), None);
     }
 }

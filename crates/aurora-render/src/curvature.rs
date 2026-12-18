@@ -16,17 +16,41 @@
 //! distance it is millimetres to centimetres, the horizon is where it shows.
 
 use glam::{Vec2, Vec3};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 /// The Earth's mean radius (m), the default.
 pub const EARTH_RADIUS: f32 = 6_371_000.0;
 
-/// The radii the setting allows (m): from a small moon to a gas giant. The
-/// name tags, hover text, beacons, gizmos, ray picks and the GPU culling
-/// still work in the flat world (TASKS.md); down to 1,000 km they stray by
-/// at most 3 cm at 256 m and half a metre at 1 km, under a pixel to a few
-/// at those distances.
-pub const RADIUS_MIN: f32 = 1_000_000.0;
+/// The radii the setting allows (m): from a planet the size of the world
+/// map's globe (167 km: the mainland's 1,024 regions of 256 m over a quarter
+/// turn) to a gas giant. The name tags, hover text and beacons
+/// (`ui::hud::Projector`, the labels' depth), the build gizmos and the
+/// rectangle select (`build::geom::Cam`), the cursor rays and the main
+/// view's GPU culling follow the bend, so they stay on what is drawn. What
+/// still keeps the flat region (TASKS.md, planet curvature) strays by under
+/// a metre within 1 km at this size.
+pub const RADIUS_MIN: f32 = 150_000.0;
 pub const RADIUS_MAX: f32 = 100_000_000.0;
+
+/// The smallest radius of the offline demo's test planet
+/// (`AURORA_DEMO_PLANET`): a planet that small drops what stands 100 m away
+/// by 5 m, so anything that strays from the bend shows on the plaza. The
+/// setting never goes under [`RADIUS_MIN`].
+pub const RADIUS_TEST_MIN: f32 = 1_000.0;
+
+/// The smallest radius drawn: [`RADIUS_MIN`], or the demo's test planet.
+static RADIUS_FLOOR: AtomicU32 = AtomicU32::new(RADIUS_MIN.to_bits());
+
+/// Lets this launch draw planets down to `radius` (no smaller than
+/// [`RADIUS_TEST_MIN`]): the demo's test planet only.
+pub fn allow_test_radius(radius: f32) {
+    RADIUS_FLOOR.store(radius.clamp(RADIUS_TEST_MIN, RADIUS_MIN).to_bits(), Ordering::Relaxed);
+}
+
+/// The smallest radius drawn (m).
+pub fn radius_floor() -> f32 {
+    f32::from_bits(RADIUS_FLOOR.load(Ordering::Relaxed))
+}
 
 /// The bend of one frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -44,12 +68,12 @@ impl Curvature {
     };
 
     /// The bend around `camera` for a planet of `radius` metres (clamped to
-    /// the allowed radii); None: flat.
+    /// the allowed radii, [`radius_floor`] up); None: flat.
     pub fn new(camera: Vec3, radius: Option<f32>) -> Curvature {
         match radius.filter(|r| r.is_finite() && *r > 0.0) {
             Some(r) => Curvature {
                 centre: camera.truncate(),
-                inv_2r: 0.5 / r.clamp(RADIUS_MIN, RADIUS_MAX),
+                inv_2r: 0.5 / r.clamp(radius_floor(), RADIUS_MAX),
             },
             None => Curvature::FLAT,
         }
