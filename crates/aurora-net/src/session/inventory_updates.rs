@@ -392,6 +392,7 @@ mod tests {
             login,
             second_life: false,
             sims: [(address, sim)].into(),
+            next_eq_generation: 0,
             login_seed_unproven: false,
             main: Some(address),
             last_run_sent: None,

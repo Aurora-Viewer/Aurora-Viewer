@@ -248,6 +248,10 @@ struct Sim {
     /// arrived), while it is asked for: a seed the simulator keeps
     /// closing (404) through the login's circuit time-out (#956).
     seed_last_status: Option<u16>,
+    /// Every failed attempt of the current seed answered 404/410: the
+    /// still-closing ending is for a seed closed throughout, not one
+    /// whose last attempt happened to answer 404.
+    seed_all_closed: bool,
     caps: Arc<HashMap<String, String>>,
     eq_task: Option<JoinHandle<()>>,
     /// The generation of `eq_task`: raised at every seed capability, so a
@@ -311,6 +315,7 @@ impl Sim {
             seed: None,
             caps_requested: false,
             seed_last_status: None,
+            seed_all_closed: false,
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_generation: 0,
@@ -470,6 +475,9 @@ struct Session<'a> {
     /// (`caps::requested_caps`).
     second_life: bool,
     sims: HashMap<SocketAddr, Sim>,
+    /// Next event queue generation, allocated by the session (never by
+    /// a `Sim`, whose replacement at the same address would reuse one).
+    next_eq_generation: u64,
     main: Option<SocketAddr>,
     last_run_sent: Option<(SocketAddr, bool)>,
     eq_tx: mpsc::UnboundedSender<EqMessage>,
@@ -834,6 +842,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
         cam_requested_at: None,
         login_arrival: true,
         login_seed_unproven: true,
+        next_eq_generation: 0,
         agent_parcel: None,
         pending_named_tp: None,
         object_cache,
@@ -1177,6 +1186,11 @@ impl Session<'_> {
         sim.seed = Some(seed);
         sim.caps_requested = false;
         sim.seed_last_status = None;
+        sim.seed_all_closed = false;
+        // A queue of the superseded seed is stale from here, even
+        // while its replacement seed is still being asked for.
+        self.next_eq_generation = self.next_eq_generation.wrapping_add(1);
+        sim.eq_generation = self.next_eq_generation;
         sim.caps = Arc::default();
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
@@ -1341,6 +1355,9 @@ impl Session<'_> {
         if let Some(sim) = self.sims.get_mut(&addr)
             && sim.seed.as_deref() == Some(seed)
         {
+            // the first failure of this seed starts the sequence; every
+            // later one must keep it closed for the ending to name it
+            sim.seed_all_closed = (sim.seed_last_status.is_none() || sim.seed_all_closed) && matches!(status, 404 | 410);
             sim.seed_last_status = Some(status);
         }
     }
@@ -1433,7 +1450,10 @@ impl Session<'_> {
                 if self.main == Some(addr)
                     && self.login_seed_unproven
                     && self.logout_started.is_none()
-                    && matches!(e.as_str(), "status 404" | "status 410")
+                    && self
+                        .sims
+                        .get(&addr)
+                        .is_some_and(|sim| sim.seed_all_closed && matches!(sim.seed_last_status, Some(404 | 410)))
                 {
                     log::warn!("seed capability of the agent's region {addr} closed during the login ({e}): disconnecting");
                     self.send_logout_request();
@@ -1479,7 +1499,8 @@ impl Session<'_> {
             if let Some(t) = sim.eq_task.take() {
                 t.abort();
             }
-            sim.eq_generation = sim.eq_generation.wrapping_add(1);
+            self.next_eq_generation = self.next_eq_generation.wrapping_add(1);
+            sim.eq_generation = self.next_eq_generation;
             sim.features_received = false;
             let generation = sim.eq_generation;
             sim.eq_task = Some(tokio::spawn(caps::event_queue_loop(
@@ -2147,7 +2168,7 @@ impl Session<'_> {
                 && self
                     .sims
                     .get(&addr)
-                    .is_some_and(|sim| sim.caps.is_empty() && matches!(sim.seed_last_status, Some(404 | 410)));
+                    .is_some_and(|sim| sim.caps.is_empty() && sim.seed_all_closed && matches!(sim.seed_last_status, Some(404 | 410)));
             self.remove_sim(addr);
             if was_main {
                 emit(
@@ -4994,10 +5015,13 @@ impl Session<'_> {
         {
             return;
         }
-        log::warn!("event queue of the agent's region {addr} closed unanswered during the login: disconnecting");
-        if self.logout_started.is_none() {
-            self.send_logout_request();
+        // A logout already under way owns the ending (its reply or its
+        // time-out): this closure must not cut it short.
+        if self.logout_started.is_some() {
+            return;
         }
+        log::warn!("event queue of the agent's region {addr} closed unanswered during the login: disconnecting");
+        self.send_logout_request();
         emit(
             self.sh,
             NetEvent::Disconnected {
@@ -8168,6 +8192,7 @@ mod event_queue_tests {
             login,
             second_life: false,
             sims: [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
+            next_eq_generation: 0,
             login_seed_unproven: false,
             main: Some(main_addr),
             last_run_sent: None,
@@ -9326,6 +9351,7 @@ mod script_dialog_tests {
             login: test_login(main.port()),
             second_life: false,
             sims,
+            next_eq_generation: 0,
             login_seed_unproven: true,
             main: Some(main),
             last_run_sent: None,
@@ -9806,6 +9832,7 @@ mod script_dialog_tests {
         };
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 404);
         session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
         let request = logout_request_from(&main).await;
         assert_eq!(
@@ -9820,6 +9847,18 @@ mod script_dialog_tests {
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         seed_of(&mut session, main_addr);
         session.on_caps(main_addr, "https://sim.example/seed", Err("status 503".into()));
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A seed whose attempts were not closed throughout (503, then
+        // 404 last) keeps the capabilities alert, not this ending: the
+        // last answer alone does not name the previous session.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 503);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 404);
+        session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
         no_logout_request(&main).await;
         assert!(!session.finished);
         assert!(!disconnected(&received));
@@ -9854,6 +9893,17 @@ mod script_dialog_tests {
         session.on_command(NetCommand::Logout);
         logout_request_from(&main).await;
         session.on_caps(main_addr, "https://sim.example/seed", Err("status 404".into()));
+        no_logout_request(&main).await;
+        assert!(!session.finished);
+        assert!(!disconnected(&received));
+
+        // A logout under way owns the ending also against a closed
+        // queue: no second request, no disconnect; the normal logout
+        // wait (the reply, or its time-out in tick) finishes it.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        session.on_eq_closed(main_addr, 1, false);
         no_logout_request(&main).await;
         assert!(!session.finished);
         assert!(!disconnected(&received));
@@ -9908,6 +9958,39 @@ mod script_dialog_tests {
         assert!(session.finished);
         let reason = disconnected_reason(&received).expect("disconnection");
         assert!(!reason.contains("still logging out"), "{reason}");
+
+        // A seed whose attempts were not closed throughout (503, then
+        // 404 last) keeps the lost words at the time-out too.
+        let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
+        seed_of(&mut session, main_addr);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 503);
+        session.on_seed_failed(main_addr, "https://sim.example/seed", 404);
+        session.sims.get_mut(&main_addr).expect("simulator").circuit.last_recv = Instant::now() - Duration::from_secs(101);
+        session.tick();
+        assert!(session.finished);
+        let reason = disconnected_reason(&received).expect("disconnection");
+        assert!(!reason.contains("still logging out"), "{reason}");
+    }
+
+    /// Queue generations come from the session, so a replacement
+    /// circuit at the same address never reuses a generation a queued
+    /// message from its predecessor could still carry.
+    #[tokio::test]
+    async fn a_replacement_circuit_gets_a_fresh_queue_generation() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = super::event_queue_tests::shared(crate::EventSender(events));
+        let mut session = super::event_queue_tests::two_regions(&sh, sock, main_addr, neighbour_addr);
+        session.set_seed(main_addr, "http://127.0.0.1:9/seed-one".into());
+        let first = session.sims[&main_addr].eq_generation;
+        assert!(first >= 1, "{first}");
+        session.remove_sim(main_addr);
+        session.sims.insert(main_addr, Sim::new(main_addr, 10));
+        session.set_seed(main_addr, "http://127.0.0.1:9/seed-two".into());
+        let second = session.sims[&main_addr].eq_generation;
+        assert!(second > first, "{first} -> {second}");
     }
 
     /// A `ViewerStats` capability: the body of every POST it receives.

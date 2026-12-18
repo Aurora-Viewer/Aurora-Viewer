@@ -994,6 +994,14 @@ enum Next {
     GiveUp,
 }
 
+/// Whether a poll that ended as `end` after lasting `held` proves the
+/// queue existed: a reply, or one the simulator held (then timeout,
+/// gateway status, or a cut connection). A held 404/410 is the
+/// simulator closing the queue, not proof it ever existed.
+fn poll_answered(end: PollEnd, held: Duration) -> bool {
+    end == PollEnd::Reply || (held >= MIN_HELD && !matches!(end, PollEnd::Status(404 | 410)))
+}
+
 /// What to do after a poll that lasted `held`, with `errors` counted in a
 /// row before it (LLEventPollImpl::eventPollCoro). A poll the simulator held
 /// and that then ended without events is the normal "no event": a timeout,
@@ -1081,7 +1089,7 @@ pub async fn event_queue_loop(
             Err(e) => (PollEnd::Transport, e.without_url().to_string()),
         };
         let held = started.elapsed();
-        if end == PollEnd::Reply || held >= MIN_HELD {
+        if poll_answered(end, held) {
             answered = true;
         }
         match after_poll(end, held, &mut errors) {
@@ -1212,6 +1220,22 @@ mod tests {
         assert_eq!(after_poll(PollEnd::Status(404), FAST, &mut errors), Next::Closed);
         assert_eq!(after_poll(PollEnd::Status(410), HELD, &mut errors), Next::Closed);
         assert_eq!(errors, 3);
+    }
+
+    #[test]
+    fn a_held_closing_status_does_not_prove_the_queue_existed() {
+        // a reply always does, held or not
+        assert!(poll_answered(PollEnd::Reply, FAST));
+        // held gateway statuses, timeouts and cuts do
+        for end in [PollEnd::Status(502), PollEnd::Timeout, PollEnd::Transport] {
+            assert!(poll_answered(end, HELD), "{end:?}");
+            assert!(!poll_answered(end, FAST), "{end:?}");
+        }
+        // a held 404/410 is the simulator closing the queue, never proof
+        for end in [PollEnd::Status(404), PollEnd::Status(410)] {
+            assert!(!poll_answered(end, HELD), "{end:?}");
+            assert!(!poll_answered(end, FAST), "{end:?}");
+        }
     }
 
     /// Serve canned HTTP replies, one connection each; `None` cuts the
