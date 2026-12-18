@@ -31,6 +31,10 @@ pub(crate) mod vulkan {
             Self::default()
         }
         pub(crate) fn disable(&mut self) {}
+        pub(crate) fn refused(&mut self, _e: &dyn std::fmt::Display) {}
+        pub(crate) fn or_without<T, E>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {
+            open(self)
+        }
     }
     pub(crate) fn open(
         adapter: &wgpu::Adapter,

@@ -16371,7 +16371,8 @@ What the inventory must show with these scenarios:
   vendor's binary dump). The log says which at each start (`Driver fault
   report: asked for; no loss`, `not offered by the driver`, `offered by the
   driver, not asked for`). A device that does not open with it opens
-  without it, the log saying why. After a real loss
+  without it, the log saying why, before anything else is given up (frame
+  generation's second queue, DLSS in VR, ray queries). After a real loss
   (`AURORA_DEMO_GPU_HANG`, which resets the GPU for every program: run it
   where nothing else uses the card) the log has `Driver fault report after
   the loss: …`, the crash report a **Driver fault report** row, and the

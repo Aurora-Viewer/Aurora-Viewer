@@ -3006,32 +3006,38 @@ fn open_device(
     // (gpu_diagnostics): asked for on each way the device opens, where the
     // driver offers it; a device that does not open with it opens without.
     let mut fault = crate::gpu_diagnostics::vulkan::Plan::query(adapter);
-    let open = |features: wgpu::Features, fault: &crate::gpu_diagnostics::vulkan::Plan| {
-        match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor(features), fault) {
+    // refused with the fault report: without it first, the second queue and
+    // the features kept; a second queue refused without it too leaves it to
+    // the one queue, asked for again
+    let open = |features: wgpu::Features, fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
+        let descriptor = descriptor(features);
+        let asked = *fault;
+        let two = match crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault) {
+            Some(Err(e)) if fault.enabled => {
+                fault.refused(&e);
+                crate::frame_gen_present::open_with_present_queue(adapter, &descriptor, fault)
+            }
+            two => two,
+        };
+        match two {
             Some(Ok(opened)) => return Ok(opened),
-            Some(Err(e)) => log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one"),
+            Some(Err(e)) => {
+                log::warn!("frame gen: the device does not open with a second queue ({e}): opened with one");
+                *fault = asked;
+            }
             None => {}
         }
-        crate::gpu_diagnostics::vulkan::open(adapter, &descriptor(features), fault)
+        fault.or_without(|fault| crate::gpu_diagnostics::vulkan::open(adapter, &descriptor, fault))
     };
-    let without_fault = |fault: &mut crate::gpu_diagnostics::vulkan::Plan, e: &str| {
-        log::warn!("the GPU device does not open with the driver's fault report ({e}): opened without it");
-        fault.disable();
-    };
-    // refused with the fault report: without it first, the features kept;
-    // then without ray queries
+    // then without ray queries, the fault report asked for again (and given
+    // up first again)
     let mut request = |fault: &mut crate::gpu_diagnostics::vulkan::Plan| {
-        let mut opened = open(features, fault);
-        if fault.enabled
-            && let Err(e) = &opened
-        {
-            without_fault(fault, e);
-            opened = open(features, fault);
-        }
-        match opened {
+        let asked = *fault;
+        match open(features, fault) {
             Err(e) if features.contains(crate::rt_shadows::FEATURES) => {
                 log::warn!("the GPU device does not open with ray queries ({e}): opened without them, no ray tracing");
                 features.remove(crate::rt_shadows::FEATURES);
+                *fault = asked;
                 open(features, fault)
             }
             opened => opened,
@@ -3041,14 +3047,10 @@ fn open_device(
     let (device, queue) = if let Some(xr) = xr {
         // (with the DLSS extensions when DLSS is set up: xr_device.rs tells
         // dlss.rs, as request_device does below)
-        let graphics = match xr.open(adapter, &descriptor(asked), &fault) {
-            Err(e) if fault.enabled => {
-                without_fault(&mut fault, &e.to_string());
-                xr.open(adapter, &descriptor(asked), &fault)
-            }
-            opened => opened,
-        }
-        .map_err(|e| RenderError::Device(e.to_string()))?;
+        // (refused with the fault report: without it before DLSS, xr_device.rs)
+        let graphics = xr
+            .open(adapter, &descriptor(asked), &mut fault)
+            .map_err(|e| RenderError::Device(e.to_string()))?;
         log::info!("OpenXR-compatible viewer graphics device: {}", adapter.get_info().name);
         graphics
     } else if let Some(opened) = crate::dlss::request_device(adapter, &descriptor(asked), alim.clone(), &fault) {

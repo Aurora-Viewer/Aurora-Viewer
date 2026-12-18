@@ -35,6 +35,26 @@ impl Plan {
         self.enabled = false;
     }
 
+    /// `open` with the fault report while it is asked for; refused with
+    /// it, once more without (the plan then says so), so that nothing else
+    /// the device was asked for is given up for it.
+    pub(crate) fn or_without<T, E: std::fmt::Display>(&mut self, mut open: impl FnMut(&Self) -> Result<T, E>) -> Result<T, E> {
+        match open(self) {
+            Err(e) if self.enabled => {
+                self.refused(&e);
+                open(self)
+            }
+            opened => opened,
+        }
+    }
+
+    /// The device did not open with it (`e`): not asked for again, and the
+    /// log says why.
+    pub(crate) fn refused(&mut self, e: &dyn std::fmt::Display) {
+        log::warn!("the GPU device does not open with the driver's fault report ({e}): asked again without it");
+        self.disable();
+    }
+
     /// The feature to chain into the device's creation: `deviceFault`
     /// alone, never the vendor's binary dump.
     pub(crate) fn feature(&self) -> vk::PhysicalDeviceFaultFeaturesEXT<'static> {
@@ -103,9 +123,18 @@ fn offered(adapter: &wgpu::Adapter) -> bool {
     let Some(hal) = (unsafe { adapter.as_hal::<Vulkan>() }) else {
         return false;
     };
-    let instance = hal.shared_instance().raw_instance();
+    let shared = hal.shared_instance();
+    let instance = shared.raw_instance();
     let physical = hal.raw_physical_device();
+    // vkGetPhysicalDeviceFeatures2 is core from Vulkan 1.1 only: ash would
+    // panic on the missing entry point of a 1.0 instance (as
+    // main_thread.rs `descriptors_in_all_pools`)
     // SAFETY: the physical device belongs to this live instance.
+    let device_version = unsafe { instance.get_physical_device_properties(physical) }.api_version;
+    if shared.instance_api_version() < vk::API_VERSION_1_1 || device_version < vk::API_VERSION_1_1 {
+        return false;
+    }
+    // SAFETY: as above.
     let listed = unsafe { instance.enumerate_device_extension_properties(physical) }.is_ok_and(|extensions| {
         extensions
             .iter()
@@ -116,8 +145,9 @@ fn offered(adapter: &wgpu::Adapter) -> bool {
     }
     let mut fault = vk::PhysicalDeviceFaultFeaturesEXT::default();
     let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut fault);
-    // SAFETY: the extension is listed, so its structure may be chained; it
-    // lives until this query returns.
+    // SAFETY: the instance and the device are Vulkan 1.1 or later (checked
+    // above), so the entry point exists; the extension is listed, so its
+    // structure may be chained; it lives until this query returns.
     unsafe { instance.get_physical_device_features2(physical, &mut features) };
     fault.device_fault == vk::TRUE
 }
@@ -324,6 +354,41 @@ mod tests {
         let mut refused = plan;
         refused.disable();
         assert!(refused.offered && !refused.enabled);
+    }
+
+    #[test]
+    fn a_device_refused_with_the_fault_report_is_asked_again_without_it_alone() {
+        // refused with it: once more without, nothing else changed
+        let mut plan = Plan::choose(true, false);
+        let mut asked = Vec::new();
+        let opened = plan.or_without(|p| {
+            asked.push(p.enabled);
+            if p.enabled { Err("refused") } else { Ok(()) }
+        });
+        assert_eq!((opened, asked), (Ok(()), vec![true, false]));
+        assert!(plan.offered && !plan.enabled);
+        // opened with it: asked once, still asked for
+        let mut plan = Plan::choose(true, false);
+        let mut calls = 0;
+        assert_eq!(
+            plan.or_without(|_| {
+                calls += 1;
+                Ok::<_, &str>(())
+            }),
+            Ok(())
+        );
+        assert!(calls == 1 && plan.enabled);
+        // refused without it (not offered): no second try, the error kept
+        let mut plan = Plan::choose(false, false);
+        let mut calls = 0;
+        assert_eq!(
+            plan.or_without(|_| {
+                calls += 1;
+                Err::<(), _>("refused")
+            }),
+            Err("refused")
+        );
+        assert_eq!(calls, 1);
     }
 
     #[test]

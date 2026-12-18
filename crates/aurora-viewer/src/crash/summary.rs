@@ -301,7 +301,7 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(fault) = aurora_render::gpu_diagnostics::Report::decode_public(&text(super::GPU_FAULT))
         && (fault.after_loss() || device_lost_in(&tail) || dir.join("gpu-lost.txt").exists())
     {
-        rows.push(("Driver fault report", fault.text()));
+        rows.push(("Driver fault report", fault.text_at_known_loss()));
     }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
@@ -3569,6 +3569,13 @@ mod tests {
         std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
+        // asked for, its write at the loss failed: never "no loss" beside one
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| Driver fault report | asked for; not saved at the loss |"),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

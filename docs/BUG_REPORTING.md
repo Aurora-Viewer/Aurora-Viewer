@@ -198,7 +198,8 @@ What each part tells the one who fixes it:
   faulting addresses the driver gave and of which kinds (`read-invalid`,
   `write-invalid`, `execute-invalid`, `instruction pointer`) and how many
   vendor records, or why there is nothing (not offered by the driver, the
-  loss simulated, the driver's query failed). Fixed words and counts only:
+  loss simulated, the driver's query failed, or not saved at the loss when
+  the viewer could not write it then). Fixed words and counts only:
   the addresses themselves and the driver's texts go to
   `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
   never into the report. Shown when the card was lost.

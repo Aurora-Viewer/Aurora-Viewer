@@ -69,7 +69,7 @@ impl Graphics {
         &self,
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor<'_>,
-        _fault: &crate::gpu_diagnostics::vulkan::Plan,
+        _fault: &mut crate::gpu_diagnostics::vulkan::Plan,
     ) -> Result<(wgpu::Device, wgpu::Queue)> {
         // SAFETY: Read-only identity check while the adapter and runtime remain live.
         let raw = unsafe { adapter.as_hal::<hal::api::Metal>() }.ok_or("Not a Metal adapter")?;

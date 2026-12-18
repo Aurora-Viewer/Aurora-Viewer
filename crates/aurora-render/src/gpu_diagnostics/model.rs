@@ -110,6 +110,17 @@ impl Report {
         )
     }
 
+    /// The row where the session's own lines say the card was lost: a
+    /// report still saying no loss is the one saved at the start, its write
+    /// at the loss having failed (an open-file limit reached, #2970).
+    pub fn text_at_known_loss(&self) -> String {
+        if self.fault == FaultStatus::NotRequested {
+            "asked for; not saved at the loss".into()
+        } else {
+            self.text()
+        }
+    }
+
     /// The crash report's "Driver fault report" row.
     pub fn text(&self) -> String {
         let kinds: Vec<&str> = ADDRESS_KINDS
@@ -189,6 +200,16 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_report_saved_before_a_known_loss_never_says_no_loss() {
+        let mut report = Report::at_start(true, true);
+        assert_eq!(report.text(), "asked for; no loss");
+        assert_eq!(report.text_at_known_loss(), "asked for; not saved at the loss");
+        report.fault = FaultStatus::NoDetail;
+        assert_eq!(report.text_at_known_loss(), report.text());
+        assert_eq!(Report::at_start(false, false).text_at_known_loss(), "not offered by the driver");
+    }
 
     #[test]
     fn statuses_are_numbered_in_their_order() {
