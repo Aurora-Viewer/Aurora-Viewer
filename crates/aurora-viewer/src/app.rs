@@ -8652,6 +8652,8 @@ impl App {
             return;
         }
         self.exit_windows_hidden = true;
+        // at once: a quit that shuts down from here waits without a frame
+        self.keep_awake.update(false, Instant::now());
         if let Some(window) = self.current_window.upgrade() {
             if forced_window_size().is_none() && window.fullscreen().is_none() {
                 self.settings.window_maximized = window.is_maximized();
