@@ -2245,8 +2245,8 @@ fn build_mesh_lod(
                         None => {
                             let (made, from) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
                             if let Some(path) = stored {
-                                freshly_generated = from.is_some();
-                                level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_ref(), from)));
+                                let saved = level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_ref(), from)));
+                                freshly_generated = saved && from.is_some();
                             }
                             (made, from.is_some())
                         }

@@ -82,11 +82,9 @@ pub fn load(path: &Path, max_error: f32) -> Option<Kept> {
 
 /// Keep a level made within `max_error`: `made` from `source` (`None`:
 /// drawn as uploaded). A level whose vertices are not all its source's is
-/// not kept; a failed write only costs the work again next time.
-pub fn save(path: &Path, max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>) {
-    if let Some(bytes) = encode(max_error, made, aurora_assets::mesh_lod::VERSION) {
-        let _ = crate::cache::write(path, &bytes);
-    }
+/// not kept. Report whether a later visit can use the saved level.
+pub fn save(path: &Path, max_error: f32, made: Option<(Source, &[MeshFace], &[MeshFace])>) -> bool {
+    encode(max_error, made, aurora_assets::mesh_lod::VERSION).is_some_and(|bytes| crate::cache::write(path, &bytes).is_ok())
 }
 
 /// Whether a level made within `made` serves where `asked` is allowed.
@@ -375,6 +373,25 @@ mod tests {
         let c = [n[1] * m[2] - n[2] * m[1], n[2] * m[0] - n[0] * m[2], n[0] * m[1] - n[1] * m[0]];
         let same_side = n[0] * m[0] + n[1] * m[1] + n[2] * m[2] > 0.0;
         same_side && (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt() < 0.01f32.to_radians().sin()
+    }
+
+    #[test]
+    fn only_a_published_level_can_defer_the_tangent_file() {
+        let dir = std::env::temp_dir().join(format!("aurora-level-{}", uuid::Uuid::new_v4()));
+        let path = dir.join("test.lv31");
+        let from = [source(12, false)];
+        let mut made = [level(&from[0])];
+        // Missing parent. Failure must not suppress a separate tangent file.
+        assert!(!save(&path, 0.002, Some((Source::Level, &made, &from))));
+        std::fs::create_dir(&dir).unwrap();
+        made[0].positions[0][0] += 1.0;
+        assert!(!save(&path, 0.002, Some((Source::Level, &made, &from))));
+        assert!(!path.exists());
+        made[0] = level(&from[0]);
+        assert!(save(&path, 0.002, Some((Source::Level, &made, &from))));
+        assert!(matches!(load(&path, 0.002), Some(Kept::Made(Source::Level, _))));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
