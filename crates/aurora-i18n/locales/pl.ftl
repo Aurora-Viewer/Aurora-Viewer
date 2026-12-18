@@ -6381,7 +6381,6 @@ ui-options-private-edit-beam = Ukryj promień edycji
 ui-options-private-edit-beam-help = Całkowicie ukrywa promień podczas edycji lub chwytania obiektów, zarówno na twoim ekranie, jak i u innych. Nie zmienia wskazówek celu ani promieni przy przekazywaniu lub upuszczaniu.
 ui-options-private-look-at-help = Inni widzą, że awatar patrzy prosto przed siebie, a nie tam, gdzie naprawdę patrzy
 ui-options-private-local-look-at = Nie wysyłaj żadnego celu, nawet do mnie
-ui-options-private-local-look-at-help = Głowa i oczy awatara patrzą prosto przed siebie zamiast w stronę tego, na co się patrzy, także we własnym widoku. Razem z ustawieniem powyżej nic nie jest wysyłane
 ui-options-limit-look-at-distance = Ogranicz odległość od głowy
 ui-options-head-follows-mouse = Głowa podąża za myszą
 ui-options-head-vertical-range = Zakres pionowy

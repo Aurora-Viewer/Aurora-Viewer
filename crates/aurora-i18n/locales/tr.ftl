@@ -6275,7 +6275,6 @@ ui-options-private-edit-beam = Düzenleme ışınını gizle
 ui-options-private-edit-beam-help = Nesneleri düzenlerken veya tutarken ışını hem kendi ekranınızda hem de başkaları için tamamen gizler. Seçim hedefi ipuçlarını ve verme/bırakma ışınlarını etkilemez.
 ui-options-private-look-at-help = Başkaları sizi baktığınız yer yerine dümdüz ileri bakarken görür
 ui-options-private-local-look-at = Hiç hedef gönderme, bana bile
-ui-options-private-local-look-at-help = Avatarınızın başı ve gözleri, kendi görünümünüzde de, baktığınız şeye doğru değil dümdüz ileri bakar. Yukarıdaki ayarla birlikte hiçbir şey gönderilmez
 ui-options-limit-look-at-distance = Baştan uzaklığı sınırla
 ui-options-head-follows-mouse = Baş fareyi takip eder
 ui-options-head-vertical-range = Dikey aralık
