@@ -53,6 +53,7 @@ fn refresh_copy(mut request: CopyRequest, build: &crate::build::BuildTool, world
         request.object,
         &request.items,
         task_inventory::owned(world, request.object, build.props.get(&request.object)),
+        request.rule,
     )?;
     request.transfer.scripted |= build
         .contents
@@ -278,7 +279,7 @@ impl App {
 
     pub(super) fn copy_selected_contents(&mut self, object: Uuid, items: Vec<aurora_net::build::TaskItem>) {
         let props = self.build.props.get(&object).or_else(|| self.interactions.props.get(&object));
-        match ui::object_actions::task_copy_request(object, items, props, &self.world) {
+        match ui::object_actions::task_copy_request(object, items, props, &self.world, crate::build::task_inventory::Rule::Item) {
             Ok(request) => self.copy_contents(request),
             Err(reason) => self.contents_copy_alert(reason),
         }
