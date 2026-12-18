@@ -124,6 +124,11 @@ impl ScrollArea {
         self
     }
 
+    pub fn min_scrolled_width(mut self, min_scrolled_width: f32) -> Self {
+        self.inner = self.inner.min_scrolled_width(min_scrolled_width);
+        self
+    }
+
     pub fn min_scrolled_height(mut self, min_scrolled_height: f32) -> Self {
         self.inner = self.inner.min_scrolled_height(min_scrolled_height);
         self
