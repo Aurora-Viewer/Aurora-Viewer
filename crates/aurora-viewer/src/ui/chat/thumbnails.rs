@@ -102,11 +102,14 @@ struct Slot {
     layer: Option<egui::LayerId>,
     clip: Option<Rect>,
     vertical: bool,
-    /// The layer the strip must stay above: the dock's, when the strip
-    /// stands in a gap inside it (#3552). egui raises an area pressed on,
-    /// so the dock's background would otherwise cover the gap after a
-    /// press on the dock and take the thumbnails' clicks.
-    over: Option<egui::LayerId>,
+    /// The dock's layer, when the strip stands in a gap inside the dock
+    /// (#3552), and whether the dock stands over the strip for now. egui
+    /// raises an area pressed on, so the dock's background would otherwise
+    /// cover the gap after a press on the dock and take the thumbnails'
+    /// clicks; while a toolbar button is dragged, the dock stands over the
+    /// strip instead, so the gap is the dock's drop target even after a
+    /// press on the strip raised it.
+    over: Option<(egui::LayerId, bool)>,
 }
 
 impl Slot {
@@ -227,11 +230,13 @@ impl Thumbnails {
         }
     }
 
-    /// Keeps the reserved strip above `layer` (the dock's), for a strip
-    /// that stands inside the dock's rect (#3552).
-    pub fn stand_over(&mut self, layer: egui::LayerId) {
+    /// Keeps the reserved strip right above `layer` (the dock's), for a
+    /// strip that stands inside the dock's rect (#3552); right under it
+    /// while a toolbar button is dragged (`yields`), so the drop target,
+    /// which picks the bar under the pointer by its layer, keeps the gap.
+    pub fn stand_over(&mut self, layer: egui::LayerId, yields: bool) {
         if let Some(slot) = &mut self.slot {
-            slot.over = Some(layer);
+            slot.over = Some((layer, yields));
         }
     }
 
@@ -582,8 +587,10 @@ pub fn show(
     let mut moving = false;
     if slot.island {
         islands::area(&ctx, p, "conversation_thumbnails", slot.rect, |ui| {
-            if let Some(parent) = slot.over {
-                ui.ctx().set_sublayer(parent, ui.layer_id());
+            match slot.over {
+                Some((dock, true)) => ui.ctx().set_sublayer(ui.layer_id(), dock),
+                Some((dock, false)) => ui.ctx().set_sublayer(dock, ui.layer_id()),
+                None => {}
             }
             if editing {
                 crate::ui::toolbar::edit_mode::preview(ui);

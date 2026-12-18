@@ -579,13 +579,16 @@ pub fn bottom(
         toolbar.drop_bar(&drop, row.bar, display.original(), &full, row.locked);
         ui.layer_id()
     });
-    // thumbnails in a gap of the dock stand on a layer of their own above
-    // the dock's: a press on the dock raises its area, whose background
-    // would then cover the gap and take their clicks (#3552). Not while a
-    // toolbar button is dragged: the drop target picks the bar under the
-    // pointer by its layer, and the gap is a place to drop it.
-    if geo.thumbs.width() > 0.0 && geo.thumbs.intersects(geo.dock) && !crate::ui::toolbar::ToolbarUi::dragging(&ctx) {
-        chat.thumbnails.stand_over(dock_layer);
+    // thumbnails in a gap of the dock stand on a layer of their own right
+    // above the dock's: a press on the dock raises its area, whose
+    // background would then cover the gap and take their clicks (#3552).
+    // While a toolbar button is dragged they stand right under it instead:
+    // the drop target picks the bar under the pointer by its layer, and the
+    // gap is a place to drop, even after a press on the thumbnails raised
+    // them.
+    if geo.thumbs.width() > 0.0 && geo.thumbs.intersects(geo.dock) {
+        chat.thumbnails
+            .stand_over(dock_layer, crate::ui::toolbar::ToolbarUi::dragging(&ctx));
     }
     (out, action, screen.bottom() - geo.reserved(), committed)
 }
@@ -1434,7 +1437,9 @@ mod tests {
         events: Vec<egui::Event>,
         dock: Rect,
         strip: Rect,
-        over: bool,
+        // the strip's sublayer: right above the dock (false), right under it
+        // (true, a toolbar drag), none
+        over: Option<bool>,
     ) -> (egui::LayerId, egui::LayerId) {
         let p = crate::theme::Theme::default().palette();
         let mut layers = None;
@@ -1451,8 +1456,10 @@ mod tests {
                     ui.layer_id()
                 });
                 let thumbs_layer = area(&ctx, &p, "conversation_thumbnails", strip, |ui| {
-                    if over {
-                        ui.ctx().set_sublayer(dock_layer, ui.layer_id());
+                    match over {
+                        Some(true) => ui.ctx().set_sublayer(ui.layer_id(), dock_layer),
+                        Some(false) => ui.ctx().set_sublayer(dock_layer, ui.layer_id()),
+                        None => {}
                     }
                     ui.interact(strip, Id::unique("thumbnail"), Sense::click());
                     ui.layer_id()
@@ -1480,6 +1487,7 @@ mod tests {
             modifiers: Default::default(),
         };
         for over in [true, false] {
+            let over = over.then_some(false);
             let ctx = egui::Context::default();
             crate::theme::Theme::default().apply(&ctx, 1.0);
             dock_and_gap_strip(&ctx, vec![], dock, strip, over);
@@ -1488,11 +1496,53 @@ mod tests {
             dock_and_gap_strip(&ctx, vec![press(false)], dock, strip, over);
             let (dock_layer, thumbs_layer) = dock_and_gap_strip(&ctx, vec![], dock, strip, over);
             let at = ctx.layer_id_at(strip.center());
-            if over {
+            if over.is_some() {
                 assert_eq!(at, Some(thumbs_layer), "the strip takes the gap's clicks");
             } else {
                 // what the fix answers: the pressed dock covers the strip
                 assert_eq!(at, Some(dock_layer));
+            }
+        }
+    }
+
+    /// #3552: while a toolbar button is dragged, a strip in a gap of the
+    /// dock yields the gap to the dock's drop target, even after a press on
+    /// the strip raised its area above the dock's.
+    #[test]
+    fn thumbnails_in_a_gap_of_the_dock_yield_drops_during_a_button_drag() {
+        let dock = Rect::from_min_size(Pos2::new(100.0, 800.0), Vec2::new(600.0, 44.0));
+        let strip = Rect::from_min_size(Pos2::new(300.0, 804.0), Vec2::new(120.0, 36.0));
+        let on_strip = strip.center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: on_strip,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for yields in [true, false] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            // a click on a thumbnail, outside any drag: the strip above
+            dock_and_gap_strip(&ctx, vec![], dock, strip, Some(false));
+            dock_and_gap_strip(&ctx, vec![], dock, strip, Some(false));
+            dock_and_gap_strip(
+                &ctx,
+                vec![egui::Event::PointerMoved(on_strip), press(true)],
+                dock,
+                strip,
+                Some(false),
+            );
+            dock_and_gap_strip(&ctx, vec![press(false)], dock, strip, Some(false));
+            // then a button dragged over the gap
+            let mode = if yields { Some(true) } else { None };
+            dock_and_gap_strip(&ctx, vec![], dock, strip, mode);
+            let (dock_layer, thumbs_layer) = dock_and_gap_strip(&ctx, vec![], dock, strip, mode);
+            let at = ctx.layer_id_at(on_strip);
+            if yields {
+                assert_eq!(at, Some(dock_layer), "the gap is the dock's drop target");
+            } else {
+                // what the fix answers: the raised strip hides the drop target
+                assert_eq!(at, Some(thumbs_layer));
             }
         }
     }
