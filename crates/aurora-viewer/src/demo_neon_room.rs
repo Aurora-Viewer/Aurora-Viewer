@@ -33,6 +33,7 @@ use aurora_net::objects::ObjectUpdate;
 use aurora_prim::ExtraParams;
 use aurora_prim::params::*;
 use glam::{Quat, Vec3};
+use rayon::prelude::*;
 use uuid::Uuid;
 
 /// The pink strip and the cyan tube.
@@ -363,23 +364,28 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     if *id != TEX_PEBBLE {
         return None;
     }
-    let height = pebble_height;
-    let mut px = Vec::with_capacity((PEBBLE * PEBBLE * 4) as usize);
-    for y in 0..PEBBLE {
+    // (a quarter of a million texels, nine pebbles looked at for each of a
+    // texel's four heights, and the map is asked for from the frame that
+    // first shows it: the rows are made in parallel, 4 ms where one thread
+    // took 53)
+    let row = |y: u32| {
+        let mut px = Vec::with_capacity((PEBBLE * 4) as usize);
         for x in 0..PEBBLE {
             let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
             let slope = PEBBLE_CELL as f32 * 0.12;
             // (+Y up the image, rows run down, as SL normal maps: demo.rs,
             // the bumps' map)
             let n = Vec3::new(
-                (height(fx - 0.5, fy) - height(fx + 0.5, fy)) * slope,
-                (height(fx, fy + 0.5) - height(fx, fy - 0.5)) * slope,
+                (pebble_height(fx - 0.5, fy) - pebble_height(fx + 0.5, fy)) * slope,
+                (pebble_height(fx, fy + 0.5) - pebble_height(fx, fy - 0.5)) * slope,
                 1.0,
             )
             .normalize();
             px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
         }
-    }
+        px
+    };
+    let px: Vec<u8> = (0..PEBBLE).into_par_iter().flat_map_iter(row).collect();
     Some((px, PEBBLE, PEBBLE))
 }
 

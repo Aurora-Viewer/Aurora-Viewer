@@ -17392,7 +17392,9 @@ What the inventory must show with these scenarios:
   non-metal at 0.05. Before the east wall, three polished rods 1, 2.5
   and 5 cm across; on the north wall, a thin white emissive strip. Our
   avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
-  AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`, under TAA
+  AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` (and the
+  shadows and the reflections on, which the traced reflections need: as
+  saved, or `AURORA_SHADOWS=3 AURORA_SSR=1`), under TAA
   (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`): the panels
   keep the dark room's colours in an even sheen, with no bright dot, and
   nothing in them moves in a still view. With `AURORA_RT_AB=grain+steady+mask,off` (the switch of
