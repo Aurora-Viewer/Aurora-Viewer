@@ -86,12 +86,14 @@ impl ImageJobs {
     pub(super) fn contains_request(&self, request: Uuid) -> bool {
         self.requests.contains_key(&request)
     }
-    /// An item's picture is asked or being taken: the world is drawn alone,
-    /// as LLFloaterSimpleSnapshot's snapshot skips render_ui and with it the
-    /// selections and the HUD effects, the edit beam included
-    /// (indra/newview/llviewerdisplay.cpp; #5652).
+    /// An item's picture is staged or being taken: the world is drawn
+    /// alone, as LLFloaterSimpleSnapshot's snapshot skips render_ui and with
+    /// it the selections and the HUD effects, the edit beam included
+    /// (indra/newview/llviewerdisplay.cpp; #5652). A request still waiting
+    /// behind another capture (an abuse report's screenshot) leaves the
+    /// world as it is: that screenshot keeps its overlays.
     pub(super) fn photo_pending(&self) -> bool {
-        self.capture.is_some() || self.capturing.is_some()
+        self.staged || self.capturing.is_some()
     }
 }
 fn panel(st: &mut InventoryUi, request: Uuid) -> Option<&mut ThumbnailUi> {
