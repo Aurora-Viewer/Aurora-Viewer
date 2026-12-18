@@ -141,18 +141,8 @@ impl App {
         }
         match step(self.login_cancel.state, ev) {
             // (no cancel under way: a LoginCanceled cannot come, nothing to do)
-            Step::Pass => {
-                // the timeline lane still notes the cancellation
-                // (the caller returns on it before its own hook)
-                if matches!(ev, NetEvent::LoginCanceled) {
-                    self.frame_profile.note_network_event(ev);
-                    true
-                } else {
-                    false
-                }
-            }
+            Step::Pass => matches!(ev, NetEvent::LoginCanceled),
             Step::Finish => {
-                self.frame_profile.note_network_event(ev);
                 log::info!("login cancel confirmed");
                 if matches!(self.login_cancel.state, LoginCancel::LoggingOut) || matches!(ev, NetEvent::LoggedOut) {
                     self.session_ended();

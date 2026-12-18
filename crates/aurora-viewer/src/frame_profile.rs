@@ -1365,13 +1365,24 @@ pub struct FrameProfile {
     /// dump joins it at once (a detached thread can be cut mid-write
     /// at exit); a manual dump is collected by `take_finished_trace`
     /// so the toggle can show where the trace went.
-    trace_writer: Option<std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>>,
+    trace_writer: Option<
+        std::thread::JoinHandle<(
+            u64,
+            Result<(usize, std::path::PathBuf), String>,
+            Option<crate::profile_trace::Recorder>,
+        )>,
+    >,
     /// Writers left detached at an exit bound, still tracked: their
     /// results settle like the current writer's once they finish,
     /// and a later join attempt can still join them. A detached
     /// writer whose handle dropped would be lost untracked.
-    trace_detached_writers:
-        Vec<std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>>,
+    trace_detached_writers: Vec<
+        std::thread::JoinHandle<(
+            u64,
+            Result<(usize, std::path::PathBuf), String>,
+            Option<crate::profile_trace::Recorder>,
+        )>,
+    >,
     /// Finished dumps whose results the frame-end poll has not shown
     /// yet, oldest first: starting a new dump queues a finished
     /// dump's result here instead of consuming it. A failed write's
@@ -1381,10 +1392,20 @@ pub struct FrameProfile {
     /// or the exit dump can settle the state in order without
     /// consuming the result the poll has yet to show.
     trace_results: std::collections::VecDeque<(
+        u64,
         Result<(usize, std::path::PathBuf), String>,
         Option<crate::profile_trace::Recorder>,
         bool,
     )>,
+    /// Dump sequence: each writer stamps its outcome with the next
+    /// number. A writer left detached at the exit bound can finish
+    /// after a newer dump's outcome already settled the retry
+    /// state; only an outcome newer than everything settled may
+    /// replace or clear `trace_snapshot`, so the older writer's
+    /// late success is reported but cannot discard the newer
+    /// capture's retry.
+    trace_dump_seq: u64,
+    trace_settled_seq: u64,
     /// A recording whose write failed, kept whole for a retry (the
     /// next dump, manual or at exit, writes it instead of refusing
     /// "not recording"). A new recording supersedes it.
@@ -1684,6 +1705,8 @@ impl FrameProfile {
             trace_writer: None,
             trace_detached_writers: Vec::new(),
             trace_results: std::collections::VecDeque::new(),
+            trace_dump_seq: 0,
+            trace_settled_seq: 0,
             trace_snapshot: None,
             net_pending: std::collections::VecDeque::new(),
             net_seen: crate::profile_trace::NetArrivalSeen::default(),
@@ -1774,29 +1797,36 @@ impl FrameProfile {
 
     /// The milestone a network event earns (`profile_trace` maps
     /// them), queued like [`Self::note_network`]. Called for every
-    /// event the app applies: the mapping is a match, and only the
+    /// event the app receives: the mapping is a match, and only the
     /// firsts of an arrival queue anything.
     pub fn note_network_event(&mut self, ev: &NetEvent) {
+        self.note_network_event_at(ev, Instant::now());
+    }
+
+    /// [`Self::note_network_event`] at the event's own timestamp
+    /// (when the session read it, however long it then waited in
+    /// the network queue): the lane shows the arrival's spacing as
+    /// it happened, not compressed to when the pump applied it.
+    pub fn note_network_event_at(&mut self, ev: &NetEvent, at: Instant) {
         if let Some((name, detail)) = crate::profile_trace::net_milestone_for(ev, &mut self.net_seen) {
-            self.note_network_at(Instant::now(), &name, &detail);
+            self.note_network_at(at, &name, &detail);
         }
     }
 
-    /// Hand the queued milestones to the recording (or to a kept
-    /// failed capture awaiting its retry dump), whichever a dump
-    /// would write; with neither, they stay queued for the next one.
+    /// Hand the queued milestones to the live recording. A kept
+    /// failed capture awaiting its retry gets none of them: they
+    /// were queued after its handoff and belong to the next
+    /// recording, not to the older export (whose retry writes it
+    /// as it was taken).
     fn drain_net_pending(&mut self) {
         if self.net_pending.is_empty() {
             return;
         }
+        let Some(rec) = &mut self.trace else {
+            return;
+        };
         let pending: Vec<(Instant, String, String)> = self.net_pending.drain(..).collect();
-        if let Some(rec) = &mut self.trace {
-            rec.record_net_milestones(pending);
-        } else if let Some(rec) = &mut self.trace_snapshot {
-            rec.record_net_milestones(pending);
-        } else {
-            self.net_pending.extend(pending);
-        }
+        rec.record_net_milestones(pending);
     }
 
     /// A window resize in the trace (its new size); ignored while
@@ -1930,6 +1960,10 @@ impl FrameProfile {
             None => dir.join(format!("aurora-trace-{stamp}.json.gz")),
         };
         let frames = rec.frame_count();
+        // this dump's sequence stamp, carried by its outcome back
+        // to the retry settlement (see `trace_dump_seq`)
+        self.trace_dump_seq += 1;
+        let dump_seq = self.trace_dump_seq;
         // receiver first: the recorder crosses only once the thread
         // exists, so a spawn failure leaves it here for a retry (or
         // the exit dump) instead of dropping the ring
@@ -1937,7 +1971,7 @@ impl FrameProfile {
         let handle = std::thread::Builder::new().name("profile-trace".to_string()).spawn(move || {
             let mut rec: crate::profile_trace::Recorder = match rx.recv() {
                 Ok(rec) => rec,
-                Err(_) => return (Err("profile trace recorder channel closed".to_string()), None),
+                Err(_) => return (dump_seq, Err("profile trace recorder channel closed".to_string()), None),
             };
             // the probe belongs to the recording: stop it before the
             // write, so a recorder kept for a retry does not sample
@@ -1956,7 +1990,7 @@ impl FrameProfile {
             }
             // a failed write keeps its recorder for the retry
             let kept = (!written.is_ok()).then_some(rec);
-            (written.map(|written_path| (frames, written_path)), kept)
+            (dump_seq, written.map(|written_path| (frames, written_path)), kept)
         });
         let handle = match handle {
             Ok(handle) => handle,
@@ -2022,16 +2056,16 @@ impl FrameProfile {
                 // older failed capture and a joined failure's
                 // recording stays eligible for the bounded retry
                 match handle.join() {
-                    Ok((result, kept)) => {
+                    Ok((seq, result, kept)) => {
                         if let Err(e) = &result {
                             log::warn!("profile trace: {e}");
                         }
-                        self.trace_results.push_back((result, kept, false));
+                        self.trace_results.push_back((seq, result, kept, false));
                     }
                     Err(_) => {
                         log::warn!("profile trace: writer panicked");
                         self.trace_results
-                            .push_back((Err("profile trace writer panicked".to_string()), None, false));
+                            .push_back((0, Err("profile trace writer panicked".to_string()), None, false));
                     }
                 }
                 self.apply_trace_results();
@@ -2053,17 +2087,13 @@ impl FrameProfile {
     /// after the exit dump has joined it.
     pub fn take_finished_trace(&mut self) -> Option<Result<(usize, std::path::PathBuf), String>> {
         self.queue_finished_writer();
-        let (result, kept, applied) = self.trace_results.pop_front()?;
+        let (seq, result, mut kept, applied) = self.trace_results.pop_front()?;
         // a failed write's recording is kept for the retry; a
         // successful one supersedes any kept recording (already
         // settled by `apply_trace_results` when a dump or the exit
         // path got here first: then the kept recording is gone)
         if !applied {
-            if let Some(rec) = kept {
-                self.trace_snapshot = Some(rec);
-            } else if result.is_ok() {
-                self.trace_snapshot = None;
-            }
+            Self::settle_retry(&mut self.trace_snapshot, &mut self.trace_settled_seq, seq, &result, &mut kept);
         }
         Some(result)
     }
@@ -2076,16 +2106,36 @@ impl FrameProfile {
     /// instead of being overwritten by its retry, and a finished
     /// failed write's recording becomes the retry candidate.
     fn apply_trace_results(&mut self) {
-        for (result, kept, applied) in &mut self.trace_results {
+        for (seq, result, kept, applied) in &mut self.trace_results {
             if *applied {
                 continue;
             }
             *applied = true;
-            if let Some(rec) = kept.take() {
-                self.trace_snapshot = Some(rec);
-            } else if result.is_ok() {
-                self.trace_snapshot = None;
-            }
+            Self::settle_retry(&mut self.trace_snapshot, &mut self.trace_settled_seq, *seq, result, kept);
+        }
+    }
+
+    /// One dump outcome into the retry state, unless a newer dump
+    /// already settled it: a detached older writer finishing late
+    /// (its success, or its kept recording) must not clear or
+    /// replace the newer dump's retry candidate. The result itself
+    /// is still reported by the poll either way. A panicked writer
+    /// carries sequence 0 and settles nothing.
+    fn settle_retry(
+        snapshot: &mut Option<crate::profile_trace::Recorder>,
+        settled: &mut u64,
+        seq: u64,
+        result: &Result<(usize, std::path::PathBuf), String>,
+        kept: &mut Option<crate::profile_trace::Recorder>,
+    ) {
+        if seq <= *settled {
+            return;
+        }
+        *settled = seq;
+        if let Some(rec) = kept.take() {
+            *snapshot = Some(rec);
+        } else if result.is_ok() {
+            *snapshot = None;
         }
     }
 
@@ -2095,13 +2145,17 @@ impl FrameProfile {
     /// Queue one finished writer's result for the frame-end poll.
     fn queue_writer_result(
         &mut self,
-        handle: std::thread::JoinHandle<(Result<(usize, std::path::PathBuf), String>, Option<crate::profile_trace::Recorder>)>,
+        handle: std::thread::JoinHandle<(
+            u64,
+            Result<(usize, std::path::PathBuf), String>,
+            Option<crate::profile_trace::Recorder>,
+        )>,
     ) {
         let result = match handle.join() {
-            Ok(pair) => pair,
-            Err(_) => (Err("profile trace writer panicked".to_string()), None),
+            Ok(outcome) => outcome,
+            Err(_) => (0, Err("profile trace writer panicked".to_string()), None),
         };
-        self.trace_results.push_back((result.0, result.1, false));
+        self.trace_results.push_back((result.0, result.1, result.2, false));
     }
 
     /// Settle detached writers that finished since the bound left
@@ -2128,10 +2182,10 @@ impl FrameProfile {
         if let Some(handle) = self.trace_writer.take() {
             if handle.is_finished() {
                 let result = match handle.join() {
-                    Ok(pair) => pair,
-                    Err(_) => (Err("profile trace writer panicked".to_string()), None),
+                    Ok(outcome) => outcome,
+                    Err(_) => (0, Err("profile trace writer panicked".to_string()), None),
                 };
-                self.trace_results.push_back((result.0, result.1, false));
+                self.trace_results.push_back((result.0, result.1, result.2, false));
             } else {
                 self.trace_writer = Some(handle);
             }
@@ -2217,6 +2271,10 @@ impl FrameProfile {
         self.trace_path = other.trace_path.take();
         self.trace_writer = other.trace_writer.take();
         self.trace_results = std::mem::take(&mut other.trace_results);
+        // the dump sequence crosses too: outcomes still in flight
+        // keep their stamps against the same settled mark
+        self.trace_dump_seq = other.trace_dump_seq;
+        self.trace_settled_seq = other.trace_settled_seq;
         self.trace_snapshot = other.trace_snapshot.take();
         // the queued network milestones and what the arrival
         // already reported cross with the recording
@@ -3884,6 +3942,51 @@ mod tests {
     }
 
     #[test]
+    fn an_older_writers_late_success_keeps_the_newer_retry() {
+        // dump B (newer) failed and settled as the retry candidate;
+        // dump A (older, detached at a bound) finishes afterwards
+        // with a success: the result is still reported, but it must
+        // not clear B's kept recording
+        let mut p = FrameProfile::new(false);
+        p.trace_dump_seq = 2;
+        p.trace_settled_seq = 2;
+        p.trace_snapshot = Some(crate::profile_trace::Recorder::default());
+        p.trace_detached_writers
+            .push(std::thread::spawn(|| (1, Ok((3, std::path::PathBuf::from("a.json"))), None)));
+        while p.trace_detached_writers.first().is_some_and(|h| !h.is_finished()) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        p.queue_detached_finished();
+        assert!(p.trace_snapshot.is_some(), "the newer failure's retry survives");
+        assert_eq!(
+            p.take_finished_trace(),
+            Some(Ok((3, std::path::PathBuf::from("a.json")))),
+            "the older success is still reported"
+        );
+        assert!(p.trace_snapshot.is_some(), "reporting it does not clear the retry either");
+    }
+
+    #[test]
+    fn queued_milestones_are_not_drained_into_a_retry_snapshot() {
+        // a login that happens while an older failed capture waits
+        // for its retry: the retry writes that capture as taken;
+        // the new login's milestones stay queued for the next
+        // recording
+        let mut p = FrameProfile::new(false);
+        p.trace_snapshot = Some(crate::profile_trace::Recorder::default());
+        p.note_network("login started", "");
+        p.drain_net_pending();
+        assert_eq!(p.net_pending.len(), 1, "still queued for the next recording");
+        let snapshot = p.trace_snapshot.as_ref().expect("kept capture");
+        assert!(!snapshot.to_json().contains("login started"), "not in the older capture");
+        p.set_trace(true);
+        p.drain_net_pending();
+        let json = p.trace.as_ref().expect("recording").to_json();
+        assert!(json.contains("\"name\":\"login started\""), "{json}");
+        p.set_trace(false);
+    }
+
+    #[test]
     fn stopping_recording_clears_the_frame_start() {
         let mut p = FrameProfile::new(false);
         p.set_trace(true);
@@ -3913,9 +4016,10 @@ mod tests {
         // the fake writer stays open until the refusal is checked,
         // however long the test thread is descheduled for
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
         p.trace_writer = Some(std::thread::spawn(move || {
             let _ = release_rx.recv();
-            (Ok((0, std::path::PathBuf::new())), None)
+            (1, Ok((0, std::path::PathBuf::new())), None)
         }));
         p.set_trace(true);
         let err = p.dump_trace_async(false).expect_err("the busy writer refuses");
@@ -3938,7 +4042,8 @@ mod tests {
         // yet; starting recording B and dumping must queue A's
         // result, not swallow it
         let mut p = FrameProfile::new(false);
-        p.trace_writer = Some(std::thread::spawn(|| (Ok((7, std::path::PathBuf::from("a.json"))), None)));
+        p.trace_dump_seq = 1;
+        p.trace_writer = Some(std::thread::spawn(|| (1, Ok((7, std::path::PathBuf::from("a.json"))), None)));
         while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -4006,9 +4111,14 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.trace_path = Some(dir.join("trace.json"));
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
         p.trace_writer = Some(std::thread::spawn(move || {
             let _ = release_rx.recv();
-            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+            (
+                1,
+                Err("writing failed".to_string()),
+                Some(crate::profile_trace::Recorder::default()),
+            )
         }));
         // released well after the join path has taken the writer's
         // handle and started waiting on it
@@ -4032,7 +4142,8 @@ mod tests {
         let mut p = FrameProfile::new(false);
         p.trace_path = Some(dir.join("trace.json"));
         p.trace_snapshot = Some(crate::profile_trace::Recorder::default());
-        p.trace_writer = Some(std::thread::spawn(|| (Ok((3, std::path::PathBuf::from("b.json"))), None)));
+        p.trace_dump_seq = 1;
+        p.trace_writer = Some(std::thread::spawn(|| (1, Ok((3, std::path::PathBuf::from("b.json"))), None)));
         while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
         }
@@ -4055,8 +4166,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let mut p = FrameProfile::new(false);
         p.trace_path = Some(dir.join("trace.json"));
+        p.trace_dump_seq = 1;
         p.trace_writer = Some(std::thread::spawn(|| {
-            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+            (
+                1,
+                Err("writing failed".to_string()),
+                Some(crate::profile_trace::Recorder::default()),
+            )
         }));
         while p.trace_writer.as_ref().is_some_and(|h| !h.is_finished()) {
             std::thread::sleep(Duration::from_millis(1));
@@ -4074,9 +4190,14 @@ mod tests {
         // as the retry candidate afterwards
         let mut p = FrameProfile::new(false);
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
         p.trace_writer = Some(std::thread::spawn(move || {
             let _ = release_rx.recv();
-            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+            (
+                1,
+                Err("writing failed".to_string()),
+                Some(crate::profile_trace::Recorder::default()),
+            )
         }));
         // released well after the join path has taken the handle
         std::thread::spawn(move || {
@@ -4094,9 +4215,14 @@ mod tests {
         // the handle dropped at the bound
         let mut p = FrameProfile::new(false);
         let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        p.trace_dump_seq = 1;
         p.trace_writer = Some(std::thread::spawn(move || {
             let _ = release_rx.recv();
-            (Err("writing failed".to_string()), Some(crate::profile_trace::Recorder::default()))
+            (
+                1,
+                Err("writing failed".to_string()),
+                Some(crate::profile_trace::Recorder::default()),
+            )
         }));
         assert!(!p.join_writer(Some(Instant::now())), "past the bound: left detached");
         assert!(p.trace_writer.is_none(), "the handle moved");
