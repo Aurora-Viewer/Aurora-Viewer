@@ -864,12 +864,17 @@ impl Recorder {
         let mut region_changed = false;
         if let Some((_, known)) = self.context.iter_mut().find(|(k, _)| k == key) {
             region_changed = key == "region" && known != value;
-            // the header's three machine fields are written at the
+            // the header's machine fields are written at the
             // first retained frame, so a change during the recording
-            // (a vsync switch, a move to another monitor) makes the
-            // field "mixed" (sticky, like frame generation's) rather
-            // than silently rewriting the earlier baseline
-            let mixed_key = matches!(key, "present_mode" | "screen_hz" | "gpu_timestamps");
+            // (a vsync switch, a move to another monitor, a GPU
+            // recovery replacing the renderer and its sampled Metal
+            // baseline) makes the field "mixed" (sticky, like frame
+            // generation's) rather than silently rewriting the
+            // earlier baseline
+            let mixed_key = matches!(
+                key,
+                "present_mode" | "screen_hz" | "gpu_timestamps" | "metal_recommended_mb" | "metal_allocated_at_renderer_start_mb"
+            );
             if mixed_key && *known != "mixed" && known != value && self.epoch.is_some() {
                 *known = "mixed".to_string();
             } else if !mixed_key || *known != "mixed" {
@@ -2948,6 +2953,13 @@ mod tests {
         rec.set_context("present_mode", "Fifo");
         rec.set_context("present_mode", "Mailbox");
         rec.set_context("present_mode", "Fifo");
+        // a renderer replaced mid-recording (GPU recovery) brings
+        // its own sampled Metal baseline: both keys read "mixed"
+        // instead of the new renderer's values over the old frames
+        rec.set_context("metal_recommended_mb", "4096");
+        rec.set_context("metal_allocated_at_renderer_start_mb", "1024");
+        rec.set_context("metal_recommended_mb", "8192");
+        rec.set_context("metal_allocated_at_renderer_start_mb", "2048");
         let json = rec.to_json();
         assert_eq!(json.matches("\"name\":\"region changed\"").count(), 3, "{json}");
         assert!(json.contains("\"detail\":\"Second (4, 5, 6)\""), "{json}");
@@ -2957,6 +2969,8 @@ mod tests {
         assert!(json.contains("\"detail\":\"800x600\""), "{json}");
         assert!(json.contains("\"detail\":\"1024x768\""), "{json}");
         assert!(json.contains("\"present_mode\":\"mixed\""), "{json}");
+        assert!(json.contains("\"metal_recommended_mb\":\"mixed\""), "{json}");
+        assert!(json.contains("\"metal_allocated_at_renderer_start_mb\":\"mixed\""), "{json}");
     }
 
     #[test]
