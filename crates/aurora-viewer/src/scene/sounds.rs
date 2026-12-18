@@ -1162,6 +1162,15 @@ impl SoundManager {
         // Candidates: (distance, kind, key, audio position, within cut-off,
         // played at the listener, velocity for the Doppler shift).
         let mut active: Vec<(f32, usize, Uuid, Vec3, bool, bool, Vec3)> = Vec::new();
+        // the parked-id cache, keyed by the world's parked
+        // generation: rebuilt only when the parked set changes, read
+        // by the grace check and the drop log below
+        {
+            let generation = world.parked_generation();
+            if generation != self.parked_cache.0 {
+                self.parked_cache = (generation, world.parked_ids());
+            }
+        }
         for (id, s) in self.sources.iter_mut() {
             // a one-shot that ended while its object was missing ends here
             // too: only its queued successor (if any) waits below, the
@@ -1204,10 +1213,21 @@ impl SoundManager {
                 // absent frame. So the timer clears while the object
                 // is in the store and starts again on absence.
                 if world.objects.index_of_uuid(id).is_none() {
-                    let since = *s.absent_since.get_or_insert(now);
-                    if now.duration_since(since) >= grace {
-                        gone.push((*id, "its object stayed missing"));
-                        continue;
+                    // a parked object is kept the same way, as the
+                    // Second Life viewer's voice object lives on it
+                    // until its region goes (LLWorld::removeRegion):
+                    // parked here only means out of the live store,
+                    // and the sound resumes when the region is back
+                    // in reach. Gone for good (the region removed),
+                    // the object is nowhere and the grace runs.
+                    if self.parked_cache.1.contains(id) {
+                        s.absent_since = None;
+                    } else {
+                        let since = *s.absent_since.get_or_insert(now);
+                        if now.duration_since(since) >= grace {
+                            gone.push((*id, "its object stayed missing"));
+                            continue;
+                        }
                     }
                 } else {
                     s.absent_since = None;
@@ -1326,12 +1346,6 @@ impl SoundManager {
             let pos = if hud { l.pos } else { pos };
             active.push((pos.distance(l.pos), 0, *id, pos, within_radius, hud, velocity));
         }
-        if !gone.is_empty() {
-            let generation = world.parked_generation();
-            if generation != self.parked_cache.0 {
-                self.parked_cache = (generation, world.parked_ids());
-            }
-        }
         for (id, why) in gone {
             if let Some(s) = self.sources.remove(&id) {
                 // the ages and the state at removal are what a log
@@ -1385,11 +1399,12 @@ impl SoundManager {
                             .is_some_and(|idx| Scene::object_transform(world, idx, now, 0).is_none())
                     })
                     .count();
+                let parked_held = self.sources.keys().filter(|id| self.parked_cache.1.contains(*id)).count();
                 let (loops, one_shots) = self.drops_since_summary;
                 let parked = self.parked_drops_since_summary;
-                if loops > 0 || one_shots > 0 || parked > 0 || held > 0 {
+                if loops > 0 || one_shots > 0 || parked > 0 || held > 0 || parked_held > 0 {
                     log::info!(
-                        "sound: drops in the last minute: {loops} loops, {one_shots} one-shots ({parked} parked); {held} sources held for unplaced objects"
+                        "sound: drops in the last minute: {loops} loops, {one_shots} one-shots ({parked} parked); {held} sources held for unplaced objects, {parked_held} for parked objects"
                     );
                 }
                 self.drops_since_summary = (0, 0);
@@ -2443,6 +2458,84 @@ mod tests {
             sounds.drops_since_summary,
             (1, 1),
             "the one-shot drop joins the loop drop in the summary counters"
+        );
+    }
+
+    /// A sound whose object is parked out of reach is kept past the
+    /// absent grace, as the Second Life viewer's voice object lives
+    /// on the object until its region goes: gone from the parked set
+    /// (the region removed), a full grace runs from there.
+    #[test]
+    fn a_loop_on_a_parked_object_is_kept_past_the_grace() {
+        let world = hud_world();
+        let missing = Uuid::from_u128(62);
+        let asset = Uuid::from_u128(63);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, missing, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.parked_cache = (world.parked_generation(), HashSet::from([missing]));
+        sounds.update(None, &world, &listener, now);
+        assert!(sounds.sources.contains_key(&missing), "pending while parked");
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(60));
+        assert!(sounds.sources.contains_key(&missing), "kept past the grace while parked");
+        // the region goes for good: the object leaves the parked set
+        sounds.parked_cache = (world.parked_generation(), HashSet::new());
+        let absent_at = now + OBJECT_MISSING_GRACE + Duration::from_secs(61);
+        sounds.update(None, &world, &listener, absent_at);
+        assert!(sounds.sources.contains_key(&missing), "kept on the first absent frame");
+        sounds.update(None, &world, &listener, absent_at + OBJECT_MISSING_GRACE - Duration::from_secs(1));
+        assert!(sounds.sources.contains_key(&missing), "still kept a grace after becoming absent");
+        sounds.update(None, &world, &listener, absent_at + OBJECT_MISSING_GRACE + Duration::from_secs(1));
+        assert!(!sounds.sources.contains_key(&missing), "dropped once the grace expires");
+    }
+
+    /// A playing loop whose object is parked is suspended, not
+    /// dropped, however long the parking lasts: back in the store
+    /// it resumes under the same voice.
+    #[test]
+    fn a_playing_loop_on_a_parked_object_resumes_on_unpark() {
+        let mut world = hud_world();
+        let child = object_id(&world, crate::demo::hud::CHILD);
+        let asset = Uuid::from_u128(64);
+        let mut sounds = SoundManager::new(std::env::temp_dir().join("aurora-sound-crossing-tests"));
+        sounds.insert(asset, SoundClip::from_pcm(&[0.0; 4800], 1, 48_000));
+        sounds.set_attached(None, child, asset, 0.6, FLAG_LOOP);
+        let listener = Listener {
+            pos: Vec3::ZERO,
+            right: Vec3::X,
+            forward: Vec3::Y,
+            up: Vec3::Z,
+            underwater: false,
+            binaural: false,
+        };
+        let now = Instant::now();
+        sounds.update(None, &world, &listener, now);
+        let voice = sounds.sources[&child].playing.expect("loop playing").voice;
+        // the region parks the object out of the live store
+        let (handle, update) = kill(&mut world, crate::demo::hud::CHILD);
+        sounds.parked_cache = (world.parked_generation(), HashSet::from([child]));
+        sounds.update(None, &world, &listener, now + Duration::from_millis(10));
+        assert!(sounds.sources[&child].playing.is_none(), "suspended while parked");
+        assert!(sounds.sources[&child].pending.is_some(), "waiting to resume");
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(60));
+        assert!(sounds.sources.contains_key(&child), "kept past the grace while parked");
+        // back in reach: restored and resumed under the same voice
+        sounds.parked_cache = (world.parked_generation(), HashSet::new());
+        world.objects.upsert(handle, update);
+        sounds.update(None, &world, &listener, now + OBJECT_MISSING_GRACE + Duration::from_secs(61));
+        assert_eq!(
+            sounds.sources[&child].playing.map(|p| p.voice),
+            Some(voice),
+            "resumed under the same voice"
         );
     }
 
