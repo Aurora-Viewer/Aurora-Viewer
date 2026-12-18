@@ -278,6 +278,10 @@ const BLEND_BAND: f32 = 0.15;
 /// footprint.
 const FILTER_TEXELS: f32 = 6.0;
 
+// Keep the same extra room for jitter and triangle edges in both tests.
+const VIEW_PAD: f32 = 1.02;
+const NEAR_SCALE: f32 = 0.98;
+
 /// Taps per axis of the shadow filter for a span of `span_texels`
 /// (`shadow_taps` in common.wgsl): never more than a texel apart, since a
 /// bilinear compare tap only blends over one texel and wider gaps draw
@@ -303,7 +307,7 @@ pub fn cascade_caster_planes(
     texel: [f32; 3],
     reach: f32,
 ) -> [[[f32; 4]; SHADOW_PLANES]; 3] {
-    let (tan_x, tan_y) = (view.tan_x * 1.02, view.tan_y * 1.02);
+    let (tan_x, tan_y) = (view.tan_x * VIEW_PAD, view.tan_y * VIEW_PAD);
     // a distance from the camera is the shortest depth along the view's
     // corner rays
     let corner_cos = 1.0 / (1.0 + tan_x * tan_x + tan_y * tan_y).sqrt();
@@ -312,7 +316,7 @@ pub fn cascade_caster_planes(
             view.inv_view,
             tan_x,
             tan_y,
-            (near[k] * corner_cos * 0.98 - 0.05).max(view.near * 0.5),
+            (near[k] * corner_cos * NEAR_SCALE - 0.05).max(view.near * 0.5),
             far[k] * 1.05 + 1.0,
         );
         caster_planes(&corners, light, lookup_margin(k, texel[k], reach))
@@ -326,6 +330,24 @@ pub fn cascade_caster_planes(
 /// `search_radius`), 0 without them: the planes are then those of before.
 pub fn lookup_margin(k: usize, texel: f32, reach: f32) -> f32 {
     FILTER_TEXELS * texel + 0.02 + 0.04 * k as f32 + 0.05 + reach
+}
+
+/// The cone seen from the camera, the two outer cascades' nearest
+/// receivers and their lookup margins (cull.wgsl, misses_receivers).
+/// Widen in clip space so that an off-centre projection widens on both sides.
+pub(crate) fn receiver_cone(view_proj: Mat4, near: [f32; 3], texel: [f32; 3], reach: f32) -> ([[f32; 4]; 4], [f32; 4]) {
+    let widen = Mat4::from_scale(Vec3::new(VIEW_PAD.recip(), VIEW_PAD.recip(), 1.0));
+    let planes = crate::gpu_cull::view_planes(widen * view_proj);
+    let margin = |k: usize| {
+        // A soft-shadow gather can read four neighbouring blocks of
+        // minimum depths, up to 16 texels each (soft_shadows.wgsl).
+        let blocks = if reach > 0.0 { 4.0 * 16.0 * texel[k] } else { 0.0 };
+        lookup_margin(k, texel[k], reach) + blocks
+    };
+    (
+        std::array::from_fn(|i| planes[i].to_array()),
+        [near[1] * NEAR_SCALE, near[2] * NEAR_SCALE, margin(1), margin(2)],
+    )
 }
 
 /// Depth a cascade keeps on each side of its square, along the light

@@ -1852,7 +1852,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // white line at its edge followed the coarse bathymetry, not the
         // real waterline, and drew a line along every beach: left out.)
         if(water_fx_on(2u) && swell.swash>0.01) {
-            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,in.world_pos.xy,frame.camera_pos.w,water_swash_shift(swash_at)));
+            let reach=water_swash_reach(water_fx.sea,swash_at,water_sets(water_fx.sea,swash_at,flow,frame.camera_pos.w,water_swash_shift(swash_at)));
             foam=max(foam,swell.swash*water_swash_foam(p,swash_at,swash_theta,reach)*(0.7+0.25*rough)*water_fx.sea.look.x);
         }
         // Whitecaps: where the crests fold over (the displacement's Jacobian
@@ -3605,7 +3605,8 @@ fn vs_rain(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance
     // fades: right in front of the lens, and toward the box's faces
     let local = abs(pos - (cam + RAIN_BOX * vec3<f32>(0.0, 0.0, 0.15))) / (RAIN_BOX * 0.5);
     let edge = max(max(local.x, local.y), local.z);
-    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6);
+    // and the whole box as the camera leaves my avatar's weather
+    var life = smoothstep(0.35, 1.6, dist) * (1.0 - smoothstep(0.62, 0.95, edge)) * pow(coverage, 0.6) * fall_seen();
 
     var out: RainOut;
     out.clip = world_clip(world);
@@ -6137,7 +6138,9 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     if (weight_a < 0.999) { lift += rain_far_streaks(anchor_b, d, scene, pixel, heavy) * (1.0 - weight_a); }
     lift *= horizon * open;
 
-    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + rain_veil(scene, flat_len, horizon * open);
+    // (the streaks, and the veil in `rain_veil`, faded with the drops as
+    // the camera leaves my avatar's weather)
+    let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) * fall_seen() + rain_veil(scene, flat_len, horizon * open);
     if (a < 0.002) { discard; }
     let rain = rain_far_colour(behind, cam + d * min(scene, 80.0));
     return vec4<f32>(rain * a, a);
@@ -6162,7 +6165,9 @@ fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
 // The veil: drops too fine to see, more the farther the surface behind, at
 // `scene` m (smoothly: a step per layer drew an edge where one met the
 // ground). `flat_len`: the view's length on the ground; `seen`: how much of
-// the air the horizon and the cover leave.
+// the air the horizon and the cover leave. Faded with the drops as the
+// camera leaves my avatar's weather (`fall_seen`): kilometres up it laid a
+// grey band across the whole horizon.
 fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
     let heavy = frame.rain.x;
     let from_m = 22.0 / max(flat_len, 0.05);
@@ -6170,7 +6175,7 @@ fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
     let snow = snowing();
     let reach = select(90.0, 55.0, snow);
     let veil = (1.0 - exp(-max(scene - from_m, 0.0) / reach)) * 0.2 * seen * select(1.0, 1.6, snow);
-    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
+    return clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow)) * fall_seen();
 }
 
 // The distant rain's own colour: what is behind it lightened toward the sky,

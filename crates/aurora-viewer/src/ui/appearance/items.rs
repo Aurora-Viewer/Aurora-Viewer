@@ -10,6 +10,8 @@
 //   newview/llwearableitemslist.cpp, newview/llwearableitemslist.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by AmyLynnLaville (FS:Amy, favorite wearables folders) and
+//     Kitty Barnett (SL:KB, take off or detach entry)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1

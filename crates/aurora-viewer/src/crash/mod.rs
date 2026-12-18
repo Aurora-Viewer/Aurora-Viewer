@@ -89,8 +89,11 @@ struct Session {
 
 /// The log has an immutable session-specific path, so a second instance or
 /// an immediate restart cannot rotate it into another crash's report.
-pub fn session_log() -> Option<std::fs::File> {
-    std::fs::File::create(SESSION.get()?.dir.join("session.log")).ok()
+/// With that path, which the start's message box names when the viewer's own
+/// log could not be opened (`app/graphics_start.rs`).
+pub fn session_log() -> Option<(std::fs::File, PathBuf)> {
+    let path = SESSION.get()?.dir.join("session.log");
+    Some((std::fs::File::create(&path).ok()?, path))
 }
 
 fn root() -> PathBuf {
@@ -1022,6 +1025,29 @@ pub fn demo_thread_death() {
         .spawn(|| panic!("Offline thread death demonstration"));
 }
 
+/// `AURORA_DEMO_CRASH`'s mode in the offline demo.
+fn demo_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| {
+        std::env::var_os("AURORA_DEMO")?;
+        std::env::var("AURORA_DEMO_CRASH").ok()
+    })
+    .as_deref()
+}
+
+/// `AURORA_DEMO_CRASH=start-hang`, just before the renderer is made: the
+/// start stops there, its window never shown, the watchdog saves its
+/// stacks after 10 s (`watchdog::START_STACKS_AFTER` for a real start),
+/// then the process is ended from outside, as Task Manager's End task would
+/// (exit code 1). Windows and Linux only for the stacks and the Window and
+/// Startup step rows: macOS has no watchdog to write them.
+pub fn demo_start_hang() {
+    if demo_mode() == Some("start-hang") {
+        std::thread::sleep(std::time::Duration::from_secs(14));
+        demo_end(1);
+    }
+}
+
 /// `AURORA_DEMO_CRASH=freeze`, once the window shows: the main thread stops
 /// answering, the watchdog saves its stacks, then the process is ended
 /// from outside like Task Manager's End task (exit code 1).
@@ -1050,7 +1076,7 @@ pub fn demo_freeze() {
 }
 
 /// Ends this process with that exit code, as another program would: 1 for
-/// the `freeze` demo, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
+/// the `freeze` and `start-hang` demos, 0xCFFFFFFF for `freeze-answered` (exit status 255 on
 /// Unix, which keeps only the low byte).
 fn demo_end(code: u32) -> ! {
     #[cfg(windows)]
@@ -1767,6 +1793,10 @@ mod tests {
             std::fs::write(dir.join(name), []).unwrap();
         }
         assert!(ended_by_update(&dir, 1, || true), "the empty traces of a start");
+        // a start's stacks are no record of its own end: a start the
+        // helper waited out has them too (`watchdog::START_STACKS_AFTER`)
+        std::fs::write(dir.join(watchdog::START_STACKS), "Start: no window after 90 s\n").unwrap();
+        assert!(ended_by_update(&dir, 1, || true), "a start's stacks");
         // no rollback said, or another exit code (a crash's exception)
         assert!(!ended_by_update(&dir, 1, || false));
         assert!(!ended_by_update(&dir, 0xC0000005, || true));

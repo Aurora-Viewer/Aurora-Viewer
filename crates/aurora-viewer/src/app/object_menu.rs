@@ -9,6 +9,7 @@
 //   newview/llvoavatarself.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, delete, edit and fartouch checks)
 //   newview/character/avatar_lad.xml,
 //   newview/skins/default/xui/en/menu_attachment_self.xml,
 //   newview/skins/default/xui/en/menu_object.xml

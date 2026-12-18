@@ -3,6 +3,9 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Liny Odell (camera kept after teleport), Ayamo Nozaki
+//     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
+//     provided, camera kept after teleport)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
