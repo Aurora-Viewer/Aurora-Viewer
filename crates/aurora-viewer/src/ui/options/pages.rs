@@ -60,6 +60,11 @@ pub fn tabs(page: Page) -> Vec<&'static str> {
             aurora_i18n::tr!("joystick-gamepad-settings"),
             aurora_i18n::tr!("joystick-map-controls"),
         ],
+        Page::Build => vec![
+            aurora_i18n::tr!("ui-options-build-new-objects"),
+            aurora_i18n::tr!("ui-options-build-tab-editing"),
+            aurora_i18n::tr!("common-scripts"),
+        ],
         Page::Avatars => vec![
             aurora_i18n::tr!("ui-options-tab-name-tags"),
             aurora_i18n::tr!("ui-options-names"),
@@ -104,7 +109,7 @@ pub fn draw(cx: &mut Cx, page: Page, tab: usize) {
         Page::Camera => camera::page(cx, tab),
         Page::Vr => vr::page(cx),
         Page::Avatars => avatars::page(cx, tab),
-        Page::Build => build::page(cx),
+        Page::Build => build::page(cx, tab),
         Page::Chat => chat::page(cx, tab),
         Page::Sound => sound::page(cx, tab),
         Page::Media => media::page(cx),

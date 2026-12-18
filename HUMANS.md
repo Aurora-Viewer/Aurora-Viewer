@@ -170,23 +170,24 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   included: a summary comment and inline findings, set by
   `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
   see; a code owner approves its changes). It does not approve on its own,
-  never commits, and keeps its summary out of the description. **Its
-  threads block the merge** until they are resolved (the `main` ruleset
-  requires it): your agents answer each finding in its thread, with the
-  fix or the reason to leave it, and talk with it until CodeRabbit
-  resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
-  the open ones, `-Reply` answers one). They never close its threads
-  themselves; if it holds to a finding they think wrong, they ask you.
-  `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
-  push and no thread is open; a PR opened before CodeRabbit came needs a
-  comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. On
-  an outside contributor's PR, the reviewer talks with it: only the
-  organisation's members can. What they write in its threads teaches it
-  for the next PRs, and so does what you write there ("not here,
-  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  never commits, and keeps its summary out of the description. **It is
+  advisory**: nothing waits on its review or its threads before a merge
+  (the `main` ruleset does not require threads to be resolved). Your
+  agents still answer each finding in its thread, with the fix or the
+  reason to leave it (`./scripts/review-threads.ps1 -Pr <n>` lists the
+  open ones, `-Reply` answers one), and their review says what they left
+  and why. They never close its threads themselves; a finding they are
+  unsure of comes to you. Outside
+  contributors talk with it on their own PRs too (answers in its threads,
+  commands); the reviewer reads those exchanges, answers where the author
+  does not, and tells you about a wrong learning. What anyone writes in
+  its threads teaches it for the next PRs, what you write there too ("not
+  here, because…"), but each learning taught in chat first waits 7 days
+  in **Pending approvals** of CodeRabbit's Learnings dashboard (it names
+  who taught it and on which PR): a CodeRabbit admin rejects the wrong
+  ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
-  brings them back. It may find a security flaw in a public PR: it is told
+  brings them back (a paused one needs it before the next push). It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
@@ -262,8 +263,25 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   one. A file name in the text with no link does not count, nor does a
   link to the project's own releases. A text made to wear the rule out
   (thousands of link pieces, a link of thousands of characters) counts as
-  a download link. It then hides the comment as spam, posts a warning for
-  the reporter on the issue (the team never hands out a fix as a download;
+  a download link. A comment that gives a command to paste that downloads
+  and runs something counts whatever the account's age (on 2026-12-13 an
+  account two months old gave an `iex (irm …)` whose host was put
+  together so that no link showed): PowerShell's `iex` or
+  `Invoke-Expression` with a download (`irm`, `iwr`, `DownloadString`…),
+  a download, or base64, piped into a shell or run by one (`curl … | sh`,
+  `irm … | powershell -`, `eval "$(curl …)"`, `base64 -d | bash`; only the
+  rustup command of docs/MACOS.md, as written there, alone on its line or
+  in a sentence, is left alone), `mshta`, `powershell -enc`, `regsvr32`,
+  `msiexec`, `certutil` or `bitsadmin` told to fetch from the web, and the
+  Run box (Win+R) with something to paste that fetches from elsewhere.
+  Other installers piped into a shell (Homebrew, Scoop…), and a
+  comment quoting such a command to ask whether it is safe, are hidden too:
+  Unhide them. A setting for one launch (`$env:AURORA_CPU_CULL = "1"` then
+  the viewer) runs nothing from elsewhere and does not count, nor does a
+  command that downloads to a file and runs it in a second step (the
+  project's own setup command has that shape). It then hides the comment as
+  spam, posts a warning for the reporter on the issue (the team never
+  hands out a fix as a download, nor asks to download and run anything;
   what to do if they ran it), and sends a message to the team's Discord
   channel with the link of the comment, never the lure's. The message
   starts with `@here`: everyone online in the channel is notified.
@@ -282,9 +300,13 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
     workflow with a comment's number (the end of its link), or
     `./scripts/issue-lure-guard.ps1 -Comment <number>`;
     `./scripts/issue-lure-guard.ps1 -Since 2026-11-20` lists every comment
-    since that day that has a download link from outside the team.
+    since that day that has a download link or a command from outside the
+    team.
   - **What it does not see**: the comments of pull requests, the text of a
-    new issue, and a lure from an older account. Keep an eye on new crash
+    new issue, a download link from an older account, a command that
+    downloads to a file and runs it in a second step, and commands dressed
+    in rarer ways (a name found by wildcard, `gcm i*x`; a line split with
+    `\`; another language's own download, `python -c "…urlopen…"`). Keep an eye on new crash
     reports, and hide by hand what it missed (the comment's menu › Hide ›
     Spam).
 - **The project board** (GitHub project Aurora Team Planning): the project
@@ -493,7 +515,7 @@ action; a repair that does not change the tools keeps the current session.
 
 To check these behaviours without installing or publishing anything:
 `powershell -NoProfile -File scripts/test-tools.ps1` tests the menus in
-hidden Windows consoles (a pseudo-terminal on Linux) and the restart on isolated temporary scripts.
+hidden Windows consoles (a pseudo-terminal on Linux and macOS) and the restart on isolated temporary scripts.
 
 **On Linux**, `aurora-tools.sh` is the same tool: same menus, arguments and
 installation in an empty folder; double-clicked, it opens a terminal. It needs
@@ -506,6 +528,23 @@ logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
 desktop tools like the others. Claude permissions writes the same rules for the
 Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
 there (`scripts/test-tools-console.py`, Python 3).
+
+**On macOS**, `aurora-tools.sh` is the same tool too, run from Terminal
+(`./aurora-tools.sh`), with PowerShell 7 (`brew install powershell`). What
+stands for a Windows part: Apple's command line tools (`xcode-select
+--install`, whose installer window the repair opens) for the Visual Studio C++
+tools; Homebrew for `winget`, which you install yourself from brew.sh (without
+it the repair stops at the GitHub CLI and says so, and carries on without the
+compiler cache and the search tools), with rustup.rs for Rust; a Terminal
+window for the Debug viewer's console; `RELEASE/build-release.command` for the
+`.bat`, which Finder opens in Terminal; Notification Centre for the
+notifications; `.command` files on the Desktop for the shortcuts (they can be
+kept in the Dock, right of its line);
+`~/Library/Application Support/org.Aurora.AuroraViewer/logs` for the logs;
+Finder and `pbcopy` for the folder and the clipboard. The Release viewer is
+built like the macOS release (no OpenXR loader, debug info stripped), as a
+folder like Linux's, not an application bundle. Claude permissions writes the
+rules for the Bash tool, as on Linux.
 
 | Choice | What it does |
 |---|---|
@@ -533,8 +572,10 @@ it opened ("(+12)"), and has four sections: the **merge queue** (position and du
 the PRs **ready to review / merge** (CI with its running duration, verdict of
 the agent's review), the PRs **waiting on the author** (dimmed, with why:
 `■ DRAFT`, `■ CI FAIL`, or `■ CHANGES ASKED` when a GitHub review requests
-changes or a comment opening with `## Maintainer review` or `## Changes
-requested` came after the last commit; a new commit of the author brings the
+changes or a team member's comment (or the PR description workflow's)
+opening with `## Maintainer review` or `## Changes requested` came after
+the last commit; the verdict too is read from the team's comments only, as
+anyone can comment on the repository; a new commit of the author brings the
 PR back to review, a merge of main into the branch does not) and the **recently merged** ones (how long ago: "04 min"). A PR with
 the `on-hold` label (put on hold at a human's request, AGENTS.md section 9)
 is left out of the panel, the banner and the notifications until the label
@@ -724,10 +765,11 @@ as `aurora.previous.log`. Demo sessions have their own logs
 - CI looks for secrets in each PR (and in the merge queue), and so does the
   agent's review. If you see a credential or a token go by, tell the agent
   to stop and report it.
-- A comment that offers a fix or a tool to download is malware, whoever it
-  seems to come from: the team never hands one out that way. Do not open
-  it; the Issue lure guard hides those of new accounts ("GitHub in
-  practice" above).
+- A comment that offers a fix or a tool to download, or a command to paste
+  that downloads and runs something, is malware, whoever it seems to come
+  from: the team never hands one out that way. Do not open or run it; the
+  Issue lure guard hides the downloads of new accounts and the commands of
+  any ("GitHub in practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.
 - **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
