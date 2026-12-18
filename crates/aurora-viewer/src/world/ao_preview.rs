@@ -18,15 +18,51 @@
 //! preview's stage, the 3D view of Inspect (`object_stage`,
 //! app/ao_preview.rs).
 //!
-//! Nothing about it is sent to the region, and no one else sees it. The
-//! Legacy Viewer has no such preview: it plays an animation on the avatar
-//! itself (LLPreviewAnim's "Play Locally").
+//! The import window's animation preview makes a second copy the same way
+//! (`CopySlot::Import`): it plays the animation being imported on our
+//! outfit, at the preview's own clock, on the import window's stage.
+//!
+//! Nothing about either is sent to the region, and no one else sees them.
+//! Firestorm has no such preview: it plays an animation on the avatar
+//! itself (LLPreviewAnim's "Play Locally") or on a dummy avatar
+//! (LLFloaterBvhPreview).
 
 use super::*;
 
-/// The copy's local ids, clear of the mirror's (0xFFF0_0000), the
-/// mannequins' (0xFFF1_0000…) and the avatar cache's (0xFFE0_0000…).
-const FIRST_LOCAL: u32 = 0xFFF3_0000;
+/// Which of our two preview copies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopySlot {
+    /// The AO window's.
+    Ao,
+    /// The import window's animation preview.
+    Import,
+}
+
+impl CopySlot {
+    /// The copy's local ids, clear of the mirror's (0xFFF0_0000), the
+    /// mannequins' (0xFFF1_0000…), the avatar cache's (0xFFE0_0000…) and
+    /// each other's.
+    fn first_local(self) -> u32 {
+        match self {
+            Self::Ao => 0xFFF3_0000,
+            Self::Import => 0xFFF4_0000,
+        }
+    }
+
+    fn salt(self) -> u128 {
+        match self {
+            Self::Ao => 0x616f_7072_6576_0000_0000_0000_0000_0003,
+            Self::Import => 0x616f_7072_6576_0000_0000_0000_0000_0004,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ao => "AO preview",
+            Self::Import => "import preview",
+        }
+    }
+}
 /// How far we may walk before the copy follows (metres): it stays in range,
 /// where the scene poses avatars.
 const FOLLOW: f32 = 8.0;
@@ -46,41 +82,79 @@ pub struct AoPreview {
     worn: Vec<Uuid>,
     /// What we wear now, when it differs from `worn`, and since when.
     dressing: Option<(Vec<Uuid>, Instant)>,
-    /// The previewed entry's assets, and their animations started when the
-    /// entry was chosen.
-    assets: Vec<Uuid>,
+    /// The previewed animations with their priorities, and their animations
+    /// started when they were chosen (or at the start they were given).
+    assets: Vec<(Uuid, i32)>,
+    started: Option<Instant>,
     previewed: Vec<PlayingAnimation>,
+    /// The preview's own clock (the animation it follows, its start, the
+    /// moment shown), for the import window's player.
+    clock: Option<(Uuid, Instant, Instant)>,
     /// What it plays: ours (`base`) with the previewed entry laid over.
     animations: Vec<PlayingAnimation>,
 }
 
-/// The copy's avatar id for `agent`: fixed, so that a copy made again finds
-/// the scene's state of the last one.
-pub fn preview_id(agent: Uuid) -> Uuid {
-    Uuid::from_u128(agent.as_u128() ^ 0x616f_7072_6576_0000_0000_0000_0000_0003)
+fn copy_id(slot: CopySlot, agent: Uuid) -> Uuid {
+    Uuid::from_u128(agent.as_u128() ^ slot.salt())
 }
 
 impl World {
-    /// The preview copy's avatar id, while there is one.
+    fn copy(&self, slot: CopySlot) -> &Option<AoPreview> {
+        match slot {
+            CopySlot::Ao => &self.ao_preview,
+            CopySlot::Import => &self.import_preview,
+        }
+    }
+
+    fn copy_mut(&mut self, slot: CopySlot) -> &mut Option<AoPreview> {
+        match slot {
+            CopySlot::Ao => &mut self.ao_preview,
+            CopySlot::Import => &mut self.import_preview,
+        }
+    }
+
+    fn copies(&self) -> impl Iterator<Item = &AoPreview> {
+        self.ao_preview.iter().chain(self.import_preview.iter())
+    }
+
+    /// Whether a preview copy is there (the scene leaves them out of every
+    /// view).
+    pub fn has_preview_copy(&self) -> bool {
+        self.copies().next().is_some()
+    }
+
+    /// The AO preview copy's avatar id, while there is one.
     pub fn ao_preview(&self) -> Option<Uuid> {
         self.ao_preview.as_ref().map(|p| p.id)
     }
 
-    pub fn is_ao_preview(&self, id: &Uuid) -> bool {
-        self.ao_preview.as_ref().is_some_and(|p| p.id == *id)
+    /// The import window's preview copy's avatar id, while there is one.
+    pub fn import_preview(&self) -> Option<Uuid> {
+        self.import_preview.as_ref().map(|p| p.id)
     }
 
-    /// Whether the object at `idx` is the preview copy or worn by it.
+    /// Whether `id` is one of the preview copies (the AO's or the import
+    /// window's).
+    pub fn is_ao_preview(&self, id: &Uuid) -> bool {
+        self.copies().any(|p| p.id == *id)
+    }
+
+    /// Whether the object at `idx` is a preview copy or worn by one.
     pub fn on_ao_preview(&self, idx: usize) -> bool {
-        self.ao_preview.is_some()
+        self.copies().next().is_some()
             && crate::ui::context::wearer(self, idx)
                 .or_else(|| self.objects.get(idx).map(|o| o.full_id))
                 .is_some_and(|id| self.is_ao_preview(&id))
     }
 
-    /// What the copy plays, for `animations_of`.
+    /// What a copy plays, for `animations_of`.
     pub(super) fn ao_preview_animations(&self, id: &Uuid) -> Option<&[PlayingAnimation]> {
-        self.ao_preview.as_ref().filter(|p| p.id == *id).map(|p| p.animations.as_slice())
+        self.copies().find(|p| p.id == *id).map(|p| p.animations.as_slice())
+    }
+
+    /// A copy's own clock, when it follows one (the import window's player).
+    pub fn copy_clock(&self, id: &Uuid) -> Option<(Uuid, Instant, Instant)> {
+        self.copies().find(|p| p.id == *id).and_then(|p| p.clock)
     }
 
     /// Make the copy (or keep it), where we stand and turned as we are, and
@@ -89,18 +163,46 @@ impl World {
     /// `now` when they change. It follows us once we walk away from it. None
     /// while our avatar is not in the world.
     pub fn update_ao_preview(&mut self, base: Vec<PlayingAnimation>, assets: &[Uuid], now: Instant) -> Option<Uuid> {
-        let id = preview_id(self.agent_id);
+        let assets: Vec<_> = assets.iter().map(|&a| (a, 1)).collect();
+        self.update_copy(CopySlot::Ao, base, &assets, None, None, now)
+    }
+
+    /// The import window's copy (made, kept and followed as the AO's): it
+    /// plays `base` with `assets` (animation, priority) over it, all started
+    /// at `start`, and poses them at the preview's `clock` (the animation it
+    /// follows, its start, the moment shown).
+    pub fn update_import_preview(
+        &mut self,
+        base: Vec<PlayingAnimation>,
+        assets: &[(Uuid, i32)],
+        start: Instant,
+        clock: (Uuid, Instant, Instant),
+        now: Instant,
+    ) -> Option<Uuid> {
+        self.update_copy(CopySlot::Import, base, assets, Some(start), Some(clock), now)
+    }
+
+    fn update_copy(
+        &mut self,
+        slot: CopySlot,
+        base: Vec<PlayingAnimation>,
+        assets: &[(Uuid, i32)],
+        start: Option<Instant>,
+        clock: Option<(Uuid, Instant, Instant)>,
+        now: Instant,
+    ) -> Option<Uuid> {
+        let id = copy_id(slot, self.agent_id);
         let here = self.agent.position;
         let rotation = self.agent.body_rotation();
         let alive = self
-            .ao_preview
+            .copy(slot)
             .as_ref()
             .is_some_and(|p| self.objects.index_of_uuid(&p.id).is_some());
         let worn = self.own_worn();
-        let moved = self.ao_preview.as_ref().is_none_or(|p| p.at.distance(here) > FOLLOW);
+        let moved = self.copy(slot).as_ref().is_none_or(|p| p.at.distance(here) > FOLLOW);
         // dressed again once what we wear has settled
         let mut dressed = false;
-        if let Some(preview) = self.ao_preview.as_mut() {
+        if let Some(preview) = self.copy_mut(slot).as_mut() {
             if preview.worn == worn {
                 preview.dressing = None;
             } else {
@@ -112,46 +214,54 @@ impl World {
         }
         if dressed {
             // (what we took off would stay on it: made again from nothing)
-            if let Some(old) = &self.ao_preview {
+            if let Some(old) = self.copy(slot) {
                 self.kill_objects(old.root.region, &[old.root.local_id]);
             }
         }
         if !alive || moved || dressed {
             // (moved in place: `upsert_preview` keeps the objects there)
-            let Some(root) = self.copy_own_avatar(id, FIRST_LOCAL, here, rotation, false) else {
+            let Some(root) = self.copy_own_avatar(id, slot.first_local(), here, rotation, false) else {
                 // (no copy left behind that the next frame would take for ours)
                 if dressed {
-                    self.ao_preview = None;
+                    *self.copy_mut(slot) = None;
                 }
                 return None;
             };
-            let old = self.ao_preview.take();
-            self.ao_preview = Some(AoPreview {
+            let old = self.copy_mut(slot).take();
+            *self.copy_mut(slot) = Some(AoPreview {
                 id,
                 root,
                 at: here,
                 worn,
                 dressing: None,
                 assets: old.as_ref().map_or_else(Vec::new, |p| p.assets.clone()),
+                started: old.as_ref().and_then(|p| p.started),
+                clock: None,
                 previewed: old.as_ref().map_or_else(Vec::new, |p| p.previewed.clone()),
                 animations: old.map_or_else(Vec::new, |p| p.animations),
             });
             if !alive {
-                log::info!("AO preview: a copy of our avatar plays the previewed animation");
+                log::info!("{}: a copy of our avatar plays the previewed animation", slot.name());
             }
         }
-        let preview = self.ao_preview.as_mut()?;
-        if preview.assets != assets {
+        let preview = self.copy_mut(slot).as_mut()?;
+        if preview.assets != assets || (start.is_some() && preview.started != start) {
             preview.assets = assets.to_vec();
+            preview.started = start;
+            let at = start.unwrap_or(now);
             preview.previewed = assets
                 .iter()
-                .filter(|a| !a.is_nil())
-                .map(|&a| PlayingAnimation::from_signal(a, 1, now, None))
+                .filter(|(a, _)| !a.is_nil())
+                .map(|&(a, priority)| PlayingAnimation::from_signal(a, priority, at, None))
                 .collect();
         }
+        preview.clock = clock;
         // (the entry wins where both move the same joints at one priority:
         // it comes last)
-        let mut animations: Vec<PlayingAnimation> = base.into_iter().filter(|a| !preview.assets.contains(&a.id)).collect();
+        let mut animations: Vec<PlayingAnimation> = base
+            .into_iter()
+            .filter(|a| !preview.assets.iter().any(|(id, _)| *id == a.id))
+            .collect();
         animations.extend(preview.previewed.iter().copied());
         preview.animations = animations;
         Some(id)
@@ -174,11 +284,20 @@ impl World {
         worn
     }
 
-    /// Take the copy away, with what it wears.
+    /// Take the AO copy away, with what it wears.
     pub fn remove_ao_preview(&mut self) {
-        if let Some(preview) = self.ao_preview.take() {
+        self.remove_copy(CopySlot::Ao);
+    }
+
+    /// Take the import window's copy away, with what it wears.
+    pub fn remove_import_preview(&mut self) {
+        self.remove_copy(CopySlot::Import);
+    }
+
+    fn remove_copy(&mut self, slot: CopySlot) {
+        if let Some(preview) = self.copy_mut(slot).take() {
             self.kill_objects(preview.root.region, &[preview.root.local_id]);
-            log::info!("AO preview: copy taken away");
+            log::info!("{}: copy taken away", slot.name());
         }
     }
 }
@@ -234,5 +353,34 @@ mod tests {
         world.remove_ao_preview();
         assert!(world.objects.index_of_uuid(&id).is_none());
         assert!(world.ao_preview().is_none());
+    }
+
+    #[test]
+    fn the_import_copy_stands_beside_the_ao_one_on_its_own_clock() {
+        let mut world = world_with_avatar();
+        let now = Instant::now();
+        let ao = world
+            .update_ao_preview(Vec::new(), &[Uuid::from_u128(0xA11)], now)
+            .expect("AO copy");
+        let (stand, imported) = (Uuid::from_u128(0x57A4D), Uuid::from_u128(0x1A9));
+        let start = now - std::time::Duration::from_secs(1);
+        let clock = (imported, start, now);
+        let copy = world
+            .update_import_preview(Vec::new(), &[(stand, 0), (imported, 1)], start, clock, now)
+            .expect("import copy");
+        assert_ne!(ao, copy, "two copies, each its own avatar");
+        assert!(world.is_ao_preview(&copy) && world.is_local_copy(&copy));
+        assert_eq!(world.copy_clock(&copy), Some(clock), "posed at the player's clock");
+        assert_eq!(world.copy_clock(&ao), None);
+        let playing = world.animations_of(&copy).to_vec();
+        assert_eq!(playing.iter().map(|a| a.id).collect::<Vec<_>>(), [stand, imported]);
+        // a seek moves the player's start: the animations start again with it
+        let later = now + std::time::Duration::from_millis(500);
+        world.update_import_preview(Vec::new(), &[(stand, 0), (imported, 1)], later, (imported, later, later), later);
+        assert_ne!(world.animations_of(&copy)[1], playing[1]);
+        world.remove_import_preview();
+        assert!(world.import_preview().is_none() && world.objects.index_of_uuid(&copy).is_none());
+        assert_eq!(world.ao_preview(), Some(ao), "the AO copy stays");
+        assert!(world.objects.index_of_uuid(&ao).is_some());
     }
 }

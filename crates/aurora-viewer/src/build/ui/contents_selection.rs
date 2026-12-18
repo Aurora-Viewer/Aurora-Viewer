@@ -175,7 +175,7 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     let selection = &tool.ui.contents_selection;
     let Some(object) = selection.object else { return };
     let Some(idx) = world.objects.index_of_uuid(&object) else { return };
-    if !tool.contents_editable(world, idx) {
+    if !tool.contents_removable(world, idx) {
         return;
     }
     let ids: Vec<_> = selection.order.iter().filter(|id| selection.items.contains(id)).copied().collect();

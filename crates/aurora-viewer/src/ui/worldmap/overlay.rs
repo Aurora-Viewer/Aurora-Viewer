@@ -5,6 +5,7 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @showloc and @tplm checks)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -2339,7 +2340,7 @@ mod tests {
             rights_given: 0,
             rights_has,
         };
-        w.social.friends = vec![friend(50, true, 3), friend(51, true, 1), friend(52, false, 3)];
+        *w.social.friends = vec![friend(50, true, 3), friend(51, true, 1), friend(52, false, 3)];
         w.social.names.insert(Uuid::from_u128(50), "Nova Lagune".into());
         w.social.names.insert(Uuid::from_u128(51), "Laguna Sans Carte".into());
         w.social.names.insert(Uuid::from_u128(52), "Lagune Hors Ligne".into());

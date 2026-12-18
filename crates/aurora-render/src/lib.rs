@@ -43,6 +43,7 @@ mod blend_tests;
 mod bloom;
 mod clouds;
 pub mod clouds_noise;
+mod compute_modules;
 mod contact_shadows;
 pub mod curvature;
 mod cutout;
@@ -75,6 +76,18 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// The folder DLSS takes the user's files from, which Preferences' install
+/// writes: `AURORA_DLSS_DIR`, else [`dlss_default_folder`]. None in a build
+/// without DLSS.
+pub fn dlss_folder() -> Option<std::path::PathBuf> {
+    dlss::folder_named().map(std::path::PathBuf::from)
+}
+/// The folder the viewer creates for the DLSS files when `AURORA_DLSS_DIR`
+/// names none: `aurora-dlss` in the user's local data folder. None in a
+/// build without DLSS, which never creates it.
+pub fn dlss_default_folder() -> Option<std::path::PathBuf> {
+    dlss::default_folder().map(std::path::PathBuf::from)
+}
 /// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
 /// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
 pub fn metalfx_support() -> MetalFxSupport {
@@ -97,6 +110,18 @@ pub fn metalfx_reactive_supported() -> bool {
 pub fn metalfx_reactive_wanted(setting: bool) -> bool {
     metalfx::reactive_wanted(setting)
 }
+/// Whether MetalFX interpolates frames now: Preferences reads it each
+/// frame, since MetalFX can refuse an interpolator after the device opened
+/// (`MetalFxSupport::Failed`).
+pub fn metalfx_fg_support() -> MetalFxSupport {
+    metalfx_fg::support()
+}
+/// MetalFX generates frames: the setting (`RenderSettings::metalfx_fg`),
+/// unless `AURORA_METALFX_FG` overrides it for this launch (metalfx_fg.rs),
+/// and only on macOS.
+pub fn metalfx_fg_wanted(setting: bool) -> bool {
+    metalfx_fg::wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.
@@ -104,8 +129,8 @@ pub fn dlss_fg_wanted(setting: bool) -> bool {
     dlss::fg_wanted(setting)
 }
 pub use device_lost::{
-    GPU_WORK_NONE, GPU_WORK_VERDICTS, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload, is_drop_loss_panic,
-    is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
+    GPU_WORK_NONE, GPU_WORK_VERDICTS, ever_lost, in_guarded_drop, in_guarded_poll, in_guarded_start, in_guarded_ui_upload,
+    is_drop_loss_panic, is_loss_panic, is_poll_loss_panic, is_start_loss_panic, loss_details, start_guarded,
 };
 mod dof;
 mod drawn_pick;
@@ -125,6 +150,8 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_diagnostics;
+pub mod gpu_outside;
 mod gtao;
 mod helpers;
 mod histogram;
@@ -137,6 +164,7 @@ pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
 mod metalfx;
+mod metalfx_fg;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
@@ -182,6 +210,7 @@ pub mod shader_reload;
 pub mod shadow_cull;
 mod shadow_merge;
 mod shutter;
+mod skin_products;
 mod soft_shadows;
 #[cfg(test)]
 mod specular_aa;
@@ -202,6 +231,8 @@ pub mod types;
 mod ui_blur;
 mod ui_frame;
 mod ui_glass;
+pub mod ui_kept;
+mod ui_textures;
 mod ui_world;
 pub mod upload;
 mod vr_control;
@@ -374,10 +405,17 @@ pub fn dlss_rr_refused() -> bool {
     dlss::rr_refused_here()
 }
 /// DLSS Ray Reconstruction refused for a photo or film frame on this device:
-/// the captures draw super resolution, the window keeps it, until
-/// [`dlss_retry`], another model or the next device (dlss.rs).
+/// the captures as large draw super resolution, the window keeps it, until
+/// one draws with it again ([`dlss_rr_snapshot_waits`]), [`dlss_retry`],
+/// another model or the next device (dlss.rs).
 pub fn dlss_rr_snapshot_refused() -> bool {
     dlss::snapshot_rr_refused_here()
+}
+/// That refusal is tried again by itself, at a photo or film that begins
+/// with enough more video memory free; if not, only [`dlss_retry`] or
+/// another model does.
+pub fn dlss_rr_snapshot_waits() -> bool {
+    dlss::snapshot_rr_waits()
 }
 // What a tile of a photo draws around what it keeps for the soft shadows.
 pub use soft_shadows::tile_reach as soft_shadow_tile_reach;
@@ -464,6 +502,7 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
             }
         }
     }
+    crate::compute_modules::from_the_checkout();
     source.into()
 }
 
@@ -569,6 +608,11 @@ mod shader_tests {
     #[test]
     fn motion_history_shader_is_valid() {
         validate(include_str!("shaders/motion_history.wgsl"));
+    }
+
+    #[test]
+    fn skin_products_shader_is_valid() {
+        validate(include_str!("shaders/skin_products.wgsl"));
     }
 
     #[test]
@@ -1211,7 +1255,7 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
-fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_fx_under_waves_noinline(p:vec3<f32>)->bool {{return false;}}
 fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
@@ -1384,7 +1428,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     }
 
     /// The statements of vertex entry point `entry` that lead to its
-    /// position: the model matrix, the placed vertex and the clip position.
+    /// position: model matrix, morph, rest, placed vertex and clip position.
     fn position_steps<'a>(src: &'a str, entry: &str) -> Vec<&'a str> {
         let start = src.find(&format!("fn {entry}(")).unwrap_or_else(|| panic!("{entry} not found"));
         let body = &src[start..];
@@ -1392,7 +1436,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         body[..end]
             .lines()
             .map(str::trim)
-            .filter(|l| l.starts_with("let model =") || l.starts_with("let ep =") || l.starts_with("out.clip ="))
+            .filter(|l| {
+                ["let model =", "let morph =", "let rest =", "let ep =", "out.clip ="]
+                    .iter()
+                    .any(|prefix| l.starts_with(prefix))
+            })
             .collect()
     }
 
@@ -1405,7 +1453,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     fn terrain_position_is_the_depth_prepass_position() {
         let prepass = position_steps(crate::object_wgsl(), "vs_depth");
         let scene = position_steps(crate::env_wgsl(), "vs_terrain");
-        assert_eq!(prepass.len(), 3, "{prepass:?}");
+        assert_eq!(prepass.len(), 5, "{prepass:?}");
         assert_eq!(prepass, scene);
         // the opaque PBR terrain shares that prepass
         assert_eq!(position_steps(crate::env_wgsl(), "vs_terrain_pbr"), scene);
@@ -1421,12 +1469,60 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         let src = crate::object_wgsl();
         let prepass = position_steps(src, "vs_depth");
         let scene = position_steps(src, "vs_main");
-        assert_eq!(prepass.len(), 3, "{prepass:?}");
+        assert_eq!(prepass.len(), 5, "{prepass:?}");
         assert_eq!(prepass, scene);
         // the prepass that draws GTAO's mesh normals as well (#993)
         assert_eq!(position_steps(src, "vs_depth_normal"), scene);
         // and its masked, portal-clipped and contact faces
         assert_eq!(position_steps(src, "vs_depth_mask_normal"), scene);
+        assert_eq!(position_steps(src, "vs_fiber_depth"), scene);
+        assert_eq!(position_steps(src, "vs_fiber_depth_normal"), scene);
+    }
+
+    /// Exercise the Vulkan writer even on CI machines without a GPU.
+    /// The ordinary scene test uses the default overrides (no depth cull).
+    #[test]
+    fn material_passes_translate_to_spirv_with_depth_culling_and_dry_avatars() {
+        use naga::ShaderStage::{Compute, Fragment, Vertex};
+        use naga::valid::{Capabilities, ValidationFlags, Validator};
+        let features = crate::blend_exact::EARLY_TEST | crate::blend_exact::TWO_SOURCES;
+        let src = crate::renderer::scene_shader_source(features, crate::shader_paths::ShaderPaths::ALL);
+        let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        let info = Validator::new(ValidationFlags::all(), Capabilities::all())
+            .validate(&module)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+        for (stage, entry) in [
+            (Compute, "cs_depth_commands"),
+            (Vertex, "vs_fiber_depth"),
+            (Vertex, "vs_fiber_depth_normal"),
+            (Fragment, "fs_opaque"),
+            (Fragment, "fs_blend_once"),
+            (Fragment, "fs_blend_over"),
+            (Fragment, "fs_blend_glow"),
+            (Fragment, "fs_blend_both"),
+        ] {
+            let constants = [("DEPTH_FACE_CULL", 1.0), ("FOLD_AVATAR_DRY", 1.0)];
+            crate::shader_prune::staged(&module, &info, stage, entry, &constants);
+        }
+    }
+
+    #[test]
+    fn fiber_depth_needs_both_entries_and_a_vertex_location_table() {
+        let src = crate::object_wgsl();
+        let fallback = ("vs_main", "vs_depth_mask_normal");
+        let mut limits = wgpu::Limits {
+            max_storage_buffers_per_shader_stage: 7,
+            ..Default::default()
+        };
+        assert_eq!(crate::renderer::fiber_depth_vertices(&limits, src), fallback);
+        limits.max_storage_buffers_per_shader_stage = 8;
+        assert_eq!(
+            crate::renderer::fiber_depth_vertices(&limits, src),
+            ("vs_fiber_depth", "vs_fiber_depth_normal")
+        );
+        for older in ["", "fn vs_fiber_depth(", "fn vs_fiber_depth_normal("] {
+            assert_eq!(crate::renderer::fiber_depth_vertices(&limits, older), fallback);
+        }
     }
 
     /// Equal operations give equal depths only if the compiler may not
@@ -1548,11 +1644,13 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
         // PBR face, animated or not, through te_uv / pbr_uv
-        has_line(
-            &fn_lines(src, "vs_depth_mask_normal"),
-            "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
-            "vs_depth_mask_normal uv",
-        );
+        for name in ["vs_depth_mask_normal", "vs_fiber_depth", "vs_fiber_depth_normal"] {
+            has_line(
+                &fn_lines(src, name),
+                "out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);",
+                name,
+            );
+        }
         let vs_main = fn_lines(src, "vs_main");
         has_line(&vs_main, "st = tex_anim_st(st, rec, frame.anim_clock.zw);", "vs_main animation");
         has_line(&vs_main, "out.uv = vec2<f32>(st.x, 1.0 - st.y);", "vs_main animated legacy uv");

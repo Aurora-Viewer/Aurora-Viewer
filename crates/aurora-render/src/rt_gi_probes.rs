@@ -10,6 +10,7 @@
 //! papers. The Legacy Viewer has no traced or probe-based indirect light:
 //! its ambient is the sky's (the indirect light's own origin, rt_gi.wgsl).
 
+use crate::compute_modules::ComputeModules;
 use crate::gi::{self, Clipmap, GiUniforms, GiVolume};
 use crate::pipeline_cache::CachedPipelines;
 use crate::rt_shadows::{self, Round, Timer};
@@ -146,7 +147,7 @@ impl GiProbes {
         counted: bool,
     ) -> Self {
         let volume = GiVolume::new(device, gi::BUDGET);
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("gi trace"),
             source: wgpu::ShaderSource::Wgsl(trace_source(counted).into()),
         });
@@ -244,6 +245,12 @@ impl GiProbes {
     /// again, once the scene's faces are at their new places.
     pub fn rebase(&mut self) {
         self.settling = REBASE_FRAMES;
+    }
+
+    /// The probes' timer, for the read at the frame's end
+    /// (`Timer::read`).
+    pub(crate) fn timer_mut(&mut self) -> Option<&mut Timer> {
+        self.timer.as_mut()
     }
 
     /// Traces this frame's probes and folds their rays into the volume.
