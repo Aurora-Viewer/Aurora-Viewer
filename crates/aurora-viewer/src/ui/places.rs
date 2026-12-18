@@ -11,6 +11,10 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, clearing teleport history,
+//     Teleport/Map/Profile buttons and empty folders hidden by filter), Beq
+//     Janus (FS:Beq, teleport history time zone) and Kitty Barnett (RLVa:KB,
+//     @showloc hidden region)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -715,7 +719,7 @@ impl PlacesUi {
             let rect = list.available_rect_before_wrap();
             legacy_inventory::list_focus(&mut list, rect);
         }
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-list", self.tab))
             .auto_shrink([false, false])
             .show(&mut list, |ui| {
@@ -1459,7 +1463,7 @@ impl PlacesUi {
         // for the buttons cut them off when the theme's spacing differed
         // from it
         let (mut body, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-profile", place.serial))
             .auto_shrink([false, false])
             .show(&mut body, |ui| place_details::profile_body(ui, c, place));

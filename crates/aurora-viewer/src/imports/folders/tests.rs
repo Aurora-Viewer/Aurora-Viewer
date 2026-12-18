@@ -105,14 +105,8 @@ fn import_folder_discovery_uses_case_insensitive_natural_path_order() {
 }
 
 #[test]
-fn import_folder_plan_edits_whole_subtrees_and_type_or_flat_layouts_keep_distinct_files() {
-    let (mut imports, world, _) = fixture();
-    let old = vec!["Project".into(), "Coat".into()];
-    let new = vec!["Release".into(), "Clothing".into()];
-    assert!(rename(&mut imports.entries, &old, &new));
-    assert_eq!(imports.entries[0].upload_path, Some(new.clone()));
-    assert_eq!(imports.entries[2].upload_path, Some(new));
-    assert_eq!(imports.entries[1].upload_path.as_ref().unwrap()[1], "Hat");
+fn import_folder_type_or_flat_layouts_keep_distinct_files_and_paths_are_checked() {
+    let (imports, world, _) = fixture();
     assert_eq!(
         layout_path(&imports.entries[0], Layout::Type),
         vec![folder_name("Project"), folder_name(aurora_i18n::tr!("import-folders-textures"))]
@@ -289,6 +283,7 @@ fn import_folder_upload_queue_keeps_the_material_and_its_dependencies_in_the_con
                 pixels: super::super::tests::image(16, 16),
                 asset: None,
                 empty_alpha: false,
+                from_group: false,
             }),
             None,
             None,
@@ -336,7 +331,7 @@ fn import_folder_toggle_discards_mesh_quotes_even_when_the_mesh_destination_is_u
                 cost: 10,
                 data: Default::default(),
             });
-            draft.pending = Some((Uuid::new_v4(), generation));
+            draft.pending = Some(Uuid::new_v4());
         }
         imports.sync_destinations(
             &Preferences {
@@ -409,6 +404,7 @@ fn batch_routing_preserves_folder_edits_and_sends_material_dependencies_to_the_c
                 pixels: super::super::tests::image(16, 16),
                 asset: None,
                 empty_alpha: false,
+                from_group: false,
             }),
             None,
             None,

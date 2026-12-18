@@ -3,11 +3,17 @@
 //! (`RenderStats::shader_work`): the frames keep the shaders of before until
 //! the new ones arrive, and without a word the setting looked as if it did
 //! nothing for as long as the driver took. Beside the title of Preferences ›
-//! Graphics while that page is on screen ([`beside_title`]), else in a ring
-//! at the top of the screen, under the bars ([`ring`]): the window closed
-//! meanwhile, or a level chosen from the bars' quick selector. Aurora's own:
-//! Firestorm compiles its shaders with the picture stopped.
+//! Graphics while that page is on screen ([`beside_title`]), else a small
+//! spinner in the navigation bar, in front of the parcel's rights
+//! ([`in_bar`], [`bar_slot`]): the window closed meanwhile, or a level chosen
+//! from the bars' quick selector. It was a ring with the text at the top of
+//! the screen, which took too much of it (human request, 2026-12-11): the
+//! spinner says what it is in its tooltip, and turns in room the bar keeps
+//! at all times, so that nothing moves when it comes and goes. Nothing is
+//! shown while the bar's place is hidden. Aurora's own: Firestorm compiles
+//! its shaders with the picture stopped.
 
+use super::parcel_icons::{SLOT_HEIGHT, SLOT_WIDTH, glyph_rect};
 use crate::theme::Palette;
 use aurora_render::ShaderWork;
 use egui::RichText;
@@ -15,9 +21,9 @@ use egui::RichText;
 /// A notice stays at least that long (seconds): a set the cache holds loads
 /// in a few tens of milliseconds, which would only flash.
 const MIN_SHOWN: f64 = 0.8;
-/// The ring's diameter, and the room its round ground leaves around it.
-const RING: f32 = 92.0;
-const RING_MARGIN: f32 = 7.0;
+/// The width of the bar's spinner: a slot of the parcel's rights, which it
+/// stands in front of.
+pub(crate) const BAR_WIDTH: f32 = SLOT_WIDTH;
 
 /// The notice from one frame to the next: what it says, and since when.
 #[derive(Default)]
@@ -70,23 +76,16 @@ fn text(work: ShaderWork) -> &'static str {
     }
 }
 
-fn lines(work: ShaderWork) -> &'static str {
-    match work {
-        ShaderWork::Compiling => aurora_i18n::tr!("shader-notice-compiling-lines"),
-        ShaderWork::Loading => aurora_i18n::tr!("shader-notice-loading-lines"),
-    }
-}
-
-/// The ring is drawn on the frame `frame`: not while the Graphics page's
-/// title carries the notice, which it did when it was on screen on this
-/// frame or the one before (the ring is drawn before the windows).
-fn ring_due(work: Option<ShaderWork>, title_frame: Option<u64>, frame: u64) -> Option<ShaderWork> {
+/// The bar carries the notice on the frame `frame`: not while the Graphics
+/// page's title does, which it did when it was on screen on this frame or
+/// the one before (the bars are drawn before the windows).
+fn bar_due(work: Option<ShaderWork>, title_frame: Option<u64>, frame: u64) -> Option<ShaderWork> {
     work.filter(|_| title_frame.is_none_or(|title| frame.saturating_sub(title) > 1))
 }
 
 /// After the title of Preferences › Graphics, on its row: " - Compiling
 /// shader" and a spinner while the notice is up. Called at each frame the
-/// title is drawn, notice or not: the ring leaves the notice to it.
+/// title is drawn, notice or not: the bar leaves the notice to it.
 pub(crate) fn beside_title(ui: &mut egui::Ui, p: &Palette, font: egui::FontId) {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     let state = Shared {
@@ -100,34 +99,29 @@ pub(crate) fn beside_title(ui: &mut egui::Ui, p: &Palette, font: egui::FontId) {
     ui.add(egui::Spinner::new().size(size).color(p.violet_light));
 }
 
-/// The ring at the top of the screen, its top centre at `top`: a spinner
-/// around the notice's two lines, on a disc of the overlays' glass. Clicks
-/// go through it.
-pub(crate) fn ring(ctx: &egui::Context, p: &Palette, top: egui::Pos2) {
+/// The notice the navigation bar carries on this frame, if any, in the room
+/// its place keeps in front of the parcel's rights (the place island of the
+/// Aurora bars, the location field of the Legacy ones).
+pub(crate) fn in_bar(ctx: &egui::Context) -> Option<ShaderWork> {
     let state = shared(ctx);
-    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
-    let Some(work) = ring_due(state.work, state.title_frame, frame) else {
-        return;
-    };
-    egui::Area::new(egui::Id::unique("shader-notice-ring"))
-        .order(egui::Order::Foreground)
-        .pivot(egui::Align2::CENTER_TOP)
-        .fixed_pos(top)
-        .interactable(false)
-        .show(ctx, |ui| {
-            let (disc, response) = super::widgets::overlay_disc(ui, p, RING + 2.0 * RING_MARGIN);
-            let rect = disc.shrink(RING_MARGIN);
-            egui::Spinner::new().color(p.violet_light).paint_at(ui, rect);
-            let font = egui::FontId::new(11.5, super::fonts::semibold(ui.ctx()));
-            let rows: Vec<&str> = lines(work).lines().collect();
-            let step = font.size + 3.0;
-            let first = rect.center().y - step * (rows.len() as f32 - 1.0) / 2.0;
-            for (i, row) in rows.iter().enumerate() {
-                let at = egui::pos2(rect.center().x, first + step * i as f32);
-                ui.painter().text(at, egui::Align2::CENTER_CENTER, row, font.clone(), p.ink);
-            }
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, text(work)));
-        });
+    bar_due(state.work, state.title_frame, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT))
+}
+
+/// The bar's spinner in `slot`, a slot of the parcel's rights: on their
+/// glyphs' square, the notice in its tooltip. Like the rights, it keeps the
+/// pointer from the place under it, whose own tooltip would cover this one.
+pub(crate) fn bar_slot(ui: &mut egui::Ui, p: &Palette, slot: egui::Rect, work: ShaderWork) {
+    let response = ui.interact(slot, egui::Id::unique("shader-notice-bar"), egui::Sense::click());
+    egui::Spinner::new().color(p.violet_light).paint_at(ui, glyph_rect(slot));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, text(work)));
+    response.on_hover_text(text(work));
+}
+
+/// [`bar_slot`] as the next widget of a row (the Legacy bar's location
+/// field).
+pub(crate) fn bar_slot_in_row(ui: &mut egui::Ui, p: &Palette, work: ShaderWork) {
+    let (slot, _) = ui.allocate_exact_size(egui::vec2(BAR_WIDTH, SLOT_HEIGHT), egui::Sense::hover());
+    bar_slot(ui, p, slot, work);
 }
 
 #[cfg(test)]
@@ -170,36 +164,18 @@ mod tests {
     }
 
     #[test]
-    fn the_ring_leaves_the_notice_to_the_graphics_page_while_it_is_on_screen() {
+    fn the_bar_leaves_the_notice_to_the_graphics_page_while_it_is_on_screen() {
         let work = Some(ShaderWork::Compiling);
         // Preferences never opened, or closed for a while
-        assert_eq!(ring_due(work, None, 100), work);
-        assert_eq!(ring_due(work, Some(40), 100), work);
-        // the page drawn on the frame before (the ring comes first in a
+        assert_eq!(bar_due(work, None, 100), work);
+        assert_eq!(bar_due(work, Some(40), 100), work);
+        // the page drawn on the frame before (the bars come first in a
         // frame) or on this one
-        assert_eq!(ring_due(work, Some(99), 100), None);
-        assert_eq!(ring_due(work, Some(100), 100), None);
+        assert_eq!(bar_due(work, Some(99), 100), None);
+        assert_eq!(bar_due(work, Some(100), 100), None);
         // the window closed two frames ago
-        assert_eq!(ring_due(work, Some(98), 100), work);
+        assert_eq!(bar_due(work, Some(98), 100), work);
         // and nothing without a notice
-        assert_eq!(ring_due(None, None, 100), None);
-    }
-
-    #[test]
-    fn the_ring_has_two_lines_in_every_language_of_the_team() {
-        for language in ["en", "fr", "ja"] {
-            let texts = [
-                aurora_i18n::tr_in!(language, "shader-notice-compiling"),
-                aurora_i18n::tr_in!(language, "shader-notice-loading"),
-            ];
-            let rings = [
-                aurora_i18n::tr_in!(language, "shader-notice-compiling-lines"),
-                aurora_i18n::tr_in!(language, "shader-notice-loading-lines"),
-            ];
-            for (text, ring) in texts.into_iter().zip(rings) {
-                assert_eq!(text.lines().count(), 1, "{language}: {text}");
-                assert_eq!(ring.lines().count(), 2, "{language}: {ring}");
-            }
-        }
+        assert_eq!(bar_due(None, None, 100), None);
     }
 }

@@ -34,12 +34,13 @@
 //! the compute culling and its bins ([`GpuCull`]) are the render thread's,
 //! which gets the tables' buffers and sizes with each frame packet.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec3A, Vec4};
 
 use crate::gpu_alloc::{Backoff, fallback_capacities, grow_upload_buffer, try_buffer};
 use crate::shadow_cull::{SHADOW_PLANES, casts_into, merged_from_finer};
@@ -141,6 +142,9 @@ pub const COUNT_PRE2: usize = COUNT_PRE1 + MAIN_BINS;
 const COUNT_SHADOW: usize = COUNT_PRE2 + MAIN_BINS;
 /// After the shadow statistics (`COUNT_SHADOW` .. `+ SHADOW_STATS`).
 const COUNT_CLAMPED: usize = 51;
+/// Profile (`frame_flags::SHADOW_STATS`): triangles drawn into the probe
+/// capture.
+const COUNT_PROBE_TRIS: usize = 52;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
 const COUNTS: usize = 53;
@@ -168,13 +172,15 @@ fn new_clamped_max(logged: &mut u32, count: u32) -> bool {
 
 /// The same bound for a CPU-built indirect draw (`Backend::render_view`'s
 /// lists, drawn with `draw_indexed_indirect` without wgpu's indirect
-/// validation): an out-of-range draw becomes a zero-count draw. True when
-/// it was clamped.
-pub(crate) fn bound_cpu_draw(d: &mut crate::types::DrawIndexedIndirect, index_limit: u32) -> bool {
+/// validation). Keep the slot in every pass even when its record could
+/// not be uploaded. Occlusion can rewrite instance_count, so zero the
+/// index count. True when the draw was clamped.
+pub(crate) fn bound_cpu_draw(d: &mut crate::types::DrawIndexedIndirect, index_limit: u32, record_slots: usize) -> bool {
     let (first, count, clamped) = bound_index_range(d.first_index, d.index_count, index_limit);
+    let missing = d.first_instance as usize >= record_slots;
     d.first_index = first;
-    d.index_count = count;
-    clamped
+    d.index_count = if missing { 0 } else { count };
+    clamped || missing
 }
 
 /// `CullFrame::sizes.w`.
@@ -314,6 +320,32 @@ impl JointBox {
     };
 }
 
+/// Extrema of a transformed joint box. If the result is ambiguous because
+/// of signed zeros or non-finite values, visit all eight corners in the
+/// caller's original order and apply its policy for invalid coordinates.
+///
+/// For one output coordinate the transform is monotone in each of x, y,
+/// z separately. Take the smaller and larger products per coordinate,
+/// then add them in transform_point3's order. Computing a centre and
+/// half-extent first would round differently.
+#[inline]
+pub fn transformed_box(m: Mat4, a: Vec3, b: Vec3) -> Option<(Vec3, Vec3)> {
+    let inf = Vec3A::splat(f32::INFINITY);
+    if !(Vec3A::from(a).abs().cmplt(inf) & Vec3A::from(b).abs().cmplt(inf)).all() {
+        return None;
+    }
+    let (x0, x1) = (m.x_axis * a.x, m.x_axis * b.x);
+    let (y0, y1) = (m.y_axis * a.y, m.y_axis * b.y);
+    let (z0, z1) = (m.z_axis * a.z, m.z_axis * b.z);
+    let lo = Mat4::from_cols(x0.min(x1), y0.min(y1), z0.min(z1), m.w_axis).transform_point3a(Vec3A::ONE);
+    let hi = Mat4::from_cols(x0.max(x1), y0.max(y1), z0.max(z1), m.w_axis).transform_point3a(Vec3A::ONE);
+    // Compare each absolute value with zero before the maximum: a NaN
+    // can disappear in max. Signed zeros need the original corner order.
+    let (l, h) = (lo.abs(), hi.abs());
+    let valid = l.cmpgt(Vec3A::ZERO) & h.cmpgt(Vec3A::ZERO) & l.max(h).cmplt(inf);
+    valid.all().then_some((lo.into(), hi.into()))
+}
+
 impl CullObject {
     pub const NONE: CullObject = CullObject {
         sphere: [0.0; 4],
@@ -342,23 +374,43 @@ impl CullObject {
         let rest = (anchor.transform_point3(c), self.sphere[3]);
         let Some(base) = (self.anchor - 1)
             .checked_sub(SKELETON_ANCHOR)
-            .filter(|_| self.flags & object_flags::POSED != 0)
+            .filter(|_| self.flags & object_flags::POSED != 0 && self.box_count > 0)
         else {
             return rest;
         };
-        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-        let mut sane = self.box_count > 0;
-        for k in 0..self.box_count {
-            let Some(b) = boxes.get((self.boxes + k) as usize) else {
+        let Some(boxes) = boxes
+            .get(self.boxes as usize..)
+            .and_then(|tail| tail.get(..self.box_count as usize))
+        else {
+            return rest;
+        };
+        // Resolve relative indices in the corresponding slices, without
+        // wrapping an invalid u32 offset into a different object's data.
+        let Some(binds) = binds.get(self.binds as usize..) else {
+            return rest;
+        };
+        let joints = &palettes[base as usize..];
+        let (mut min, mut max) = (Vec3A::splat(f32::MAX), Vec3A::splat(f32::MIN));
+        let limit = Vec3::splat(POSED_COORD_MAX);
+        for b in boxes {
+            let Some(bind) = binds.get(b.joint as usize) else {
                 return rest;
             };
-            let Some(bind) = binds.get((self.binds + b.joint) as usize) else {
-                return rest;
-            };
-            let Some(joint) = palettes.get((base + bind.joint[0]) as usize) else {
+            let Some(joint) = joints.get(bind.joint[0] as usize) else {
                 return rest;
             };
             let m = anchor * Mat4::from_cols_array_2d(joint) * Mat4::from_cols_array_2d(&bind.inverse_bind);
+            if let Some((lo, hi)) = transformed_box(m, Vec3::from_array(b.min), Vec3::from_array(b.max)) {
+                let (lo, hi) = (Vec3A::from(lo), Vec3A::from(hi));
+                if !lo.abs().max(hi.abs()).cmplt(limit.into()).all() {
+                    return rest;
+                }
+                min = min.min(lo);
+                max = max.max(hi);
+                continue;
+            }
+            // Keep the original order for signed zeros. Unlike posed_bounds,
+            // one invalid corner rejects the entire pose.
             for corner in 0..8u32 {
                 let pick = |bit: u32, lo: f32, hi: f32| if corner & bit != 0 { hi } else { lo };
                 let p = m.transform_point3(Vec3::new(
@@ -366,15 +418,14 @@ impl CullObject {
                     pick(2, b.min[1], b.max[1]),
                     pick(4, b.min[2], b.max[2]),
                 ));
-                // (a NaN fails the comparison)
-                sane &= p.abs().cmplt(Vec3::splat(POSED_COORD_MAX)).all();
-                min = min.min(p);
-                max = max.max(p);
+                if !p.abs().cmplt(limit).all() {
+                    return rest;
+                }
+                min = Vec3::from(min).min(p).into();
+                max = Vec3::from(max).max(p).into();
             }
         }
-        if !sane {
-            return rest;
-        }
+        let (min, max) = (Vec3::from(min), Vec3::from(max));
         let center = (min + max) * 0.5;
         let radius = ((max - min) * 0.5).length().max(0.05);
         if radius < POSED_RADIUS_MAX && center.distance(rest.0) < POSED_RADIUS_MAX {
@@ -433,6 +484,12 @@ pub struct CullFrame {
     /// The fade at the draw distance: how far inside it an object starts to
     /// go (m; 0: none fades), how much of one a frame adds or takes.
     pub edge: [f32; 4],
+    /// Side planes of the widened camera frustum. The receiver check
+    /// works relative to the eye, so only their inward normals are used.
+    pub shadow_cone: [[f32; 4]; 4],
+    /// Minimum receiver distances for cascades 1 and 2, then their lookup
+    /// margins in metres. A zero distance disables the extra rejection.
+    pub shadow_reach: [f32; 4],
 }
 
 impl CullFrame {
@@ -485,6 +542,8 @@ impl CullFrame {
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
             edge: [view.edge[0], view.edge[1], 0.0, 0.0],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
         }
     }
 }
@@ -613,7 +672,7 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
         return 0;
     };
     let shown = o.flags & object_flags::ACTIVE != 0 && o.flags & (object_flags::HUD | object_flags::HIDDEN) == 0;
-    let world = o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar >= frame.sizes[1];
+    let world = o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar == NO_OBJECT;
     if !shown || !world || frame.edge[0] <= 0.0 {
         return 0;
     }
@@ -623,6 +682,39 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     // (one just arrived comes in as one at the edge does)
     let gone = (edge & EDGE_GONE).max(o.arrive.min(EDGE_GONE));
     gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 } | edge_tag(f.object)
+}
+
+/// Reference of `misses_receivers` in cull.wgsl. A caster can miss the
+/// entire part of the view that reads a cascade even inside its planes.
+fn misses_receivers(frame: &CullFrame, k: usize, c: Vec3, r: f32, depth_only: bool) -> bool {
+    if k == 0 || (k == 1 && depth_only && frame.dist[3] > 0.0) {
+        return false;
+    }
+    let radius = r + frame.shadow_reach[k + 1];
+    let reach = frame.shadow_reach[k - 1];
+    if reach <= radius {
+        return false;
+    }
+    let m = Mat4::from_cols_array_2d(&frame.cascades[k]);
+    let axis = m.row(2).truncate().normalize_or_zero();
+    let v = c - Vec3::from_slice(&frame.eye);
+    let closest = v - axis * v.dot(axis);
+    let across = closest.length() + radius;
+    let span2 = reach * reach - across * across;
+    if span2 <= 0.0 {
+        return false;
+    }
+    let span = span2.sqrt();
+    let (mut before, mut after) = (false, false);
+    for plane in &frame.shadow_cone {
+        let n = Vec3::from_slice(plane);
+        let slope = n.dot(axis);
+        if n.dot(closest) + radius * (n - axis * slope).length() < slope.abs() * span {
+            before |= slope > 0.0001;
+            after |= slope < -0.0001;
+        }
+    }
+    before && after
 }
 
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
@@ -657,7 +749,10 @@ pub fn face_bins_from(
     if own_first_person && frame.sizes[3] & frame_flags::SHOW_SELF == 0 {
         return (0, false);
     }
-    if o.avatar < n {
+    if o.avatar != NO_OBJECT {
+        if o.avatar >= n {
+            return (0, false);
+        }
         let st = objects[o.avatar as usize].state;
         if st & avatar_state::FULL == 0 || (st & avatar_state::TOO_COMPLEX != 0 && !is_avatar) || st & avatar_state::LOADING != 0 {
             return (0, false);
@@ -719,11 +814,16 @@ pub fn face_bins_from(
         let depth_only =
             (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
+        // Every fallback in world_sphere keeps the original radius. A
+        // matching radius on a valid pose simply keeps that caster too.
+        let flags = object_flags::RIGGED | object_flags::POSED;
+        let posed = o.flags & flags == flags && r != o.sphere[3];
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
             if in_cascade(cm, c, r)
                 && casts_into(&frame.shadow_planes[k], c, r)
                 && !(depth_only && merged_from_finer(&cascades, &frame.shadow_planes, frame.dist[3], k, c, r))
+                && !(posed && misses_receivers(frame, k, c, r, depth_only))
             {
                 m |= 1 << (bin + k);
             }
@@ -832,6 +932,22 @@ pub(crate) struct DirtyChunks {
 }
 
 impl DirtyChunks {
+    /// Mark all changed entries of a range, including the two partial edge chunks.
+    fn mark_range(&mut self, range: std::ops::Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.mark(range.start);
+        self.mark(range.end - 1);
+        let first = range.start / CHUNK;
+        let last = (range.end - 1) / CHUNK;
+        if first < last {
+            self.spans[first].1 = CHUNK as u8;
+            self.spans[last].0 = 0;
+            self.spans[first + 1..last].fill((0, CHUNK as u8));
+        }
+    }
+
     pub(crate) fn mark(&mut self, i: usize) {
         let (c, at) = (i / CHUNK, (i % CHUNK) as u8);
         if self.spans.len() <= c {
@@ -1005,6 +1121,11 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         self.mirror.len()
     }
 
+    /// Prefix available to shaders after flush, even if growth failed.
+    pub(crate) fn gpu_len(&self) -> usize {
+        self.len().min(self.buffer.size() as usize / std::mem::size_of::<T>())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.mirror.is_empty()
     }
@@ -1039,14 +1160,28 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         }
     }
 
+    /// Replace every entry of an unwatched range. Used for whole job
+    /// allocations whose entries all change together. Watched tables
+    /// need the per-entry checks of set instead.
+    pub(crate) fn rewrite_unwatched(&mut self, range: std::ops::Range<usize>) -> &mut [T] {
+        assert!(self.differs.is_none());
+        if range.is_empty() {
+            return &mut [];
+        }
+        let start = range.start.min(self.mirror.len());
+        if range.end > self.mirror.len() {
+            self.mirror.resize(range.end, self.fill);
+        }
+        self.dirty.mark_range(start..range.end);
+        &mut self.mirror[range]
+    }
+
     /// At least `len` entries (new ones hold the fill value).
     pub fn ensure_len(&mut self, len: usize) {
         let from = self.mirror.len();
         if len > from {
             self.mirror.resize(len, self.fill);
-            for k in from..len {
-                self.dirty.mark(k);
-            }
+            self.dirty.mark_range(from..len);
         }
     }
 
@@ -1064,10 +1199,17 @@ impl<T: Pod + PartialEq> GpuTable<T> {
         }
     }
 
+    /// Drop unused trailing entries from a table whose consumer has a
+    /// separate length. A later extension through set marks the gap dirty.
+    pub(crate) fn trim_fill(&mut self) {
+        while self.mirror.last() == Some(&self.fill) {
+            self.mirror.pop();
+        }
+    }
+
     /// Record the upload of the changed chunks in the frame's journal.
     pub fn flush(&mut self, device: &wgpu::Device, writes: &mut GpuWrites) {
         let size = std::mem::size_of::<T>();
-        self.uploaded = 0;
         let needed = (self.mirror.len() * size) as u64;
         if needed > self.buffer.size() && grow_upload_buffer(device, &mut self.buffer, &mut self.backoff, self.label, needed) {
             self.generation += 1;
@@ -1076,6 +1218,13 @@ impl<T: Pod + PartialEq> GpuTable<T> {
             self.dirty.clear();
             return;
         }
+        self.flush_existing(writes);
+    }
+
+    /// Upload only the part that already fits, without allocating.
+    pub(crate) fn flush_existing(&mut self, writes: &mut GpuWrites) {
+        let size = std::mem::size_of::<T>();
+        self.uploaded = 0;
         // (while the buffer could not grow, what it has no room for waits:
         // the growth writes the whole table)
         let fits = self.buffer.size() as usize / size;
@@ -1107,6 +1256,14 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
+    /// capture.
+    pub probe_triangles: u32,
+    /// The `frame_flags` of the frame counted.
+    pub flags: u32,
+    /// Raised at each readback: a frame that reads the same number reads
+    /// the same counts again.
+    pub seq: u64,
 }
 
 impl CullCounts {
@@ -1209,6 +1366,10 @@ pub struct GpuCull {
     faces: u32,
     groups: u32,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
+    /// The `frame_flags` of this frame (`prepare`), and of the frame each
+    /// readback slot holds.
+    frame_flags: u32,
+    slot_flags: [std::cell::Cell<u32>; 3],
     /// Readback slot of this frame's copy (set while the frame's draw
     /// closures borrow the bins).
     copied: std::cell::Cell<Option<usize>>,
@@ -1246,7 +1407,7 @@ impl GpuCull {
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull"),
             source: wgpu::ShaderSource::Wgsl(
                 format!("{}\n{}", include_str!("shaders/hiz_test.wgsl"), include_str!("shaders/cull.wgsl")).into(),
@@ -1352,6 +1513,8 @@ impl GpuCull {
             faces: 0,
             groups: 0,
             readback: Vec::new(),
+            frame_flags: 0,
+            slot_flags: Default::default(),
             copied: std::cell::Cell::new(None),
             last: CullCounts::default(),
             clamped_logged: 0,
@@ -1508,6 +1671,7 @@ impl GpuCull {
         frame.sizes[2] = self.cap;
         frame.groups[0] = self.groups;
         frame.groups[2] = index_count;
+        self.frame_flags = frame.sizes[3];
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
     }
 
@@ -1608,6 +1772,9 @@ impl GpuCull {
     pub fn copy_counts(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(slot) = self.readback.iter().position(|r| !r.2) {
             encoder.copy_buffer_to_buffer(&self.counts, 0, &self.readback[slot].0, 0, (COUNTS * 4) as u64);
+            if let Some(flags) = self.slot_flags.get(slot) {
+                flags.set(self.frame_flags);
+            }
             self.copied.set(Some(slot));
         }
     }
@@ -1628,7 +1795,7 @@ impl GpuCull {
 
     /// Collect the finished count readbacks (never waits).
     pub fn harvest(&mut self) {
-        for (buf, ready, pending) in self.readback.iter_mut() {
+        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let n = crate::readback::u32_array::<COUNTS>(&view[..COUNTS * 4]);
@@ -1642,6 +1809,9 @@ impl GpuCull {
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.probe_triangles = n[COUNT_PROBE_TRIS];
+                    c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
+                    c.seq = self.last.seq + 1;
                     if new_clamped_max(&mut self.clamped_logged, c.clamped_faces) {
                         log::warn!(
                             "GPU culling: {} faces had an index range past the index buffer and were skipped (most this session)",
@@ -1705,15 +1875,18 @@ mod tests {
             base_vertex: 0,
             first_instance: 7,
         };
-        assert!(!bound_cpu_draw(&mut ok, 10));
+        assert!(!bound_cpu_draw(&mut ok, 10, 8));
         assert_eq!((ok.first_index, ok.index_count, ok.first_instance), (4, 6, 7));
         let mut bad = crate::types::DrawIndexedIndirect {
             index_count: 2,
             first_index: 9,
             ..ok
         };
-        assert!(bound_cpu_draw(&mut bad, 10));
+        assert!(bound_cpu_draw(&mut bad, 10, 8));
         assert_eq!((bad.first_index, bad.index_count, bad.first_instance), (9, 0, 7));
+        let mut missing = ok;
+        assert!(bound_cpu_draw(&mut missing, 10, 7));
+        assert_eq!((missing.first_index, missing.index_count, missing.first_instance), (4, 0, 7));
     }
 
     #[test]
@@ -1784,10 +1957,10 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 5 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 10 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 5 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 10 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -1806,12 +1979,15 @@ mod tests {
                 "dist",
                 "sizes",
                 "groups",
-                "edge"
+                "edge",
+                "shadow_cone",
+                "shadow_reach"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
         assert!(src.contains(&format!("const COUNT_CLAMPED: u32 = {COUNT_CLAMPED}u;")));
+        const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
     }
@@ -1906,7 +2082,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 53] = [
+        let pairs: [(&str, u32); 54] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -1960,6 +2136,7 @@ mod tests {
             ("AV_TOO_COMPLEX", avatar_state::TOO_COMPLEX),
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
+            ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2007,6 +2184,28 @@ mod tests {
         t.mark(9);
         t.take(&mut ids);
         assert_eq!(ids, [9]);
+    }
+
+    #[test]
+    fn dirty_range_marks_match_single_marks() {
+        for whole in [false, true] {
+            for start in [0, 1, 63, 64, 65, 191] {
+                for len in [0, 1, 2, 63, 64, 65, 128, 255, 256] {
+                    let mut a = DirtyChunks::default();
+                    let mut b = DirtyChunks::default();
+                    for i in [3, 65, 127, 253, 590] {
+                        a.mark(i);
+                        b.mark(i);
+                    }
+                    for i in start..start + len {
+                        a.mark(i);
+                    }
+                    b.mark_range(start..start + len);
+                    assert_eq!(a.spans, b.spans);
+                    assert_eq!(a.take_ranges_as(400, whole), b.take_ranges_as(400, whole));
+                }
+            }
+        }
     }
 
     #[test]
@@ -2129,6 +2328,74 @@ mod tests {
             sizes: [0, 4, 0, frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER],
             groups: [0; 4],
             edge: [0.0; 4],
+            shadow_cone: [[0.0; 4]; 4],
+            shadow_reach: [0.0; 4],
+        }
+    }
+
+    #[test]
+    fn distant_shadow_bins_keep_reachable_receivers_and_merged_depths() {
+        // The view looks along X, the light along Z. At X = 7 a caster
+        // reaches the near slice but not the 10 m split away from a corner.
+        let mut frame = frame_for_tests();
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        let center = Vec3::new(7.0, 0.0, 0.0);
+        let mut objects = [CullObject {
+            flags: object_flags::ACTIVE | object_flags::RIGGED | object_flags::POSED,
+            ..CullObject::NONE
+        }];
+        let faces = [CullFace {
+            object: 0,
+            bits: pass::MASK,
+            ..CullFace::NONE
+        }];
+        let bins = |f: &CullFrame, o: &[CullObject]| face_bins(f, &faces, o, &[(center, 0.5)], 0).0;
+        let baseline = bins(&frame, &objects);
+        let distant = 0b110 << BIN_SHADOW_ALPHA;
+        assert_eq!(baseline & distant, distant);
+        frame.shadow_reach = [10.0, 30.0, 0.25, 0.5];
+        assert_eq!(bins(&frame, &objects), baseline & !distant);
+        objects[0].sphere[3] = 0.5;
+        assert_eq!(bins(&frame, &objects), baseline);
+        objects[0].sphere[3] = 0.0;
+        objects[0].flags = object_flags::ACTIVE | object_flags::RIGGED;
+        assert_eq!(bins(&frame, &objects), baseline);
+        // A caster high over a receiver at the split still casts there.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(10.0, 0.0, 40.0), 0.5, false));
+        // A lookup margin can also bring a caster into range.
+        assert!(!misses_receivers(&frame, 1, Vec3::new(8.1, 0.0, 0.0), 0.5, false));
+        frame.dist[3] = 2048.0;
+        assert!(!misses_receivers(&frame, 1, center, 0.5, true));
+        assert!(misses_receivers(&frame, 1, center, 0.5, false));
+        assert!(misses_receivers(&frame, 2, center, 0.5, true));
+    }
+
+    #[test]
+    fn shadow_cone_keeps_casters_along_oblique_rays_at_the_split() {
+        let mut frame = frame_for_tests();
+        let eye = Vec3::new(73.0, 124.0, 30.0);
+        frame.eye = eye.extend(64.0).to_array();
+        let camera = glam::camera::rh::view::look_at_mat4(eye, eye + Vec3::X, Vec3::Z);
+        let mut proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.5, 0.1);
+        // A headset can have an off-centre projection.
+        proj.z_axis.x = 0.3;
+        proj.z_axis.y = -0.15;
+        let vp = proj * camera;
+        (frame.shadow_cone, frame.shadow_reach) = crate::shadow_cull::receiver_cone(vp, [0.0, 10.0, 30.0], [0.01; 3], 0.0);
+        let inv = vp.inverse();
+        for light in [Vec3::new(0.1, 0.2, 1.0), Vec3::new(1.0, 0.1, 0.05)] {
+            let view = glam::camera::rh::view::look_at_mat4(Vec3::ZERO, light, Vec3::Z);
+            frame.cascades[1] = view.to_cols_array_2d();
+            for x in [-1.0, 0.0, 1.0] {
+                for y in [-1.0, 0.0, 1.0] {
+                    // A receiver on the split, including at the four corners.
+                    // Any point 20 m along its light line can affect it.
+                    let ray = inv.project_point3(Vec3::new(x, y, 0.01)) - eye;
+                    let receiver = eye + 10.0 * ray.normalize();
+                    let caster = receiver - 20.0 * light.normalize();
+                    assert!(!misses_receivers(&frame, 1, caster, 0.5, false));
+                }
+            }
         }
     }
 
@@ -2340,7 +2607,7 @@ mod tests {
     /// The shader's copies of what this file and it share.
     #[test]
     fn the_edge_s_mark_is_the_shaders() {
-        for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
+        for shader in [include_str!("shaders/cull.wgsl"), crate::object_wgsl()] {
             assert!(shader.contains(&format!("const EDGE_BLEND: u32 = {EDGE_BLEND:#x}u;")));
             assert!(shader.contains(&format!("const EDGE_GONE: u32 = {EDGE_GONE:#x}u;")));
         }
@@ -2486,6 +2753,15 @@ mod tests {
         objects[3].state = avatar_state::FULL | avatar_state::LOADING;
         assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 4).0, 0);
         assert_eq!(face_bins(&frame, &faces, &objects, &spheres, 5), (0, true));
+
+        // A missing wearer must not turn a worn prim into a world object.
+        let mut short = frame;
+        short.sizes[1] = 3;
+        assert_ne!(face_bins(&short, &faces, &objects[..3], &spheres[..3], 0).0, 0);
+        objects[0].avatar = 3;
+        assert_eq!(face_bins(&short, &faces, &objects[..3], &spheres[..3], 0), (0, false));
+        objects[3].state = avatar_state::FULL;
+        assert_ne!(face_bins(&frame, &faces, &objects, &spheres, 0).0, 0);
     }
 
     /// A worn object is tested where its anchor puts it: the sphere of the
@@ -2590,6 +2866,119 @@ mod tests {
         assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
     }
 
+    #[test]
+    fn posed_spheres_match_the_eight_corners_bit_for_bit() {
+        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); SKELETON_ANCHOR as usize + 1];
+        let binds = [SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [0; 4],
+        }];
+        let mesh = CullObject {
+            sphere: [0.0, 0.0, 0.0, 2.5],
+            flags: object_flags::POSED,
+            anchor: SKELETON_ANCHOR + 1,
+            box_count: 2,
+            ..CullObject::NONE
+        };
+        let a = JointBox {
+            min: [-1.25, 0.1, 0.5],
+            max: [0.25, 1.0, 2.0],
+            ..JointBox::NONE
+        };
+        let b = JointBox {
+            min: [-0.0, 0.0, -0.5],
+            max: [0.75, -0.0, 0.0],
+            ..JointBox::NONE
+        };
+        let reflected = Mat4::from_scale_rotation_translation(
+            Vec3::new(-1.3, 0.6, 2.0),
+            glam::Quat::from_rotation_y(0.7),
+            Vec3::new(4.0, 2.0, -1.0),
+        );
+        assert!(transformed_box(reflected, Vec3::from_array(a.min), Vec3::from_array(a.max)).is_some());
+        assert!(transformed_box(Mat4::IDENTITY, Vec3::from_array(b.min), Vec3::from_array(b.max)).is_none());
+        for transform in [reflected, Mat4::IDENTITY, Mat4::from_scale(Vec3::new(0.0, -2.0, 0.0))] {
+            palettes[0] = transform.to_cols_array_2d();
+            let m = Mat4::IDENTITY * transform * Mat4::IDENTITY;
+            for boxes in [[a, b], [b, a], [b, b]] {
+                let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for bounds in boxes {
+                    for z in [bounds.min[2], bounds.max[2]] {
+                        for y in [bounds.min[1], bounds.max[1]] {
+                            for x in [bounds.min[0], bounds.max[0]] {
+                                let p = m.transform_point3(Vec3::new(x, y, z));
+                                min = min.min(p);
+                                max = max.max(p);
+                            }
+                        }
+                    }
+                }
+                let (center, radius) = mesh.world_sphere(&palettes, &binds, &boxes);
+                let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+                assert_eq!(bits(center), bits((min + max) * 0.5));
+                assert_eq!(radius.to_bits(), ((max - min) * 0.5).length().max(0.05).to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn posed_spheres_reject_invalid_corners_offsets_and_strict_limits() {
+        let anchor = SKELETON_ANCHOR + 1;
+        let mut palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); anchor as usize + 1];
+        let mut binds = [SkinBind {
+            inverse_bind: Mat4::IDENTITY.to_cols_array_2d(),
+            joint: [0; 4],
+        }; 2];
+        let mut boxes = [JointBox {
+            min: [0.25; 3],
+            max: [1.0; 3],
+            ..JointBox::NONE
+        }; 2];
+        let mesh = CullObject {
+            sphere: [0.0, 0.0, 0.0, 2.5],
+            flags: object_flags::POSED,
+            anchor: anchor + 1,
+            box_count: 2,
+            binds: 1,
+            ..CullObject::NONE
+        };
+        let rest = (Vec3::ZERO, 2.5);
+        assert_ne!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        for bad in [
+            CullObject {
+                boxes: 1,
+                box_count: u32::MAX,
+                ..mesh
+            },
+            CullObject { boxes: u32::MAX, ..mesh },
+            CullObject { binds: u32::MAX, ..mesh },
+            CullObject { box_count: 0, ..mesh },
+        ] {
+            assert_eq!(bad.world_sphere(&palettes, &binds, &boxes), rest);
+        }
+        boxes[1].joint = u32::MAX;
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        boxes[1].joint = 0;
+        binds[1].joint[0] = u32::MAX;
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        binds[1].joint[0] = 0;
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            boxes[1].max[0] = invalid;
+            assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+        }
+        boxes[1] = boxes[0];
+        let edge = Vec3::new(POSED_COORD_MAX - 1.0, 0.0, 0.0);
+        palettes[anchor as usize] = Mat4::from_translation(edge).to_cols_array_2d();
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), (edge, 2.5));
+        palettes[anchor as usize] = Mat4::IDENTITY.to_cols_array_2d();
+        boxes.fill(JointBox {
+            min: [-POSED_RADIUS_MAX, 0.0, 0.0],
+            max: [POSED_RADIUS_MAX, 0.0, 0.0],
+            ..JointBox::NONE
+        });
+        assert_eq!(mesh.world_sphere(&palettes, &binds, &boxes), rest);
+    }
+
     /// A buffer may be valid to allocate but too large to bind in full.
     /// Keep the table usable when its rounded growth crosses that limit.
     #[test]
@@ -2656,8 +3045,11 @@ mod tests {
         let instance = wgpu::Instance::new(desc);
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("Vulkan adapter");
         let mut limits = adapter.limits();
-        limits.max_buffer_size = 2 << 20;
-        limits.max_storage_buffer_binding_size = 2 << 20;
+        // Keep 4352 slots available even when the pass count changes.
+        // The next power of two (8192) must still exceed both limits.
+        let bytes = GpuCull::args_desc(4352).size;
+        limits.max_buffer_size = bytes;
+        limits.max_storage_buffer_binding_size = bytes;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_limits: limits,
             ..Default::default()
@@ -2665,6 +3057,7 @@ mod tests {
         .expect("GPU device");
         let mut cull = GpuCull::new(&device);
         assert!(GpuCull::fits(&device, 4097, 0));
+        assert!(GpuCull::fits(&device, 4352, 0));
         assert!(!GpuCull::fits(&device, 4353, 0), "larger scenes must select the CPU lists");
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         cull.prepare(&device, &queue, 4097, 0, u32::MAX, CullFrame::zeroed());
@@ -2700,6 +3093,20 @@ mod tests {
         assert_eq!(cull.args().size(), size);
         assert_eq!((cull.faces, cull.objects), (4096, 4096));
         assert!(cull.face_backoff.waiting() && cull.sphere_backoff.waiting());
+        // The source tables can also be the ones whose growth failed.
+        let mut writes = GpuWrites::default();
+        let mut sources = CullTables::new(&device);
+        sources.objects.ensure_len(4097);
+        sources.objects.flush(&device, &mut writes);
+        assert!(sources.objects.backoff.waiting());
+        assert_eq!((sources.objects.len(), sources.objects.gpu_len()), (4097, 4096));
+        let mut faces = GpuTable::new(&device, "test faces", 2, CullFace::NONE);
+        faces.ensure_len(3);
+        faces.flush(&device, &mut writes);
+        assert!(faces.backoff.waiting());
+        assert_eq!((faces.len(), faces.gpu_len()), (3, 2));
+        writes.replay(&mut crate::writes::QueueSink(&queue));
+        queue.submit([]);
         // Existing scene entries remain usable while the excess waits.
         cull.prepare(&device, &queue, 1024, 1024, u32::MAX, CullFrame::zeroed());
         assert_eq!((cull.faces, cull.objects), (1024, 1024));
@@ -2920,6 +3327,8 @@ mod tests {
         // exactly on a plane from rounding to opposite sides on CPU/GPU.
         frame.cascades = [0.125, 0.03125, 0.015625].map(|s| Mat4::from_scale(Vec3::new(s, s, 0.01)).to_cols_array_2d());
         frame.dist[3] = 2048.0;
+        frame.shadow_cone.copy_from_slice(&frame.planes[..4]);
+        frame.shadow_reach = [20.0, 36.0, 0.25, 0.5];
         // Exterior and reflection share one draw bin but retain independent
         // frusta. Include objects behind the main/reflection camera as well.
         frame.water_air = view_planes(
@@ -2988,8 +3397,12 @@ mod tests {
         let fits = |i: usize| !bound_index_range(faces[i].first_index, faces[i].index_count, 200_000).2;
         let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
         let (mut visible, mut tris, mut clamped_faces) = (0, 0, 0);
+        let mut all_receivers = f;
+        all_receivers.shadow_reach = [0.0; 4];
+        let mut rejected = false;
         for i in 0..n_faces {
             let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
+            rejected = rejected || face_bins_from(&all_receivers, &faces, &objects, &spheres, i, kept[i][1]).0 != m;
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
             for (b, e) in expect.iter_mut().enumerate() {
@@ -3001,6 +3414,7 @@ mod tests {
                 }
             }
         }
+        assert!(rejected, "the receiver check omits some posed casters");
         // what the edge of the draw distance takes of each face
         let masks: Vec<[u32; 2]> = bytemuck::cast_slice(&masks_read.get_mapped_range(..).expect("masks mapped")).to_vec();
         let edges: Vec<u32> = (0..n_faces)
@@ -3053,6 +3467,12 @@ mod tests {
         }
         assert_eq!(counts[COUNT_VISIBLE], visible);
         assert_eq!(counts[COUNT_TRIANGLES], tris);
+        let probe_tris: u32 = expect[BIN_PROBE]
+            .iter()
+            .filter(|&&i| fits(i as usize))
+            .map(|&i| faces[i as usize].index_count / 3)
+            .sum();
+        assert_eq!(counts[COUNT_PROBE_TRIS], probe_tris, "probe capture triangles");
         assert!(clamped_faces > 0, "the invalid face should be drawn somewhere");
         assert_eq!(counts[COUNT_CLAMPED], clamped_faces, "each clamped face counted once");
         let cap = cull.cap() as usize;

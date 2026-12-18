@@ -11,6 +11,8 @@
 //   newview/llviewercamera.h, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, zoom time and smoothing
+//     in camera presets)
 //   newview/app_settings/camera/Front.xml,
 //   newview/app_settings/camera/Rear.xml,
 //   newview/app_settings/camera/Side.xml, newview/app_settings/camera/TPP.xml,
@@ -20,6 +22,15 @@
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by PanteraPolnocy (FS:PP, camera and mouselook options),
+//     Ansariel Hiller (FS:Ansariel, mouselook options), Cinder Roxley (FS:CR,
+//     no camera reset on movement), Liny Odell (no camera reset on teleport),
+//     JogiTE Clip (patch provided, that option's checkbox), Zi Ree (FS:Zi,
+//     view reset turns the avatar; FIRE-360, camera kept on a click on
+//     oneself), Selo Jacobus (patch provided, mouselook
+//     instructions), Ayamo Nozaki (Exodus Viewer, mouselook combat),
+//     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
+//     Phototools camera smoothing)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -707,6 +718,21 @@ impl CameraSettings {
         }
     }
 
+    /// The Controls window's reset (#4725, #5221): the Rear view, as the
+    /// Rear button gives it (its offsets as the user saved them, else its
+    /// template: CameraOffsetRearView, FocusOffsetRearView,
+    /// CameraOffsetScale), and nothing else. Firestorm's button means to load
+    /// app_settings/camera/Rear.xml (switchToPreset("rear_view")) but never
+    /// does, the name not matching its "Rear View" preset (`App::
+    /// reset_camera_to_rear_view`); even loaded, that preset carries the
+    /// user's own CameraAngle and TrackFocusObject. So the Viewing angle,
+    /// the tracking, the camera's limits, its follows and the rest of
+    /// Preferences › Camera stay as chosen. The camera's zoom is
+    /// `Camera::reset_to_defaults`'s.
+    pub fn reset_view(&mut self, saved: &SavedViews) {
+        self.apply_view(CameraPreset::Rear, saved);
+    }
+
     /// The camera where it is becomes `view` (LLFloaterSaveCameraPreset::
     /// onBtnSave over "Front View"): the offsets of the camera as it is,
     /// at its own distance, which the view shows from now on. False for
@@ -820,6 +846,80 @@ mod saved_view_tests {
         assert_eq!(CameraPreset::from_preset_name("Front"), None);
         assert_eq!(CameraPreset::from_preset_name("My front"), None);
         assert_eq!(CameraPreset::from_preset_name(CameraPreset::Custom.label()), None);
+    }
+}
+
+#[cfg(test)]
+mod reset_view_tests {
+    use super::*;
+
+    /// #4725, #5221: the Controls window's reset gives the Rear view back,
+    /// never the Viewing angle, the tracking, the camera's limits or its
+    /// follows (#4725 review).
+    #[test]
+    fn the_controls_reset_keeps_every_setting_outside_the_rear_view() {
+        let chosen = CameraSettings {
+            preset: CameraPreset::Front,
+            camera_offset: [2.0, 0.5, 1.0],
+            focus_offset: [-1.0, 0.0, 0.5],
+            offset_scale: 2.0,
+            fov: 30.0f32.to_radians(),
+            track_focus_object: false,
+            disable_constraints: true,
+            ignore_sim_constraints: true,
+            disable_wheel_zoom: true,
+            click_avatar_keeps_camera: true,
+            reset_on_movement: false,
+            reset_on_teleport: false,
+            smoothing: 40.0,
+            dynamic_strength: 0.0,
+            third_person_follow_joint: Some(CameraFollowJoint::Head),
+            third_person_follow_intensity: 60,
+            enable_mouselook: false,
+            ..Default::default()
+        };
+        let mut reset = chosen.clone();
+        reset.reset_view(&SavedViews::default());
+        let defaults = CameraSettings::default();
+        // the Rear view, as the Rear button gives it
+        assert_eq!(reset.preset, CameraPreset::Rear);
+        assert_eq!(reset.camera_offset, defaults.camera_offset);
+        assert_eq!(reset.focus_offset, defaults.focus_offset);
+        assert_eq!(reset.offset_scale, defaults.offset_scale);
+        // the Viewing angle and the tracking survive
+        assert_eq!(reset.fov, 30.0f32.to_radians());
+        assert_ne!(reset.fov, defaults.fov);
+        assert!(!reset.track_focus_object);
+        // everything else as the user chose it
+        let kept = CameraSettings {
+            preset: reset.preset,
+            camera_offset: reset.camera_offset,
+            focus_offset: reset.focus_offset,
+            offset_scale: reset.offset_scale,
+            ..chosen.clone()
+        };
+        assert_eq!(reset, kept);
+        assert!(reset.disable_constraints && reset.ignore_sim_constraints);
+        assert_eq!(reset.third_person_follow_joint, Some(CameraFollowJoint::Head));
+        // the same settings as the Rear button
+        let mut rear_button = chosen.clone();
+        rear_button.apply_view(CameraPreset::Rear, &SavedViews::default());
+        assert_eq!(reset, rear_button);
+    }
+
+    /// A Rear view the user saved is the one the reset gives back, as
+    /// switchToPreset loads the user's "Rear View" preset over the template.
+    #[test]
+    fn the_controls_reset_uses_the_saved_rear_view() {
+        let mut camera = CameraSettings::default();
+        let mut saved = SavedViews::default();
+        let (cam, focus) = ([-2.5, 0.4, 1.2], [0.5, 0.0, 1.1]);
+        assert!(camera.save_view(CameraPreset::Rear, cam, focus, &mut saved));
+        camera.apply_view(CameraPreset::Side, &saved);
+        camera.reset_view(&saved);
+        assert_eq!(camera.preset, CameraPreset::Rear);
+        assert_eq!(camera.camera_offset, cam);
+        assert_eq!(camera.focus_offset, focus);
     }
 }
 
