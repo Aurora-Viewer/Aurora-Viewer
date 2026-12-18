@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/skins/default/xui/en/panel_preferences_firestorm.xml
+// Firestorm sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/panel_preferences_firestorm.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

@@ -8,7 +8,7 @@
 //   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
 //   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
-//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llui/llfolderviewitem.cpp

@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   llinventory/llsettingssky.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] llinventory/llsettingssky.cpp
 //     Copyright (C) 2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm

@@ -10,8 +10,7 @@
 //   newview/llfloaterabout.cpp, newview/llfloaterabout.h,
 //   newview/llfloaterexperienceprofile.cpp,
 //   newview/llfloaterexperienceprofile.h, newview/llfloaterexperiences.cpp,
-//   newview/llfloaterexperiences.h, newview/llfloaterperms.cpp,
-//   newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterexperiences.h, newview/llfloaterregiondebugconsole.cpp,
 //   newview/llfloaterregiondebugconsole.h, newview/llfloaterreporter.cpp,
 //   newview/llfloaterreporter.h, newview/llfloaterscriptlimits.cpp,
 //   newview/llfloaterscriptlimits.h, newview/llgroupmgr.cpp,
@@ -31,6 +30,9 @@
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llaisapi.cpp
 //     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterperms.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.

@@ -3399,8 +3399,10 @@ save, compile and undo actions use no projection. Navigating / searching to a
 hidden character reopens its block.
 
 `ui/scripts/syntax.rs` colours the LSL source of both editors, also when
-read-only. The catalogue of Firestorm's native names is embedded in
-`assets/lsl/keywords.json` (signatures and help in `assets/lsl/reference.json`);
+read-only. The catalogue of native names (secondlife/lsl-definitions) is
+embedded in `assets/lsl/keywords.json` (signatures and help, from the
+viewers' former in-tree `keywords_lsl_default.xml`, in
+`assets/lsl/reference.json`);
 `lsl_keywords.rs` holds the catalogue in use, the embedded one or the one the
 agent's region names (SimulatorFeatures' LSLSyntaxId, followed by
 `world/lsl_syntax.rs`, fetched and cached by `aurora-net/src/lsl_syntax.rs`).
@@ -3471,8 +3473,9 @@ when its editor saves or closes, and stays when the connection is lost.
 `ui/scripts/recovery.rs` lists those copies at the next login, and
 `app/script_recovery.rs` recreates the chosen ones in Lost and Found
 (`NetCommand::CreateScriptItem`: CreateInventoryItem, then UpdateScriptAgent).
-`reference.rs` exposes the signatures and descriptions of the Firestorm
-catalogue embedded in `assets/lsl/reference.json`.
+`reference.rs` exposes the signatures and descriptions of the viewers'
+former in-tree `keywords_lsl_default.xml`, embedded in
+`assets/lsl/reference.json`.
 `files.rs` carries out the dialogs, the imports/exports and the watching of
 an external editor in the background, with no shell and no silent overwrite
 of a concurrent change. `world/script_debug.rs` filters the output of owned

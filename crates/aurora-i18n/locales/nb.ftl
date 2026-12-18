@@ -1,6 +1,7 @@
-### Messages that follow the Second Life viewer's and Firestorm's interface take
-### their text, in English and in its translations, from those viewers'
-### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Messages that follow the Second Life viewer's and Firestorm's interface are
+### translated here from their English text, taken from those viewers'
+### indra/newview/skins/default/xui/en/ files (neither viewer has a translation
+### in this language) (Copyright (C) Linden
 ### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
 ### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
 ### GPL-3.0-or-later. See NOTICE.md.

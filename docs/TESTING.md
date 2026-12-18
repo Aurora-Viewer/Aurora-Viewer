@@ -18999,7 +18999,13 @@ themselves: none of them is a test setting to choose by hand.
   `1` for a binary built with `AURORA_UPDATE_TEST_VERSION`, and
   `AURORA_BUILD_PROFILE` the name of the build folder (`debug`, `release`,
   `ci`…) that ends the window title. Setting them in the environment changes
-  nothing: set `AURORA_VERSION_TAG` or `AURORA_UPDATE_TEST_VERSION` instead.
+  nothing. Their inputs are elsewhere: the profile is Cargo's build profile
+  (`--release`, `--profile ci`); `AURORA_VERSION_TAG` gives the version of a
+  source archive without Git, and in a Git checkout it must name the tag of
+  the checked-out commit, or the build stops; `AURORA_UPDATE_TEST_VERSION`
+  only builds the update test fixtures (a `dev` build without
+  `AURORA_VERSION_TAG`, refused otherwise), whose binaries refuse a normal
+  start.
 - **The `AURORA_TEST_…_ALONE` variables** mark a test that runs again in a
   process of its own (a fatal signal, the end of `main`, a language or a
   layout chosen for the whole process): the outer test sets it on the child

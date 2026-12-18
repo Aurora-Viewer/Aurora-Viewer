@@ -3,18 +3,23 @@
 //   newview/llpreviewscript.cpp, newview/llsyntaxid.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/app_settings/keywords_lsl_default.xml, as Firestorm carried it in
+//   its sources until March 2026 (the help of assets/lsl/reference.json)
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
-// The bundled catalog (assets/lsl/keywords.json) comes from
+// The bundled keyword names (assets/lsl/keywords.json) come from
 // secondlife/lsl-definitions (lsl_keywords.xml, which Firestorm's build copies
 // to keywords_lsl_default.xml): Copyright (c) 2025 Linden Research, Inc., MIT;
 // its notice is in NOTICE.md.
 
-//! The LSL keywords of the script editor: the bundled catalog (taken from
-//! secondlife/lsl-definitions, Firestorm's keywords_lsl_default.xml), or the one the simulator names in its
+//! The LSL keywords of the script editor: the bundled catalog (names from
+//! secondlife/lsl-definitions, help from the viewers' former in-tree
+//! keywords_lsl_default.xml), or the one the simulator names in its
 //! SimulatorFeatures (LSLSyntaxId) and serves through LSLSyntax.
 //!
 //! Port of LLSyntaxIdLSL's switch between the default file and the
