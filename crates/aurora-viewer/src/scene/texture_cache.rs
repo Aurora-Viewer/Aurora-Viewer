@@ -45,7 +45,11 @@ const MAGIC: &[u8; 4] = b"AUTX";
 /// (`bc7_keeps_alpha`): only their chains are decoded again ([`parse`]).
 /// Chains without alpha decode at alpha 255; those of older files are
 /// sealed as they are read ([`read_for`]), not decoded again.
-const VERSION: u8 = 6;
+/// 7: BC7 chains name the JPEG 2000 bytes they came from. A rejection
+/// can then discard a bad chain without hiding a good offline fallback.
+const VERSION: u8 = 7;
+const ALPHA_VERSION: u8 = 6;
+const SOURCE_BYTES: usize = 32;
 /// First version whose exact plane is the one [`VERSION`] writes.
 const EXACT_PLANE_VERSION: u8 = 5;
 const KIND_KEEP_RGBA: u8 = 0;
@@ -130,7 +134,7 @@ fn header(kind: u8, meta: &Meta, levels: usize, mask: Option<(u32, u32, usize)>,
     let mut out = Vec::with_capacity(size);
     out.extend_from_slice(MAGIC);
     out.extend_from_slice(&[
-        VERSION,
+        if kind == KIND_BC7 { VERSION } else { ALPHA_VERSION },
         kind,
         meta.discard,
         alpha_code(meta.alpha),
@@ -154,21 +158,25 @@ pub(super) fn encode_reserved<T>(
     meta: &Meta,
     pick_mask: Option<(u32, u32, &[u8])>,
     chain: &[(u32, u32, Vec<u8>)],
+    source: &[u8],
     reserve: impl FnOnce(usize) -> Option<T>,
 ) -> Option<(Vec<u8>, T)> {
+    use sha2::{Digest, Sha256};
     let complete = chain.iter().all(|(w, h, d)| d.len() as u64 == TexelFormat::Bc7.level_bytes(*w, *h));
     if chain.is_empty() || chain.len() > MAX_LEVELS || !complete {
         return None;
     }
     let mask = pick_mask.filter(|m| m.2.len() <= MAX_MASK_BYTES);
     let blocks = chain.iter().map(|(_, _, data)| data.len()).sum::<usize>();
-    let size = HEADER + chain.len() * 8 + mask.map_or(0, |m| m.2.len()) + blocks;
+    let size = HEADER + chain.len() * 8 + SOURCE_BYTES + mask.map_or(0, |m| m.2.len()) + blocks;
     let charge = reserve(size)?;
     let mut out = header(KIND_BC7, meta, chain.len(), mask.map(|m| (m.0, m.1, m.2.len())), size);
     for (w, h, _) in chain {
         out.extend_from_slice(&w.to_le_bytes());
         out.extend_from_slice(&h.to_le_bytes());
     }
+    // Only on a worker, after both the quality check and the reservation.
+    out.extend_from_slice(&Sha256::digest(source));
     if let Some((_, _, bits)) = mask {
         out.extend_from_slice(bits);
     }
@@ -181,7 +189,7 @@ pub(super) fn encode_reserved<T>(
 
 #[cfg(test)]
 pub fn encode(meta: &Meta, pick_mask: Option<(u32, u32, &[u8])>, chain: &[(u32, u32, Vec<u8>)]) -> Option<Vec<u8>> {
-    encode_reserved(meta, pick_mask, chain, Some).map(|(bytes, _)| bytes)
+    encode_reserved(meta, pick_mask, chain, b"source", Some).map(|(bytes, _)| bytes)
 }
 
 /// The file of a texture that stays RGBA8.
@@ -198,15 +206,58 @@ fn u32_at(b: &[u8], at: usize) -> Option<u32> {
 /// level it holds when that is coarser. None for a missing, older or
 /// damaged file.
 pub fn read(path: &Path, want: u8) -> Option<Transcoded> {
-    read_for(path, |_| want)
+    read_for(path, |_| want, &[])
+}
+
+pub(super) fn read_guarded(path: &Path, want: u8, rejected: &[[u8; 32]]) -> Option<Transcoded> {
+    read_for(path, |_| want, rejected)
+}
+
+const PREFIX: usize = HEADER + MAX_LEVELS * 8 + SOURCE_BYTES;
+
+fn trusted_source(head: &[u8], rejected: &[[u8; 32]]) -> bool {
+    if head.len() < HEADER || &head[..4] != MAGIC || head[4] != VERSION || head[5] != KIND_BC7 {
+        return false;
+    }
+    let at = HEADER + usize::from(head[11]) * 8;
+    head.get(at..at + SOURCE_BYTES)
+        .is_some_and(|digest| !rejected.iter().any(|bad| bad == digest))
+}
+
+/// Run on the cache worker after all older BC7 publications. A legacy
+/// chain without provenance remains usable for every unaffected ID.
+pub(super) fn retire_rejected(path: &Path, rejected: &[[u8; 32]], writer: Option<&Writer>) -> std::io::Result<()> {
+    if let Some(writer) = writer {
+        writer.wait_for_writes()?;
+    }
+    let result = crate::cache::reclaim_if(path, |reader| {
+        let mut prefix = [0; PREFIX];
+        let len = reader.len().min(PREFIX as u64) as usize;
+        reader.read_exact(&mut prefix[..len])?;
+        Ok(!trusted_source(&prefix[..len], rejected))
+    });
+    match result {
+        // A missing, truncated or unauthentic header is already a miss.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
+            ) =>
+        {
+            Ok(())
+        }
+        other => other.map(|_| ()),
+    }
 }
 
 /// Coarse preview reads stay bounded even before the streamer knows the
 /// texture's dimensions. Select from the cache header before loading blocks.
 pub fn read_preview(path: &Path, side: u32) -> Option<Transcoded> {
-    read_for(path, |head| {
-        discard_for_side(u32_at(head, 12).unwrap_or(0), u32_at(head, 16).unwrap_or(0), side)
-    })
+    read_for(
+        path,
+        |head| discard_for_side(u32_at(head, 12).unwrap_or(0), u32_at(head, 16).unwrap_or(0), side),
+        &[],
+    )
 }
 pub fn preview_discard(width: u32, height: u32) -> u8 {
     discard_for_side(width, height, 256)
@@ -231,13 +282,17 @@ pub fn discard_size(width: u32, height: u32, discard: u8) -> (u32, u32) {
 pub fn preview_is_fine_enough(cached: (u32, u32), wanted: (u32, u32)) -> bool {
     cached.0 >= wanted.0 && cached.1 >= wanted.1
 }
-fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8) -> Option<Transcoded> {
+fn read_for(path: &Path, want: impl FnOnce(&[u8]) -> u8, rejected: &[[u8; 32]]) -> Option<Transcoded> {
     // (sealed: only the chunks of the levels read are decrypted)
     let mut file = crate::cache::reader(path).ok()?;
     let file_len = file.len();
-    let mut head = vec![0u8; (HEADER + MAX_LEVELS * 8).min(file_len as usize)];
-    file.read_exact(&mut head).ok()?;
-    let parsed = parse(&head, file_len, want(&head))?;
+    let mut head = [0u8; PREFIX];
+    let head = &mut head[..file_len.min(PREFIX as u64) as usize];
+    file.read_exact(head).ok()?;
+    if !rejected.is_empty() && !trusted_source(head, rejected) {
+        return None;
+    }
+    let parsed = parse(head, file_len, want(head))?;
     match parsed {
         Parsed::KeepRgba => {
             // This small file also saves an encode on the next visit.
@@ -326,7 +381,7 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
     // channel its texture may have, and it could stay unsealed. Only those
     // are decoded again: the other chains are unchanged, and decoding a
     // whole cache again is minutes of processor back in a busy region.
-    if head[4] < VERSION && alpha == AlphaKind::Opaque && head[8] != 0 {
+    if head[4] < ALPHA_VERSION && alpha == AlphaKind::Opaque && head[8] != 0 {
         return None;
     }
     let mut sizes = Vec::with_capacity(count);
@@ -346,7 +401,11 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
     if !TexelFormat::Bc7.fits(w0, h0) || !halves {
         return None;
     }
-    let mask_at = (HEADER + count * 8) as u64;
+    let mask_at = HEADER + count * 8 + if head[4] == VERSION { SOURCE_BYTES } else { 0 };
+    if head.len() < mask_at {
+        return None;
+    }
+    let mask_at = mask_at as u64;
     let first = mask_at + mlen as u64;
     let bytes = |&(w, h): &(u32, u32)| TexelFormat::Bc7.level_bytes(w, h);
     if first + sizes.iter().map(bytes).sum::<u64>() != file_len {
@@ -365,7 +424,7 @@ fn parse(head: &[u8], file_len: u64, want: u8) -> Option<Parsed> {
         },
         mask: (mlen > 0).then_some((mw, mh, mask_at, mlen)),
         data: first + sizes[..skip].iter().map(bytes).sum::<u64>(),
-        seal: head[4] < VERSION && alpha == AlphaKind::Opaque,
+        seal: head[4] < ALPHA_VERSION && alpha == AlphaKind::Opaque,
     })
 }
 
@@ -410,9 +469,9 @@ mod tests {
         let levels = chain();
         let bits = [0x55; 5];
         let mask = Some((8, 4, bits.as_slice()));
-        let size = HEADER + 8 * levels.len() + bits.len() + levels.iter().map(|level| level.2.len()).sum::<usize>();
+        let size = HEADER + SOURCE_BYTES + 8 * levels.len() + bits.len() + levels.iter().map(|level| level.2.len()).sum::<usize>();
         let writer = Writer::start("test-bc7-reservation", size as u64).unwrap();
-        let encode_file = || encode_reserved(&meta(2), mask, &levels, |n| writer.reserve(n));
+        let encode_file = || encode_reserved(&meta(2), mask, &levels, b"source", |n| writer.reserve(n));
         let held = writer.reserve(1).unwrap();
         assert!(encode_file().is_none());
         drop(held);
@@ -440,11 +499,74 @@ mod tests {
         assert_eq!(read(&path, 0), read(&path, 2));
     }
 
+    fn legacy(bytes: &mut Vec<u8>, version: u8) {
+        if bytes[4] == VERSION && version < VERSION {
+            let at = HEADER + usize::from(bytes[11]) * 8;
+            bytes.drain(at..at + SOURCE_BYTES);
+        }
+        bytes[4] = version;
+    }
+
+    #[test]
+    fn a_guard_accepts_only_chains_from_an_independent_source() {
+        use sha2::{Digest, Sha256};
+        let bad = Sha256::digest(b"source").into();
+        let other = Sha256::digest(b"other!").into();
+        let mask = [0x55; 5];
+        let mut bytes = encode(&meta(2), Some((8, 4, &mask)), &chain()).unwrap();
+        let path = file("guarded.bc7", &bytes);
+        for want in [0, 3, 5] {
+            assert_eq!(read_guarded(&path, want, &[other]), read(&path, want));
+            assert!(read_guarded(&path, want, &[other, bad]).is_none());
+        }
+        legacy(&mut bytes, ALPHA_VERSION);
+        let old = file("legacy-guard.bc7", &bytes);
+        assert_eq!(read(&old, 3), read(&path, 3));
+        assert!(read_guarded(&old, 3, &[other]).is_none());
+        retire_rejected(&old, &[other], None).unwrap();
+        assert!(read(&old, 0).is_none());
+        retire_rejected(&path, &[other], None).unwrap();
+        assert!(read(&path, 0).is_some());
+        retire_rejected(&path, &[bad], None).unwrap();
+        assert!(read(&path, 0).is_none());
+    }
+
+    #[test]
+    fn a_damaged_sealed_chain_cannot_block_a_good_replacement() {
+        let path = file("damaged-sealed.bc7", &[]);
+        let bytes = encode(&meta(2), None, &chain()).unwrap();
+        crate::cache::write(&path, &bytes).unwrap();
+        let mut damaged = std::fs::read(&path).unwrap();
+        *damaged.last_mut().unwrap() ^= 1;
+        std::fs::write(&path, damaged).unwrap();
+        retire_rejected(&path, &[[1; 32]], None).unwrap();
+        assert!(read(&path, 0).is_none());
+    }
+
+    #[test]
+    fn version_six_opaque_chains_still_preserve_alpha() {
+        let mut bytes = encode(
+            &Meta {
+                alpha: AlphaKind::Opaque,
+                ..meta(2)
+            },
+            None,
+            &chain(),
+        )
+        .unwrap();
+        legacy(&mut bytes, ALPHA_VERSION);
+        let Some(Transcoded::Bc7(c)) = read(&file("opaque-v6.bc7", &bytes), 2) else {
+            panic!("a version 6 chain should be reusable");
+        };
+        assert!(c.alpha_channel);
+        assert_eq!(c.levels, chain());
+    }
+
     #[test]
     fn only_old_chains_that_lost_their_alpha_are_decoded_again() {
         let old = |meta: &Meta, name: &str| {
             let mut bytes = encode(meta, None, &chain()).expect("file");
-            bytes[4] = 4;
+            legacy(&mut bytes, 4);
             file(name, &bytes)
         };
         let lost = Meta {
@@ -470,7 +592,7 @@ mod tests {
         let levels = vec![(16, 8, [0x40u8].repeat(TexelFormat::Bc7.level_bytes(16, 8) as usize))];
         let at = |meta: &Meta, version: u8, name: &str| {
             let mut bytes = encode(meta, None, &levels).expect("file");
-            bytes[4] = version;
+            legacy(&mut bytes, version);
             let Some(Transcoded::Bc7(c)) = read(&file(name, &bytes), 0) else {
                 panic!("a BC7 chain");
             };
@@ -563,8 +685,8 @@ mod tests {
         let mut opaque = encode(&opaque_meta, None, &chain()).unwrap();
         let mut masked = encode(&meta(0), Some((8, 4, &[0; 5])), &chain()).unwrap();
         for version in [3, 4] {
-            opaque[4] = version;
-            masked[4] = version;
+            legacy(&mut opaque, version);
+            legacy(&mut masked, version);
             assert!(matches!(read(&file("old-opaque.bc7", &opaque), 0), Some(Transcoded::Bc7(_))));
             assert_eq!(read(&file("old-mask.bc7", &masked), 0), None, "version {version}");
         }

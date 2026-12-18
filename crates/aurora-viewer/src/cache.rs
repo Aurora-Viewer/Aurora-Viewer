@@ -70,6 +70,7 @@ pub(crate) struct Writer {
 enum Publication {
     Save(PathBuf, Vec<u8>, Reservation),
     Remove(PathBuf, crossbeam_channel::Sender<std::io::Result<()>>),
+    Fence(crossbeam_channel::Sender<()>),
 }
 
 /// A producer may reserve space before building a large file. The charge
@@ -115,6 +116,9 @@ impl Writer {
                     Publication::Remove(path, result) => {
                         let _ = result.send(remove(path));
                     }
+                    Publication::Fence(done) => {
+                        let _ = done.send(());
+                    }
                 }
             }
         });
@@ -136,6 +140,16 @@ impl Writer {
         if file.capacity() <= charge.size {
             let _ = self.tx.try_send(Publication::Save(path, file, charge));
         }
+    }
+
+    /// Only a cache worker may wait. A guarded texture cannot queue
+    /// another derived file until the worker has checked the old one.
+    pub fn wait_for_writes(&self) -> std::io::Result<()> {
+        let (done, reply) = crossbeam_channel::bounded(1);
+        if self.tx.send(Publication::Fence(done)).is_ok() {
+            reply.recv().map_err(std::io::Error::other)?;
+        }
+        Ok(())
     }
 
     /// Only on a background worker during a refresh. A decode may have
@@ -346,6 +360,33 @@ pub fn reader(path: impl AsRef<Path>) -> std::io::Result<aurora_assets::sealed::
     } else {
         aurora_assets::sealed::Reader::new(file, key())
     }
+}
+
+/// Invalidate the verified file through the same handle. An empty store
+/// file is a cache miss. Never unlink by name after the check: another
+/// viewer could already have published a good replacement at that path.
+pub(crate) fn reclaim_if(
+    path: &Path,
+    rejected: impl FnOnce(&mut aurora_assets::sealed::Reader<std::fs::File>) -> std::io::Result<bool>,
+) -> std::io::Result<bool> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && RENAMES.now(path) => std::fs::symlink_metadata(path)?,
+        result => result?,
+    };
+    if !metadata.is_file() {
+        return Err(std::io::Error::other("expected a regular cache file"));
+    }
+    let file = std::fs::File::options().read(true).write(true).open(path)?;
+    let mut reader = if plain_files_read() {
+        aurora_assets::sealed::Reader::new_or_plain(file, key())?
+    } else {
+        aurora_assets::sealed::Reader::new(file, key())?
+    };
+    if !rejected(&mut reader)? {
+        return Ok(false);
+    }
+    reader.into_inner().set_len(0)?;
+    Ok(true)
 }
 
 /// Delete the cache folders of the earlier format, which the versions
