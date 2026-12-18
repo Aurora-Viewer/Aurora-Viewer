@@ -257,6 +257,15 @@ struct Sim {
     /// The generation of `eq_task`: raised at every seed capability, so a
     /// message from a queue since replaced is told by its old number.
     eq_generation: u64,
+    /// The generation of the queue task actually running for this region
+    /// (0: none started). It trails `eq_generation` while a replacement
+    /// seed is being asked for, which tells the live queue's own loss
+    /// from a stale message of one already replaced.
+    eq_live_generation: u64,
+    /// The live queue gave up while its replacement seed was still being
+    /// asked for: remembered, so the seed failing for good ends the
+    /// session instead of leaving it without any queue.
+    eq_superseded_lost: bool,
     /// SimulatorFeatures arrived for the current seed capability.
     features_received: bool,
     /// The request of the seed capability, while it is asked for.
@@ -319,6 +328,8 @@ impl Sim {
             caps: Arc::new(HashMap::new()),
             eq_task: None,
             eq_generation: 0,
+            eq_live_generation: 0,
+            eq_superseded_lost: false,
             features_received: false,
             caps_task: None,
             caps_again_task: None,
@@ -1191,6 +1202,7 @@ impl Session<'_> {
         // while its replacement seed is still being asked for.
         self.next_eq_generation = self.next_eq_generation.wrapping_add(1);
         sim.eq_generation = self.next_eq_generation;
+        sim.eq_superseded_lost = false;
         sim.caps = Arc::default();
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
@@ -1467,6 +1479,35 @@ impl Session<'_> {
                     self.finished = true;
                     return;
                 }
+                // A replacement seed failed for good after the queue it
+                // superseded had already given up (remembered in
+                // on_eq_lost): that loss rightly ended nothing while the
+                // replacement was still being asked for, but now no queue
+                // will deliver this region's events again. The simulator
+                // still answers on UDP, so the circuit time-out will not
+                // end it either: the session ends as a lost queue does.
+                if self.main == Some(addr)
+                    && !self.login_seed_unproven
+                    && self.logout_started.is_none()
+                    && !self.finished
+                    && self.sims.get(&addr).is_some_and(|sim| sim.eq_superseded_lost)
+                {
+                    log::warn!(
+                        "seed capability of the agent's region {addr} failed after its superseded event queue gave up ({e}): disconnecting"
+                    );
+                    if !self.login_arrival {
+                        self.send_logout_request();
+                    }
+                    emit(
+                        self.sh,
+                        NetEvent::Disconnected {
+                            reason: aurora_i18n::tr!("session-connection-to-the-region-was-lost").into(),
+                            lost: true,
+                        },
+                    );
+                    self.finished = true;
+                    return;
+                }
                 if self.main == Some(addr) {
                     self.sync_inventory_reader(true);
                     emit(
@@ -1501,6 +1542,8 @@ impl Session<'_> {
             }
             self.next_eq_generation = self.next_eq_generation.wrapping_add(1);
             sim.eq_generation = self.next_eq_generation;
+            sim.eq_live_generation = sim.eq_generation;
+            sim.eq_superseded_lost = false;
             sim.features_received = false;
             let generation = sim.eq_generation;
             sim.eq_task = Some(tokio::spawn(caps::event_queue_loop(
@@ -4946,8 +4989,19 @@ impl Session<'_> {
     fn on_eq_lost(&mut self, addr: SocketAddr, generation: u64) {
         transition::link(|| format!("event queue of region {} gave up", transition::grid(self.handle_of(addr))));
         // (a queue replaced since, after a new seed capability, is not lost:
-        // its generation is no longer the region's)
+        // its generation is no longer the region's. The queue still
+        // running when its seed was superseded is told by the live
+        // generation: its loss is remembered, and only the replacement
+        // seed failing for good (on_caps) ends the session for it.)
         if !self.sims.get(&addr).is_some_and(|sim| sim.eq_generation == generation) {
+            if let Some(sim) = self.sims.get_mut(&addr)
+                && sim.eq_live_generation != 0
+                && sim.eq_live_generation == generation
+                && !sim.eq_superseded_lost
+            {
+                sim.eq_superseded_lost = true;
+                log::info!("event queue of region {addr} gave up while its replacement seed is being asked for: remembered");
+            }
             return;
         }
         if self.main != Some(addr) {
@@ -4998,12 +5052,19 @@ impl Session<'_> {
     /// this viewer draws, so the login ends here as lost, with a
     /// LogoutRequest first (STATE_AGENT_WAIT's time-out does the same) and
     /// words that say to try again shortly: a reconnect at once meets the
-    /// same grid state. Every other closure stays silent, as in the Legacy
-    /// Viewer: a queue that answered is the simulator cancelling its poll
+    /// same grid state. Every other closure stays silent, as in the Second
+    /// Life viewer: a queue that answered is the simulator cancelling its poll
     /// ahead of a teleport, a replaced queue is another generation, a
     /// neighbour is not the agent's region, and once the login seed has
     /// proved alive (an answered poll brings events, or features arrive)
     /// later arrivals are judged by the time-outs.
+    ///
+    /// A SimulatorFeatures reply still in flight does not stay this
+    /// ending: both requests start with the seed, and a queue that was
+    /// never answered means the simulator has no child agent for this
+    /// seed, so the features request for the same seed is closed the
+    /// same way. Were it only slow, the cost is this fast logout and a
+    /// reconnect, not a session left without events.
     fn on_eq_closed(&mut self, addr: SocketAddr, generation: u64, answered: bool) {
         if self.main != Some(addr) || !self.login_seed_unproven || answered {
             return;
@@ -8420,7 +8481,11 @@ mod event_queue_tests {
         // capability): the old one giving up is not a loss, told by its
         // generation, however its task ended
         set_queue(&mut session, main_addr, tokio::spawn(std::future::pending()));
-        session.sims.get_mut(&main_addr).expect("simulator").eq_generation = 1;
+        {
+            let sim = session.sims.get_mut(&main_addr).expect("simulator");
+            sim.eq_generation = 1;
+            sim.eq_live_generation = 1;
+        }
         session.on_eq_lost(main_addr, 0);
         assert!(!session.finished);
         assert!(received.is_empty());
@@ -8451,6 +8516,43 @@ mod event_queue_tests {
         assert!(session.finished);
         let (_, event) = received.try_recv().expect("disconnection");
         // a lost link, not a kick: the viewer offers to reconnect
+        assert!(matches!(event, NetEvent::Disconnected { lost: true, .. }), "{event:?}");
+    }
+
+    /// A replacement seed that fails for good after the queue it
+    /// superseded gave up: the stale loss alone ends nothing while the
+    /// replacement is still coming, but with no queue left and no seed
+    /// answer either, the session ends as a lost queue does instead of
+    /// limping on UDP alone. A neighbour's failed seed stays silent here.
+    #[tokio::test]
+    async fn a_seed_that_fails_after_its_superseded_queue_gave_up_ends_the_session() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main_addr: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour_addr: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        for addr in [main_addr, neighbour_addr] {
+            let finished = finished_task().await;
+            let sim = session.sims.get_mut(&addr).expect("simulator");
+            sim.seed = Some("https://sim.example/new".into());
+            sim.caps_requested = true;
+            sim.eq_task = Some(finished);
+            // a new seed superseded the queue (generation 1) that just gave up
+            sim.eq_generation = 2;
+            sim.eq_live_generation = 1;
+            session.on_eq_lost(addr, 1);
+            assert!(!session.finished);
+        }
+        assert!(received.is_empty());
+
+        session.on_caps(neighbour_addr, "https://sim.example/new", Err("status 503".into()));
+        assert!(!session.finished);
+        assert!(received.is_empty());
+
+        session.on_caps(main_addr, "https://sim.example/new", Err("status 503".into()));
+        assert!(session.finished);
+        let (_, event) = received.try_recv().expect("disconnection");
         assert!(matches!(event, NetEvent::Disconnected { lost: true, .. }), "{event:?}");
     }
 
@@ -9677,6 +9779,7 @@ mod script_dialog_tests {
             let sim = session.sims.get_mut(&main_addr).expect("simulator");
             sim.eq_task = Some(queue);
             sim.eq_generation = 1;
+            sim.eq_live_generation = 1;
             session
         }
         // No LogoutRequest reaches the region within a short wait.
@@ -9764,6 +9867,7 @@ mod script_dialog_tests {
             let sim = session.sims.get_mut(&main_addr).expect("simulator");
             sim.eq_task = Some(queue);
             sim.eq_generation = 1;
+            sim.eq_live_generation = 1;
         }
         session.on_eq_closed(main_addr, 1, false);
         let request = logout_request_from(&main).await;
@@ -9779,7 +9883,7 @@ mod script_dialog_tests {
 
         // A queue that answered polls before closing is the simulator
         // cancelling its poll (a teleport gets ahead of it), as in the
-        // Legacy Viewer: the session carries on.
+        // Second Life viewer: the session carries on.
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.on_eq_closed(main_addr, 1, true);
         no_logout_request(&main).await;
