@@ -255,6 +255,25 @@ pub fn files(dir: &Path, folder: &str, ext: &str) -> Vec<(PathBuf, u64)> {
         .collect()
 }
 
+/// Pending cache operations need a complete listing. A directory error
+/// must not look like a successful scan with nothing left to recover.
+pub fn pending_files(dir: &Path, folder: &str) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(dir.join(folder))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "tmp") {
+            match entry.metadata() {
+                Ok(m) if m.is_file() => files.push((path, m.len())),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    Ok(files)
+}
+
 /// Delete one cache file (the far terrain's Forget): a missing one is not an
 /// error. The size limit counts it out at its next walk.
 pub fn remove(path: impl AsRef<Path>) -> std::io::Result<()> {
