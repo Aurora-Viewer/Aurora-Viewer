@@ -132,6 +132,7 @@ pub(crate) fn opened() -> bool {
 pub(crate) fn open_with_present_queue(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor,
+    fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     use wgpu::hal;
     if !present_queue() {
@@ -149,8 +150,11 @@ pub(crate) fn open_with_present_queue(
         log::info!("frame gen: the graphics family has {count} queue(s), the presents share wgpu's");
         return None;
     }
+    let mut fault_feature = fault.feature();
     // SAFETY: the callback only raises the first family's queue count to
-    // two, which the family offers; it removes nothing.
+    // two, which the family offers, and adds the driver's fault report
+    // where it is offered (its feature outliving the call); it removes
+    // nothing.
     let opened = unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
@@ -159,6 +163,7 @@ pub(crate) fn open_with_present_queue(
             Some(Box::new(|args: hal::vulkan::CreateDeviceCallbackArgs| {
                 let first = args.queue_create_infos[0];
                 args.queue_create_infos[0] = first.queue_priorities(&PRIORITIES);
+                fault.add(args.extensions, args.create_info, &mut fault_feature);
             })),
         )
     };
@@ -180,6 +185,7 @@ pub(crate) fn open_with_present_queue(
 pub(crate) fn open_with_present_queue(
     _adapter: &wgpu::Adapter,
     _descriptor: &wgpu::DeviceDescriptor,
+    _fault: &crate::gpu_diagnostics::vulkan::Plan,
 ) -> Option<Result<(wgpu::Device, wgpu::Queue), String>> {
     None
 }

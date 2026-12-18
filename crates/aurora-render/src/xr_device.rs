@@ -187,7 +187,12 @@ impl Graphics {
             with_dlss,
         })
     }
-    pub fn open(&self, adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
+    pub fn open(
+        &self,
+        adapter: &wgpu::Adapter,
+        descriptor: &wgpu::DeviceDescriptor<'_>,
+        fault: &crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Result<(wgpu::Device, wgpu::Queue)> {
         let Self {
             xr,
             system,
@@ -211,7 +216,10 @@ impl Graphics {
         }
         // SAFETY: Backend is Vulkan, adapter remains alive throughout bootstrap.
         let ha = unsafe { adapter.as_hal::<hal::api::Vulkan>() }.ok_or("Not Vulkan")?;
-        let device_extensions = ha.required_device_extensions(features);
+        let mut device_extensions = ha.required_device_extensions(features);
+        // the driver's fault report where it is offered (gpu_diagnostics,
+        // which finds it in the list wgpu-hal is given)
+        fault.extensions(&mut device_extensions);
         // the DLSS device extensions beside wgpu's (wgpu-hal is told only of
         // its own, as when dlss.rs opens a device); None, the device opens
         // as before and DLSS is not offered in VR
@@ -238,11 +246,14 @@ impl Graphics {
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.0])];
-            let create = enabled_features.add_to_device_create(
-                vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&names),
-            );
+            let mut fault_feature = fault.feature();
+            let mut create = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&names);
+            if fault.enabled {
+                create = create.push_next(&mut fault_feature);
+            }
+            let create = enabled_features.add_to_device_create(create);
             // SAFETY: All create-info feature/extension storage lives through the synchronous call.
             let raw = unsafe {
                 xr.create_vulkan_device(

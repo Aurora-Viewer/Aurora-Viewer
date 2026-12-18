@@ -3897,6 +3897,7 @@ mod imp {
         adapter: &wgpu::Adapter,
         desc: &wgpu::DeviceDescriptor,
         limits: wgpu::Limits,
+        fault: &crate::gpu_diagnostics::vulkan::Plan,
     ) -> Option<(wgpu::Device, wgpu::Queue)> {
         // (what the last device had for the presenter is not this one's)
         #[cfg(target_os = "linux")]
@@ -3936,6 +3937,8 @@ mod imp {
             let present_id = &mut present_id;
             #[cfg(not(target_os = "linux"))]
             let _ = with_fg;
+            // the driver's fault report, where it is offered (gpu_diagnostics)
+            let mut fault_feature = fault.feature();
             // SAFETY: features, limits and hints are the descriptor's, as
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
@@ -3947,6 +3950,7 @@ mod imp {
                     &limits,
                     &desc.memory_hints,
                     Some(Box::new(|args| {
+                        fault.add(args.extensions, args.create_info, &mut fault_feature);
                         added = device_extensions(lib, &raw_adapter).map(|mut wanted| {
                             if with_rr && let Some(extra) = rr_device_extensions(lib, &raw_adapter, &wanted) {
                                 wanted.extend(extra);
@@ -8472,7 +8476,12 @@ mod imp {
         Ok(false)
     }
 
-    pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
+    pub(crate) fn request_device(
+        _: &wgpu::Adapter,
+        _: &wgpu::DeviceDescriptor,
+        _: wgpu::Limits,
+        _: &crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
     }
 

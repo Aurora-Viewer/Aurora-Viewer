@@ -190,6 +190,18 @@ What each part tells the one who fixes it:
   Mesa reports the descriptor it could not get as "out of memory" and the
   card is lost, so the row tells that apart from video memory that ran out
   (#2970). Counts only, never a file name.
+- **Driver fault report**: what the graphics driver itself said about the
+  first loss of the session (Vulkan's `VK_EXT_device_fault`, on drivers
+  that offer it, NVIDIA's and Mesa's RADV among them). The viewer asks for it
+  when the card is opened, which costs nothing until a loss, and reads it
+  once after the loss, on a thread of its own. The row gives how many
+  faulting addresses the driver gave and of which kinds (`read-invalid`,
+  `write-invalid`, `execute-invalid`, `instruction pointer`) and how many
+  vendor records, or why there is nothing (not offered by the driver, the
+  loss simulated, the driver's query failed). Fixed words and counts only:
+  the addresses themselves and the driver's texts go to
+  `gpu-device-fault-private.txt` in the session's crash folder, on the PC,
+  never into the report. Shown when the card was lost.
 - **GPU recoveries**: the graphics card resets the viewer recovered from
   during the session (Preferences › Graphics, on by default), how many, and for the first
   five when in the session, how long the recovery took and whether it came
