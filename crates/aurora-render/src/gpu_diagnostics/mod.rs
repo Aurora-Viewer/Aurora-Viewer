@@ -87,13 +87,14 @@ pub(crate) fn refusal_as_error<T, E: std::fmt::Display>(asked: bool, open: impl 
 
 #[cfg(test)]
 mod tests {
-    use super::{in_guarded_open, is_refusal_panic, refusal_as_error};
+    use super::{in_guarded_open, refusal_as_error};
 
     /// The words match ash's for the two results, and nothing else is
     /// taken.
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn the_refusal_panic_is_wgpu_hals_for_the_two_results() {
+        use super::is_refusal_panic;
         use ash::vk::Result;
         let hal = |result: Result| format!("wgpu-hal invariant was violated (usage error): {result}");
         assert!(is_refusal_panic(&hal(Result::ERROR_FEATURE_NOT_PRESENT)));
