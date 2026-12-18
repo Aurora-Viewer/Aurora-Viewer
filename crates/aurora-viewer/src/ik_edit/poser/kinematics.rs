@@ -148,19 +148,28 @@ impl SubjectPose {
     }
     /// Retarget imported translations without changing the subject's shaped
     /// parent offsets. Only an unparented root may translate freely.
-    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self) {
+    /// `covers`: the joints a load brought. The others keep their place
+    /// and their turn, whatever the solve of a covered joint's chain would
+    /// give them: a part's load changes that part only.
+    pub(super) fn keep_offsets(&mut self, rig: &Rig, reference: &Self, covers: impl Fn(usize) -> bool) {
         let requested = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
+        let kept = (self.rotations.clone(), self.positions.clone());
         let translated: Vec<_> = rig
             .order
             .iter()
             .copied()
-            .filter(|b| rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
+            .filter(|b| covers(*b) && rig.parent[*b].is_some() && self.positions[*b] != reference.positions[*b])
             .collect();
         for &bone in &translated {
             self.positions[bone] = reference.positions[bone];
         }
         for bone in translated {
             self.move_joint_for_import(rig, bone, requested[bone].w_axis.truncate());
+        }
+
+        for bone in (0..rig.len()).filter(|bone| !covers(*bone)) {
+            self.rotations[bone] = kept.0[bone];
+            self.positions[bone] = kept.1[bone];
         }
     }
 }

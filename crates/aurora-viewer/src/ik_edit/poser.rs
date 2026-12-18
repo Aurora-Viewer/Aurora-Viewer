@@ -44,6 +44,7 @@ mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(crate) use ui::load_demo_events;
 #[cfg(test)]
 mod tests;
 
@@ -249,6 +250,8 @@ pub(super) struct State {
     close_dont_ask: bool,
     /// How the compact window's Load list loads a pose.
     load_mode: document::LoadMode,
+    /// The joints the Load menus' loads change (both windows).
+    load_part: document::Part,
     /// A demo scenario's window mode, for the session only: the saved
     /// `compact` is never written by a scenario. The title bar's button
     /// drops it.
@@ -711,14 +714,14 @@ impl Editor {
                         time_seconds: None,
                     };
                     ik::animations::apply(&world.avatar_lib.rig, &mut pose, Vec3::ZERO, &[sample]);
-                    let selective = matches!(mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
-                    let rotations = matches!(mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
+                    let selective = matches!(mode.mode, document::LoadMode::Selective | document::LoadMode::SelectiveRotations);
+                    let rotations = matches!(mode.mode, document::LoadMode::Rotations | document::LoadMode::SelectiveRotations);
                     let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
                     session.checkpoint();
                     let current = Arc::make_mut(&mut session.pose);
                     let mut released = vec![false; edited.len()];
                     for (bone, edited) in edited.iter().enumerate() {
-                        if selective && *edited {
+                        if !mode.covers(bone) || (selective && *edited) {
                             continue;
                         }
                         // a joint the file drives is the file's, not the capture's
@@ -735,7 +738,7 @@ impl Editor {
                     // a joint kept in a selective load keeps its lock, unless
                     // the file now drives its chain (`Pose::forget_locks`)
                     current.forget_locks(&world.avatar_lib.rig, &released);
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base);
+                    current.keep_offsets(&world.avatar_lib.rig, &session.base, |bone| mode.covers(bone));
                 }
             }
             self.refresh = true;
@@ -805,6 +808,10 @@ impl Editor {
             self.poser.transform = 1;
             self.position = from + Vec3::new(0.06, 0.0, 0.08);
             self.commit_poser_manipulation(rig, &pose, false);
+        }
+        // compact-load: Load's list loads the face only (opened by the app)
+        if mode == "poser-compact-load" && frame == 480 {
+            self.poser.load_part = document::Part::Face;
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

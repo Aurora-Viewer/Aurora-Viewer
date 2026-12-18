@@ -862,6 +862,90 @@ fn poser_documents_are_identity_free_and_load_modes_preserve_previously_edited_j
     assert!(!bad.valid(rig));
 }
 #[test]
+fn a_part_load_changes_only_that_part_of_the_pose() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let mut session = editor.poser.sessions[&world.agent_id].clone();
+    let (jaw, elbow, finger) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"], rig.names["mHandIndex1Right"]);
+    for bone in [jaw, elbow, finger] {
+        Arc::make_mut(&mut session.pose).rotations[bone] = Quat::from_rotation_z(0.5);
+    }
+    let document = document::Document::capture(rig, &session, "Portrait".into(), 4);
+
+    // each part leaves the others' joints as they were
+    for (part, changed) in [
+        (document::Part::Face, vec![jaw]),
+        (document::Part::Body, vec![elbow, finger]),
+        (document::Part::Hands, vec![finger]),
+        (document::Part::Selected, vec![elbow]),
+        (document::Part::Whole, vec![jaw, elbow, finger]),
+    ] {
+        let mut destination = data::Session::new((*session.base).clone());
+        let load = document::Load::part(document::LoadMode::All, part, rig, &[elbow]);
+        assert!(document.apply(rig, &mut destination, load, Mat4::IDENTITY));
+        for bone in [jaw, elbow, finger] {
+            assert_eq!(
+                destination.edited(bone),
+                changed.contains(&bone),
+                "{part:?} {}",
+                rig.canonical_names[bone]
+            );
+        }
+    }
+}
+/// A part's load leaves the joints outside it as they are, place and turn:
+/// an elbow moved alone ("Move this joint only") keeps its move through a
+/// Face load, and its arm is not solved again.
+#[test]
+fn a_part_load_leaves_a_moved_joint_outside_it() {
+    let (world, editor) = fixture();
+    let rig = &world.avatar_lib.rig;
+    let session = editor.poser.sessions[&world.agent_id].clone();
+    let (jaw, elbow) = (rig.names["mFaceJaw"], rig.names["mElbowLeft"]);
+    let mut source = session.clone();
+    Arc::make_mut(&mut source.pose).rotations[jaw] = Quat::from_rotation_z(0.5);
+    let document = document::Document::capture(rig, &source, "Jaw".into(), 4);
+
+    let mut destination = data::Session::new((*session.base).clone());
+    Arc::make_mut(&mut destination.pose).positions[elbow] += Vec3::new(0.0, 0.0, 0.03);
+    let before = (*destination.pose).clone();
+    let load = document::Load::part(document::LoadMode::All, document::Part::Face, rig, &[]);
+    assert!(document.apply(rig, &mut destination, load, Mat4::IDENTITY));
+
+    assert!(destination.edited(jaw), "the face is loaded");
+    for bone in (0..rig.len()).filter(|&bone| bone != jaw) {
+        let name = &rig.canonical_names[bone];
+        assert_eq!(destination.pose.positions[bone], before.positions[bone], "{name} moved");
+        assert_eq!(destination.pose.rotations[bone], before.rotations[bone], "{name} turned");
+    }
+}
+/// "Selected joints" with nothing selected is the whole pose again: a load
+/// that covered no joint would still take the loaded pose's name.
+#[test]
+fn selected_joints_without_a_selection_is_the_whole_pose() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    editor.poser.load_part = document::Part::Selected;
+    editor.selected = None;
+
+    assert_eq!(editor.load_choice(&rig, document::LoadMode::All).only, None);
+}
+#[test]
+fn selected_joints_load_onto_the_selection() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (left, right) = (rig.names["mEyeLeft"], rig.names["mEyeRight"]);
+    editor.select(left, &rig, &frame);
+    editor.click_pose_bone(right, &rig, &frame, true);
+    editor.poser.load_part = document::Part::Selected;
+
+    let load = editor.load_choice(&rig, document::LoadMode::Rotations);
+    assert_eq!(load.mode, document::LoadMode::Rotations);
+    assert_eq!(load.only, Some(vec![left.min(right), left.max(right)]));
+    assert!(load.covers(right) && !load.covers(rig.names["mHead"]));
+}
+#[test]
 fn poser_mirror_undo_hand_presets_reset_and_native_export_use_real_bento_channels() {
     let (mut world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
@@ -1912,12 +1996,12 @@ fn poser_library_saves_bvh_confirms_overwrite_and_correlates_loads_to_the_origin
     tick(&mut service);
     assert!(service.overwrite.is_some());
     service.overwrite = None;
-    service.job = Some(storage::Job::Load(Some(path), document::LoadMode::All, subject));
+    service.job = Some(storage::Job::Load(Some(path), document::LoadMode::All.into(), subject));
     tick(&mut service);
     let loaded = tick(&mut service);
     assert_eq!(loaded.len(), 1);
     assert_eq!(loaded[0].0, subject);
-    assert!(matches!(loaded[0].1, storage::Loaded::Pose(_, document::LoadMode::All)));
+    assert!(matches!(&loaded[0].1, storage::Loaded::Pose(_, load) if *load == document::LoadMode::All.into()));
     assert!(root.file_name().is_some_and(|n| n == owner.to_string().as_str()));
     std::fs::remove_dir_all(root).unwrap();
 }

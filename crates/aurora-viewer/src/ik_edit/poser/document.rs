@@ -27,6 +27,65 @@ pub(super) enum LoadMode {
     Selective,
     SelectiveRotations,
 }
+
+/// The joints a load may change: a body from one file, a face from another.
+/// Aurora's own, after Anamnesis's partial pose loads (its PoseFile.Mode:
+/// Body, Expression, Selected bones).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Part {
+    #[default]
+    Whole,
+    /// Every joint but the face's.
+    Body,
+    Face,
+    /// The fingers.
+    Hands,
+    /// The selected joint and those selected with it.
+    Selected,
+}
+
+/// The face's and the hands' tabs (`group`).
+const FACE_GROUP: usize = 1;
+const HANDS_GROUP: usize = 2;
+
+impl Part {
+    fn holds(self, name: &str, bone: usize, chosen: &[usize]) -> bool {
+        match self {
+            Part::Whole => true,
+            Part::Body => group(name) != FACE_GROUP,
+            Part::Face => group(name) == FACE_GROUP,
+            Part::Hands => group(name) == HANDS_GROUP,
+            Part::Selected => chosen.contains(&bone),
+        }
+    }
+}
+
+/// What a load changes: its mode's channels, on `only` the joints given
+/// (every joint when `None`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Load {
+    pub mode: LoadMode,
+    pub only: Option<Vec<usize>>,
+}
+impl Load {
+    pub fn part(mode: LoadMode, part: Part, rig: &Rig, chosen: &[usize]) -> Self {
+        let only = (part != Part::Whole).then(|| {
+            (0..rig.len())
+                .filter(|&bone| part.holds(&rig.canonical_names[bone], bone, chosen))
+                .collect()
+        });
+        Self { mode, only }
+    }
+    pub fn covers(&self, bone: usize) -> bool {
+        self.only.as_ref().is_none_or(|only| only.contains(&bone))
+    }
+}
+impl From<LoadMode> for Load {
+    fn from(mode: LoadMode) -> Self {
+        Self { mode, only: None }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Joint {
@@ -176,10 +235,12 @@ impl Document {
                     }
             })
     }
-    pub fn apply(&self, rig: &Rig, session: &mut data::Session, mode: LoadMode, model: Mat4) -> bool {
+    pub fn apply(&self, rig: &Rig, session: &mut data::Session, load: impl Into<Load>, model: Mat4) -> bool {
         if !self.valid(rig) {
             return false;
         }
+        let load = load.into();
+        let mode = load.mode;
         let selective = matches!(mode, LoadMode::Selective | LoadMode::SelectiveRotations);
         let rotations_only = matches!(mode, LoadMode::Rotations | LoadMode::SelectiveRotations);
         let mut pose = (*session.pose).clone();
@@ -187,7 +248,7 @@ impl Document {
         let mut released = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
-            if selective && session.edited(bone) {
+            if !load.covers(bone) || (selective && session.edited(bone)) {
                 continue;
             }
             let rotation = Quat::from_array(joint.rotation).normalize();
@@ -224,7 +285,7 @@ impl Document {
         // a joint kept in a selective load keeps its lock, unless the file
         // now drives its chain (`Pose::forget_locks`)
         pose.forget_locks(rig, &released);
-        pose.keep_offsets(rig, &session.base);
+        pose.keep_offsets(rig, &session.base, |bone| load.covers(bone));
         let world = pose.matrices(rig, model);
         for bone in lock {
             pose.locks.insert(bone, model * world[bone]);
