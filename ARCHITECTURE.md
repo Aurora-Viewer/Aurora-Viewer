@@ -1539,6 +1539,21 @@ the portals, clearance guards and the posed body cut; choosing subjects or
 leaving photo mode restores live surfaces.
 `app/portals.rs::Journey` carries a single, expiring return intent across the ordinary teleport boundary. Only AgentMovementComplete opens the return; failure, logout, expiry and a different arrival region discard it. Portals request arrival facing away from the return aperture four metres behind the avatar, so held forward movement cannot bounce the traveler back. The return derives a paired UUID from the source (reversing twice restores it) and keeps its expiry; within one region, the portal crossed is itself the way back.
 
+`ui/places.rs` routes Legacy Landmarks folder creation from the toolbar to the
+Landmarks root and from the gear or context menu to the selected folder or
+landmark's parent (the link's own parent for linked landmarks). It reuses
+`places/aurora.rs`'s name dialog and `world/inventory/actions.rs::create_folder`;
+both Places layouts use the shared restricted name field (printable ASCII
+without pipes). The captured parent and the typed name are checked again
+before the Legacy inventory mutation; the parent must allow a child within
+the Landmarks tree's existing row-depth limit. A refused name retains the
+dialog's draft. `app/inventory.rs` keeps its shared mutation lock, undo history
+and server reconciliation, while Places owns the completion feedback for the
+matching request. A rejection is shown in Places and Nearby Chat; the Legacy
+notice clears on switching to the Aurora look. A successful creation in
+Landmarks clears its filter, expands the new folder's ancestors and reveals
+its server-assigned row without changing Inventory's selection.
+
 `ui/places/drag.rs` shares landmark/history cargo and a floating icon/thumbnail preview
 between all Favorites access modes and both Places layouts. Favorite reordering
 consumes only releases inside its visible list; scene releases reuse the inventory
