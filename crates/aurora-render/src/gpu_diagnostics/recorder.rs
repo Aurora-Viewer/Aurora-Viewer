@@ -1,5 +1,9 @@
-//! The first loss's fault report, read on a thread of its own.
-use super::{model::Report, vulkan};
+//! The first loss's fault report and pass markers, read on a thread of
+//! their own.
+use super::model::{FaultStatus, MarkerStatus, Report, pass_at_loss};
+use super::vulkan;
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Where a report goes: its public part and the private text
@@ -24,10 +28,13 @@ pub fn first_loss() -> Option<Report> {
 }
 
 /// One per device: what it was opened with, and the means to read its
-/// fault report after a loss.
+/// fault report and pass markers after a loss.
 pub(crate) struct Recorder {
     at_start: Report,
     native: Option<vulkan::Native>,
+    markers: Option<vulkan::Markers>,
+    /// The newest frame number given to the markers (none can be higher).
+    sent: AtomicU32,
 }
 
 // `DeviceLost` holds the recorder and crosses `catch_unwind` (its guarded
@@ -50,12 +57,22 @@ impl Recorder {
     /// opened.
     pub(crate) fn new(device: &wgpu::Device, plan: &vulkan::Plan) -> Arc<Self> {
         let native = vulkan::Native::new(device);
+        let markers = plan.markers_asked.then(|| vulkan::Markers::new(device)).flatten();
         let mut at_start = Report::at_start(plan.offered, vulkan::opened_with(device));
         if native.is_none() {
             // opened with it, its fence not made: said so, not "not asked for"
             at_start = at_start.unreadable();
         }
+        at_start.markers = match (plan.markers_asked, plan.markers_offered, markers.is_some()) {
+            (false, ..) => MarkerStatus::Off,
+            (true, false, _) => MarkerStatus::NotOffered,
+            (true, true, false) => MarkerStatus::NotOnDevice,
+            (true, true, true) => MarkerStatus::Running,
+        };
         log::info!("Driver fault report: {}", at_start.text());
+        if let Some(markers) = at_start.pass_text() {
+            log::info!("GPU pass markers: {markers}");
+        }
         if first_loss().is_none()
             && let Some(sink) = SINK.get()
         {
@@ -63,7 +80,30 @@ impl Recorder {
         }
         // the thread is made now, not in the loss callback
         let _ = reader();
-        Arc::new(Self { at_start, native })
+        Arc::new(Self {
+            at_start,
+            native,
+            markers,
+            sent: AtomicU32::new(0),
+        })
+    }
+
+    /// The device writes the pass markers.
+    pub(crate) fn has_markers(&self) -> bool {
+        self.markers.is_some()
+    }
+
+    /// The markers of the frame `index`, `None` when they are off.
+    pub(crate) fn frame(self: &Arc<Self>, index: u64) -> Option<FrameMarkers> {
+        self.markers.as_ref()?;
+        // (0 is a word no frame has written)
+        let number = (index as u32).wrapping_add(1).max(1);
+        self.sent.fetch_max(number, Ordering::Relaxed);
+        Some(FrameMarkers {
+            recorder: self.clone(),
+            number,
+            done: RefCell::new(Vec::new()),
+        })
     }
 
     /// The device is lost; `confirmed` unless the loss is simulated. The
@@ -75,20 +115,52 @@ impl Recorder {
         if FIRST_LOSS.set(Mutex::new(report.clone())).is_err() {
             return;
         }
-        let read = confirmed && self.native.is_some();
         if let Some(reader) = reader() {
             let _ = reader.try_send(Job {
                 recorder: self.clone(),
-                read,
+                confirmed,
                 report,
             });
         }
     }
 }
 
+/// A frame's markers: each splits the frame's encoder where it is written
+/// (wgpu refuses its own commands and raw ones in one encoder), the parts
+/// kept in order until the encoder is handed on (`take`).
+pub(crate) struct FrameMarkers {
+    recorder: Arc<Recorder>,
+    number: u32,
+    /// The parts recorded since the last `take`, in order.
+    done: RefCell<Vec<wgpu::CommandEncoder>>,
+}
+
+impl FrameMarkers {
+    /// `pass` (an index of model.rs `PASSES`) ends here: the commands
+    /// recorded in `encoder` so far, then the marker; `encoder` is a new
+    /// one after them.
+    pub(crate) fn mark(&self, encoder: &mut wgpu::CommandEncoder, pass: usize) {
+        let Some(markers) = &self.recorder.markers else {
+            return;
+        };
+        let mut marker = markers.encoder();
+        markers.record(&mut marker, pass, self.number);
+        let before = std::mem::replace(encoder, markers.encoder());
+        self.done.borrow_mut().extend([before, marker]);
+    }
+
+    /// The parts before `tail` and `tail`, in order, to finish and submit
+    /// in its place.
+    pub(crate) fn take(&self, tail: wgpu::CommandEncoder) -> Vec<wgpu::CommandEncoder> {
+        let mut parts = self.done.take();
+        parts.push(tail);
+        parts
+    }
+}
+
 struct Job {
     recorder: Arc<Recorder>,
-    read: bool,
+    confirmed: bool,
     report: Report,
 }
 
@@ -117,12 +189,26 @@ fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 fn read(job: Job) {
     let mut report = job.report;
     let mut private = Vec::new();
-    if job.read
+    if job.confirmed
         && let Some(native) = &job.recorder.native
     {
         native.collect(&mut report, &mut private);
     }
+    if job.confirmed
+        && let Some(markers) = &job.recorder.markers
+    {
+        // the fault report's own check, where there is one: wgpu calls a
+        // device lost for errors of its own, and the GPU still runs then
+        if report.fault == FaultStatus::Unconfirmed {
+            report.markers = MarkerStatus::Unconfirmed;
+        } else {
+            (report.markers, report.pass) = pass_at_loss(&markers.words(), job.recorder.sent.load(Ordering::Relaxed));
+        }
+    }
     log::info!("Driver fault report after the loss: {}", report.text());
+    if let Some(pass) = report.pass_text() {
+        log::info!("GPU pass at the loss: {pass}");
+    }
     if let Some(first) = FIRST_LOSS.get()
         && let Ok(mut first) = first.lock()
     {
@@ -134,5 +220,5 @@ fn read(job: Job) {
     // the lost device's last holder may be this job, once the renderer
     // is gone: dropped as a lost backend is (device_lost.rs, #3915)
     let recorder = job.recorder;
-    crate::device_lost::drop_guarded(job.read, move || drop(recorder));
+    crate::device_lost::drop_guarded(job.confirmed, move || drop(recorder));
 }
