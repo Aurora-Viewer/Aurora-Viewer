@@ -376,13 +376,16 @@ fn open_contents_accepts_a_multi_item_drop_into_an_empty_object_and_refuses_a_ba
 /// modify right alone, as Build › Contents does since #3701 (#5702's
 /// `contents_removable`): Firestorm's LLTaskInvFVBridge::isItemRemovable and
 /// removeItem ask `permModify()` (llpanelobjectinventory.cpp), never who owns
-/// the object nor the item's own rights, so the item deleted here has none.
+/// the object nor the item's own rights, so the item deleted here goes
+/// with full, no copy, no transfer, no modify or no rights alike.
 /// A friend's object they let us modify (someone else owns it and its items)
 /// gives up the item through `contents_delete::delete_open_now`, the path of
 /// `App::remove_open_contents`; an object without modify, someone else's we
 /// may not modify, and one worn by another avatar (`worn_by_other`, even
 /// with the modify flag) offer no Delete, and a confirmation that comes
-/// anyway is refused with nothing sent. RLVa's locked attachment:
+/// anyway is refused with nothing sent. A confirmation for a window that
+/// lists another object, or is still loading, sends nothing either. RLVa's
+/// locked attachment:
 /// `world::rlva::tests::rlva_locked_attachment_refuses_a_confirmed_contents_delete`.
 #[test]
 fn open_contents_confirmed_delete_follows_the_object_modify_right() {
@@ -391,14 +394,25 @@ fn open_contents_confirmed_delete_follows_the_object_modify_right() {
     use aurora_net::NetCommand;
     use aurora_net::build::BuildCmd;
     let friend = Uuid::from_u128(4242);
-    for (case, removable) in [
+    let group = Uuid::from_u128(0x6409);
+    let masks = [
+        ("full", perm::COPY | perm::MODIFY | perm::TRANSFER),
+        ("no copy", perm::MODIFY | perm::TRANSFER),
+        ("no transfer", perm::COPY | perm::MODIFY),
+        ("no modify", perm::COPY | perm::TRANSFER),
+        ("none", 0),
+    ];
+    let cases = [
         ("our own", true),
         ("group-owned, modifiable", true),
         ("someone else's, modifiable", true),
         ("no modify", false),
         ("someone else's, not modifiable", false),
         ("worn by someone else, modify flag", false),
-    ] {
+    ];
+    for ((case, removable), (item_rights, mask)) in cases.into_iter().flat_map(|case| masks.map(|mask| (case, mask))) {
+        let case = format!("{case}, item {item_rights}");
+        let case = case.as_str();
         let mut w = Window::new();
         let idx = w.world.objects.index_of_uuid(&w.object).unwrap();
         let theirs = |w: &mut Window, owner: Uuid| {
@@ -407,10 +421,13 @@ fn open_contents_confirmed_delete_follows_the_object_modify_right() {
             }
             w.world.objects.get_mut(idx).unwrap().owner_id = owner;
         };
-        match case {
+        match case.split(", item").next().unwrap() {
             "our own" => {}
             "group-owned, modifiable" => {
-                theirs(&mut w, Uuid::from_u128(0x6409));
+                theirs(&mut w, group);
+                for item in w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap() {
+                    (item.group_id, item.group_owned) = (group, true);
+                }
                 w.world.objects.get_mut(idx).unwrap().update_flags = OBJECT_MODIFY | OBJECT_GROUP_OWNED;
             }
             "someone else's, modifiable" => {
@@ -435,7 +452,7 @@ fn open_contents_confirmed_delete_follows_the_object_modify_right() {
                 assert!(crate::build::worn_by_other(&w.world, idx), "worn by the hat's avatar");
             }
         }
-        w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap()[1].owner_mask = 0;
+        w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap()[1].owner_mask = mask;
         assert_eq!(w.build.contents_removable(&w.world, idx), removable, "{case}");
         w.click("Entry 001", Modifiers::NONE, PointerButton::Primary);
         w.key(Key::Delete, Modifiers::NONE, false);
@@ -480,5 +497,19 @@ fn open_contents_confirmed_delete_follows_the_object_modify_right() {
             assert!(sent.is_empty(), "{case}");
             assert_eq!(listed, w.ids, "{case}");
         }
+    }
+    // a confirmation for a window on another object, or one still loading,
+    // removes nothing (`App::remove_open_contents` then leaves the selection)
+    for loading in [false, true] {
+        let mut w = Window::new();
+        let listing = w.state.contents.as_mut().unwrap();
+        if loading {
+            listing.result = None;
+        } else {
+            listing.target.object = Uuid::from_u128(0xdead);
+        }
+        let done = delete_open_now(&mut w.build, &w.world, w.state.contents.as_mut(), w.object, &[w.ids[1]]);
+        assert_eq!(done, Ok(false), "loading: {loading}");
+        assert!(w.build.out.is_empty(), "loading: {loading}");
     }
 }
