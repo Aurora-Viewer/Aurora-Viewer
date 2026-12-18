@@ -176,6 +176,9 @@ fn has_match(inv: &Inventory, folder: Uuid, filter: &str, depth: usize) -> bool 
             || f.children.iter().any(|c| has_match(inv, *c, filter, depth + 1)))
 }
 
+/// The deepest row drawn by the Legacy Landmarks tree.
+const MAX_LANDMARK_ROW_DEPTH: usize = 32;
+
 /// The lines of a landmarks tab (LLPlacesInventoryPanel limited to
 /// landmarks): sub-folders by name, then landmarks newest first when sorted
 /// by date (SO_DATE) or by name. Without a filter every folder shows
@@ -201,7 +204,7 @@ fn add_rows(
     let Some(f) = inv.folders.get(&folder) else {
         return;
     };
-    if depth > 32 {
+    if depth > MAX_LANDMARK_ROW_DEPTH {
         return;
     }
     let mut kids: Vec<_> = f.children.iter().filter_map(|c| inv.folders.get(c)).collect();
@@ -479,6 +482,8 @@ impl PlacesUi {
         floater.min_size = Vec2::new(260.0, 300.0);
         if let Some(env) = aurora {
             self.legacy_new_folder = None;
+            // A Legacy notice must not overlap the Aurora search row.
+            self.legacy_folder_notice = None;
             legacy_inventory::release_focus(ctx);
             self.legacy_rename = None;
             // the mockup's panes reach the window's edges
@@ -492,7 +497,6 @@ impl PlacesUi {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                 );
                 child.set_clip_rect(body.intersect(ui.clip_rect()));
-                self.show_legacy_folder_notice(&mut child, c.p);
                 self.aurora_body(&mut child, c, env, &mut actions);
                 ui.allocate_rect(body, Sense::hover());
             });
@@ -1024,9 +1028,17 @@ impl PlacesUi {
         Self::legacy_folder_destination(inv, parent).then_some(parent)
     }
 
+    /// The Landmarks root is not drawn; a new child's row depth is its
+    /// parent's distance from that root.
     fn legacy_folder_destination(inv: &Inventory, parent: Uuid) -> bool {
+        Self::legacy_folder_within_depth(inv, parent, MAX_LANDMARK_ROW_DEPTH)
+    }
+
+    fn legacy_folder_within_depth(inv: &Inventory, id: Uuid, max_distance: usize) -> bool {
         use crate::world::inventory::actions;
-        system_folder(inv, FOLDER_LANDMARKS).is_some_and(|root| actions::under(inv, parent, root)) && actions::destination(inv, parent)
+        system_folder(inv, FOLDER_LANDMARKS)
+            .is_some_and(|root| actions::ancestors(inv, id).take(max_distance + 1).any(|ancestor| ancestor == root))
+            && actions::destination(inv, id)
     }
 
     fn legacy_add_folder_menu(
@@ -1145,7 +1157,9 @@ impl PlacesUi {
             Ok(created) => {
                 if self.tab == TAB_LANDMARKS
                     && let Some(&id) = created.get(&requested)
-                    && Self::legacy_folder_destination(inv, id)
+                    // A successful child at the deepest row is still visible,
+                    // even though it cannot receive another folder.
+                    && Self::legacy_folder_within_depth(inv, id, MAX_LANDMARK_ROW_DEPTH + 1)
                     && let Some(folder) = inv.folders.get(&id)
                 {
                     self.open_folders
@@ -1932,6 +1946,43 @@ mod tests {
         assert!(!places.aurora.opened);
     }
 
+    #[test]
+    fn legacy_folder_notice_is_cleared_when_switching_to_aurora() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let images = HashMap::new();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let (mut names, mut wanted_images, mut groups) = (HashSet::new(), HashSet::new(), HashSet::new());
+        let mut places = PlacesUi::default();
+        places.legacy_folder_notice("server refused".into());
+        let env = aurora::Env {
+            sort: model::PlacesSort::default(),
+            favorites: &[],
+        };
+        let mut frame = |places: &mut PlacesUi, aurora: Option<&aurora::Env>| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut c = Ctx {
+                    p: &p,
+                    world: &world,
+                    images: &images,
+                    emoji: &mut emoji,
+                    want_names: &mut names,
+                    wanted_images: &mut wanted_images,
+                    want_groups: &mut groups,
+                };
+                places.show(ui.ctx(), &mut c, &mut true, false, false, aurora, None);
+            });
+            output.textures_delta.clear();
+        };
+        frame(&mut places, None);
+        assert_eq!(places.legacy_folder_notice.as_deref(), Some("server refused"));
+        frame(&mut places, Some(&env));
+        assert!(places.legacy_folder_notice.is_none());
+    }
+
     /// A world with a long teleport history (80 lines): the list must give
     /// way, not the buttons under it.
     fn long_history_world() -> World {
@@ -2249,6 +2300,51 @@ mod tests {
         inv.folders.get_mut(&id(20)).expect("folder").library = true;
         assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(10)));
         assert_eq!(places.legacy_folder_parent(&Inventory::default(), true), None);
+    }
+
+    #[test]
+    fn legacy_add_folder_respects_the_landmarks_row_depth_limit() {
+        let mut inv = inventory();
+        let id = Uuid::from_u128;
+        let mut parent = 10;
+        // The root is not a row. Its 32nd descendant can receive a child
+        // at row depth 32, but that child cannot receive another folder.
+        for child in 1000..1032 {
+            inv.created_folders(vec![folder(child, parent, "Nested", -1)]);
+            parent = child;
+        }
+        let mut places = PlacesUi {
+            tab: TAB_LANDMARKS,
+            selected: Some(Sel::Folder(id(parent))),
+            ..Default::default()
+        };
+        assert_eq!(places.legacy_folder_parent(&inv, false), Some(id(parent)));
+        places.legacy_new_folder = Some((id(parent), "Deepest".into()));
+        let mut actions = Vec::new();
+        places.finish_legacy_folder(&inv, true, true, &mut actions);
+        assert!(matches!(actions.as_slice(), [PlacesAction::CreateLegacyFolder(_)]));
+
+        let deepest = id(1032);
+        inv.created_folders(vec![folder(1032, parent, "Deepest", -1)]);
+        places.expect_legacy_folder(id(900), id(901));
+        assert!(places.finish_legacy_folder_creation(id(900), &inv, Ok(&HashMap::from([(id(901), deepest)]))));
+        assert_eq!(places.selected, Some(Sel::Folder(deepest)));
+        assert_eq!(places.legacy_folder_reveal, Some(deepest));
+        assert!(
+            landmark_rows(&inv, id(10), "", false, &places.open_folders, true)
+                .iter()
+                .any(|row| row.id == deepest && row.depth == MAX_LANDMARK_ROW_DEPTH)
+        );
+        assert_eq!(places.legacy_folder_parent(&inv, false), None);
+        assert_eq!(places.legacy_folder_parent(&inv, true), Some(id(10)));
+
+        // Recheck the depth even if the dialog already captured this parent.
+        actions.clear();
+        places.legacy_new_folder = Some((deepest, "Too deep".into()));
+        places.finish_legacy_folder(&inv, true, true, &mut actions);
+        assert!(
+            matches!(actions.as_slice(), [PlacesAction::Notice(reason)] if reason == aurora_i18n::tr!("world-mod-destination-unavailable"))
+        );
     }
 
     #[test]
