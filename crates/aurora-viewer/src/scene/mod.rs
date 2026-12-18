@@ -2005,6 +2005,10 @@ fn tex_anim_record(
 /// Inside a pass, the object's id picks the rank (`RiggedLayer::tie`): two
 /// layers that lie on each other keep the same winner everywhere.
 ///
+/// An aux or universal channel drawn opaque or masked (a layer that fills
+/// the whole channel leaves the bake with no alpha) takes rank 4: the
+/// add-on's own opaque face it lies on would otherwise hide it.
+///
 /// One difference is kept: a masked skin stays under an opaque layer lying
 /// on it (#3054), where the Legacy Viewer's later masked pass would show the
 /// skin through the layer.
@@ -2013,6 +2017,12 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
     match pass {
         Pass::Blend if layer.skin => 5,
         Pass::Blend => 6 + tie,
+        // An add-on's aux or universal channel drawn opaque or masked: a
+        // layer that fills the whole channel leaves the bake with no alpha,
+        // and it lies on the add-on's own opaque face. The Second Life viewer draws it
+        // after that face at the same depth (GL_LEQUAL) and it shows; here
+        // it takes the top of the masked ranks, over every opaque layer.
+        _ if layer.overlay => 4,
         _ if layer.skin => 0,
         Pass::Mask | Pass::MaskTwoSided => 3 + tie,
         Pass::Opaque | Pass::OpaqueTwoSided | Pass::Hidden => 1 + tie,
@@ -2026,6 +2036,9 @@ fn rigged_layer_rank(layer: RiggedLayer, pass: Pass) -> u32 {
 pub struct RiggedLayer {
     /// The face shows a bake.
     pub skin: bool,
+    /// The bake is an aux or universal channel (left arm, left leg, aux 1
+    /// to 3): laid by an add-on over its own skin, never the body's.
+    pub overlay: bool,
     /// 0 or 1, from the object's id: which of the two ranks of its pass.
     pub tie: u8,
 }
@@ -2034,9 +2047,26 @@ impl RiggedLayer {
     pub fn new(skin: bool, object: &Uuid) -> Self {
         Self {
             skin,
+            overlay: false,
             tie: (object.as_u128() % 2) as u8,
         }
     }
+
+    /// The layer of a face showing `tex`: a bake (`skin`), and an overlay
+    /// when that bake is an aux or universal channel.
+    pub fn for_texture(tex: &Uuid, object: &Uuid) -> Self {
+        let slot = avatar::bake_slot_for(tex).map(|(i, _)| i);
+        Self {
+            overlay: slot.is_some_and(is_overlay_bake_slot),
+            ..Self::new(slot.is_some(), object)
+        }
+    }
+}
+
+/// The texture-entry slots of the aux and universal bakes (leftarm 40,
+/// leftleg 41, aux1 to aux3 42..=44, `avatar::BAKES`).
+fn is_overlay_bake_slot(slot: usize) -> bool {
+    slot >= 40
 }
 
 /// Layer rank to write on a face's record once its pass is known: a rigged
@@ -5398,7 +5428,7 @@ impl Scene {
             }
             // texture (with bake-on-mesh redirection); without a bake wearer
             // the placeholder stays, an ordinary texture asset
-            let skin_face = avatar::bake_slot_for(&base_tex).is_some();
+            let face_layer = RiggedLayer::for_texture(&base_tex, &o.full_id);
             let (texture, mut source) = self.face_texture(renderer, world, base_tex, bake_wearer);
             base_tex = texture;
             // media replaces the diffuse texture (LLViewerMediaTexture::switchTexture)
@@ -5535,7 +5565,7 @@ impl Scene {
                 rez_glow: false,
                 system: None,
                 // (its rank is written once its pass is known, finish_faces)
-                layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
+                layer: rigged.then_some(face_layer),
                 first_person_hidden: false,
             });
         }
@@ -8715,6 +8745,37 @@ mod layer_rank_tests {
                 assert!(rank(skin, &id, Pass::Blend) > rank(true, &id, under));
             }
         }
+    }
+
+    #[test]
+    fn an_opaque_aux_bake_covers_the_add_on_face_it_lies_on() {
+        // #3461, opaque case: a universal layer filling AUX3 leaves the bake
+        // with no alpha, so the add-on's AUX3 face (face 1) is drawn opaque
+        // over its own opaque skin (face 0)
+        for (_, name, bake) in avatar::BAKES {
+            for id in IDS {
+                let layer = RiggedLayer::for_texture(&bake, &id);
+                assert!(layer.skin, "{name}");
+                let overlay = ["leftarm", "leftleg", "aux1", "aux2", "aux3"].contains(&name);
+                assert_eq!(layer.overlay, overlay, "{name}");
+                for pass in [Pass::Opaque, Pass::OpaqueTwoSided, Pass::Mask, Pass::MaskTwoSided] {
+                    let r = rigged_layer_rank(layer, pass);
+                    if overlay {
+                        for under in [Pass::Opaque, Pass::OpaqueTwoSided] {
+                            assert!(r > rank(false, &id, under), "{name} {pass:?} over {under:?}");
+                        }
+                        // still under the blended layers
+                        assert!(r < rank(false, &id, Pass::Blend), "{name} {pass:?}");
+                    } else {
+                        // the body's own skin stays under every layer (#3054)
+                        assert_eq!(r, 0, "{name} {pass:?}");
+                    }
+                }
+            }
+        }
+        // a face with its own texture is no bake
+        let own = RiggedLayer::for_texture(&Uuid::from_u128(42), &IDS[1]);
+        assert!(!own.skin && !own.overlay);
     }
 
     #[test]
