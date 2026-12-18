@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
 
 // Bump for changes to bevy_mikktspace (1.0.0), its input transforms,
 // normal quantization or pack_tangent.
@@ -29,6 +29,23 @@ const MEMORY_FACES: usize = 256;
 // Share the byte budget across workers and sessions, including in-progress
 // reads and encodes. Publication uses the same sealed store as textures.
 static WRITER: LazyLock<Option<cache::Writer>> = LazyLock::new(|| cache::Writer::start("aurora-tangents", 16 << 20));
+
+// A large face is kept only until all overlapping users have taken
+// their codes. One writer reservation covers the shared buffer.
+struct Pending {
+    codes: OnceLock<Option<Vec<u8>>>,
+    charge: cache::Reservation,
+}
+
+impl Pending {
+    fn publish(self: Arc<Self>, writer: &cache::Writer, path: PathBuf) {
+        if let Some(last) = Arc::into_inner(self)
+            && let Some(Some(bytes)) = last.codes.into_inner()
+        {
+            writer.write_reserved(path, bytes, last.charge);
+        }
+    }
+}
 
 type Key = [u8; 32];
 type Slot = Arc<OnceLock<Option<CachedFace>>>;
@@ -153,6 +170,7 @@ pub(super) struct Store {
     memory: bool,
     disk: bool,
     recent: Mutex<Recent>,
+    pending: Mutex<Vec<(Key, Weak<Pending>)>>,
     computed: AtomicU64,
     memory_hits: AtomicU64,
     disk_hits: AtomicU64,
@@ -229,13 +247,51 @@ impl Store {
             self.disk_hits.fetch_add(1, Relaxed);
             return Some(ordered(welded));
         }
-        let welded = compute(vertices)?;
-        let mut bytes = Vec::with_capacity(size);
-        bytes.extend_from_slice(FORMAT);
-        bytes.extend_from_slice(&key);
-        bytes.extend(packed(&welded));
-        writer.write_reserved(path, bytes, charge);
-        Some(ordered(welded))
+        // Share concurrent misses only after disk I/O. Only a leaf CPU
+        // calculation can hold this slot while another worker waits.
+        let slot = self.missing(key, charge);
+        let mut first = None;
+        let bytes = slot.codes.get_or_init(|| {
+            first = Some(compute(vertices));
+            let welded = first.as_ref()?.as_ref()?;
+            let mut bytes = Vec::with_capacity(size);
+            bytes.extend_from_slice(FORMAT);
+            bytes.extend_from_slice(&key);
+            bytes.extend(packed(welded));
+            Some(bytes)
+        });
+        let result = if let Some(result) = first {
+            result
+        } else if let Some(bytes) = bytes
+            && let Some(welded) = tangents::weld_packed(vertices, &face.indices, &bytes[HEADER..])
+        {
+            self.memory_hits.fetch_add(1, Relaxed);
+            Some(welded)
+        } else {
+            compute(vertices)
+        };
+        slot.publish(writer, path);
+        result.map(ordered)
+    }
+
+    fn missing(&self, key: Key, charge: cache::Reservation) -> Arc<Pending> {
+        let start = || {
+            Arc::new(Pending {
+                codes: OnceLock::new(),
+                charge,
+            })
+        };
+        if !self.memory {
+            return start();
+        }
+        let mut entries = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        entries.retain(|(_, slot)| slot.strong_count() > 0);
+        if let Some(slot) = entries.iter().find(|(k, _)| k == &key).and_then(|(_, slot)| slot.upgrade()) {
+            return slot;
+        }
+        let slot = start();
+        entries.push((key, Arc::downgrade(&slot)));
+        slot
     }
 
     #[cfg(test)]
@@ -472,6 +528,54 @@ mod tests {
         access.weld(&small, &mut v, None).unwrap();
         access.weld(&small, &mut v, None).unwrap();
         assert_eq!(access.store.stats(), (1, 1, 0));
+    }
+
+    #[test]
+    fn overlapping_disk_misses_return_spare_reservations_and_separate_keys() {
+        let held = Arc::new(AtomicU64::new(0));
+        let reserve = || cache::Reservation::claim(&held, 100, 200).unwrap();
+        let store = Store::memory();
+        let a = store.missing([1; 32], reserve());
+        let b = store.missing([1; 32], reserve());
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(held.load(Relaxed), 100);
+        let c = store.missing([2; 32], reserve());
+        assert!(!Arc::ptr_eq(&a, &c));
+        assert_eq!(held.load(Relaxed), 200);
+        drop((a, b, c));
+        assert_eq!(held.load(Relaxed), 0);
+    }
+
+    #[test]
+    fn large_overlapping_misses_write_the_shared_codes_after_the_last_replay() {
+        let dir = std::env::temp_dir().join(format!("aurora-shared-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mesh")).unwrap();
+        let store = Store {
+            memory: true,
+            ..Store::disk(dir.clone())
+        };
+        let face = panels(DISK_CORNERS / 12);
+        let reference = prepare(&face, &Store::default());
+        let key = fingerprint(&face, None);
+        let path = file_path(&dir, &key);
+        let writer = WRITER.as_ref().unwrap();
+        // Keep one participant alive, even on a single-core machine.
+        let hold = store.missing(key, writer.reserve(HEADER + face.indices.len()).unwrap());
+        std::thread::scope(|scope| {
+            for _ in 0..3 {
+                scope.spawn(|| same(&reference, &prepare(&face, &store)));
+            }
+        });
+        assert_eq!(store.stats(), (1, 2, 0));
+        flush();
+        assert!(!path.exists());
+        hold.publish(writer, path.clone());
+        flush();
+        same(&reference, &prepare(&face, &store));
+        assert_eq!(store.stats(), (1, 2, 1));
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir.join("mesh")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

@@ -18029,6 +18029,9 @@ What the inventory must show with these scenarios:
   empty test installation. The second launch can reuse the large uploaded
   faces. Generated levels saved with quantized normals first cache their
   large faces when read back, for reuse on the third launch.
+  Overlapping misses for the same large face can also count as memory
+  replays in the default mode. Only the workers sharing the calculation
+  hold these codes before publication.
   Check the cumulative `mesh tangents` lines for computations and actual
   replays from each cache. Compare triangle counts and the shading of
   seams at the same camera position. No entry stores vertices or weights.

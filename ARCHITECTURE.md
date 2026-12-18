@@ -4976,6 +4976,9 @@ of packed tangents, seam splits and draw order. Positions, UVs and skin
 weights always come from the current job. Large faces store one packed
 byte per original triangle corner in sealed `.tg` files in the mesh
 store through the byte-limited background writer from `cache.rs`.
+When several workers miss the same file at once, they can share the
+calculation after the disk reads. The last user hands the bytes and
+their reservation to the writer. Only weak references remain.
 When the level itself goes to disk, its normals are quantized. The
 tangent file for a generated level uses the restored normals and is
 therefore written on the first read of that level.
