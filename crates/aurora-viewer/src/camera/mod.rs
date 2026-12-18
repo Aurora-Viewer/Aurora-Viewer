@@ -191,6 +191,33 @@ pub(crate) fn drag_width(physical_width: f32, pixels_per_point: f32, absolute: b
     (physical_width / scale).max(1.0)
 }
 
+/// The part of a pitch of `angle` (positive: down) that LLAgent::pitch
+/// (llagent.cpp) lets through: going down, not past 179° from the sky
+/// (`down_from_sky`, the pitch's angle from it); going up, not closer than 5°
+/// (`up_from_sky`, the view's).
+///
+/// Unlike LLAgent::pitch, an angle under 1e-4 rad is not dropped. The Second
+/// Life viewer skips it because it rotates the agent's frame, where each
+/// rotation adds rounding; Aurora keeps the pitch as one angle, which a small
+/// one only moves by itself, as the yaw, which never had such a threshold.
+/// Dropped, the slow vertical motions of a drag at a low Sensitivity, a low
+/// Windows pointer speed (fractions of a count) or a wide window never
+/// tilted the view at all.
+fn pitch_step(angle: f32, down_from_sky: f32, up_from_sky: f32) -> f32 {
+    if angle >= 0.0 {
+        let limit = 179f32.to_radians();
+        if down_from_sky + angle > limit {
+            return limit - down_from_sky;
+        }
+    } else {
+        let limit = 5f32.to_radians();
+        if up_from_sky + angle < limit {
+            return limit - up_from_sky;
+        }
+    }
+    angle
+}
+
 /// LLSmoothInterpolation::getInterpolant.
 fn interpolant(half_life: f32, dt: f32) -> f32 {
     if half_life <= 0.0 {
@@ -1857,25 +1884,11 @@ impl Camera {
     }
 
     /// LLAgent::pitch: not past straight down, not closer than 5° to looking
-    /// straight up.
+    /// straight up ([`pitch_step`]).
     fn pitch_by(&mut self, angle: f32) {
-        let mut angle = angle;
-        if angle >= 0.0 {
-            let from_sky = PI / 2.0 + self.pitch;
-            let limit = 179f32.to_radians();
-            if from_sky + angle > limit {
-                angle = limit - from_sky;
-            }
-        } else {
-            let from_sky = angle_between(self.target - self.position, Vec3::Z);
-            let limit = 5f32.to_radians();
-            if from_sky + angle < limit {
-                angle = limit - from_sky;
-            }
-        }
-        if angle.abs() > 1e-4 {
-            self.pitch += angle;
-        }
+        let down_from_sky = PI / 2.0 + self.pitch;
+        let up_from_sky = angle_between(self.target - self.position, Vec3::Z);
+        self.pitch += pitch_step(angle, down_from_sky, up_from_sky);
     }
 
     /// LLAgentCamera::getCameraMaxZoomDistance(true).
@@ -8819,6 +8832,58 @@ mod tests {
         // a tenth: a tenth of the turn for the same motion
         let slow = orbit_turn(480.0, width, 0.1);
         assert!((slow.abs() - PI / 20.0).abs() < 1e-3, "{slow}");
+    }
+
+    /// LLAgent::pitch's limits, without its 1e-4 rad threshold (pitch_step).
+    #[test]
+    fn a_small_pitch_is_kept_and_the_limits_still_hold() {
+        let level = PI / 2.0;
+        assert_eq!(pitch_step(8e-5, level, level), 8e-5);
+        assert_eq!(pitch_step(-8e-5, level, level), -8e-5);
+        // not past 179° from the sky going down
+        let down = 178.5f32.to_radians();
+        assert!((pitch_step(0.1, down, level) - 0.5f32.to_radians()).abs() < 1e-6);
+        // not closer than 5° going up
+        let up = 6f32.to_radians();
+        assert!((pitch_step(-0.1, level, up) + 1f32.to_radians()).abs() < 1e-6);
+    }
+
+    /// Slow vertical moves of a drag on our avatar at a low Sensitivity in a
+    /// wide window tilt the view at that Sensitivity, steering or keeping the
+    /// camera: each one is under LLAgent::pitch's old threshold.
+    #[test]
+    fn slow_vertical_drags_keep_tilting_at_a_low_sensitivity() {
+        let (width, sensitivity, moves) = (7680.0, 0.1, 200);
+        let step = sensitivity * TAU / width;
+        assert!(step < 1e-4, "{step}: under the old threshold");
+        for steering in [true, false] {
+            let s = CameraSettings::default();
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let mut agent = w.agent.clone();
+            cam.begin_drag(steering);
+            let mut drag = |cam: &mut Camera, dy: f32| {
+                if steering {
+                    cam.drag(ToolMode::Zoom, 0.0, dy, width, sensitivity, &mut agent);
+                } else {
+                    cam.avatar_keep_orbit_drag(0.0, dy, width, sensitivity, &mut agent);
+                }
+            };
+            // past the slop, there and back
+            drag(&mut cam, SLOP_RANGE);
+            drag(&mut cam, -SLOP_RANGE);
+            let before = cam.pitch;
+            for _ in 0..moves {
+                drag(&mut cam, 1.0);
+            }
+            let tilted = cam.pitch - before;
+            let expected = step * moves as f32;
+            assert!(
+                (tilted - expected).abs() < expected * 1e-3,
+                "steering={steering}: {tilted} for {expected}"
+            );
+        }
     }
 
     #[test]
