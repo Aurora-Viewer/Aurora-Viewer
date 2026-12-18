@@ -452,6 +452,9 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.sun_rays, "sun-rays-strength", Some(hundredths(s.sun_rays_strength)));
     word(s.planet_curvature, "curvature", None);
     word(s.planet_curvature, "planet-km", Some(whole(s.planet_radius_km)));
+    // (the page's switches, as saved, like the curvature's: a launch's
+    // AURORA_THIN_AIR / AURORA_DEMO_PLANET are test variables, not options)
+    word(s.planet_curvature && s.thin_air, "thin-air", None);
     word(s.env_persist, "env-persist", None);
     // Ray tracing: the page blocks it without shadows, and its reflections
     // without SSR
@@ -932,6 +935,7 @@ mod tests {
             sun_rays: true,
             planet_curvature: true,
             planet_radius_km: 100_000.0,
+            thin_air: true,
             env_persist: true,
             ray_tracing: crate::settings::RayTracingSettings {
                 enabled: true,

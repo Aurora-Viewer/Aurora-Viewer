@@ -369,6 +369,10 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// Planet curvature's thin air (`curvature::thin_air`, common.wgsl
+    /// `air_*`): x 1 when on, y its base over the water (m), z its scale
+    /// height (m); zero: off.
+    air: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -5586,15 +5590,17 @@ fn cloud_targets(
     device: &wgpu::Device,
     size: (u32, u32),
     still: bool,
+    full: bool,
     lost: bool,
 ) -> bool {
-    if clouds.has_targets(size, still) {
+    clouds.keep_full(full);
+    if clouds.has_targets(size, still, full) {
         return true;
     }
     if !oom.extras_ready(Instant::now()) {
         return false;
     }
-    let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still));
+    let (_, refused) = crate::gpu_alloc::scoped(device, || clouds.ensure_targets(device, size, still, full));
     if first_use(oom, "volumetric clouds", false, refused && !lost) {
         clouds.release_targets();
         return false;
@@ -6967,6 +6973,8 @@ impl Backend {
             // where deep snow's surface is the one the depth prepass drew
             // (env.wgsl `snow_mask`)
             float_tex(46),
+            // The clouds' shadow (clouds.rs, common.wgsl `cloud_sun`)
+            float_tex(47),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -7526,6 +7534,7 @@ impl Backend {
             &water_effects,
             &stars,
             &milky_way,
+            None,
             None,
             None,
             None,
@@ -10196,6 +10205,7 @@ impl Backend {
         fog_volume: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
         fog_ground: Option<&wgpu::TextureView>,
         aurora_map: Option<&wgpu::TextureView>,
+        cloud_shadow: Option<&wgpu::TextureView>,
     ) -> FrameGroups {
         let mk = |label: &str,
                   buffer: &wgpu::Buffer,
@@ -10232,6 +10242,10 @@ impl Backend {
                     wgpu::BindGroupEntry {
                         binding: 37,
                         resource: wgpu::BindingResource::TextureView(aurora_map.unwrap_or(&dummies.black)),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 47,
+                        resource: wgpu::BindingResource::TextureView(cloud_shadow.unwrap_or(&dummies.white)),
                     },
                     // the soft shadows' mask (main view only; any texture of
                     // the format elsewhere, never read: `Frame.soft.x` is 0)
@@ -10846,6 +10860,7 @@ impl Backend {
             self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
             self.fog.as_ref().map(|f| f.ground_view()),
             self.aurora_map.as_ref().map(|m| &m.view),
+            self.clouds.as_ref().map(|c| c.shadow_view()),
         );
     }
 
@@ -13381,6 +13396,13 @@ impl Backend {
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
+        // and its thin air, a part of it (none on the flat regions)
+        if f.thin_air
+            && let Some(radius) = f.curvature
+        {
+            let (base, scale) = crate::curvature::thin_air(radius);
+            u.air = [1.0, base, scale, 0.0];
+        }
         // the height fog in every view; the main view may read the volume
         // instead (render_frame)
         if let Some((look, ground)) = &self.fog_terms {
@@ -16026,6 +16048,7 @@ impl Backend {
                 let rotation = Mat4::from_mat3(glam::Mat3::from_mat4(f.view));
                 crate::clouds::Params::new(f, c, f.proj * rotation, inv_view_proj_rot(f.proj, f.view))
             });
+        let had_clouds = self.clouds.is_some();
         match (&f.clouds, &mut self.clouds) {
             (None, clouds) => *clouds = None,
             (Some(_), clouds @ None) => {
@@ -16044,11 +16067,23 @@ impl Backend {
             }
             _ => {}
         }
+        // (the frame groups bind the clouds' shadow map)
+        if had_clouds != self.clouds.is_some() {
+            self.remake_frame_groups();
+        }
         // (the targets are made before the decision: refused, this frame
         // draws the Legacy layer)
         let cloud_size = (self.targets.color_tex.width().max(2), self.targets.color_tex.height().max(2));
         let cloud_targets_ok = match (&mut self.clouds, &cloud_params) {
-            (Some(c), Some(_)) if c.ready() => cloud_targets(&mut self.oom, c, &self.device, cloud_size, still.is_some(), self.lost.get()),
+            (Some(c), Some(p)) if c.ready() => cloud_targets(
+                &mut self.oom,
+                c,
+                &self.device,
+                cloud_size,
+                still.is_some(),
+                p.pinned,
+                self.lost.get(),
+            ),
             _ => false,
         };
         self.clouds_now = cloud_params.is_some() && cloud_targets_ok;
@@ -16362,6 +16397,7 @@ impl Backend {
             u.fog[3] = 0.0;
             // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -16393,6 +16429,7 @@ impl Backend {
             u.sky_ll[1] = 0.0;
             u.fog[3] = 0.0;
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = crate::far_survey::PIXELS as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -16784,11 +16821,19 @@ impl Backend {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
             cull.clear();
+            // (each sphere grown by its drop on a bent planet, as in
+            // cull.wgsl `bend_pad`: drawn lower than its flat bounds, an
+            // object is never taken for hidden)
+            let bend = Curvature::new(f.camera_pos, f.curvature);
             for (l, kind) in main_lists {
-                cull.extend(l.iter().map(|c| CullDraw {
-                    sphere: c.bounds,
-                    kind,
-                    _pad: [0; 3],
+                cull.extend(l.iter().map(|c| {
+                    let [x, y, z, r] = c.bounds;
+                    CullDraw {
+                        // (a sphere of no radius is never hidden: hiz_test.wgsl)
+                        sphere: [x, y, z, if r > 0.0 { r + bend.drop_at(glam::Vec2::new(x, y)) } else { r }],
+                        kind,
+                        _pad: [0; 3],
+                    }
                 }));
             }
             debug_assert_eq!(cull.len(), main_count);
@@ -16842,6 +16887,9 @@ impl Backend {
                 frame.shadow_cone = planes;
                 frame.shadow_reach = limits;
             }
+            // (the planet's bend, by which the main view's spheres grow:
+            // cull.wgsl `bend_pad`)
+            frame.edge[2] = Curvature::new(f.camera_pos, f.curvature).inv_2r;
             if let Some(c) = &capture {
                 frame.probe_eye = c.origin.extend(c.reach).to_array();
             }
@@ -19103,6 +19151,11 @@ impl Backend {
                 still,
             );
             clouds.prepare(&self.device, scene_samples, scene_gbuf, scene_albedo, HDR_FORMAT, DEPTH_FORMAT);
+            // Scene pass B's attachments, for the clouds drawn
+            // after the water (`Clouds::over_geometry`)
+            if clouds.over_geometry() {
+                clouds.prepare(&self.device, scene_samples, None, false, HDR_FORMAT, DEPTH_FORMAT);
+            }
         } else if let Some(clouds) = &mut self.clouds {
             clouds.skipped(still.is_some());
         }
@@ -19434,6 +19487,7 @@ impl Backend {
                 // the clouds over the sky: dst * T + L
                 if self.clouds_now
                     && let Some(clouds) = &self.clouds
+                    && !clouds.over_geometry()
                 {
                     clouds.draw(&mut pass, scene_samples, scene_gbuf, scene_albedo);
                     // (the composite has its own group 0)
@@ -20092,6 +20146,7 @@ impl Backend {
                 self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
                 self.fog.as_ref().map(|f| f.ground_view()),
                 self.aurora_map.as_ref().map(|m| &m.view),
+                self.clouds.as_ref().map(|c| c.shadow_view()),
             )
         };
         if water_over_wet {
@@ -20215,6 +20270,17 @@ impl Backend {
             draw(&mut pass, water_pipe, rg.water);
             if water_copy.is_some() {
                 // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
+            // The camera in or above the cloud layer: the
+            // clouds, traced up to the depth, over the ground and the sea
+            if self.clouds_now
+                && let Some(clouds) = &self.clouds
+                && clouds.over_geometry()
+                && !f.cutout
+                && !f.hide_sky
+            {
+                clouds.draw(&mut pass, scene_samples, None, false);
                 pass.set_bind_group(0, &self.groups.b, &[]);
             }
             pass_mark(&mut pass, MARK_WATER_END);
@@ -21623,6 +21689,7 @@ impl Backend {
                         size,
                         jitter: depth_jitter,
                         steady: label_steady,
+                        curvature: self.last_curvature,
                     },
                 );
             } else {

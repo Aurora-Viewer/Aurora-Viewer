@@ -210,7 +210,7 @@ struct CullFrame {
     groups: vec4<u32>,
     // the fade at the draw distance (edge_fade): x how far inside it an object
     // starts to go (m; 0: none fades), y how much of one this frame adds or
-    // takes (of EDGE_GONE)
+    // takes (of EDGE_GONE); z the planet curvature's 1 / 2R (0: flat)
     edge: vec4<f32>,
     // Inward normals of the widened camera frustum's side planes.
     shadow_cone: array<vec4<f32>, 4>,
@@ -310,6 +310,17 @@ fn cs_spheres(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i < frame.sizes.y && i < arrayLength(&spheres)) {
         spheres[i] = world_sphere(objects[i]);
     }
+}
+
+// How far below its place an object at `c` is drawn on a bent planet
+// (curvature.rs: d² / 2R from the camera's column): the main view's tests
+// grow the sphere by it, so that one drawn lower than its flat bounds is
+// never left out. The shadow cascades are drawn flat; the reflections'
+// and mirrors' tests are not grown (TASKS.md, planet curvature). Kept in
+// step with gpu_cull.rs `bend_pad`.
+fn bend_pad(c: vec3<f32>) -> f32 {
+    let d = c.xy - frame.eye.xy;
+    return dot(d, d) * frame.edge.z;
 }
 
 fn sphere_in(planes: array<vec4<f32>, 6>, c: vec3<f32>, r: f32) -> bool {
@@ -521,7 +532,7 @@ fn face_mask(i: u32) -> u32 {
     }
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
-    let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
+    let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r + bend_pad(c)) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
     // what has faded out, or not come in yet, is in no other view either:
     // no shadow nor reflection of an object one does not see
     let hidden = past || gone == EDGE_GONE;
@@ -839,7 +850,12 @@ fn cs_occlude(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(workgroup_
     let f = faces[rec];
     var vis = true;
     if (f.object < frame.sizes.y) {
-        vis = hiz_sphere_visible(hiz, spheres[f.object], occl.view_proj, occl.screen, occl.levels);
+        var s = spheres[f.object];
+        // (a sphere of no radius is never hidden: hiz_test.wgsl)
+        if (s.w > 0.0) {
+            s.w += bend_pad(s.xyz);
+        }
+        vis = hiz_sphere_visible(hiz, s, occl.view_proj, occl.screen, occl.levels);
     }
     args[a + 1u] = select(0u, 1u, vis);
     // drawn by phase 1 = visible last frame (cs_scatter)

@@ -11020,7 +11020,6 @@ ui-options-aurora-ground-feet-help = Aurora подстраивает стопы 
 ui-options-aurora-animation-clock = Отсчёт времени анимаций
 ui-options-aurora-animation-clock-experimental = Экспериментальная функция. Синхронное воспроизведение для аватаров и анимешей ещё проверяется в гриде. По умолчанию используется классический режим.
 ui-options-aurora-clouds = Облака
-ui-options-aurora-clouds-help = Aurora рисует объёмные облака на реалистичной высоте. Солнце освещает их, а параметры неба задают форму: кучевые облака, слои и затенённые основания. Облака остаются в небе и недоступны. Нужна современная видеокарта.
 ui-options-aurora-clouds-experimental = Экспериментальная функция. Плоский слой классического вьюера остаётся вариантом по умолчанию до проверки на большем числе видеокарт.
 ui-options-aurora-clouds-volumetric = Объёмные
 ui-options-aurora-clouds-flat = Плоский слой

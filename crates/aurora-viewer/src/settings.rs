@@ -973,6 +973,13 @@ pub struct Settings {
     pub planet_curvature: bool,
     /// The planet's radius (km), the Earth's by default.
     pub planet_radius_km: f32,
+    /// Planet curvature's thin air (aurora-render curvature.rs `thin_air`):
+    /// the sky darkens to black with stars over the air's base, which grows
+    /// with the planet, and turns physical there. Off by default: the
+    /// region's sky stays the same at every height (a skybox keeps its sky),
+    /// as in the Second Life viewer; nothing changes with planet curvature
+    /// off.
+    pub thin_air: bool,
     /// Far terrain (far_terrain/, Aurora's own): the land past the draw
     /// distance, where Firestorm shows fog. Off by default, experimental.
     pub far_terrain: bool,
@@ -2169,6 +2176,17 @@ pub struct Settings {
     /// default until tried on modest GPUs, and left alone by the two buttons
     /// of Preferences › Aurora, as the water effects once were.
     pub volumetric_clouds: bool,
+    /// The volumetric clouds at fixed heights over the sea,
+    /// to be flown into and above, rather than always over the camera (the
+    /// Legacy layer's way, which keeps a skybox under its clouds). Off by
+    /// default.
+    pub clouds_pinned: bool,
+    /// How much of the volumetric clouds is drawn (their GPU
+    /// cost): Low the low layer alone, Medium with the mid layer and the
+    /// cirrus, High with the storm towers and the weather fronts too
+    /// (`world::env::cap_cloud_layers`). `AURORA_CLOUD_QUALITY` overrides it
+    /// for a launch.
+    pub cloud_quality: crate::weather::WeatherQuality,
     /// The sun's and the moon's shafts (aurora-render sun_shafts.rs): the
     /// sky's light around them streaked across the image, cut by what stands
     /// in front, with no visible mist. An Aurora feature (the Legacy Viewer
@@ -2524,6 +2542,27 @@ pub(crate) const FONT_SCALE_MAX: f32 = 2.0;
 pub(crate) const BLOOM_STRENGTH: f32 = 0.5;
 /// Planet curvature's radius (km): the Earth's, and the slider's range.
 pub(crate) const PLANET_RADIUS_KM: f32 = aurora_render::curvature::EARTH_RADIUS / 1000.0;
+/// The radius's quick sizes (km, whole as the slider's steps): "SL-like",
+/// the world map's globe (167 km), and "Earth-like", the Earth's. The slider
+/// snaps to them within 5 %.
+pub(crate) const PLANET_RADIUS_SL_KM: f32 = 167.0;
+pub(crate) const PLANET_RADIUS_SNAPS: [f32; 2] = [PLANET_RADIUS_SL_KM, PLANET_RADIUS_KM];
+
+/// `km` snapped to a quick size it is within 5 % of.
+pub(crate) fn snap_planet_radius(km: f32) -> f32 {
+    PLANET_RADIUS_SNAPS.into_iter().find(|s| (km / s).ln().abs() < 0.05).unwrap_or(km)
+}
+
+/// `AURORA_THIN_AIR`: 1 / on / true turns planet curvature's thin air on,
+/// 0 / off / false off; anything else leaves the setting.
+fn thin_air_choice(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "on" | "true" => Some(true),
+        "0" | "off" | "false" => Some(false),
+        _ => None,
+    }
+}
+
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
 
@@ -3039,6 +3078,7 @@ impl Default for Settings {
             bloom_strength: BLOOM_STRENGTH,
             planet_curvature: false,
             planet_radius_km: PLANET_RADIUS_KM,
+            thin_air: false,
             far_terrain: false,
             far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
             far_objects: false,
@@ -3430,6 +3470,8 @@ impl Default for Settings {
             specular_aa: true,
             colored_sky_ambient: false,
             volumetric_clouds: false,
+            clouds_pinned: false,
+            cloud_quality: crate::weather::WeatherQuality::High,
             sun_rays: false,
             sun_rays_strength: SUN_RAYS_STRENGTH_DEFAULT,
             tonemapper: 1,
@@ -3971,8 +4013,35 @@ impl Settings {
 
     /// The radius of the planet the world is drawn on (m), None while the
     /// curvature is off (FrameParams::curvature).
+    /// The offline demo's test planet (`AURORA_DEMO_PLANET`) replaces it for
+    /// that launch, without touching the setting (never saved).
     pub(crate) fn planet_radius(&self) -> Option<f32> {
+        if let Some(km) = crate::demo::horizon::test_planet_km() {
+            return Some(km * 1000.0);
+        }
         self.planet_curvature.then_some(self.planet_radius_km * 1000.0)
+    }
+
+    /// Whether planet curvature's thin air is drawn (FrameParams::thin_air;
+    /// the renderer draws it only with the curvature). `AURORA_THIN_AIR`
+    /// turns it on or off for the launch, without touching the setting
+    /// (never saved).
+    pub(crate) fn thin_air_drawn(&self) -> bool {
+        use std::sync::OnceLock;
+        static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+        let forced = FORCED.get_or_init(|| std::env::var("AURORA_THIN_AIR").ok().and_then(|v| thin_air_choice(&v)));
+        forced.unwrap_or(self.thin_air)
+    }
+
+    /// Whether the volumetric clouds lie at fixed heights (CloudsFrame::pinned).
+    /// `AURORA_CLOUDS_PINNED` turns it on or off for the launch, with the
+    /// words of `AURORA_THIN_AIR`, without touching the setting (never
+    /// saved).
+    pub(crate) fn clouds_pinned_drawn(&self) -> bool {
+        use std::sync::OnceLock;
+        static FORCED: OnceLock<Option<bool>> = OnceLock::new();
+        let forced = FORCED.get_or_init(|| std::env::var("AURORA_CLOUDS_PINNED").ok().and_then(|v| thin_air_choice(&v)));
+        forced.unwrap_or(self.clouds_pinned)
     }
 
     pub(crate) fn sanitized(mut self) -> Settings {
@@ -5808,12 +5877,34 @@ mod tests {
     }
 
     #[test]
+    fn the_thin_air_override_reads_on_and_off_only() {
+        use super::thin_air_choice;
+        for on in ["1", " on ", "TRUE"] {
+            assert_eq!(thin_air_choice(on), Some(true), "{on}");
+        }
+        for off in ["0", "off", "False"] {
+            assert_eq!(thin_air_choice(off), Some(false), "{off}");
+        }
+        assert_eq!(thin_air_choice("thin"), None);
+        assert_eq!(thin_air_choice(""), None);
+    }
+
+    #[test]
+    fn the_planet_radius_snaps_to_its_quick_sizes() {
+        use super::{PLANET_RADIUS_KM, PLANET_RADIUS_SL_KM, snap_planet_radius};
+        assert_eq!(snap_planet_radius(160.0), PLANET_RADIUS_SL_KM);
+        assert_eq!(snap_planet_radius(6500.0), PLANET_RADIUS_KM);
+        assert_eq!(snap_planet_radius(1000.0), 1000.0);
+        assert_eq!(snap_planet_radius(150.0), 150.0);
+    }
+
+    #[test]
     fn planet_curvature_is_off_by_default_on_the_earth_and_kept_on_its_slider() {
         let s = super::Settings::default();
         assert!(!s.planet_curvature);
         assert_eq!(s.planet_radius(), None);
         assert_eq!(s.planet_radius_km, 6371.0);
-        for (asked, kept) in [(1.0, 1000.0), (6371.0, 6371.0), (1.0e9, 100_000.0), (f32::NAN, 6371.0)] {
+        for (asked, kept) in [(1.0, 150.0), (6371.0, 6371.0), (1.0e9, 100_000.0), (f32::NAN, 6371.0)] {
             let s = super::Settings {
                 planet_curvature: true,
                 planet_radius_km: asked,

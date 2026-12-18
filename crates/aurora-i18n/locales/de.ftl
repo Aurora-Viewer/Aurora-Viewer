@@ -10810,7 +10810,6 @@ ui-options-aurora-ground-feet-help = Ersetzen Sie die Standardfußplatzierung de
 ui-options-aurora-animation-clock = Timing der Animation
 ui-options-aurora-animation-clock-experimental = Experimentell: Die synchronisierte Wiedergabe im Grid für Avatare und Animesh wird noch validiert. Legacy bleibt die Standardeinstellung.
 ui-options-aurora-clouds = Wolken
-ui-options-aurora-clouds-help = Aurora stellt Wolken als Volumen in realistischer Höhe dar. Die Sonne beleuchtet sie und die Himmelseinstellungen bestimmen ihre Form, etwa Haufen, Schichten und schattige Unterseiten. Sie bleiben unerreichbar am Himmel. Eine neuere Grafikkarte ist erforderlich.
 ui-options-aurora-clouds-experimental = Experimentell. Die flache Wolkenschicht des Legacy Viewers bleibt Standard, bis volumetrische Wolken auf mehr Grafikkarten getestet wurden.
 ui-options-aurora-clouds-volumetric = Volumetrisch
 ui-options-aurora-clouds-flat = Flache Schicht

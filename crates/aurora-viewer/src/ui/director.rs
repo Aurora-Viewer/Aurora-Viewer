@@ -2177,6 +2177,7 @@ mod tests {
         let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(0.0, 1.0, -0.1).normalize(), Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, SCREEN.x / SCREEN.y, 0.1);
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: proj * view,
             width: SCREEN.x,
             height: SCREEN.y,
@@ -2259,6 +2260,7 @@ mod tests {
         let view = glam::camera::rh::view::look_to_mat4(eye, Vec3::new(0.0, 1.0, -0.1).normalize(), Vec3::Z);
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, SCREEN.x / SCREEN.y, 0.1);
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: proj * view,
             width: SCREEN.x,
             height: SCREEN.y,
@@ -2413,6 +2415,7 @@ mod tests {
             ..Default::default()
         };
         let projector = Projector {
+            curvature: aurora_render::curvature::Curvature::FLAT,
             view_proj: glam::Mat4::IDENTITY,
             width: SCREEN.x,
             height: SCREEN.y,

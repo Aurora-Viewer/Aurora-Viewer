@@ -5247,7 +5247,10 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_SKY_OPTICS=rainbow\|halo\|clear` | Rainbow or 22° halo in the sky |
 | `AURORA_DEMO_CLOUDS=fair\|broken\|stratocumulus\|overcast` | Volumetric clouds (Preferences › Aurora › Clouds on) under a fixed sky of that cloud type |
 | `AURORA_DEMO_CLOUDS_PITCH=<degrees>` | Camera pitch of `AURORA_DEMO_CLOUDS` (default 12; 2 shows the clouds at the horizon) |
-| `AURORA_DEMO_HORIZON=<eye height m>[:flat\|:<radius km>]` | Planet curvature on (the Earth's radius, or the one given; `flat` off) and a level view over the void sea from that height |
+| `AURORA_DEMO_CLOUDS_SUN=<azimuth>,<elevation>` | The sun of `AURORA_DEMO_CLOUDS`'s sky in that direction, in degrees (a low sun for the thin air's sunsets) |
+| `AURORA_DEMO_HORIZON=<eye height m>[:flat\|:<radius km>[:<pitch>[:<heading>]]]` | Planet curvature on (the Earth's radius, or the one given; `flat` off) and a view over the void sea from that height, level to the south or pitched and turned |
+| `AURORA_DEMO_PLANET=<radius km>` | Planet curvature on a test planet of that radius, down to 1 km, with the demo's own view |
+| `AURORA_THIN_AIR=1\|0` | Planet curvature's thin air on or off for this launch, whatever Preferences say (see Details) |
 | `AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]` | Far terrain over a made-up coast of some thousands of regions (hills, mountains, islands, regions never seen), seen from that height |
 | `AURORA_DEMO_FAR_SURVEY=<file.png>` | With `AURORA_DEMO_FAR_TERRAIN`: writes what was surveyed of the demo region from above |
 | `AURORA_DEMO_NIGHT_SKY=real\|legacy[:<azimuth>,<elevation>]` | The night sky's stars at midnight, the camera looking at the sky |
@@ -5980,18 +5983,60 @@ both open states and the selection count. Capture at frame 620.
   sends Second Life's own, `rainbow_id` and `halo_id`); the shape, the place
   and the colors' order are those of skyF.glsl. Capture in `AURORA_AA=3` and
   `AURORA_AA=6`.
-- **`AURORA_DEMO_HORIZON=<eye height m>[:flat|:<radius km>]`**: turns on
+- **`AURORA_DEMO_HORIZON=<eye height m>[:flat|:<radius km>[:<pitch>[:<heading>]]]`**: turns on
   Preferences › Graphics › Sky and environment › Planet curvature for this
   launch (in memory) with the Earth's radius, or the radius given in km;
   `flat` keeps it off for the before / after (`demo_horizon.rs`). The camera
   stands over the sea at the demo region's southern edge, that many metres
-  above the water (1 to 3000), and looks level to the south over the void
-  water. What to look at: flat, the sea runs out to the middle of the
+  above the water (1 to 4096, the build limit), and looks level to the
+  south over the void water; a third field pitches the view down by that
+  many degrees (negative: up, to -89), a fourth turns it to that compass
+  heading (180, south, by default; 0 north). What to look at: flat, the sea runs out to the middle of the
   picture; curved, it ends at a sharp horizon just under the middle, with
   the sky below it (from 10 m on the Earth only ~0.1°, 2 px at 1080p; from
-  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
+  300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 150 km are raised to it; `AURORA_DEMO_PLANET` goes smaller). The sea
   has no seam or step where the region's cells meet the far slabs, and
   nothing in the region moves. Capture from `AURORA_CAPTURE_FRAMES=800`.
+- **`AURORA_DEMO_PLANET=<radius km>`**: draws the demo on a planet of that
+  radius for this launch, down to 1 km, under the setting's 150 km
+  (`demo_horizon.rs`); the setting itself is left as it is (never saved),
+  and the demo's own view and scenarios are kept.
+  On a 2 km planet a thing 100 m away is drawn 2.5 m low, so whatever does
+  not follow the bend shows on the plaza: with `AURORA_DEMO_TAGS=1` the
+  far avatars' name tags sit on their heads, not over them;
+  `AURORA_DEMO_HOVER="x,y"` on a far prim highlights that prim, not what
+  is behind it; `AURORA_DEMO_BUILD=move,object:<id>` puts the arrows on a far
+  object; and nothing pops out at the bottom of the picture when the camera
+  turns (`AURORA_DEMO_CAMERA=drift,…`). Combine with
+  `AURORA_DEMO_CAM="yaw,pitch,dist"` to look across the plaza. Capture from
+  `AURORA_CAPTURE_FRAMES=700`.
+- **`AURORA_DEMO_CLOUDS_SUN=<azimuth>,<elevation>`** (with
+  `AURORA_DEMO_CLOUDS`): the sun of that scenario's sky in this direction,
+  in degrees, in the sky's own frame: azimuth 0 east, 90 north, 180 west,
+  270 south (counter-clockwise, unlike `AURORA_DEMO_HORIZON`'s compass
+  heading), elevation over the horizon (`demo_clouds.rs`). Only the sky's
+  sun moves (`AURORA_DEMO_SUN` moves the lighting's). For the thin air's
+  sunsets: `AURORA_DEMO_CLOUDS_SUN=270,3` with `AURORA_DEMO_HORIZON`'s
+  default heading (180, south) looks into a sun 3° up.
+- **`AURORA_THIN_AIR=1|0`** (also `on` / `off`, `true` / `false`): turns Preferences ›
+  Graphics › Sky and environment › Planet curvature › Thin air on or off
+  for this launch without touching the setting (never saved); anything
+  else leaves the setting. It shows
+  only with planet curvature on (`AURORA_DEMO_HORIZON`). The air is full up
+  to a base over the water and thins above it (aurora-render
+  `curvature::thin_air`): on the SL-like planet (167 km) the base is 3 km
+  and the scale height ~220 m. What to look at, with
+  `AURORA_DEMO_HORIZON=<height>:167`: under 3 km the sky is the region's;
+  from ~3.2 km the zenith deepens, and by 4 km it is black with stars by
+  day, a bright band of air along the planet's edge and the sea below it
+  still lit; the far land and sea are a little less hazy from up there. A low sun
+  (`AURORA_DEMO_CLOUDS=fair`, `AURORA_DEMO_CLOUDS_SUN=270,3`, in the
+  south where the horizon camera looks) reddens the band and lights a warm glow over the sunset. With
+  planet curvature off the picture is the same as with it off; on the
+  Earth-like planet the base is ~3.6 km up, so only the last few hundred
+  metres under the build limit darken the sky a little. `AURORA_PROFILE=1`: the physical sky
+  is in the sky's time (`g_terrain_sky`), only while the camera is over the
+  base (about 0.95 ms at 2560 x 1390 on an RTX 3090).
 - **`AURORA_DEMO_FAR_TERRAIN=<eye height m>[:<option>…]`**: far terrain on
   for this launch (in memory) over a made-up coast around the demo region
   (`demo_far_terrain.rs`): some 11,000 regions answer the world map's
@@ -6055,6 +6100,8 @@ both open states and the selection count. Capture at frame 620.
   for now.
   `AURORA_PROFILE=1` prints `g_clouds=` (the noise, trace and
   reconstruction compute, in ms; the composite is inside the sky's time).
+  With `AURORA_DEMO_HORIZON`, the horizon's view from on high replaces this
+  scenario's camera, under the same sky.
 - **`AURORA_CLOUDS=aurora|legacy`**: volumetric clouds or the Legacy Viewer's
   flat layer for this launch, whatever the setting says (and the demo
   scenario). Anything else changes nothing.
@@ -6073,7 +6120,44 @@ both open states and the selection count. Capture at frame 620.
   the weather map's coverage as light on the sky. `slice`: three vertical
   slices of the density across the upper picture, 100 px to the km in both
   directions (red above 0.02, green above 0.15), to measure the width to
-  height of the heaps on the capture.
+  height of the heaps on the capture. `ground`: the land and sea map the
+  clouds form over (`world/cloud_ground.rs`, clouds.wgsl `ground_at`) under
+  the ray's entry into the layer: red the land, blue the sea, green its
+  height, black where nothing is known (it needs Medium or High cloud
+  quality, and Far terrain on for more than the regions around).
+- **`AURORA_CLOUD_QUALITY=low|medium|high`**: Preferences › Aurora › Cloud
+  quality for this launch, without touching the setting (never saved);
+  anything else leaves the setting. Low draws the low clouds alone, of one
+  type, not shaped or lit by the land and the sea; Medium adds the types,
+  the land and the sea, the mid layer and the cirrus; High the storm towers
+  and the weather fronts (`world::env::cap_cloud_layers`). With
+  `AURORA_PROFILE=1`, `g_clouds=` gives each one's cost.
+- **`AURORA_CLOUDS_PINNED=1|0`** (also `on` / `off`): turns Preferences ›
+  Aurora › Clouds at fixed heights on or off for this launch without
+  touching the setting (never saved). The layers then lie at their heights
+  over the sea, not over the camera: with `AURORA_DEMO_HORIZON=1800:167`
+  the camera is inside the low clouds, with `3500:167:30` above them, the
+  clouds drawn over the sea and the ground below (from half way up to the
+  base, every pixel is traced up to the depth and upsampled at full
+  resolution by depth: no fringe on the avatar's or an object's edge as the
+  camera moves). Off, nothing changes from the layer over the camera.
+- **`AURORA_CLOUD_LAYERS=<variety>,<towers>,<mid>,<high>[,<cover>,<shape>,<thickness>]`**:
+  the cloud kinds for this launch, whatever the region's sky and the
+  Weather window's Clouds card say, each 0 to 1 (the thickness 0.3 to 2):
+  how much the low clouds' type varies, how many heaps grow into towers
+  with anvils, the mid layer's and the cirrus's cover; with the last three,
+  the low clouds' own cover, shape (0 sheets, 1 heaps) and thickness, as
+  the card sets them. For example `0.8,0.6,0.4,0.5` with
+  `AURORA_DEMO_CLOUDS=broken` and `AURORA_DEMO_CLOUDS_PITCH=2`: varied low
+  clouds, a few towers with flat spreading tops, puffs above them and
+  cirrus streaks high up. The cloud quality still caps them.
+- **`AURORA_CLOUD_FRONTS=<strength>[,<km>]`**: weather fronts at that
+  strength (0 to 1) for this launch, over the Clouds card's Fronts slider
+  (High cloud quality only). One system is some 47 km, heading
+  east-south-east, twelve a UTC day. With `<km>` the fronts stand still and
+  the camera is that far ahead of a cold front: `0` under its line of storm
+  towers, `-5` in the clearing behind it, `13` under the warm front's
+  grey sheets, `25` under the cirrus ahead of it.
 - **`AURORA_DEMO_NIGHT_SKY=real|legacy[:<azimuth>,<elevation>]`**: sets
   Preferences › Graphics › Environment › Night sky for this launch (in
   memory), the demo's midnight (unless `AURORA_DEMO_TOD` is also given) and
@@ -15885,7 +15969,11 @@ What the inventory must show with these scenarios:
 | `AURORA_FAR_TERRAIN=<km>` or `0` | Far terrain on at that distance (0.25 to 16), or off, for this launch, whatever the setting says (the setting stays as it is) |
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
-| `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |
+| `AURORA_CLOUDS_DEBUG=weather`, `slice` or `ground` | Measurement view of the volumetric clouds (the weather map, vertical slices of the density, or the land and sea map under them) |
+| `AURORA_CLOUD_QUALITY=low`, `medium` or `high` | Cloud quality for this launch, whatever Preferences say (never saved) |
+| `AURORA_CLOUDS_PINNED=1` or `0` | Clouds at fixed heights on or off for this launch, whatever Preferences say (never saved) |
+| `AURORA_CLOUD_LAYERS=<variety>,<towers>,<mid>,<high>[,<cover>,<shape>,<thickness>]` | These cloud kinds for this launch, over the region's sky and the Clouds card (see Details) |
+| `AURORA_CLOUD_FRONTS=<strength>[,<km>]` | Weather fronts at that strength (0 to 1) for this launch; with `<km>`, the camera held that far ahead of a cold front |
 | `AURORA_COLORED_AMBIENT=0`, `1` or `alt` | Sky ambient softened, grey under linear and HDR skies (Legacy Viewer), coloured at full strength like the first PBR release, or one second in two |
 | `AURORA_RIGGED_BLEND=exact`, `layers` or `exact-alt` | The order of the blended faces whatever the setting says: composed in the order of their fragments at each pixel; sorted, as the Standard choice of the setting; or the sorted order one second in three |
 | `AURORA_RIGGED_BLEND=split`, `runs`, `copy`, `depth05`, `write`, `sorted` or `alt` | Depth of the blended faces of rigged meshes: object by object, what is half covered writing its depth as drawn, then the fainter texels, then their depth from 1/255 on a copy (`layers`, the Standard order of the setting); the same without the fainter texels' depth (#1024); where nearly opaque before their colour, then point by point where half covered (#966); from 1/255 on a copy (#948); where half covered before their colour; from 1/255; none (sorted with the others); or `split` by turns |

@@ -92,7 +92,8 @@ pub(super) fn camera(proj: &Projector) -> Option<Cam> {
     if !eye.is_finite() || !fov.is_finite() || !(0.01..3.13).contains(&fov) {
         return None;
     }
-    let mut cam = Cam::new(eye, near, proj.view_proj, fov, proj.width, proj.height, proj.ppp);
+    // (bent with the planet as the joints' dots are, `Projector::bent`)
+    let mut cam = Cam::new(eye, near, proj.view_proj, fov, proj.width, proj.height, proj.ppp).bent(proj.curvature);
     // Keep a rolled camera's actual up/right, too.
     cam.up = up_span.try_normalize()?;
     cam.left = cam.up.cross(cam.at).try_normalize()?;

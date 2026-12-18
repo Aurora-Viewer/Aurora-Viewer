@@ -258,6 +258,9 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // Planet curvature's thin air (curvature.rs `thin_air`; `air_*` below):
+    // x 1 when on, y its base over the water (m), z its scale height (m)
+    air: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -544,6 +547,75 @@ fn curve_eye(ep: vec4<f32>) -> vec4<f32> {
 // Clip position of a region position, on the curved planet.
 fn world_clip(p: vec3<f32>) -> vec4<f32> {
     return frame.view_proj * vec4<f32>(apply_curvature(p, frame.curvature), 1.0);
+}
+
+// ------------------------------------------------------------- thin air
+//
+// Planet curvature's air (curvature.rs `thin_air`, Aurora's own, off by
+// default): full up to a base over the water, over the clouds so that they
+// float in a blue sky, and thinning above it as the Earth's does, with a
+// scale height that grows with the planet's radius. On the world map
+// globe's planet (~167 km) the base is 3 km and the scale height ~220 m:
+// the sky goes black within a kilometre or so over the base, with a bright
+// band of air along the planet's edge. On an Earth the change stays small
+// below the build limit. `frame.air`: x 1 when on (0: off, and with planet
+// curvature off), y the base over the water (m), z the scale height (m).
+fn air_on() -> bool { return frame.air.x > 0.5; }
+fn air_planet_r() -> f32 {
+    // (the water's reflection pass negates the bend: same planet)
+    let k = abs(frame.curvature.z);
+    if (k > 0.0) { return 0.5 / k; }
+    return 6371000.0;
+}
+fn air_base() -> f32 { return frame.air.y; }
+fn air_scale_h() -> f32 { return max(frame.air.z, 10.0); }
+// A region height as a height in the air (0 at the base).
+fn air_height(z: f32) -> f32 { return max(z - frame.params.y - air_base(), 0.0); }
+// Mean density of the air between two heights over the water (m): 1 in the
+// full air under the base, thinning over it.
+fn air_mean(za: f32, zb: f32) -> f32 {
+    let h = air_scale_h();
+    let base = air_base();
+    let a = min(za, zb);
+    let b = max(za, zb);
+    if (b - a < 1.0) { return exp(-max(a - base, 0.0) / h); }
+    let full = max(min(b, base) - a, 0.0);
+    let thin = h * (exp(-(max(a, base) - base) / h) - exp(-(max(b, base) - base) / h));
+    return (full + thin) / (b - a);
+}
+// Air along a ray against a vertical column from the base: the Chapman
+// function, approximated as 1 / (mu + 1 / G) with G its grazing value.
+fn air_chapman(r: f32, mu: f32) -> f32 {
+    let g = sqrt(0.5 * PI * r / air_scale_h());
+    return 1.0 / (max(mu, 0.0) + 1.0 / g);
+}
+fn air_along(h: f32, mu: f32) -> f32 {
+    let big_r = air_planet_r();
+    let hs = air_scale_h();
+    let r = big_r + h;
+    if (mu >= 0.0) { return exp(-h / hs) * air_chapman(r, mu); }
+    // down: to the tangent point and back up, less the part behind the camera
+    let ht = max(r * sqrt(max(1.0 - mu * mu, 0.0)) - big_r, 0.0);
+    return max(2.0 * exp(-ht / hs) * air_chapman(big_r + ht, 0.0) - exp(-h / hs) * air_chapman(r, -mu), 0.0);
+}
+// The share of the base's sky light a direction keeps from the camera's
+// height: the scattered light saturates with the air crossed (1 - e^-k tau).
+fn air_sky_share(dir: vec3<f32>) -> f32 {
+    if (!air_on()) { return 1.0; }
+    let h = air_height(frame.camera_pos.z);
+    if (h < 1.0) { return 1.0; }
+    let mu = clamp(dir.z, -1.0, 1.0);
+    let k = 0.25;
+    let here = 1.0 - exp(-k * air_along(h, mu));
+    let base = 1.0 - exp(-k * air_chapman(air_planet_r(), mu));
+    return clamp(here / max(base, 1e-4), 0.0, 1.0);
+}
+// The haze between the camera and a point thins with the air crossed: the
+// share of the full air's density along the path (`ll_atmos`,
+// `ll_atmos_eye` and `apply_air_fog` scale the distance by it).
+fn air_path_share(world_pos: vec3<f32>) -> f32 {
+    if (!air_on()) { return 1.0; }
+    return air_mean(frame.camera_pos.z - frame.params.y, world_pos.z - frame.params.y);
 }
 
 struct DrawRecord {
@@ -1812,7 +1884,7 @@ fn apply_air_fog(col:vec3<f32>,world_pos:vec3<f32>)->vec3<f32> {
         // are lit by softenLightF's non-classic branch (env.rs)
         return weather_fog(ll_haze(col, ll_atmos(world_pos - frame.camera_pos.xyz)), world_pos);
     }
-    let dist = distance(world_pos, frame.camera_pos.xyz);
+    let dist = distance(world_pos, frame.camera_pos.xyz) * air_path_share(world_pos);
     let height_factor = exp(-max(world_pos.z - frame.params.y, 0.0) * 0.004);
     let f = 1.0 - exp(-dist * frame.fog.w * height_factor);
     return weather_fog(mix(col, frame.fog.rgb, clamp(f, 0.0, 1.0)), world_pos);
@@ -2783,6 +2855,32 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 // contact shadows where they are on; then the shadow intensity
 // (Preferences, or the photo's).
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
+    return sun_shadow_maps(world_pos, n, vertex_depth, frag) * cloud_sun(world_pos);
+}
+
+// The sunlight the volumetric clouds leave on the ground, from
+// their shadow map (clouds.wgsl `gen_shadow`: 24 km across, centred on the
+// camera), faded out toward its edges and over the top of the layers (G,
+// against the camera: a surface above clouds at fixed heights is not under
+// them); 1 where the Legacy layer draws the clouds (features.w). On top of
+// the sky's own dimming by its cloud shadow, which stays as the Second Life
+// viewer has it, and with the shadows off too: it is the clouds' own, not a
+// shadow map's.
+@group(0) @binding(47) var cloud_shadow_map: texture_2d<f32>;
+const CLOUD_SHADOW_M: f32 = 24000.0;
+fn cloud_sun(world_pos: vec3<f32>) -> f32 {
+    if (frame.features.w == 0u) {
+        return 1.0;
+    }
+    let uv = (world_pos.xy - frame.camera_pos.xy) / CLOUD_SHADOW_M + 0.5;
+    let edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    let s = textureSampleLevel(cloud_shadow_map, lin_clamp, uv, 0.0);
+    let top_km = s.g * 8.0 - 4.0;
+    let above = smoothstep(top_km - 0.2, top_km, (world_pos.z - frame.camera_pos.z) / 1000.0);
+    return mix(1.0, s.r, (1.0 - smoothstep(0.38, 0.48, edge)) * (1.0 - above));
+}
+
+fn sun_shadow_maps(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
     // (what the path below gives without the shadows: nothing traced, no
     // mask, `shadow_factor` 1)
     if (!SHADOW_PATH) { return 1.0; }
@@ -3981,8 +4079,11 @@ struct LLAtmos {
 };
 
 // calcAtmosphericVars: `rel` = point minus camera (world, z up).
+// `rel_in` = point minus camera (world, z up), its length scaled by planet
+// curvature's thin air (`air_path_share`, 1 with it off).
 fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
-    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz);
+    let air = air_path_share(frame.camera_pos.xyz + rel_in);
+    return ll_atmos_core(rel_in, vec3<f32>(0.0, 0.0, 1.0), frame.sky_light.xyz, frame.sun_dir.xyz, air);
 }
 
 // calcAtmosphericVars as hazeF.glsl runs it over a surface: the point in
@@ -3991,8 +4092,10 @@ fn ll_atmos(rel_in: vec3<f32>) -> LLAtmos {
 // space. The haze glow's first factor thus mixes eye and world axes: its
 // hotspot is not along the sun for rays down to the water, where the
 // world-space ll_atmos put a second sun on the sea (the Legacy Viewer shows
-// none). `rel_world` = point minus camera (world, z up).
+// none). `rel_world` = point minus camera (world, z up); its length is
+// scaled by planet curvature's thin air like `ll_atmos`'s.
 fn ll_atmos_eye(rel_world: vec3<f32>) -> LLAtmos {
+    let air = air_path_share(frame.camera_pos.xyz + rel_world);
     let forward = normalize((frame.inv_view_proj_rot * vec4<f32>(0.0, 0.0, 0.5, 1.0)).xyz);
     let up = normalize(frame.cam_up.xyz - forward * dot(frame.cam_up.xyz, forward));
     let right = cross(forward, up);
@@ -4002,6 +4105,7 @@ fn ll_atmos_eye(rel_world: vec3<f32>) -> LLAtmos {
         vec3<f32>(0.0, 1.0, 0.0),
         vec3<f32>(ln.y, ln.z, ln.x),
         ll_eye_axes(frame.sun_dir.xyz, right, up, forward),
+        air,
     );
 }
 
@@ -4013,13 +4117,17 @@ fn ll_eye_axes(v: vec3<f32>, right: vec3<f32>, up: vec3<f32>, forward: vec3<f32>
 // The body of calcAtmosphericVars: `rel_in` the point in the frame of
 // `up_axis` (the altitude limit and the direction's nudge), `glow_norm` and
 // `glow_light` the two vectors of the haze glow.
-fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>) -> LLAtmos {
+// `air`: the share of the full air's density along the path (planet
+// curvature's thin air, `air_path_share`; 1 with it off), applied after the
+// sky's height cap so that the cap cannot undo it.
+fn ll_atmos_core(rel_in: vec3<f32>, up_axis: vec3<f32>, glow_norm: vec3<f32>, glow_light: vec3<f32>, air: f32) -> LLAtmos {
     var rel_pos = rel_in;
     let max_y = frame.sky_glow.w;
     let rel_up = dot(rel_pos, up_axis);
     if (abs(rel_up) > max_y) {
         rel_pos *= max_y / abs(rel_up);
     }
+    rel_pos *= air;
     let rel_pos_norm = normalize(rel_pos + up_axis * 1e-6);
     let rel_pos_len = length(rel_pos);
     let blue_density = frame.sky_blue_density.rgb;

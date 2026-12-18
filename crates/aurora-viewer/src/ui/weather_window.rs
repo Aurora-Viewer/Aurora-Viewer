@@ -49,6 +49,23 @@ pub(crate) const ENDS_SIZE: f32 = 11.0;
 /// The compass steps of the wind's direction (degrees), as its slider had.
 const DIRECTION_STEP: f32 = 5.0;
 
+/// What the Clouds card shows of Preferences' clouds: whether
+/// they are volumetric, and the kinds their quality draws.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudsShown {
+    pub drawn: bool,
+    pub quality: crate::weather::WeatherQuality,
+}
+
+impl Default for CloudsShown {
+    fn default() -> Self {
+        CloudsShown {
+            drawn: true,
+            quality: crate::weather::WeatherQuality::High,
+        }
+    }
+}
+
 /// What the window asks the app to do, besides the settings it edits.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct WeatherActions {
@@ -57,6 +74,12 @@ pub struct WeatherActions {
     pub clean: bool,
     /// The snow lies everywhere as deep as a long snowfall leaves it.
     pub fill: bool,
+    /// The Clouds card's button: turn the volumetric clouds on
+    /// (Preferences' setting, which draws them at all).
+    pub clouds_on: bool,
+    /// The Clouds card's cloud quality, chosen there
+    /// (Preferences' setting, the same).
+    pub cloud_quality: Option<crate::weather::WeatherQuality>,
 }
 
 /// The window, at `pos`: resized by its edges, its body laid out in its
@@ -76,7 +99,9 @@ pub fn floater<'a>(pos: egui::Pos2) -> widgets::Floater<'a> {
 /// the foot at the bottom (`widgets::above_footer`, the foot's height as it
 /// was drawn), the cards scrolling between them in as many columns as its
 /// width holds.
-pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherActions {
+/// (`clouds`: Preferences' clouds, which the Clouds card's
+/// settings need to show)
+pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, clouds: CloudsShown) -> WeatherActions {
     let before = w.clone();
     let mut actions = WeatherActions::default();
     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
@@ -94,7 +119,7 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) -> WeatherA
             presets_card(ui, p, w);
             ui.add_space(4.0);
             // the main switch off, every card is greyed, its settings kept
-            ui.add_enabled_ui(w.enabled, |ui| cards(ui, p, w));
+            ui.add_enabled_ui(w.enabled, |ui| cards(ui, p, w, clouds, &mut actions));
         });
     footer.show(ui, |ui| foot(ui, p, w, &mut actions, one_row));
     if *w != before {
@@ -111,6 +136,7 @@ enum Card {
     Ground,
     Fog,
     Wind,
+    Clouds,
     Tint,
     Debris,
     Thunder,
@@ -129,15 +155,27 @@ pub(crate) fn column_count(width: f32, gap: f32, column_min: f32) -> usize {
 fn layout(n: usize) -> &'static [&'static [Card]] {
     use Card::*;
     match n {
-        0 | 1 => &[&[Precipitation, Tint, Ground, Fog, Wind, Debris, Thunder, NorthernLights]],
-        2 => &[&[Precipitation, Tint, Ground, Fog], &[Wind, Debris, Thunder, NorthernLights]],
-        3 => &[&[Precipitation, Tint, Ground], &[Fog, Wind], &[Debris, Thunder, NorthernLights]],
-        4 => &[&[Precipitation, Tint], &[Ground, Fog], &[Wind, Debris], &[Thunder, NorthernLights]],
+        0 | 1 => &[&[Precipitation, Tint, Ground, Fog, Wind, Clouds, Debris, Thunder, NorthernLights]],
+        2 => &[
+            &[Precipitation, Tint, Ground, Fog],
+            &[Wind, Clouds, Debris, Thunder, NorthernLights],
+        ],
+        3 => &[
+            &[Precipitation, Tint, Ground],
+            &[Fog, Wind, Clouds],
+            &[Debris, Thunder, NorthernLights],
+        ],
+        4 => &[
+            &[Precipitation, Tint],
+            &[Ground, Fog],
+            &[Wind, Clouds, Debris],
+            &[Thunder, NorthernLights],
+        ],
         _ => &[
             &[Precipitation, Tint],
             &[Ground],
-            &[Fog],
-            &[Wind, Debris],
+            &[Fog, Wind],
+            &[Clouds, Debris],
             &[Thunder, NorthernLights],
         ],
     }
@@ -148,7 +186,7 @@ fn layout(n: usize) -> &'static [&'static [Card]] {
 /// number of the screen's pixels: the room the columns take is what they
 /// are given, whatever a card measures (egui's `columns` rounded their
 /// edges past it).
-fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, clouds: CloudsShown, actions: &mut WeatherActions) {
     let gap = ui.spacing().item_spacing.x;
     let room = ui.available_width();
     let column_min = COLUMN_MIN_W * crate::ui::fonts::scale(ui.ctx());
@@ -175,7 +213,7 @@ fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
             if j > 0 {
                 col.add_space(4.0);
             }
-            show_card(&mut col, p, w, *card);
+            show_card(&mut col, p, w, *card, clouds, actions);
         }
         bottom = bottom.max(col.min_rect().bottom());
     }
@@ -183,7 +221,7 @@ fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     ui.advance_cursor_after_rect(egui::Rect::from_min_max(top_left, egui::pos2(top_left.x + used, bottom)));
 }
 
-fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card) {
+fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card, clouds: CloudsShown, actions: &mut WeatherActions) {
     match card {
         Card::Precipitation => precipitation_card(ui, p, w),
         // what falls leaves it: greyed with the "Falling" card
@@ -192,6 +230,7 @@ fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card
         }
         Card::Fog => fog_card(ui, p, w),
         Card::Wind => wind_card(ui, p, w),
+        Card::Clouds => clouds_card(ui, p, w, clouds, actions),
         Card::Tint => tint_card(ui, p, w),
         Card::Debris => debris_card(ui, p, w),
         Card::Thunder => thunder_card(ui, p, w),
@@ -757,6 +796,189 @@ fn deep_snow_row(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         widgets::experimental_mark(ui, p, mark, ui.scope_id().with("deep_snow_experimental"));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             widgets::switch(ui, p, &mut w.snow_deep).on_hover_text(tip);
+        });
+    });
+}
+
+/// A share (0..1, or past 1 for the thickness) as a whole percentage, in the
+/// language's own way (full width in Japanese).
+fn percent(v: f32) -> String {
+    aurora_i18n::tr!("ui-weather-clouds-percent", percent = (v * 100.0).round() as i64)
+}
+
+/// The "Clouds" card: where the volumetric clouds come from,
+/// the region's sky or my own kinds (`world::env::cloud_layers`, seen by me
+/// only). A choice and not a switch: a switch's "off" read as no clouds,
+/// when it meant the region's. Without the volumetric clouds (Preferences,
+/// which draw them at all) the rows are greyed: a note says why, with a
+/// button that turns them on. The cloud quality row is Preferences' own
+/// setting, shown here too.
+fn clouds_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, clouds: CloudsShown, actions: &mut WeatherActions) {
+    use crate::weather::WeatherQuality;
+    let drawn = clouds.drawn;
+    // (the kinds Preferences' cloud quality leaves out are greyed, with a
+    // line that says why)
+    let layers = clouds.quality != WeatherQuality::Low;
+    let storms = clouds.quality == WeatherQuality::High;
+    card(ui, p, "cloud-filled", aurora_i18n::tr!("ui-weather-clouds"), None, |ui, _| {
+        if !drawn {
+            ui.add(
+                egui::Label::new(
+                    RichText::new(aurora_i18n::tr!("ui-weather-clouds-flat"))
+                        .size(LABEL_SIZE)
+                        .color(p.muted),
+                )
+                .wrap(),
+            );
+            if widgets::action_button(
+                ui,
+                p,
+                "cloud-filled",
+                aurora_i18n::tr!("ui-weather-clouds-turn-on"),
+                widgets::ActionKind::Flat,
+                Vec2::new(0.0, FOOT_BUTTON_H),
+            )
+            .on_hover_text(aurora_i18n::tr!("ui-weather-clouds-turn-on-tip"))
+            .clicked()
+            {
+                actions.clouds_on = true;
+            }
+        }
+        ui.add_enabled_ui(drawn, |ui| {
+            // the cloud quality (Preferences' own, shown here too: what it
+            // leaves out greys the rows below)
+            ui.horizontal(|ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let options = [
+                    (aurora_i18n::tr!("ui-weather-quality-low"), true),
+                    (aurora_i18n::tr!("ui-weather-quality-medium"), true),
+                    (aurora_i18n::tr!("ui-weather-quality-high"), true),
+                ];
+                let width = ui.available_width() - widgets::segmented_size(ui, &options).x - gap;
+                label(
+                    ui,
+                    p,
+                    aurora_i18n::tr!("ui-options-aurora-cloud-quality"),
+                    aurora_i18n::tr!("ui-options-aurora-cloud-quality-help"),
+                    width,
+                );
+                const LEVELS: [WeatherQuality; 3] = [WeatherQuality::Low, WeatherQuality::Medium, WeatherQuality::High];
+                let mut i = LEVELS.iter().position(|q| *q == clouds.quality).unwrap_or(2);
+                if widgets::segmented(ui, p, &mut i, &options) {
+                    actions.cloud_quality = Some(LEVELS[i.min(2)]);
+                }
+            });
+            ui.horizontal(|ui| {
+                let gap = ui.spacing().item_spacing.x;
+                let options = [
+                    (aurora_i18n::tr!("ui-weather-clouds-from-region"), true),
+                    (aurora_i18n::tr!("ui-weather-clouds-from-own"), true),
+                ];
+                let width = ui.available_width() - widgets::segmented_size(ui, &options).x - gap;
+                label(
+                    ui,
+                    p,
+                    aurora_i18n::tr!("ui-weather-clouds-from"),
+                    aurora_i18n::tr!("ui-weather-clouds-own-tip"),
+                    width,
+                );
+                let mut i = usize::from(w.clouds_own);
+                if widgets::segmented(ui, p, &mut i, &options) {
+                    w.clouds_own = i == 1;
+                }
+            });
+        });
+        ui.add_enabled_ui(drawn && w.clouds_own, |ui| {
+            let shape = if w.clouds_shape < 0.35 {
+                aurora_i18n::tr!("ui-weather-clouds-shape-sheets")
+            } else if w.clouds_shape < 0.7 {
+                aurora_i18n::tr!("ui-weather-clouds-shape-lumpy")
+            } else {
+                aurora_i18n::tr!("ui-weather-clouds-shape-heaps")
+            };
+            let cover = percent(w.clouds_cover);
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-cover"),
+                    aurora_i18n::tr!("ui-weather-clouds-cover-tip"),
+                ),
+                &cover,
+                None,
+                egui::Slider::new(&mut w.clouds_cover, 0.0..=1.0),
+            );
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-shape"),
+                    aurora_i18n::tr!("ui-weather-clouds-shape-tip"),
+                ),
+                shape,
+                None,
+                egui::Slider::new(&mut w.clouds_shape, 0.0..=1.0),
+            );
+            let thick = percent(w.clouds_thickness);
+            slider_row(
+                ui,
+                p,
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-thickness"),
+                    aurora_i18n::tr!("ui-weather-clouds-thickness-tip"),
+                ),
+                &thick,
+                None,
+                egui::Slider::new(&mut w.clouds_thickness, 0.3..=2.0),
+            );
+            let rows: [(&str, &str, &mut f32, bool); 5] = [
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-variety"),
+                    aurora_i18n::tr!("ui-weather-clouds-variety-tip"),
+                    &mut w.clouds_variety,
+                    layers,
+                ),
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-towers"),
+                    aurora_i18n::tr!("ui-weather-clouds-towers-tip"),
+                    &mut w.clouds_towers,
+                    storms,
+                ),
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-mid"),
+                    aurora_i18n::tr!("ui-weather-clouds-mid-tip"),
+                    &mut w.clouds_mid,
+                    layers,
+                ),
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-high"),
+                    aurora_i18n::tr!("ui-weather-clouds-high-tip"),
+                    &mut w.clouds_high,
+                    layers,
+                ),
+                (
+                    aurora_i18n::tr!("ui-weather-clouds-fronts"),
+                    aurora_i18n::tr!("ui-weather-clouds-fronts-tip"),
+                    &mut w.clouds_fronts,
+                    storms,
+                ),
+            ];
+            for (text, tip, value, on) in rows {
+                let shown = percent(*value);
+                ui.add_enabled_ui(on, |ui| {
+                    slider_row(ui, p, (text, tip), &shown, None, egui::Slider::new(value, 0.0..=1.0));
+                });
+            }
+            if !storms {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(aurora_i18n::tr!("ui-weather-clouds-quality-note"))
+                            .size(LABEL_SIZE)
+                            .color(p.muted),
+                    )
+                    .wrap(),
+                );
+            }
         });
     });
 }
@@ -1856,6 +2078,7 @@ mod tests {
                     Card::Ground,
                     Card::Fog,
                     Card::Wind,
+                    Card::Clouds,
                     Card::Debris,
                     Card::Thunder,
                     Card::NorthernLights
@@ -1889,7 +2112,7 @@ mod tests {
                 let rect = egui::Rect::from_min_size(egui::pos2(10.0, 10.0), Vec2::new(width, height));
                 let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 child.set_min_size(rect.size());
-                body(&mut child, &p, &mut w);
+                body(&mut child, &p, &mut w, CloudsShown::default());
                 taken = child.min_rect().width();
             },
         );
@@ -1978,7 +2201,7 @@ mod resize_tests {
                 |ui| {
                     floater(egui::pos2(100.0, 80.0))
                         .silent()
-                        .show(ui.ctx(), &p, &mut true, |ui| body(ui, &p, weather));
+                        .show(ui.ctx(), &p, &mut true, |ui| body(ui, &p, weather, CloudsShown::default()));
                 },
             );
             out.textures_delta.clear();

@@ -10676,7 +10676,6 @@ ui-options-aurora-ground-feet-help = 用 Aurora 对斜坡与单级台阶的自�
 ui-options-aurora-animation-clock = 动画计时
 ui-options-aurora-animation-clock-experimental = 实验性：化身与动态骨骼物件的同步播放仍在服务器上验证。默认仍为旧版。
 ui-options-aurora-clouds = 云
-ui-options-aurora-clouds-help = Aurora 会以体积形态在真实云层高度渲染云朵，受天空太阳光照影响，并根据云层设置呈现云堆、云层及底部阴影效果，取代传统查看器的平面图层。云层始终位于高空且无法触及。需要较新款的显卡。
 ui-options-aurora-clouds-experimental = 实验性功能：此为新增特性，在经过更多显卡测试前，默认仍保留传统查看器的平面图层。
 ui-options-aurora-clouds-volumetric = 体积云
 ui-options-aurora-clouds-flat = 平面图层

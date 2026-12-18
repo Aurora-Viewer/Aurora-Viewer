@@ -158,6 +158,7 @@ pub mod bridge;
 pub mod calls;
 pub mod chat_log;
 pub mod chat_service;
+pub mod cloud_ground;
 pub mod collisions;
 pub mod complexity_notice;
 pub mod contact_markers;
@@ -1032,6 +1033,19 @@ pub struct World {
     env_clock: Instant,
     /// Accumulated cloud scroll (LLEnvironment::mCloudScrollDelta).
     pub cloud_scroll: glam::Vec2,
+    /// How far the wind has carried the clouds (km, toward),
+    /// and the wind at them now (m/s).
+    pub cloud_wind_km: [f64; 2],
+    pub cloud_wind_m_s: glam::Vec2,
+    /// The clock the volumetric clouds form and dissolve by (s of the UTC
+    /// day), held while the photo window holds the clouds still.
+    pub cloud_clock_s: f32,
+    /// The cloud kinds drawn now (`env::cloud_layers`).
+    pub cloud_layers: aurora_render::CloudLayers,
+    /// The ground under the clouds (cloud_ground.rs), and when it was
+    /// made.
+    pub cloud_ground: Option<Arc<aurora_render::CloudGround>>,
+    pub cloud_ground_made: Option<Instant>,
     /// Directions of the shown sun and moon (the sky frame's), for their
     /// beacons.
     pub sky_directions: (glam::Vec3, glam::Vec3),
@@ -1498,6 +1512,12 @@ impl World {
             eep: eep_env::EnvSelector::default(),
             env_clock: Instant::now(),
             cloud_scroll: glam::Vec2::ZERO,
+            cloud_wind_km: [0.0; 2],
+            cloud_wind_m_s: glam::Vec2::ZERO,
+            cloud_clock_s: crate::weather::fog::utc_clock(),
+            cloud_layers: aurora_render::CloudLayers::default(),
+            cloud_ground: None,
+            cloud_ground_made: None,
             sky_directions: (glam::Vec3::Z, glam::Vec3::NEG_Z),
             sky_bodies: SkyBodies::default(),
             parcel_name: String::new(),

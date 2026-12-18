@@ -120,7 +120,8 @@ struct FarShaded {
 };
 
 // terrain_color (env.wgsl) without what far away cannot be seen: no detail
-// textures, shadows, wet sand, caustics nor local lights.
+// textures, shadow maps, wet sand, caustics nor local lights; the
+// volumetric clouds' shadow, which reaches past the draw distance, is kept.
 fn far_shade(in: FarOut, dx: vec2<f32>, dy: vec2<f32>) -> FarShaded {
     let albedo = textureSampleGrad(far_pictures, far_sampler, in.uv, i32(in.slot), dx, dy).rgb;
     return far_lit(albedo, normalize(in.normal), in.world_pos, in.clip.xy);
@@ -128,9 +129,10 @@ fn far_shade(in: FarOut, dx: vec2<f32>, dy: vec2<f32>) -> FarShaded {
 
 fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f32>) -> FarShaded {
     var out: FarShaded;
+    let sun = cloud_sun(world_pos);
     if (is_classic_sky()) {
         let a = ll_atmos(world_pos - frame.camera_pos.xyz);
-        let lit = ll_haze(ll_classic_sun_ambient(albedo, n, 1.0, pixel, a) * ll_final_scale(), a);
+        let lit = ll_haze(ll_classic_sun_ambient(albedo, n, sun, pixel, a) * ll_final_scale(), a);
         if (water_fogs_source(world_pos)) {
             out.color = apply_fog_known(lit, world_pos, true);
         } else {
@@ -138,7 +140,7 @@ fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f3
         }
     } else {
         let v = normalize(frame.camera_pos.xyz - world_pos);
-        let lit = shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true);
+        let lit = shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, sun, pixel, true);
         out.color = apply_fog(lit, world_pos);
     }
     out.albedo = albedo;

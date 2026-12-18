@@ -10707,7 +10707,6 @@ ui-options-aurora-ground-feet-help = Sostituisce il posizionamento standard dei 
 ui-options-aurora-animation-clock = Temporizzazione delle animazioni
 ui-options-aurora-animation-clock-experimental = Sperimentale: la riproduzione sincronizzata è ancora in fase di convalida sulla grid per avatar e animesh. Legacy resta il predefinito.
 ui-options-aurora-clouds = Nuvole
-ui-options-aurora-clouds-help = Aurora disegna le nuvole come un volume alle altezze reali delle nuvole, illuminate dal sole del cielo e plasmate dalle impostazioni delle nuvole del cielo: ammassi, strati e basi in ombra invece dello strato piatto del Legacy Viewer. Restano nel cielo e non si possono raggiungere. Richiede una scheda grafica recente.
 ui-options-aurora-clouds-experimental = Sperimentale: nuovo, e lo strato piatto del Legacy Viewer resta il predefinito finché non sarà provato su più schede grafiche.
 ui-options-aurora-clouds-volumetric = Volumetrico
 ui-options-aurora-clouds-flat = Strato piatto

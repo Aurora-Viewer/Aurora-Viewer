@@ -297,6 +297,15 @@ impl<T: Kept> Store<T> {
         }
     }
 
+    /// What is kept of a region if it was read already: unlike [`Store::get`]
+    /// it asks for nothing (several threads may look at once).
+    pub fn peek(&self, cell: Cell) -> Option<Arc<T>> {
+        match self.cells.get(&cell) {
+            Some(Entry::Loaded(h)) => h.clone(),
+            _ => None,
+        }
+    }
+
     /// How many regions something is kept of, of those read.
     pub fn known(&self) -> usize {
         self.cells.values().filter(|e| matches!(e, Entry::Loaded(Some(_)))).count()
