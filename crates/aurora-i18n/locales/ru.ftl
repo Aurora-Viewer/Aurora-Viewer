@@ -15733,3 +15733,5 @@ game-control-action-boom-down = Опустить камеру ↓
 game-control-action-escape = Esc
 picker-local-newest = Сначала новые
 picker-local-name = Имя А–Я
+ui-options-probe-resolution = Разрешение датчиков
+ui-options-probe-resolution-help = Разрешение граней кубической карты датчиков отражений (128, 256 или 512 пикселей; более высокие значения делают отражения на гладком стекле и металле чётче за счёт большего расхода видеопамяти).

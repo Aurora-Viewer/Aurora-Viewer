@@ -82,6 +82,7 @@ macro_rules! each_value {
             ssr,
             reflection_probes,
             probe_count,
+            probe_resolution,
             antialiasing,
             blend_order,
             anisotropy,
@@ -177,6 +178,7 @@ fn photo_maxima() -> Values {
         mirrors: 4,
         reflection_probes: 3,
         probe_count: 256,
+        probe_resolution: 256,
         anisotropy: 16,
         ..crate::graphics_presets::deluxe_v45()
     }
@@ -361,7 +363,8 @@ fn held_bytes(v: &Values, screen: Screen) -> u64 {
     let ground = std::f64::consts::PI * f64::from(v.draw_distance).powi(2) * GROUND_BYTES_PER_M2;
     // HDR colour and depth at a fraction of the screen
     let reflection = |step: u8| (px * f64::from(Settings::reflection_scale(step)).powi(2) * 12.0) as u64;
-    let probes = u64::from(v.probe_count.clamp(8, 256)) * PROBE_BYTES;
+    let probe_scale = (u64::from(crate::settings::probe_resolution_choice(v.probe_resolution)) / 128).pow(2);
+    let probes = u64::from(v.probe_count.clamp(8, 256)) * PROBE_BYTES * probe_scale;
     msaa + shadows + ground as u64 + reflection(v.water_reflections) + reflection(v.mirrors) + probes
 }
 
@@ -394,8 +397,9 @@ pub fn made_bytes(from: &Values, to: &Values, screen: Screen) -> u64 {
             (px * f64::from(Settings::reflection_scale(a)).powi(2) * 12.0) as u64
         }
     };
-    let probes = if from.probe_count != to.probe_count {
-        u64::from(from.probe_count.clamp(8, 256)) * PROBE_BYTES
+    let probes = if from.probe_count != to.probe_count || from.probe_resolution != to.probe_resolution {
+        let probe_scale = (u64::from(crate::settings::probe_resolution_choice(from.probe_resolution)) / 128).pow(2);
+        u64::from(from.probe_count.clamp(8, 256)) * PROBE_BYTES * probe_scale
     } else {
         0
     };

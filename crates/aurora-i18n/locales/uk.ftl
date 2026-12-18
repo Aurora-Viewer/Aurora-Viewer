@@ -15568,3 +15568,5 @@ game-control-action-boom-down = Опускання ↓
 game-control-action-escape = ESC
 picker-local-newest = Спочатку найновіші
 picker-local-name = Назва А–Я
+ui-options-probe-resolution = Роздільна здатність зондів
+ui-options-probe-resolution-help = Роздільна здатність граней кубічної карти зондів відбиття (128, 256 або 512 пікселів; вищі значення роблять відбиття на гладкому склі та металі чіткішими ціною більшого використання відеопам'яті).

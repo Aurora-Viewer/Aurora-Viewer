@@ -15402,3 +15402,5 @@ game-control-action-boom-down = Kamera absenken ↓
 game-control-action-escape = Esc
 picker-local-newest = Neueste zuerst
 picker-local-name = Name A–Z
+ui-options-probe-resolution = Sondenauflösung
+ui-options-probe-resolution-help = Würfelflächenauflösung der Reflexionssonden (128, 256 oder 512 px; höhere Werte schärfen Reflexionen auf glattem Glas und Metall bei höherem Videospeicherbedarf).

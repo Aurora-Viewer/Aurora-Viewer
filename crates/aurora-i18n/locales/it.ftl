@@ -15246,3 +15246,5 @@ game-control-action-boom-down = Braccio ↓
 game-control-action-escape = ESC
 picker-local-newest = Prima i più recenti
 picker-local-name = Nome A–Z
+ui-options-probe-resolution = Risoluzione sonde
+ui-options-probe-resolution-help = Risoluzione delle facce del cubo delle sonde di riflessione (128, 256 o 512 px; valori più alti rendono più nitidi i riflessi su vetro e metallo liscio a fronte di un maggiore uso di memoria video).

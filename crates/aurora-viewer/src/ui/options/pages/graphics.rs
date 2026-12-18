@@ -1477,6 +1477,17 @@ fn reflections_and_water(cx: &mut Cx) {
                 .changed()
             },
         );
+        let probe_res_names: Vec<(u32, String)> = crate::settings::PROBE_RESOLUTIONS
+            .into_iter()
+            .map(|v| (v, tr!("ui-options-texture-resolution-pixels", size = v.to_string())))
+            .collect();
+        let probe_res_choices: Vec<(u32, &str)> = probe_res_names.iter().map(|(v, l)| (*v, l.as_str())).collect();
+        cx.combo(
+            tr!("ui-options-probe-resolution"),
+            tr!("ui-options-probe-resolution-help"),
+            &field!(probe_resolution),
+            &probe_res_choices,
+        );
         cx.row(
             tr!("ui-options-probe-range"),
             tr!("ui-options-probe-range-help"),

@@ -18138,3 +18138,5 @@ import-li-reason-near = ダウンロードの重さで決まっています：�
 import-li-reason-download = ダウンロードの重さで決まっています：表示のためにビューアーが受信するデータです。
 import-li-reason-physics = 物理の重さで決まっています：衝突形状のシミュレーションが重くなっています。
 import-li-levels-head = ダウンロードの重さの内訳
+ui-options-probe-resolution = プローブ解像度
+ui-options-probe-resolution-help = 反射プローブのキューブ面解像度（128、256、または 512 px。高い値ほど滑らかなガラスや金属の反射が鮮明になりますが、ビデオメモリを多く使用します）。

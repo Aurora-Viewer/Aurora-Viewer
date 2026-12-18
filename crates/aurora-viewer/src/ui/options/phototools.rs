@@ -59,7 +59,6 @@
 //!   Legacy renderer); "Show the Current FOV of Viewer Screen" comes with
 //!   the camera position data (a later change of the Aids tab).
 //! - Missing, for later (a renderer or settings change of their own):
-//!   - RenderReflectionProbeResolution: fixed at 128 px (`PROBE_RES`);
 //!   - RenderAvatarLODFactor ("Avi Detail"): no avatar mesh LOD factor;
 //!   - RenderTerrainScale: fixed at 12 m per texture repeat;
 //!   - RenderNormalMapScale ("Texture Bumpiness"): the normals built from
@@ -137,6 +136,7 @@ const REFLECTIONS: &[Row] = &[
     (Page::Graphics, 3, "ssr"),
     (Page::Graphics, 3, "mirrors"),
     (Page::Graphics, 3, "reflection_probes"),
+    (Page::Graphics, 3, "probe_resolution"),
     (Page::Graphics, 3, "probe_range"),
 ];
 

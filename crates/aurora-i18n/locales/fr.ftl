@@ -18454,3 +18454,5 @@ import-li-reason-near = Fixé par le téléchargement : surtout le niveau { $lev
 import-li-reason-download = Fixé par le téléchargement : les données que les viewers chargent pour l’afficher.
 import-li-reason-physics = Fixé par la physique : sa forme de collision est lourde à simuler.
 import-li-levels-head = D’où vient le poids du téléchargement
+ui-options-probe-resolution = Résolution des sondes
+ui-options-probe-resolution-help = Résolution des faces de cube des sondes de réflexion (128, 256 ou 512 px ; des valeurs plus élevées affinent les reflets sur le verre et le métal lisse au prix de plus de mémoire vidéo).

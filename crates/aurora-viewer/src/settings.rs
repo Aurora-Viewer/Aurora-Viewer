@@ -2273,6 +2273,8 @@ pub struct Settings {
     pub reflection_probes: u8,
     /// Reflection probe cube slots (RenderReflectionProbeCount; 8..=256).
     pub probe_count: u32,
+    /// Reflection probe face resolution in pixels (RenderReflectionProbeResolution: 128, 256, or 512).
+    pub probe_resolution: u32,
     /// How far automatic reflection probes are placed around the camera
     /// (m, 32 up to [`DRAW_DISTANCE_MAX`]), within the draw distance. The
     /// Legacy Viewer has no such limit (the draw distance); the largest
@@ -2585,6 +2587,13 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .rev()
         .find(|&c| c <= v)
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
+}
+
+pub(crate) const DEFAULT_PROBE_RESOLUTION: u32 = 256;
+pub(crate) const PROBE_RESOLUTIONS: [u32; 3] = [128, DEFAULT_PROBE_RESOLUTION, 512];
+
+pub(crate) fn probe_resolution_choice(v: u32) -> u32 {
+    PROBE_RESOLUTIONS.into_iter().rev().find(|&c| c <= v).unwrap_or(PROBE_RESOLUTIONS[0])
 }
 
 const SETTINGS_VERSION: u32 = 57;
@@ -3491,6 +3500,7 @@ impl Default for Settings {
             water_reflections: 1,
             reflection_probes: 3,
             probe_count: 256,
+            probe_resolution: DEFAULT_PROBE_RESOLUTION,
             probe_range: 512.0,
             max_complexity: 350_000,
             max_attachment_area: 1000.0,
@@ -4664,6 +4674,7 @@ impl Settings {
         self.render_scale_percent = self.render_scale_percent.clamp(50, 100);
         self.reflection_probes = self.reflection_probes.min(3);
         self.probe_count = self.probe_count.clamp(8, 256);
+        self.probe_resolution = probe_resolution_choice(self.probe_resolution);
         self.probe_range = if self.probe_range.is_finite() {
             self.probe_range.clamp(PROBE_RANGE_MIN, DRAW_DISTANCE_MAX)
         } else {
@@ -5208,6 +5219,7 @@ impl Settings {
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
             probe_slots: self.probe_count.clamp(8, 256),
+            probe_resolution: probe_resolution_choice(self.probe_resolution),
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),

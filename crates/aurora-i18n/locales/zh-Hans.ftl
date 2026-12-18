@@ -15212,3 +15212,5 @@ game-control-action-boom-down = 相机下移 ↓
 game-control-action-escape = Esc
 picker-local-newest = 最新优先
 picker-local-name = 名称 A–Z
+ui-options-probe-resolution = 探针分辨率
+ui-options-probe-resolution-help = 反射探针立方体贴图面分辨率（128、256 或 512 像素；更高的值可使光滑玻璃和金属上的反射更清晰，但会占用更多显存）。

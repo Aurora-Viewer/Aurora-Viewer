@@ -552,6 +552,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.ssr, "normals", Some(u32::from(s.normal_precision)));
     word(true, "probes", Some(u32::from(s.reflection_probes)));
     word(true, "probe-count", Some(s.probe_count));
+    word(true, "probe-resolution", Some(s.probe_resolution));
     word(true, "probe-range", Some(whole(s.probe_range)));
     word(water, "water-fx", None);
     word(water, "water-fx-quality", Some(u32::from(water_quality)));
@@ -1031,6 +1032,7 @@ mod tests {
             normal_precision: 2,
             reflection_probes: 3,
             probe_count: 256,
+            probe_resolution: 256,
             probe_range: 1024.0,
             specular_aa: true,
             blend_order: 5,

@@ -9,3 +9,5 @@
 ### Inherits en-GB, then en.
 
 language-name = English (AU)
+ui-options-probe-resolution = Probe resolution
+ui-options-probe-resolution-help = Cube face resolution of reflection probes (128, 256, or 512 px; higher values sharpen reflections on smooth glass and metal at higher video memory cost).
