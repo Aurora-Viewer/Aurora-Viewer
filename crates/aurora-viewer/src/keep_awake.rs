@@ -119,6 +119,19 @@ fn latest_ask(first: bool, queued: impl Iterator<Item = bool>) -> bool {
     queued.last().unwrap_or(first)
 }
 
+/// A held inhibit is gone: the service has no owner now, or the check
+/// failed (`now` is `None`), or another process owns it than the one that
+/// gave the cookie. An owner not known when the cookie came (`known` is
+/// `None`) is taken from the next check, not counted as lost.
+#[cfg(any(target_os = "linux", test))]
+fn service_lost(known: Option<&str>, now: Option<&str>) -> bool {
+    match (known, now) {
+        (_, None) => true,
+        (Some(known), Some(now)) => known != now,
+        (None, Some(_)) => false,
+    }
+}
+
 /// The spacing of the asks while the system refuses: 5 s, doubled at each
 /// refusal, up to 5 minutes.
 #[derive(Default)]
@@ -237,10 +250,13 @@ mod imp {
 mod imp {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc::{Receiver, Sender, channel};
+    use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+    use std::time::Duration;
 
     const DEST: &str = "org.freedesktop.ScreenSaver";
     const PATH: &str = "/org/freedesktop/ScreenSaver";
+    /// How often a held inhibit is checked: one GetNameOwner on the bus.
+    const CHECK: Duration = Duration::from_secs(30);
 
     /// The inhibit goes through the session bus on a thread of its own: a
     /// slow bus never holds a frame. The service ends an inhibit when the
@@ -283,15 +299,50 @@ mod imp {
     /// The latest ask only (`super::latest_ask`): those queued behind a
     /// slow bus call are stale. A bus or a service that is not there, or a
     /// connection whose Inhibit fails, is looked for again at the next ask.
+    ///
+    /// The service forgets an inhibit when it restarts, and a connection
+    /// that drops takes its inhibit along, with no answer to tell: while it
+    /// holds one, the thread checks every `CHECK` that the service's owner
+    /// is still the one that gave the cookie (`super::service_lost`). If it
+    /// is not, the hold is let go of here, and `KeepAwake`'s retry asks
+    /// again. (A NameOwnerChanged watch would need a second thread or a
+    /// wait on both the bus and the channel, and says nothing of a dropped
+    /// connection.)
     fn run(rx: Receiver<bool>, held: &AtomicBool) {
         let mut bus: Option<zbus::blocking::Proxy<'static>> = None;
         let mut cookie: Option<u32> = None;
-        while let Ok(first) = rx.recv() {
+        // the service's unique name when it gave the cookie
+        let mut owner: Option<String> = None;
+        loop {
+            let first = if cookie.is_some() {
+                match rx.recv_timeout(CHECK) {
+                    Ok(awake) => awake,
+                    Err(RecvTimeoutError::Timeout) => {
+                        let now = bus.as_ref().and_then(service_owner);
+                        if super::service_lost(owner.as_deref(), now.as_deref()) {
+                            log::info!("keep awake: the screen saver service or the bus went away; asking again");
+                            held.store(false, Ordering::Relaxed);
+                            // (closing the connection ends any inhibit left)
+                            (cookie, owner, bus) = (None, None, None);
+                        } else if owner.is_none() {
+                            owner = now;
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
+                }
+            } else {
+                match rx.recv() {
+                    Ok(awake) => awake,
+                    Err(_) => return,
+                }
+            };
             let awake = super::latest_ask(first, rx.try_iter());
             if awake == cookie.is_some() {
                 continue;
             }
             if let Some(c) = cookie.take() {
+                owner = None;
                 held.store(false, Ordering::Relaxed);
                 if let Some(proxy) = &bus
                     && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
@@ -313,6 +364,7 @@ mod imp {
             match proxy.call::<_, _, u32>("Inhibit", &("Aurora Viewer", aurora_i18n::tr!("keep-awake-reason"))) {
                 Ok(c) => {
                     cookie = Some(c);
+                    owner = service_owner(proxy);
                     held.store(true, Ordering::Relaxed);
                 }
                 Err(e) => {
@@ -321,6 +373,14 @@ mod imp {
                 }
             }
         }
+    }
+
+    /// The unique bus name that owns the service now; `None` when it has
+    /// no owner or the call fails (a connection that dropped).
+    fn service_owner(proxy: &zbus::blocking::Proxy<'static>) -> Option<String> {
+        let dbus = zbus::blocking::fdo::DBusProxy::new(proxy.connection()).ok()?;
+        let name = zbus::names::BusName::try_from(DEST).ok()?;
+        dbus.get_name_owner(name).ok().map(|owner| owner.to_string())
     }
 }
 
@@ -458,6 +518,15 @@ mod tests {
         assert!(latest_ask(true, std::iter::empty()));
         assert!(!latest_ask(true, [true, false].into_iter()), "a retry then a blur: let go");
         assert!(latest_ask(false, [true].into_iter()));
+    }
+
+    #[test]
+    fn a_held_inhibit_is_lost_with_its_service_or_its_bus() {
+        assert!(!service_lost(Some(":1.42"), Some(":1.42")), "same owner: still held");
+        assert!(service_lost(Some(":1.42"), Some(":1.97")), "the service restarted");
+        assert!(service_lost(Some(":1.42"), None), "no owner, or the connection dropped");
+        assert!(service_lost(None, None));
+        assert!(!service_lost(None, Some(":1.42")), "an owner unknown at first is learnt");
     }
 
     #[test]
