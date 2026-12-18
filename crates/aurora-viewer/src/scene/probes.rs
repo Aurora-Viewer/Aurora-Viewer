@@ -960,7 +960,7 @@ impl ProbeManager {
                 let moved = (old.origin - p.origin).length() > 0.5 || (old.radius - p.radius).abs() > 0.5;
                 p.slot = old.slot;
                 // a manual probe that moved is drawn again before it shows,
-                // as in the Legacy Viewer. An automatic one keeps showing its
+                // as in the Second Life viewer. An automatic one keeps showing its
                 // capture until the new one replaces it (`refresh`), its
                 // first in line: objects entering a large cell would else
                 // send a wide area to the default probe at each scan. Its
@@ -971,6 +971,12 @@ impl ProbeManager {
                 p.complete = old.complete && (!moved || p.kind == 0.0);
                 p.last_update = if moved && p.kind != 0.0 { None } else { old.last_update };
                 p.fade = if p.complete { old.fade } else { 0.0 };
+                // a capture in progress holds faces drawn at the old place:
+                // drop it, so the probe starts over at its first face in the
+                // new place instead of finishing a cube from two positions
+                if moved && p.kind != 0.0 && self.updating.is_some_and(|u| u.key == Some(k)) {
+                    self.updating = None;
+                }
             }
             next.insert(k, p);
         }
@@ -1692,6 +1698,52 @@ mod tests {
         // and one no scan finds goes at once
         m.commit(ScanPass::default(), &world, now);
         assert!(!m.probes.contains_key(&Key::Object(id)));
+    }
+
+    #[test]
+    fn a_capture_in_progress_of_a_moved_manual_probe_starts_over() {
+        let world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let now = Instant::now();
+        let mut m = ProbeManager::default();
+        let id = Uuid::from_u128(11);
+        let key = Key::Object(id);
+        let manual = |x: f32| Probe {
+            kind: 1.0,
+            ..cell_probe(Vec3::new(x, 0.0, 0.0), 5.0, false)
+        };
+        m.probes.insert(
+            key,
+            Probe {
+                complete: true,
+                slot: Some(2),
+                fade: 1.0,
+                last_update: Some(now),
+                ..manual(0.0)
+            },
+        );
+        let pass = |x: f32| ScanPass {
+            found: [(key, manual(x))].into_iter().collect(),
+            ..Default::default()
+        };
+        // a refresh two faces in, at the old place
+        m.updating = Some(Updating::start(Some(key), false, false).next().next());
+        // still in place: the capture in progress goes on
+        m.commit(pass(0.0), &world, now);
+        assert_eq!(m.updating.map(|u| u.face), Some(2));
+        // moved: the capture in progress is dropped, not finished
+        m.commit(pass(3.0), &world, now);
+        assert!(m.updating.is_none());
+        assert!(!m.probes[&key].complete);
+        // and the next capture starts over at the first face, in the new place
+        m.default_complete = true;
+        m.default_last = Some(now);
+        let c = m
+            .next_capture(&[key], Vec3::ZERO, now, 1.0)
+            .expect("the moved probe, captured again");
+        assert_eq!(c.slot, 2);
+        assert_eq!(c.face, 0);
+        assert_eq!(c.origin, Vec3::new(3.0, 0.0, 0.0));
+        assert!(!c.finish);
     }
 
     #[test]
