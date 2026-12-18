@@ -25,6 +25,8 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, COF version synced before a
+//     rebake) and Ansariel Hiller (FS:Ansariel, as a coroutine)
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only

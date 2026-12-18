@@ -365,7 +365,7 @@ impl LocalBakes {
             }
             scene.textures.note_usage(&texture, f32::MAX);
             self.wanted.insert(texture);
-            let source = scene.textures.preview_source(&texture);
+            let source = scene.textures.bake_source(&texture);
             ready &= source.bake_ready(texture);
             sources.insert(texture, source);
         }
@@ -505,7 +505,7 @@ fn compose_all(
     generation: u64,
     lib: &crate::scene::avatar::AvatarLibrary,
     values: Vec<Wearable>,
-    sources: HashMap<Uuid, crate::scene::textures::PreviewSource>,
+    sources: HashMap<Uuid, crate::scene::textures::BakeSource>,
     compose: &HashSet<usize>,
     tx: &crossbeam_channel::Sender<Reply>,
 ) -> Result<(), String> {

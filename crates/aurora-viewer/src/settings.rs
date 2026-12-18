@@ -38,6 +38,22 @@
 //   newview/skins/default/xui/en/panel_volume_pulldown.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (FS:Ansariel, about 40 options),
+//     PanteraPolnocy (FS:PP, menu, IM and notice options), Cinder Roxley
+//     (FS:CR, flashing, mini-map, names, pose stand, stream list and
+//     timestamp options), Beq Janus (FS:Beq, turn speed, rigged alpha
+//     debug, environment and teleport options; sounds auto-unmute after a
+//     patch by Rebecca Ashbourne), Liny Odell (FS:LO, home page, chat
+//     window, Growl and teleport cancel options), Hecklezz (FS:TJ, help
+//     buttons and IM opacity), minerjr (FS:minerjr, floating text
+//     background), Kadah Coba (FS:KC, object IM flash, group notices in the
+//     IM log), Zi Ree (FS:Zi, default Bento pose), Tonya Souther (FS:TS,
+//     legacy names in tags), Selo Jacobus (FIRE-2434, unnamed objects
+//     marked), Tinker (FS:TP, outfit list sort order), Holy Gavenkrantz
+//     (patch provided, optional gesture completion), Satomi Ahn (patch
+//     provided, name prediction), Zwagoth Klaar (patch provided, large
+//     surface protection) and Arrehn Oberlander (FIRE-713, that protection
+//     off by default)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -4743,7 +4759,30 @@ impl Settings {
         self.save_interface_account();
         let copy = self.to_saved();
         let path = Self::path();
-        crate::saves::replace(path.clone(), move || copy.write_owed(&OWED, &path));
+        crate::saves::replace(path.clone(), move || {
+            copy.write_owed(&OWED, &path);
+        });
+    }
+
+    /// [`save`](Self::save), in turn on the file's save queue and never
+    /// dropped by a newer save, then `then` once the settings are on the
+    /// disk; never when their write was refused (kept owed, tried again
+    /// later), so that what `then` would let go of stays (safe_graphics.rs:
+    /// the settings kept aside go once the ones they gave back are saved).
+    pub fn save_then(&self, then: impl FnOnce() + Send + 'static) {
+        self.save_autoresponse_account();
+        self.save_interface_account();
+        self.to_saved().write_in_turn(&OWED, Self::path(), then);
+    }
+
+    /// `self`, a copy from `to_saved`, written to `path` by
+    /// [`save_then`](Self::save_then)'s rule, a refused write kept in `owed`.
+    pub(crate) fn write_in_turn(self, owed: &'static crate::save_retry::OwedFiles, path: PathBuf, then: impl FnOnce() + Send + 'static) {
+        crate::saves::in_turn(path.clone(), move || {
+            if self.write_owed(owed, &path) {
+                then();
+            }
+        });
     }
 
     /// `save`, with the view angle `fov` (radians) written as the user's
@@ -4853,11 +4892,17 @@ impl Settings {
     /// nothing to write again (LLControlGroup::saveToFile,
     /// indra/llxml/llcontrol.cpp): Aurora's own, as for the other files of
     /// `save_retry`.
-    fn write_owed(&self, owed: &'static crate::save_retry::OwedFiles, path: &Path) {
-        if let Some(bytes) = self.saved_bytes()
-            && let Err(e) = owed.write(path, bytes)
-        {
-            log::warn!("cannot save settings ({e}): kept, tried again later");
+    /// Whether the file was written now.
+    fn write_owed(&self, owed: &'static crate::save_retry::OwedFiles, path: &Path) -> bool {
+        let Some(bytes) = self.saved_bytes() else {
+            return false;
+        };
+        match owed.write(path, bytes) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!("cannot save settings ({e}): kept, tried again later");
+                false
+            }
         }
     }
 

@@ -1058,9 +1058,8 @@ pub struct App {
     suitcase_ask: Option<SuitcaseAsk>,
     /// The question was answered: the next teleport goes without it.
     suitcase_passed: bool,
-    /// External web link waiting for the warning's answer, with the state of
-    /// its "Do not warn me again" box and, for a dangerous link, the reason.
-    url_confirm: Option<(String, bool, Option<&'static str>, crate::link_trust::BrowserEntryPoint)>,
+    /// External web link waiting for the warning's answer.
+    url_confirm: Option<context_menu::UrlConfirm>,
     /// The open CouldNotTeleportReason popup: the reason as worded and its
     /// Hypergrid explanation, both settled when the failure arrived.
     tp_failure_popup: Option<(String, Option<&'static str>)>,
@@ -1646,6 +1645,9 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    /// The login card's Use waiting for the settings it replaces to be kept
+    /// aside (app/safe_graphics.rs).
+    safe_graphics: safe_graphics::Job,
     /// The stream list being exported or imported (app/stream_list.rs).
     stream_list: stream_list::Job,
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
@@ -3015,6 +3017,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
                 let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
@@ -8584,6 +8587,13 @@ impl App {
         for (_, key) in std::mem::take(&mut self.login_form.store_saves) {
             self.password_save_refused(key);
         }
+        // the saves' wait at exit (below): a disk that does not answer
+        // keeps the viewer 5 s at most (#3466), the answer of a safe
+        // graphics Use or Restore chosen just before included, so that the
+        // settings saved are the ones it gives (its steps written here when
+        // the system gives no save thread, as the saves' wait does)
+        let saves_wait = Duration::from_secs(5);
+        let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -8600,8 +8610,9 @@ impl App {
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
-        // (#3466: a minute in the inventory cache's write)
-        crate::saves::wait(Duration::from_secs(5));
+        // (#3466: a minute in the inventory cache's write), the safe
+        // graphics' wait above included
+        crate::saves::wait(saves_wait.saturating_sub(spent));
         // the settings, an edit of the account list or a dictionary word
         // whose write was refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
@@ -12491,6 +12502,9 @@ impl App {
         }
         self.options_ui.media_pack = self.plugin_pack.state();
         ui::web_view::set_plugins_status(&self.egui_ctx, self.plugin_pack.state());
+        // the new windows of the built-in browsers' pages: in the world only,
+        // where their warnings and windows are drawn (not the sign-up window's)
+        ui::web_view::set_new_windows_open(&self.egui_ctx, matches!(self.screen, Screen::World));
         // the media filter's list in the preferences: the account's while
         // logged in, and the changes made there
         for edit in std::mem::take(&mut self.options_ui.media_filter_edits) {
@@ -18827,6 +18841,9 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // a Use whose backup is written takes effect, and the forced safe
+        // graphics' answers settle the card, before the next choice
+        self.poll_safe_graphics();
         match a.login {
             LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
@@ -20033,7 +20050,7 @@ impl App {
 
     /// LLMediaCtrl::handleKeyHere / handleUnicodeCharHere: the clicked page
     /// receives keys before chat, gestures or viewer commands.
-    fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    fn focused_web(&mut self) -> Option<&mut ui::web_view::WebView> {
         self.signup_ui
             .focused_web()
             .or_else(|| self.profile_ui.focused_web())
@@ -23740,13 +23757,20 @@ impl App {
                 if closed {
                     self.tp_failure_popup = None;
                 }
-                if let Some((url, dont_warn, danger, entry)) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, url, dont_warn, *danger)
+                if let Some(ask) = self.url_confirm.as_mut()
+                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, &ask.url, &mut ask.dont_warn, ask.danger, ask.launch)
+                    && let Some(ask) = self.url_confirm.take()
                 {
-                    let (url, dont_warn, entry) = (url.clone(), *dont_warn, *entry);
-                    self.url_confirm = None;
+                    let context_menu::UrlConfirm {
+                        url,
+                        dont_warn,
+                        entry,
+                        launch,
+                        ..
+                    } = ask;
                     if yes {
-                        if dont_warn {
+                        // (the system browser's question has no such box)
+                        if dont_warn && !launch {
                             self.settings.warn_external_links = false;
                             self.settings.save();
                         }
@@ -25148,6 +25172,10 @@ impl ApplicationHandler for App {
         // Build dense offline shirts while the graphics device starts.
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
+        // `--safe`: the safe graphics before the renderer opens (#2637)
+        if crate::cli::get().safe {
+            self.safe_graphics_from_command_line();
         }
         let created = self.open_renderer(&window);
         let renderer = match created {
@@ -28870,10 +28898,10 @@ impl ApplicationHandler for App {
         };
         // Tab navigates the focused browser's fields. Giving the press to
         // egui as well would focus a viewer widget and steal the next key.
+        // A dialog over the page keeps Tab, for its buttons (`keyboard_taken`).
         let web_tab = bound_key == Some(KeyCode::Tab)
             && self.web_has_focus()
-            && !self.egui_ctx.egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(&self.egui_ctx)
+            && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
         let lens_shortcut = matches!(bound_key, Some(code)
@@ -29294,7 +29322,7 @@ impl ApplicationHandler for App {
                         let _ = self.settings.keybinds.update_held_input(&mut self.down, &input, pressed, mods);
                     }
                     // Releases always go through so keys never get stuck.
-                    let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
+                    let typing = ui::web_view::keyboard_taken(&self.egui_ctx);
                     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                     let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
                     if !pressed && let Some(key) = gesture_key {
@@ -29338,13 +29366,19 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web {
+                    // (a press sent to the page counts as a click on it for
+                    // the new windows it may open, `WebView::key_sent`)
+                    if let Some(w) = web
+                        && let Some(p) = w.key_target(typing, code, pressed)
+                    {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
-                        if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
-                            || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
-                            || pressed
-                        {
+                        let edit = crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods);
+                        let sent = edit.unwrap_or_else(|| {
+                            crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
+                        });
+                        w.key_sent(code, pressed, ke.repeat, sent);
+                        if edit.is_some() || sent || pressed {
                             return;
                         }
                     }
