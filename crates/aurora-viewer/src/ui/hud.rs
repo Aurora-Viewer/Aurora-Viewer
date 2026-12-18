@@ -303,10 +303,14 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
 /// cover each other slide apart, the nearer one staying on its avatar: the
 /// plates' rule (`nameplate::declutter`). `tags` come far first, as drawn, and
 /// the answer is in the same order.
-fn classic_apart<'a>(ctx: &egui::Context, tags: impl DoubleEndedIterator<Item = (Pos2, &'a [(String, Color32, f32)])>) -> Vec<f32> {
-    let natural: Vec<Option<egui::Rect>> = tags
+fn classic_apart<'a>(
+    bounds: egui::Rect,
+    ctx: &egui::Context,
+    tags: impl DoubleEndedIterator<Item = (Pos2, &'a [(String, Color32, f32)], Option<egui::Vec2>)>,
+) -> Vec<f32> {
+    let natural: Vec<Option<super::nameplate::declutter::Card>> = tags
         .rev()
-        .map(|(sp, lines)| {
+        .map(|(sp, lines, bubble)| {
             let (mut h, mut wide) = (0.0f32, 0.0f32);
             for (t, c, s) in lines {
                 let g = super::bidi::no_wrap(ctx, t.clone(), FontId::proportional(*s), *c);
@@ -314,14 +318,14 @@ fn classic_apart<'a>(ctx: &egui::Context, tags: impl DoubleEndedIterator<Item = 
                 wide = wide.max(g.size().x);
             }
             let w = wide + 12.0 + super::voice_tag::TAG_EXTRA_WIDTH;
-            Some(egui::Rect::from_min_size(
-                Pos2::new(sp.x - w * 0.5, sp.y - h - 3.0),
-                egui::vec2(w, h + 6.0),
-            ))
+            Some(super::nameplate::declutter::Card {
+                rect: egui::Rect::from_min_size(Pos2::new(sp.x - w * 0.5, sp.y - h - 3.0), egui::vec2(w, h + 6.0)),
+                bubble,
+            })
         })
         .collect();
     let mut lifts = Vec::new();
-    super::nameplate::declutter::separate(&natural, None, &mut lifts);
+    super::nameplate::declutter::separate(&natural, None, bounds, &mut lifts);
     lifts.reverse();
     lifts
 }
@@ -871,6 +875,7 @@ pub fn draw(
                     None if world.profiles.get(&id).is_some_and(|pr| pr.sl_image.is_nil()) => Picture::None,
                     None => Picture::Wanted,
                 };
+                let bubble_size = bubble.as_ref().map(|b| b.size);
                 if let Some(bubble) = bubble {
                     plate_bubbles.insert(id, bubble);
                 }
@@ -897,6 +902,7 @@ pub fn draw(
                     voice: in_voice.filter(|_| audio.world_voice_visualizer(id == world.agent_id, world.calls.active.is_some(), false)),
                     loading: loading.and_then(|l| l.get(&id).copied()),
                     picture,
+                    bubble: bubble_size,
                 });
                 continue;
             }
@@ -1093,7 +1099,11 @@ pub fn draw(
     let opacity = bubbles.as_ref().map_or(0.0, |b| b.opacity);
     // tags that would cover each other slide apart, the nearer one staying on
     // its avatar (the plates' rule, `nameplate::declutter`)
-    let apart = classic_apart(painter.ctx(), tags.iter().map(|t| (t.1, t.2.as_slice())));
+    let apart = classic_apart(
+        painter.clip_rect(),
+        painter.ctx(),
+        tags.iter().map(|t| (t.1, t.2.as_slice(), t.8.as_ref().map(|b| b.size))),
+    );
     for (i, (d, sp, lines, in_voice, progress, avatar, at, alpha, bubble)) in tags.into_iter().enumerate() {
         // the scene hides what it has in front of this point; frame
         // generation follows the avatar's tag from frame to frame
@@ -1231,12 +1241,21 @@ mod tests {
         let lines = vec![("Eden".to_string(), Color32::WHITE, 13.0)];
         let spot = Pos2::new(400.0, 300.0);
         let aside = Pos2::new(900.0, 300.0);
+        let screen = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1600.0, 900.0));
         let (mut together, mut apart) = (Vec::new(), Vec::new());
         // (fonts exist only inside a frame)
         crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
             // far first, as drawn
-            together = classic_apart(ui.ctx(), [(spot, lines.as_slice()), (spot, lines.as_slice())].into_iter());
-            apart = classic_apart(ui.ctx(), [(aside, lines.as_slice()), (spot, lines.as_slice())].into_iter());
+            together = classic_apart(
+                screen,
+                ui.ctx(),
+                [(spot, lines.as_slice(), None), (spot, lines.as_slice(), None)].into_iter(),
+            );
+            apart = classic_apart(
+                screen,
+                ui.ctx(),
+                [(aside, lines.as_slice(), None), (spot, lines.as_slice(), None)].into_iter(),
+            );
         }));
         assert_eq!(together.len(), 2);
         assert!(together[0] > 10.0, "the far tag rises: {together:?}");
@@ -1727,11 +1746,12 @@ mod tests {
             }
             let near: HashSet<_> = all.keys().copied().filter(|id| distance(id) < 45.0).collect();
             assert!(!near.is_empty() && near.len() < all.len(), "fixture: near and far residents");
-            // the tags rise above their bubbles
+            // the tag rises above its bubble. Only the nearest is measured: it
+            // is placed first by the rule that keeps tags apart, which moves
+            // the others up or down as their neighbours need
             let raised = frame(&settings, Some(&chat), 1.0);
-            for id in &near {
-                assert!(raised[id].bottom() < all[id].bottom() - 10.0, "classic={classic}");
-            }
+            let nearest = near.iter().min_by(|a, b| distance(a).total_cmp(&distance(b))).expect("a near tag");
+            assert!(raised[nearest].bottom() < all[nearest].bottom() - 10.0, "classic={classic}");
             // the name tags off, then near enough only, then expired
             settings.show_own_name_tag = false;
             settings.show_friend_name_tags = false;

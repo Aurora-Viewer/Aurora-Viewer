@@ -161,6 +161,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, jiggle: bool, click_combo: bool, sti
         voice: None,
         loading: None,
         picture: Picture::None,
+        bubble: None,
     };
     let icons = crate::ui::icons::Icons::default();
     let env = paint::Env::new(ui.painter(), p, &icons, now);
