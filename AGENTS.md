@@ -1015,8 +1015,9 @@ review comment, read its findings and answer each one in its thread.
 Its review shows as the `CodeRabbit` check of the PR, pending until its
 review of the last push is posted. `gh pr checks <n> --watch --required`
 (section 8, step 8) does not wait for it: look for it in `gh pr checks <n>`
-once CI is done. When it has reported, its threads are read with the
-rest; you do not hold a ready PR back only to wait for it.
+once CI is done. Its open threads are read and answered whatever that
+check says, those of earlier pushes included; you do not hold a ready PR
+back only to wait for a review still running.
 
 - `./scripts/review-threads.ps1 -Pr <n>` lists its open threads, `-Show
   <id>` reads one whole.
@@ -1034,7 +1035,7 @@ rest; you do not hold a ready PR back only to wait for it.
   disagree. A finding you are unsure of (it may be right, and only a test
   or your human can tell) goes to your human. Never ask it to approve.
 - Each push starts a new review and can open new threads: list them again
-  before your review comment if its check of the last push is done.
+  just before your review comment.
   `merge-pr.ps1` ties the merge to the head it starts from and turns the
   auto-merge off if a push comes while it waits. If its check says
   "Review paused", comment `@coderabbitai resume` before your next push.
