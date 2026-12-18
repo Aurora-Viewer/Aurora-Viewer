@@ -4174,6 +4174,24 @@ pub(crate) fn toolbar_row(
     row: &Row,
     action: &mut BarAction,
 ) -> Vec<egui::Rect> {
+    toolbar_row_dyn(ui, p, icons, buttons, &look, toolbar, panels, mic, row, action)
+}
+
+/// `toolbar_row` for every bar: one copy, not one per `look`
+/// (`widgets::dyn_body`).
+#[allow(clippy::too_many_arguments)]
+fn toolbar_row_dyn(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    buttons: &[crate::ui::skin::ToolButton],
+    look: &dyn Fn(&crate::ui::skin::ToolButton) -> ButtonLook,
+    toolbar: &mut super::toolbar::ToolbarUi,
+    panels: &mut Panels,
+    mic: &mut MicButton,
+    row: &Row,
+    action: &mut BarAction,
+) -> Vec<egui::Rect> {
     let ctx = ui.ctx().clone();
     let look = |button: &super::skin::ToolButton| {
         let mut resolved = look(button);

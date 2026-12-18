@@ -19181,6 +19181,38 @@ themselves: none of them is a test setting to choose by hand.
   layout chosen for the whole process): the outer test sets it on the child
   and reads its result.
 
+### Compile cost
+
+`python scripts/compile-cost.py` (`python3` on Linux and macOS) counts the
+LLVM IR of the viewer crate per Rust function, as cargo-llvm-lines does,
+with nothing to install. It builds the crate once with `cargo rustc …
+--emit=llvm-ir -Cno-prepopulate-passes` (the link then fails, which is
+expected), groups the copies of each generic function by their source line,
+and writes `target/compile-cost/ir-report.txt`: the IR by codegen unit, by
+crate, by source file, by function with all its copies, and this
+repository's generic functions on their own. The IR files (several GB) are
+deleted once read.
+
+- `--release --features xr-static-loader` counts what a release build
+  compiles; the default is the `dev` profile. Copies are the same in both,
+  lines differ a little: compare runs of the same profile.
+- `--compare <folder>` sets the run against an earlier one (a copy of its
+  `target/compile-cost`): lines, copies, and the functions that moved most.
+- A release run takes the build gate's slot like any build, about 20 GB of
+  memory and 7 GB of disk while it runs.
+- One run at a time in a worktree: a run deletes the profile's IR files
+  before it builds. `--keep` keeps them, and `--parse-only` reads them again,
+  only those of a build that reached the link.
+- The folders follow Cargo's target folder (`target/` unless
+  `CARGO_TARGET_DIR` moves it), and its `<triple>/` folder when a Cargo
+  build target is set.
+- `python scripts/test-compile-cost.py` tests the script on small IR samples
+  and a stand-in for cargo, in about a second, without a build: run it after
+  a change to the script.
+
+What to do with the list: AGENTS.md, section 5, "A helper generic over a
+closure is a thin shell".
+
 ## Profiling
 
 With `AURORA_PROFILE=1`, each `perf summary` line covers one second. Two

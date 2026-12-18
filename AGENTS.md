@@ -635,6 +635,19 @@ Before each significant commit, and always before the PR:
   verifies it: a test (`ui/frame_output_guard.rs`) fails on a frame whose
   output is dropped. A call that is right for a reason the test cannot see
   is declared with the comment `// frame-guard: the reason`.
+- **A helper generic over a closure is a thin shell.** Every closure is a
+  type of its own, and the compiler copies a generic function, with the
+  generic code it calls, once per closure it is given: in December 2026,
+  83 % of the viewer crate's LLVM IR was in functions compiled more than
+  once, one `Floater::show` per window, one `Cx::draw_row` per Preferences
+  row, which is where the time of a release build goes. A helper that many
+  places call with a closure (a window, a dialog, a menu, a row, a section)
+  keeps a small generic shell that hands the closure to one non-generic
+  body, as `&mut dyn FnMut` (`widgets::dyn_body`, `widgets::dyn_once`; see
+  `Floater::show`, `Cx::row_with`, `menu::context_menu`). A short function,
+  or one with few callers, stays as it is. `python scripts/compile-cost.py`
+  lists the functions with the most copies
+  ([docs/TESTING.md](docs/TESTING.md#compile-cost)).
 - **Up-to-date dependencies**: we use the latest versions (stable Rust,
   crates). A new dependency must be maintained, under a GPL v3 compatible
   licence (MIT, Apache-2.0, BSD, MPL-2.0, LGPL…), and justified in the PR.
