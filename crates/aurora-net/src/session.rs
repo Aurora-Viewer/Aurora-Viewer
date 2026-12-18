@@ -893,12 +893,17 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                     Some(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
                         handle, local_id, item_id, folder_id, progress: Some(progress),
                     })) => {
-                        paced_moves.enqueue(
-                            handle, progress, s.task_move_circuit(handle), s.logout_started.is_some(),
-                            NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
-                                handle, local_id, item_id, folder_id, progress: None,
-                            }), woke,
-                        );
+                        let main_region = s.main.and_then(|addr| s.sims.get(&addr)).map(|sim| sim.handle);
+                        if !progress.accepts_main_region(main_region) {
+                            progress.interrupt(crate::build::TaskMoveInterruption::CircuitChanged);
+                        } else {
+                            paced_moves.enqueue(
+                                handle, progress, s.task_move_circuit(handle), s.logout_started.is_some(),
+                                NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                                    handle, local_id, item_id, folder_id, progress: None,
+                                }), woke,
+                            );
+                        }
                     }
                     Some(c) => s.on_command(c),
                     None => break,

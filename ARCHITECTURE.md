@@ -4398,8 +4398,11 @@ arrivals). The viewer logs the terminal state, requested, received and
 dispatched counts and elapsed time separately; logout ends observation.
 Single-item transfers retain their existing immediate request path.
 A stalled copy requests a fresh destination snapshot every ten seconds;
-sixty seconds without exceeding the previous arrival high-water mark ends the transfer with received and dispatched
-counts. Ambiguous items are not resent. Confirmed no-copy moves are removed
+sixty seconds without a new receipt ends the transfer. Receipt counts only
+increase, even when a resident moves an item out of the destination. Copy and
+wear checks the folder's current items before wearing. A failed refresh of an
+existing destination can be retried within the same inactivity limit.
+Ambiguous items are not resent. Confirmed no-copy moves are removed
 from both local contents lists at each completed batch, with a final
 simulator source readback. The Second Life viewer's `move_task_inventory_callback`
 (indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
@@ -4408,7 +4411,8 @@ Aurora's pacing, readback, inactivity stop and same-source duplicate refusal
 (#5250). Folder creation has its own bounded wait; late
 creation replies cannot start a timed-out transfer. Queued copies report that
 they are waiting. Inventory feedback changes from pending to success/error, then expires
-after five seconds; request IDs keep older copies from replacing newer feedback.
+after five seconds. Per-request notices retain active copy progress while an
+overlapping copy displays its result.
 `app/inventory.rs` checks the permissions again before the
 `MoveTaskInventory` message, with two persistent warning preferences
 (ordinary object or object containing scripts).

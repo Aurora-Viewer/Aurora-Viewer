@@ -18,6 +18,7 @@ use aurora_msg::{IncomingPacket, Msg, field_str, msgs::*, str_field};
 use std::{
     collections::HashMap,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -27,8 +28,20 @@ const MAX_FILE: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct TaskRequests {
     pending: HashMap<Uuid, (SocketAddr, Instant)>,
+    caps: HashMap<Uuid, Arc<parking_lot::Mutex<bool>>>,
     xfers: HashMap<u64, TaskXfer>,
 }
+impl TaskRequests {
+    fn replace_request(&mut self, object: Uuid) {
+        self.caps.retain(|_, request| Arc::strong_count(request) > 1);
+        if let Some(previous) = self.caps.remove(&object) {
+            *previous.lock() = false;
+        }
+        self.pending.remove(&object);
+        self.xfers.retain(|_, xfer| xfer.object != object);
+    }
+}
+
 struct TaskXfer {
     object: Uuid,
     /// ReplyTaskInventory serial of the listing.
@@ -175,9 +188,12 @@ impl Session<'_> {
 
     pub(super) fn request_task_inventory(&mut self, handle: u64, local_id: u32, object: Uuid) {
         let Some(addr) = self.sim_for_handle(handle) else { return };
+        self.tasks.replace_request(object);
         if let Some(url) = self.sims.get(&addr).and_then(|s| s.caps.get("RequestTaskInventory")).cloned() {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
+            let current = Arc::new(parking_lot::Mutex::new(true));
+            self.tasks.caps.insert(object, Arc::clone(&current));
             tokio::spawn(async move {
                 let result = async {
                     let mut url = reqwest::Url::parse(&url)
@@ -219,7 +235,10 @@ impl Session<'_> {
                     Ok((serial, items)) => (serial, Ok(items)),
                     Err(e) => (None, Err(e)),
                 };
-                let _ = events.send(NetEvent::TaskInventory { object, serial, result });
+                // Order publication against a newer request for this object.
+                if *current.lock() {
+                    let _ = events.send(NetEvent::TaskInventory { object, serial, result });
+                }
             });
         } else {
             if self.tasks.pending.len() >= 32 {
@@ -374,4 +393,19 @@ mod tests {
         assert_eq!(xfer().append(LAST, &[1, 0, 0, 0, b'a', b'b']), Some(Err(())));
         assert_eq!(xfer().append(0, &((MAX_FILE + 1) as u32).to_le_bytes()), Some(Err(())));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn replacing_task_inventory_request_retires_only_the_previous_listing_for_that_object() {
+    let mut requests = TaskRequests::default();
+    let object = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let previous = Arc::new(parking_lot::Mutex::new(true));
+    let unrelated = Arc::new(parking_lot::Mutex::new(true));
+    requests.caps.insert(object, Arc::clone(&previous));
+    requests.caps.insert(other, Arc::clone(&unrelated));
+    requests.replace_request(object);
+    assert!(!*previous.lock());
+    assert!(*unrelated.lock());
 }

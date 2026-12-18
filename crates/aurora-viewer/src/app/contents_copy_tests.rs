@@ -135,7 +135,7 @@ fn fixture(wear: bool) -> (PendingCopy, Inventory, Instant) {
         },
         wear: wear.then_some(WearMode::Append),
     };
-    let mut copy = PendingCopy::new(Uuid::from_u128(102), folder, &request, now);
+    let mut copy = PendingCopy::new(Uuid::from_u128(102), folder, &request, now, None);
     copy.activate(now);
     let batch = copy.batch().unwrap();
     record_dispatched(&mut copy, &batch, now);
@@ -180,10 +180,10 @@ fn contents_copy_waits_for_actual_records_and_matches_types_and_duplicate_names(
         // A duplicated row/UUID is not a second received copy.
         inv.folders.get_mut(&folder).unwrap().items.push(Uuid::from_u128(201));
         assert_eq!(copy.poll(&inv, now), CopyState::Pending);
-        assert_eq!(copy.arrived, 2);
+        assert_eq!(copy.confirmed, 2);
         receive(&mut inv, folder, 205, "Instructions", 7, 7);
         assert_eq!(copy.poll(&inv, now), CopyState::Complete);
-        assert_eq!(copy.arrived, 3);
+        assert_eq!(copy.confirmed, 3);
         assert_eq!(copy.wear.is_some(), wear);
     }
 }
@@ -206,12 +206,12 @@ fn contents_copy_never_confirms_unloaded_missing_or_failed_folders_and_times_out
     let outcomes = copies.poll(&inv, now + COPY_TIMEOUT);
     assert_eq!(outcomes.len(), 1);
     assert_eq!(outcomes[0].1, CopyState::Timeout);
-    assert_eq!(outcomes[0].0.arrived, 1);
+    assert_eq!(outcomes[0].0.confirmed, 1);
     assert!(copies.poll(&inv, now + COPY_TIMEOUT).is_empty());
     inv.folders.get_mut(&folder).unwrap().state = FetchState::Fetching;
     assert_eq!(copy.poll(&inv, now), CopyState::Pending);
     inv.failed(&[folder]);
-    assert_eq!(copy.poll(&inv, now), CopyState::Unavailable);
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
     inv.folders.remove(&folder);
     assert_eq!(copy.poll(&inv, now), CopyState::Unavailable);
 }
@@ -220,7 +220,7 @@ fn contents_copy_never_confirms_unloaded_missing_or_failed_folders_and_times_out
 fn contents_copy_completion_is_emitted_once_and_keeps_independent_requests_separate() {
     let (first, mut inv, now) = fixture(false);
     let folder = first.folder;
-    let mut second = PendingCopy::new(Uuid::from_u128(103), Uuid::from_u128(104), &first.source, now);
+    let mut second = PendingCopy::new(Uuid::from_u128(103), Uuid::from_u128(104), &first.source, now, None);
     second.activate(now);
     let batch = second.batch().unwrap();
     record_dispatched(&mut second, &batch, now);
@@ -273,6 +273,8 @@ fn an_unanswered_folder_creation_reports_timeout_once_and_retains_ownership_of_a
             folder: Uuid::from_u128(303),
             since: now,
             timed_out: false,
+            main_region: None,
+            region_changed: false,
         },
     );
     assert!(copies.expired_folders(now + COPY_TIMEOUT - Duration::from_millis(1)).is_empty());
@@ -297,7 +299,7 @@ fn large_copy(count: usize) -> (PendingCopy, Inventory, Instant) {
             ..Default::default()
         })
         .collect();
-    let mut copy = PendingCopy::new(small.request, small.folder, &source, now);
+    let mut copy = PendingCopy::new(small.request, small.folder, &source, now, None);
     copy.activate(now);
     (copy, inv, now)
 }
@@ -319,7 +321,7 @@ fn contents_copy_large_transfer_queues_every_request_once_without_refills() {
     let time = now + Duration::from_millis(4 * 5506);
     assert_eq!(copy.progress.dispatched(), 5506);
     assert_eq!(copy.poll(&inv, time), CopyState::Pending);
-    assert_eq!(copy.arrived, 0);
+    assert_eq!(copy.confirmed, 0);
     assert!(copy.batch().is_none());
     for item in &batch.items {
         receive(&mut inv, copy.folder, 10000 + item.item_id.as_u128(), &item.name, 7, 7);
@@ -335,12 +337,12 @@ fn contents_copy_stalled_batch_is_reconciled_without_resending_or_counting_unsen
     record_dispatched(&mut copy, &batch, now);
     receive(&mut inv, copy.folder, 20000, "Item 31", 7, 7);
     assert_eq!(copy.poll(&inv, now), CopyState::Pending);
-    assert_eq!(copy.arrived, 0);
-    assert!(!copy.reconcile_due(now + COPY_RECONCILE - Duration::from_millis(1)));
-    assert!(copy.reconcile_due(now + COPY_RECONCILE));
+    assert_eq!(copy.confirmed, 0);
+    assert!(!copy.reconcile_due(now + COPY_RECONCILE - Duration::from_millis(1), false));
+    assert!(copy.reconcile_due(now + COPY_RECONCILE, false));
     assert!(copy.batch().is_none());
     copy.last_read = Some(now + COPY_RECONCILE);
-    assert!(!copy.reconcile_due(now + COPY_RECONCILE));
+    assert!(!copy.reconcile_due(now + COPY_RECONCILE, false));
     inv.mark_unread([copy.folder]);
     inv.request(copy.folder);
     assert_eq!(inv.queue, [(copy.folder, false)]);
@@ -365,12 +367,12 @@ fn contents_copy_stalled_batch_is_reconciled_without_resending_or_counting_unsen
         items,
     }]);
     assert_eq!(copy.poll(&inv, now + COPY_RECONCILE), CopyState::Pending);
-    assert_eq!(copy.arrived, COPY_WINDOW);
+    assert_eq!(copy.confirmed, COPY_WINDOW);
     let next = copy.batch().unwrap();
     assert_eq!(next.items[0].item_id, Uuid::from_u128(1016));
     record_dispatched(&mut copy, &next, now + COPY_RECONCILE);
     assert_eq!(copy.poll(&inv, now + COPY_RECONCILE + COPY_TIMEOUT), CopyState::Timeout);
-    assert_eq!(copy.arrived, COPY_WINDOW);
+    assert_eq!(copy.confirmed, COPY_WINDOW);
     assert!(copy.batch().is_none());
 }
 
@@ -406,7 +408,7 @@ fn contents_copy_dispatches_around_one_missing_arrival_without_resending() {
     }
     assert_eq!(copy.sent, 534);
     assert_eq!(copy.progress.dispatched(), 534);
-    assert_eq!(copy.arrived, 533);
+    assert_eq!(copy.confirmed, 533);
     assert_eq!(dispatched.len(), 534);
     assert!(time.duration_since(now) > COPY_TIMEOUT);
     assert!(copy.batch().is_none());
@@ -423,7 +425,7 @@ fn contents_copy_interrupted_dispatch_does_not_count_queued_items() {
     receive(&mut inv, copy.folder, 90001, &first.items[0].name, 7, 7);
     copy.progress.cancel();
     assert_eq!(copy.poll(&inv, now), CopyState::Interrupted);
-    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.confirmed, 1);
     assert_eq!(copy.progress.dispatched(), 1);
     assert_eq!(copy.sent, 32);
     assert!(copy.batch().is_none());
@@ -441,6 +443,8 @@ fn contents_copy_cannot_complete_or_confirm_moves_before_dispatch() {
     assert_eq!(copy.poll(&inv, now), CopyState::Pending);
     assert!(copy.confirm_moves(&inv).is_empty());
     assert!(copy.progress.dispatch(|| {}));
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+    receive(&mut inv, copy.folder, 90002, &batch.items[0].name, 7, 7);
     assert_eq!(copy.poll(&inv, now), CopyState::Complete);
     assert_eq!(copy.confirm_moves(&inv), [moved]);
 }
@@ -461,7 +465,7 @@ fn contents_copy_mixed_and_wear_requests_keep_full_batch_confirmation() {
             receive(&mut inv, copy.folder, 20000 + i as u128, &item.name, 7, 7);
         }
         assert_eq!(copy.poll(&inv, now), CopyState::Pending);
-        assert_eq!(copy.arrived, COPY_WINDOW - 1);
+        assert_eq!(copy.confirmed, COPY_WINDOW - 1);
         assert!(copy.batch().is_none());
         assert!(copy.confirm_moves(&inv).is_empty());
         receive(&mut inv, copy.folder, 20000, &batch.items[0].name, 7, 7);
@@ -496,6 +500,8 @@ fn contents_copy_duplicate_refusal_covers_confirmation_creation_and_queued_trans
             folder: copy.folder,
             since: now,
             timed_out: false,
+            main_region: None,
+            region_changed: false,
         },
     );
     assert!(copies.object_pending(object));
@@ -539,7 +545,7 @@ fn contents_copy_dispatch_rechecks_permissions_and_queues_only_the_requested_ite
     }
     source.transfer = task_inventory::contents_transfer(&world, object_id, &source.items, true).unwrap();
     let now = Instant::now();
-    let mut copy = PendingCopy::new(copy.request, copy.folder, &source, now);
+    let mut copy = PendingCopy::new(copy.request, copy.folder, &source, now, None);
     copy.activate(now);
     let mut build = BuildTool::default();
     build.on_task_inventory(&world, object_id, Some(1), source.items.clone());
@@ -580,7 +586,7 @@ fn contents_copy_dispatch_rechecks_permissions_and_queues_only_the_requested_ite
 
     let approved = refresh_copy(copy.batch().unwrap(), &build, &world).unwrap();
     assert_eq!(approved.transfer.moved, [copy.source.items[COPY_WINDOW].item_id]);
-    let mut moved_copy = PendingCopy::new(copy.request, copy.folder, &approved, now);
+    let mut moved_copy = PendingCopy::new(copy.request, copy.folder, &approved, now, None);
     moved_copy.activate(now);
     let batch = dispatch_contents_batch(&mut build, &world, copy.folder, moved_copy.batch().unwrap(), &moved_copy.progress).unwrap();
     record_dispatched(&mut moved_copy, &batch, now);
@@ -640,7 +646,9 @@ fn contents_copy_confirmed_moves_leave_both_views_and_stale_listings_cannot_rest
     let confirmed = copy.confirm_moves(&inv);
     assert_eq!(confirmed, [moved]);
     remove_confirmed_moves(&mut build, &mut interactions, object, &confirmed);
-    let items = &build.contents.objects[&object].items;
+    let listing = &build.contents.objects[&object];
+    assert_eq!(listing.generation, 1);
+    let items = &listing.items;
     assert_eq!(items.len(), 31);
     assert!(!items.iter().any(|item| item.item_id == moved));
     assert!(items.iter().any(|item| item.item_id == retained));
@@ -680,13 +688,13 @@ fn contents_copy_snapshot_regression_does_not_reset_inactivity() {
     let received_at = now + Duration::from_secs(1);
     receive(&mut inv, folder, 90001, "Instructions", 7, 7);
     assert_eq!(copy.poll(&inv, received_at), CopyState::Pending);
-    assert_eq!(copy.max_arrived, 1);
+    assert_eq!(copy.confirmed, 1);
     inv.remove(&[Uuid::from_u128(90001)]);
     assert_eq!(copy.poll(&inv, received_at + Duration::from_secs(10)), CopyState::Pending);
-    assert_eq!(copy.arrived, 0);
+    assert_eq!(copy.confirmed, 1);
     receive(&mut inv, folder, 90001, "Instructions", 7, 7);
     assert_eq!(copy.poll(&inv, received_at + Duration::from_secs(20)), CopyState::Pending);
-    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.confirmed, 1);
     assert_eq!(copy.since, received_at);
     assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
 }
@@ -701,11 +709,11 @@ fn contents_copy_final_dispatch_survives_circuit_change_until_arrivals_complete(
     let folder = copy.folder;
     receive(&mut inv, folder, 90001, "Instructions", 7, 7);
     assert_eq!(copy.poll(&inv, now + Duration::from_secs(1)), CopyState::Pending);
-    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.confirmed, 1);
     receive(&mut inv, folder, 90002, "Instructions", 7, 7);
     receive(&mut inv, folder, 90003, "Outfit", 5, 18);
     assert_eq!(copy.poll(&inv, now + Duration::from_secs(2)), CopyState::Complete);
-    assert_eq!(copy.arrived, copy.count);
+    assert_eq!(copy.confirmed, copy.count);
 }
 
 #[test]
@@ -726,7 +734,7 @@ fn contents_copy_final_dispatch_survives_cancellation_until_arrival_timeout() {
         CopyState::Pending
     );
     assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
-    assert_eq!(copy.arrived, 1);
+    assert_eq!(copy.confirmed, 1);
     assert_eq!(copy.progress.dispatched(), copy.count);
 }
 
@@ -742,10 +750,15 @@ fn contents_copy_timeout_notification_reports_missing_items() {
 
         assert_eq!(copy.poll(&inv, received_at), CopyState::Pending);
         assert_eq!(copy.poll(&inv, received_at + COPY_TIMEOUT), CopyState::Timeout);
-        assert_eq!(copy.arrived, received);
+        assert_eq!(copy.confirmed, received);
         assert_eq!(
             copy.timeout_message(),
-            aurora_i18n::tr!("contents-copy-timeout-missing", folder = "Box", missing = 3 - received, count = 3)
+            aurora_i18n::tr!(
+                "contents-copy-timeout-unconfirmed",
+                folder = "Box",
+                missing = 3 - received,
+                count = 3
+            )
         );
     }
 }
@@ -781,11 +794,72 @@ fn contents_copy_arrival_confirmed_batches_refill_at_the_next_frame() {
                     CopyState::Pending
                 };
                 assert_eq!(copy.poll(&inv, time), expected);
-                assert_eq!(copy.arrived, (batch_index + 1) * COPY_WINDOW);
+                assert_eq!(copy.confirmed, (batch_index + 1) * COPY_WINDOW);
                 assert_eq!(copy.batch().is_some(), batch_index != 2);
             }
             assert_eq!(seen.len(), copy.count);
             assert_eq!(copy.progress.dispatched(), copy.count);
         }
     }
+}
+
+#[test]
+fn contents_copy_removed_receipts_do_not_block_refill() {
+    let (mut copy, mut inv, now) = large_copy(33);
+    copy.wear = Some(WearMode::Append);
+    for batch_number in 0..2 {
+        let batch = copy.batch().unwrap();
+        record_dispatched(&mut copy, &batch, now);
+        for (index, item) in batch.items.iter().enumerate() {
+            receive(
+                &mut inv,
+                copy.folder,
+                90000 + (batch_number * COPY_WINDOW + index) as u128,
+                &item.name,
+                7,
+                7,
+            );
+        }
+        assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+        if batch_number == 0 {
+            inv.remove(&[Uuid::from_u128(90000)]);
+        }
+    }
+    assert_eq!(copy.confirmed, 32);
+    assert_eq!(copy.batch().unwrap().items.len(), 1);
+}
+
+#[test]
+fn contents_copy_known_destination_can_recover_from_a_failed_refresh() {
+    let (mut copy, mut inv, now) = fixture(false);
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+    inv.mark_unread([copy.folder]);
+    inv.failed(&[copy.folder]);
+    assert_eq!(copy.poll(&inv, now + COPY_RECONCILE), CopyState::Pending);
+    assert!(copy.reconcile_due(now + COPY_RECONCILE, true));
+    inv.retry(copy.folder);
+    assert_eq!(inv.queue, [(copy.folder, false)]);
+    inv.folders.get_mut(&copy.folder).unwrap().state = FetchState::Fetched;
+    receive(&mut inv, copy.folder, 90001, "Instructions", 7, 7);
+    receive(&mut inv, copy.folder, 90002, "Instructions", 7, 7);
+    receive(&mut inv, copy.folder, 90003, "Outfit", 5, 18);
+    assert_eq!(copy.poll(&inv, now + COPY_RECONCILE), CopyState::Complete);
+}
+
+#[test]
+fn contents_copy_waiting_transfer_keeps_its_original_region() {
+    let (copy, _inv, now) = fixture(false);
+    let waiting = PendingCopy::new(copy.request, copy.folder, &copy.source, now, Some(1));
+    let mut copies = ContentsCopies::default();
+    copies.copies.push(waiting);
+    let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    world.main_region = Some(1);
+    copies.recheck_dispatch_context(&world);
+    assert!(!copies.copies[0].progress.cancelled());
+    world.main_region = Some(2);
+    copies.recheck_dispatch_context(&world);
+    assert_eq!(copies.copies[0].progress.interruption(), Some(TaskMoveInterruption::CircuitChanged));
+    world.main_region = Some(1);
+    copies.recheck_dispatch_context(&world);
+    assert!(copies.copies[0].progress.cancelled());
 }

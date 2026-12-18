@@ -107,6 +107,8 @@ struct FolderCreation {
     folder: Uuid,
     since: Instant,
     timed_out: bool,
+    main_region: Option<aurora_net::RegionHandle>,
+    region_changed: bool,
 }
 
 /// MoveTaskInventory assigns new item IDs. Match the destination's actual
@@ -119,6 +121,7 @@ struct PendingCopy {
     name: String,
     source: CopyRequest,
     expected: HashMap<(String, i32, i32), usize>,
+    unconfirmed: HashMap<(String, i32, i32), usize>,
     count: usize,
     // Requests staged once; actual dispatch attempts are tracked by the session.
     sent: usize,
@@ -133,8 +136,10 @@ struct PendingCopy {
     wear: Option<WearMode>,
     since: Instant,
     generation: Option<u64>,
-    arrived: usize,
-    max_arrived: usize,
+    seen: HashSet<Uuid>,
+    counted_dispatches: usize,
+    confirmed: usize,
+    destination_loaded: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -149,14 +154,14 @@ enum CopyState {
 impl PendingCopy {
     fn timeout_message(&self) -> String {
         aurora_i18n::tr!(
-            "contents-copy-timeout-missing",
+            "contents-copy-timeout-unconfirmed",
             folder = self.name.as_str(),
-            missing = self.count.saturating_sub(self.arrived),
+            missing = self.count.saturating_sub(self.confirmed),
             count = self.count
         )
     }
 
-    fn new(request: Uuid, folder: Uuid, source: &CopyRequest, now: Instant) -> Self {
+    fn new(request: Uuid, folder: Uuid, source: &CopyRequest, now: Instant, main_region: Option<aurora_net::RegionHandle>) -> Self {
         let mut source = source.clone();
         source.items.retain(|item| !item.is_folder);
         let count = source.items.len();
@@ -168,8 +173,9 @@ impl PendingCopy {
             wear: source.wear,
             source,
             expected: HashMap::new(),
+            unconfirmed: HashMap::new(),
             sent: 0,
-            progress: Arc::new(TaskMoveProgress::new(count)),
+            progress: Arc::new(TaskMoveProgress::new(count).with_main_region(main_region)),
             moved_sent: false,
             moved_batch: Vec::new(),
             confirmed_moved: HashSet::new(),
@@ -179,8 +185,10 @@ impl PendingCopy {
             reported: None,
             since: now,
             generation: None,
-            arrived: 0,
-            max_arrived: 0,
+            seen: HashSet::new(),
+            counted_dispatches: 0,
+            confirmed: 0,
+            destination_loaded: false,
         }
     }
 
@@ -199,7 +207,7 @@ impl PendingCopy {
         // Entirely copyable contents enter the network pacer in one submission.
         // Mixed/no-copy transfers and Copy and wear retain arrival-confirmed batches.
         let end = if self.wear.is_some() || !self.source.transfer.moved.is_empty() {
-            if self.progress.dispatched() != self.sent || self.sent != self.arrived {
+            if self.progress.dispatched() != self.sent || self.sent != self.confirmed {
                 return None;
             }
             (self.sent + COPY_WINDOW).min(self.count)
@@ -216,12 +224,6 @@ impl PendingCopy {
     }
 
     fn record_batch(&mut self, batch: &CopyRequest, now: Instant) {
-        for item in &batch.items {
-            *self
-                .expected
-                .entry((item.name.clone(), i32::from(item.asset_type), i32::from(item.inv_type)))
-                .or_default() += 1;
-        }
         if self.sent == 0 {
             self.since = now;
             self.last_read = None;
@@ -234,7 +236,7 @@ impl PendingCopy {
 
     fn confirm_moves(&mut self, inv: &crate::world::inventory::Inventory) -> Vec<Uuid> {
         use crate::world::inventory::FetchState;
-        if self.sent != self.arrived
+        if self.sent != self.confirmed
             || self.progress.dispatched() != self.sent
             || inv
                 .folders
@@ -248,9 +250,9 @@ impl PendingCopy {
         moved
     }
 
-    fn reconcile_due(&self, now: Instant) -> bool {
+    fn reconcile_due(&self, now: Instant, failed: bool) -> bool {
         self.active
-            && self.progress.dispatched() > self.arrived
+            && (failed || self.progress.dispatched() > self.confirmed)
             && now.saturating_duration_since(self.since) >= COPY_RECONCILE
             && self
                 .last_read
@@ -261,7 +263,7 @@ impl PendingCopy {
         log::info!(
             "contents copy result: state={state}, requested={}, received={}, dispatched={}, elapsed={:.3} s",
             self.count,
-            self.arrived,
+            self.confirmed,
             self.progress.dispatched(),
             now.saturating_duration_since(self.started.unwrap_or(self.since)).as_secs_f64()
         );
@@ -272,40 +274,42 @@ impl PendingCopy {
         let Some(folder) = inv.folders.get(&self.folder) else {
             return CopyState::Unavailable;
         };
-        if folder.state == FetchState::Failed {
+        self.destination_loaded |= folder.state == FetchState::Fetched;
+        if folder.state == FetchState::Failed && !self.destination_loaded {
             return CopyState::Unavailable;
         }
+        let dispatched = self.progress.dispatched().min(self.sent);
+        for item in &self.source.items[self.counted_dispatches..dispatched] {
+            let key = (item.name.clone(), i32::from(item.asset_type), i32::from(item.inv_type));
+            if self.wear.is_some() {
+                *self.expected.entry(key.clone()).or_default() += 1;
+            }
+            *self.unconfirmed.entry(key).or_default() += 1;
+        }
+        self.counted_dispatches = dispatched;
         if self.generation != Some(inv.generation) {
-            let mut received = HashMap::new();
-            let mut seen = std::collections::HashSet::new();
-            for item in folder
-                .items
-                .iter()
-                .filter(|id| seen.insert(**id))
-                .filter_map(|id| inv.items.get(id))
-            {
-                if item.parent == self.folder {
-                    *received
-                        .entry((item.name.as_str(), item.asset_type, item.inv_type))
-                        .or_insert(0usize) += 1;
+            let before = self.confirmed;
+            // Destination IDs survive a resident moving an item out and back.
+            // Keep one receipt per ID and cap each signature at the requests
+            // already dispatched for it.
+            for item in folder.items.iter().filter_map(|id| inv.items.get(id)) {
+                if item.parent != self.folder || !self.seen.insert(item.id) {
+                    continue;
+                }
+                let key = (item.name.clone(), item.asset_type, item.inv_type);
+                if let Some(remaining) = self.unconfirmed.get_mut(&key)
+                    && *remaining > 0
+                {
+                    *remaining -= 1;
+                    self.confirmed += 1;
                 }
             }
-            let arrived = self
-                .expected
-                .iter()
-                .map(|((name, asset_type, inv_type), count)| {
-                    (*count).min(received.get(&(name.as_str(), *asset_type, *inv_type)).copied().unwrap_or(0))
-                })
-                .sum();
-            if arrived > self.max_arrived {
-                self.max_arrived = arrived;
+            if self.confirmed > before {
                 self.since = now;
-                self.last_read = None;
             }
-            self.arrived = arrived;
             self.generation = Some(inv.generation);
         }
-        if folder.state == FetchState::Fetched && self.progress.dispatched() == self.count && self.arrived == self.count {
+        if self.destination_loaded && self.progress.dispatched() == self.count && self.confirmed == self.count {
             CopyState::Complete
         } else if self.progress.dispatched() < self.count && self.progress.cancelled() {
             CopyState::Interrupted
@@ -321,6 +325,7 @@ struct Wear {
     folder: Uuid,
     name: String,
     count: usize,
+    expected: HashMap<(String, i32, i32), usize>,
     mode: WearMode,
     since: Instant,
 }
@@ -335,6 +340,31 @@ impl ContentsCopies {
                 .values()
                 .any(|creation| !creation.timed_out && creation.request.object == object)
             || self.copies.iter().any(|copy| copy.source.object == object)
+    }
+
+    pub(super) fn active_progress(&self) -> Option<Arc<TaskMoveProgress>> {
+        let copy = self.copies.first()?;
+        (copy.progress.dispatched() < copy.count && !copy.progress.cancelled()).then(|| Arc::clone(&copy.progress))
+    }
+
+    pub(super) fn recheck_dispatch_context(&mut self, world: &crate::world::World) {
+        for creation in self.folders.values_mut() {
+            creation.region_changed |= creation.main_region != world.main_region;
+        }
+        for copy in &self.copies {
+            if !copy.progress.accepts_main_region(world.main_region) {
+                copy.progress.interrupt(TaskMoveInterruption::CircuitChanged);
+            } else if world.rlva.enabled()
+                && copy.progress.dispatched() < copy.count
+                && !copy.progress.cancelled()
+                && !world
+                    .objects
+                    .index_of_uuid(&copy.source.object)
+                    .is_some_and(|i| world.rlva_allows_task_contents(i))
+            {
+                copy.progress.interrupt(TaskMoveInterruption::Restricted);
+            }
+        }
     }
 
     /// An older source listing must not put a confirmed move back into either
@@ -448,7 +478,11 @@ fn remove_confirmed_moves(
         return;
     }
     if let Some(inv) = build.contents.objects.get_mut(&object) {
+        let count = inv.items.len();
         inv.items.retain(|item| !moved.contains(&item.item_id));
+        if inv.items.len() != count {
+            inv.generation = inv.generation.wrapping_add(1);
+        }
     }
     if let Some(c) = interactions.contents.as_mut().filter(|c| c.target.object == object)
         && let Some(Ok(items)) = c.result.as_mut()
@@ -624,6 +658,8 @@ impl App {
                 folder: *folder,
                 since: Instant::now(),
                 timed_out: false,
+                main_region: self.world.main_region,
+                region_changed: false,
             },
         );
         self.send(NetCommand::EditInventory { request: id, change });
@@ -654,6 +690,10 @@ impl App {
         // A late creation reply must not start moving no-copy contents after
         // the user has already been told this request timed out.
         if creation.timed_out {
+            return;
+        }
+        if creation.region_changed || creation.main_region != self.world.main_region {
+            self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-circuit-changed").to_owned());
             return;
         }
         let before = request.transfer.clone();
@@ -690,11 +730,11 @@ impl App {
         if !self.contents_copies.copies.is_empty() {
             let name = crate::build::task_inventory::contents_folder_name(&request.name);
             self.inventory_ui
-                .update_contents_copy(id, aurora_i18n::tr!("contents-copy-waiting", folder = name.as_str()));
+                .update_contents_copy(id, aurora_i18n::tr!("contents-copy-waiting", folder = name.as_str()), false);
         }
         self.contents_copies
             .copies
-            .push(PendingCopy::new(id, folder, &request, Instant::now()));
+            .push(PendingCopy::new(id, folder, &request, Instant::now(), creation.main_region));
     }
 
     fn refresh_copied_source(&mut self, copy: &PendingCopy) {
@@ -709,7 +749,7 @@ impl App {
             aurora_i18n::tr!(
                 "contents-copy-incomplete",
                 folder = copy.name.as_str(),
-                received = copy.arrived,
+                received = copy.confirmed,
                 sent = copy.progress.dispatched(),
                 count = copy.count,
                 reason = reason
@@ -724,6 +764,21 @@ impl App {
         };
         copy.activate(now);
         let folder = copy.folder;
+        let state = self.world.inventory.folders.get(&folder).map(|f| f.state);
+        if copy.destination_loaded && copy.reconcile_due(now, state == Some(FetchState::Failed)) {
+            match state {
+                Some(FetchState::Fetched) => {
+                    self.world.inventory.mark_unread([folder]);
+                    self.world.inventory.request(folder);
+                    copy.last_read = Some(now);
+                }
+                Some(FetchState::Failed) => {
+                    self.world.inventory.retry(folder);
+                    copy.last_read = Some(now);
+                }
+                _ => {}
+            }
+        }
         if self
             .world
             .inventory
@@ -736,11 +791,6 @@ impl App {
         let moved = copy.confirm_moves(&self.world.inventory);
         remove_confirmed_moves(&mut self.build, &mut self.interactions, copy.source.object, &moved);
         let Some(batch) = copy.batch() else {
-            if copy.reconcile_due(now) {
-                copy.last_read = Some(now);
-                self.world.inventory.mark_unread([folder]);
-                self.world.inventory.request(folder);
-            }
             return;
         };
         match dispatch_contents_batch(&mut self.build, &self.world, folder, batch, &copy.progress) {
@@ -761,6 +811,8 @@ impl App {
     /// LLInventoryCopyAndWearObserver: the folder is worn once it holds as
     /// many items as the object gave.
     pub(super) fn contents_copy_tick(&mut self, now: Instant) {
+        self.contents_copies.recheck_dispatch_context(&self.world);
+        self.inventory_ui.expire_contents_notices(now);
         for (id, name) in self.contents_copies.expired_folders(now) {
             self.contents_copy_failed(id, aurora_i18n::tr!("contents-copy-folder-timeout", folder = name.as_str()));
         }
@@ -783,6 +835,7 @@ impl App {
                             folder: copy.folder,
                             name: copy.name,
                             count: copy.count,
+                            expected: copy.expected,
                             mode,
                             since: now,
                         });
@@ -804,17 +857,18 @@ impl App {
         }
         self.advance_contents_copy(now);
         if let Some(copy) = self.contents_copies.copies.first_mut()
-            && copy.reported != Some(copy.arrived)
+            && copy.reported != Some(copy.confirmed)
         {
-            copy.reported = Some(copy.arrived);
+            copy.reported = Some(copy.confirmed);
             self.inventory_ui.update_contents_copy(
                 copy.request,
                 aurora_i18n::tr!(
                     "contents-copy-progress",
                     folder = copy.name.as_str(),
-                    received = copy.arrived,
+                    received = copy.confirmed,
                     count = copy.count
                 ),
+                true,
             );
         }
     }
@@ -830,7 +884,20 @@ impl App {
         let mut late = Vec::new();
         let mut fetch = Vec::new();
         self.contents_copies.wear.retain(|w| {
-            let arrived = inv.folders.get(&w.folder).map_or(0, |f| f.items.len());
+            let mut received = HashMap::new();
+            let mut seen = HashSet::new();
+            if let Some(folder) = inv.folders.get(&w.folder) {
+                for item in folder.items.iter().filter_map(|id| inv.items.get(id)) {
+                    if item.parent == w.folder && seen.insert(item.id) {
+                        *received.entry((item.name.as_str(), item.asset_type, item.inv_type)).or_insert(0) += 1;
+                    }
+                }
+            }
+            let arrived = w
+                .expected
+                .iter()
+                .map(|((name, asset, kind), count)| (*count).min(received.get(&(name.as_str(), *asset, *kind)).copied().unwrap_or(0)))
+                .sum::<usize>();
             let complete = crate::world::appearance::complete(inv, w.folder);
             if arrived >= w.count && !complete {
                 fetch.push(w.folder);

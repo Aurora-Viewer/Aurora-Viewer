@@ -11316,9 +11316,9 @@ contents-copy-session-ended = La session s’est terminée ou la déconnexion a 
 contents-copy-restricted = Une restriction a empêché l’envoi d’une demande de transfert.
 contents-copy-interrupted = Le transfert a été interrompu.
 contents-copy-incomplete = Copie dans « { $folder } » inachevée. Éléments reçus : { $received }/{ $count } ; demandes envoyées : { $sent }. { $reason } Vérifiez le dossier et le contenu de l’objet avant de réessayer.
-contents-copy-timeout-missing = { $missing ->
-    [one] Copie dans « { $folder } » inachevée : { $missing } élément sur { $count } n’est pas arrivé. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
-   *[other] Copie dans « { $folder } » inachevée : { $missing } éléments sur { $count } ne sont pas arrivés. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
+contents-copy-timeout-unconfirmed = { $missing ->
+    [one] Copie dans « { $folder } » inachevée : { $missing } élément sur { $count } sans arrivée confirmée. Vérifiez le dossier avant de relancer la copie. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
+   *[other] Copie dans « { $folder } » inachevée : { $missing } éléments sur { $count } sans arrivée confirmée. Vérifiez le dossier avant de relancer la copie. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
     }
 contents-copy-progress = { $count ->
     [one] Copie dans « { $folder } » : { $received }/{ $count } élément reçu.

@@ -151,6 +151,8 @@ pub struct NewPrim {
 #[derive(Debug)]
 pub struct TaskMoveProgress {
     count: usize,
+    main_region: Option<RegionHandle>,
+    policy: parking_lot::RwLock<()>,
     state: parking_lot::Mutex<TaskMoveState>,
 }
 
@@ -189,8 +191,26 @@ impl TaskMoveProgress {
     pub fn new(count: usize) -> Self {
         Self {
             count,
+            main_region: None,
+            policy: Default::default(),
             state: Default::default(),
         }
+    }
+
+    pub fn with_main_region(mut self, region: Option<RegionHandle>) -> Self {
+        self.main_region = region;
+        self
+    }
+
+    pub fn accepts_main_region(&self, region: Option<RegionHandle>) -> bool {
+        self.main_region.is_none_or(|original| region == Some(original))
+    }
+
+    /// Hold sends while the viewer applies a change that can affect its
+    /// authorization. The viewer rechecks and revokes before releasing the guard.
+    #[must_use]
+    pub fn hold_for_policy_update(&self) -> impl Drop + '_ {
+        self.policy.write()
     }
 
     pub(crate) fn pending(&self) -> bool {
@@ -274,6 +294,7 @@ impl TaskMoveProgress {
     /// Record an original dispatch attempt, never a reliable retransmission.
     /// The caller must still observe actual destination inventory records.
     pub fn dispatch(&self, send: impl FnOnce()) -> bool {
+        let _policy = self.policy.read();
         let mut state = self.state.lock();
         if state.cancelled || state.dispatched == self.count {
             return false;

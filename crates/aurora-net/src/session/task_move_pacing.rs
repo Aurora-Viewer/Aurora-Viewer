@@ -647,3 +647,24 @@ mod tests {
         assert_eq!(moves.handle(), None);
     }
 }
+
+#[cfg(test)]
+#[test]
+fn task_move_policy_revocation_prevents_queued_dispatch() {
+    let progress = TaskMoveProgress::new(1).with_main_region(Some(42));
+    assert!(progress.accepts_main_region(Some(42)));
+    assert!(!progress.accepts_main_region(Some(43)));
+    let guard = progress.hold_for_policy_update();
+    let started = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        // The network thread waits until the viewer finishes its policy update.
+        let dispatch = scope.spawn(|| {
+            started.wait();
+            progress.dispatch(|| panic!("revoked task move dispatched"))
+        });
+        started.wait();
+        progress.interrupt(TaskMoveInterruption::Restricted);
+        drop(guard);
+        assert!(!dispatch.join().expect("network thread panicked"));
+    });
+}

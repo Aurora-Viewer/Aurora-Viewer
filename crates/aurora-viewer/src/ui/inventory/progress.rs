@@ -23,8 +23,16 @@ pub(super) type CopyJobs = HashMap<Uuid, CopyJob>;
 pub(super) struct Notice {
     request: Uuid,
     text: String,
+    active: bool,
     /// None while waiting; success/error share the usual five-second lifetime.
     result: Option<(bool, Instant)>,
+}
+
+impl Notice {
+    fn visible(&self, now: Instant) -> bool {
+        self.result
+            .is_none_or(|(_, finished)| now.saturating_duration_since(finished) < NOTICE_DURATION)
+    }
 }
 
 impl InventoryUi {
@@ -33,39 +41,41 @@ impl InventoryUi {
         if self.thumbnail_notice.as_ref().is_some_and(|notice| notice.result.is_some()) {
             self.thumbnail_notice = None;
         }
-        self.contents_notice = Some(Notice {
+        self.contents_notices.push(Notice {
             request,
             text,
+            active: false,
             result: None,
         });
     }
 
-    pub fn update_contents_copy(&mut self, request: Uuid, text: String) {
-        if let Some(notice) = &mut self.contents_notice
-            && notice.request == request
-            && notice.result.is_none()
+    pub fn update_contents_copy(&mut self, request: Uuid, text: String, active: bool) {
+        if let Some(notice) = self
+            .contents_notices
+            .iter_mut()
+            .find(|n| n.request == request && n.result.is_none())
         {
             notice.text = text;
+            notice.active = active;
         }
     }
 
     pub fn finish_contents_copy(&mut self, request: Uuid, text: String, success: bool, now: Instant) {
-        if let Some(notice) = &mut self.contents_notice
-            && notice.request == request
-        {
+        if let Some(notice) = self.contents_notices.iter_mut().find(|n| n.request == request) {
             notice.text = text;
             notice.result = Some((success, now));
         }
     }
 
+    pub fn expire_contents_notices(&mut self, now: Instant) {
+        self.contents_notices.retain(|notice| notice.visible(now));
+    }
+
     pub(super) fn contents_notice(&self, now: Instant) -> Option<(&str, Option<bool>)> {
-        self.contents_notice
-            .as_ref()
-            .filter(|notice| {
-                notice
-                    .result
-                    .is_none_or(|(_, finished)| now.saturating_duration_since(finished) < NOTICE_DURATION)
-            })
+        self.contents_notices
+            .iter()
+            .filter(|notice| notice.visible(now))
+            .max_by_key(|notice| (notice.result.map(|(_, at)| at), notice.active))
             .map(|notice| (notice.text.as_str(), notice.result.map(|(success, _)| success)))
     }
 
@@ -112,6 +122,7 @@ impl InventoryUi {
         self.thumbnail_notice = Some(Notice {
             request,
             text: aurora_i18n::tr!("ui-inventory-thumbnail-processing-image").into(),
+            active: false,
             result: None,
         });
         for window in &mut self.windows {
@@ -126,6 +137,7 @@ impl InventoryUi {
         self.notice = None;
         self.thumbnail_notice = Some(Notice {
             request,
+            active: false,
             text: error.map_or_else(|| aurora_i18n::tr!("inventory-thumbnail-upload-complete").into(), str::to_owned),
             result: Some((error.is_none(), now)),
         });
@@ -390,17 +402,19 @@ mod tests {
     }
 
     #[test]
-    fn an_older_contents_copy_cannot_overwrite_a_newer_request_or_an_unrelated_error() {
+    fn overlapping_copy_notices_keep_the_active_copy_after_another_copy_fails() {
         let now = Instant::now();
         let mut st = InventoryUi::default();
         st.begin_contents_copy(Uuid::from_u128(1), "First".into());
         st.begin_contents_copy(Uuid::from_u128(2), "Second".into());
-        st.finish_contents_copy(Uuid::from_u128(1), "First failed".into(), false, now);
-        assert_eq!(st.contents_notice(now), Some(("Second", None)));
+        st.update_contents_copy(Uuid::from_u128(1), "First in progress".into(), true);
+        assert_eq!(st.contents_notice(now), Some(("First in progress", None)));
         st.message = "Unrelated error".into();
-        st.finish_contents_copy(Uuid::from_u128(2), "Second succeeded".into(), true, now);
+        st.finish_contents_copy(Uuid::from_u128(2), "Second failed".into(), false, now);
         assert_eq!(st.message, "Unrelated error");
-        assert_eq!(st.contents_notice(now), Some(("Second succeeded", Some(true))));
+        assert_eq!(st.contents_notice(now), Some(("Second failed", Some(false))));
+        st.expire_contents_notices(now + NOTICE_DURATION);
+        assert_eq!(st.contents_notice(now + NOTICE_DURATION), Some(("First in progress", None)));
     }
 
     #[test]

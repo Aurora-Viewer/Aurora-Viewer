@@ -11311,9 +11311,9 @@ contents-copy-session-ended = The session ended or logout began during the trans
 contents-copy-restricted = A restriction prevented a transfer request from being sent.
 contents-copy-interrupted = The transfer was interrupted.
 contents-copy-incomplete = Copy to “{ $folder }” not completed. Items received: { $received }/{ $count }; requests sent: { $sent }. { $reason } Check the folder and the object’s contents before trying again.
-contents-copy-timeout-missing = { $missing ->
-    [one] Copy to “{ $folder }” incomplete: { $missing } item out of { $count } did not arrive. Copying the contents again creates a new folder with every copyable item, including any already received.
-   *[other] Copy to “{ $folder }” incomplete: { $missing } items out of { $count } did not arrive. Copying the contents again creates a new folder with every copyable item, including any already received.
+contents-copy-timeout-unconfirmed = { $missing ->
+    [one] Copy to “{ $folder }” incomplete: { $missing } of { $count } items has an unconfirmed arrival. Check the folder before copying again. Copying the contents again creates a new folder with every copyable item, including any already received.
+   *[other] Copy to “{ $folder }” incomplete: { $missing } of { $count } items have unconfirmed arrivals. Check the folder before copying again. Copying the contents again creates a new folder with every copyable item, including any already received.
     }
 contents-copy-progress = { $count ->
     [one] Copy to “{ $folder }”: { $received }/{ $count } item received.
