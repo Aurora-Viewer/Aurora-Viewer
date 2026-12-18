@@ -371,6 +371,17 @@ fn menu_body(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut AppearanceU
     ) {
         copy_list(ui.ctx(), world, st, id);
     }
+    // an Aurora addition: the outfit's folder in the main inventory, as
+    // "Show original" does for an item; @showinv greys it the same way
+    if menu::item_if(
+        ui,
+        p,
+        "folder-filled",
+        aurora_i18n::tr!("ui-context-show-in-inventory"),
+        !world.rlva.has("showinv"),
+    ) {
+        actions.push(Action::ShowOriginal(id));
+    }
     if let Some(enabled) = rules.delete
         && menu::item_if(
             ui,

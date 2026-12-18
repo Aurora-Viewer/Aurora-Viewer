@@ -5466,6 +5466,39 @@ mod tests {
         assert_eq!(st.tab, 1, "the same click opens the list once @showinv is lifted");
     }
 
+    /// An outfit's menu shows its folder in the main inventory.
+    #[test]
+    fn an_outfit_s_menu_shows_its_folder_in_the_inventory() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let _icons = icons::Icons::load(&ctx, None);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        model::seed_demo(&mut world.inventory, Uuid::from_u128(1));
+        let folder = Uuid::from_u128(704);
+        let name = world.inventory.folders[&folder].info.name.clone();
+        let mut st = AppearanceUi::default();
+        st.open_outfit(folder);
+        st.reveal_outfit = None;
+        for _ in 0..5 {
+            draw(&ctx, &mut world, &mut st, None);
+        }
+
+        click_row(
+            &ctx,
+            &mut world,
+            &mut st,
+            &name,
+            egui::Modifiers::NONE,
+            egui::PointerButton::Secondary,
+        );
+        let actions = click_menu(&ctx, &mut world, &mut st, aurora_i18n::tr!("ui-context-show-in-inventory"));
+
+        assert!(
+            matches!(actions.as_slice(), [Action::ShowOriginal(id)] if *id == folder),
+            "{actions:?}"
+        );
+    }
+
     #[test]
     fn outfit_original_controls_obey_showinv_and_recover_after_release_or_disable() {
         for profile in [false, true] {

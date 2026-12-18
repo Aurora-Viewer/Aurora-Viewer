@@ -1341,7 +1341,12 @@ impl App {
             // before opening Inventory or changing its selection and filters.
             if !self.world.rlva.has("showinv") {
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
-                self.inventory_ui.show_original(&self.world.inventory, id);
+                // an outfit's "Show in inventory" names its folder
+                if self.world.inventory.folders.contains_key(&id) {
+                    self.inventory_ui.show_folder(&self.world.inventory, id);
+                } else {
+                    self.inventory_ui.show_original(&self.world.inventory, id);
+                }
             }
             return;
         }
