@@ -788,8 +788,9 @@ change to the interface:
    and ask whether they want a PR now or prefer to wait.
 7. **Open the PR** (section 9) — one PR per finished and validated task,
    never for intermediate changes.
-8. **Carry on right away, without handing back**: `gh pr checks <n> --watch`
-   (the command waits for the end of the PR's CI: formatting, clippy,
+8. **Carry on right away, without handing back**: `gh pr checks <n> --watch
+   --required` (the command waits for the end of the PR's required CI,
+   not for CodeRabbit: formatting, clippy,
    secrets, the translation catalogues' tests; the other tests, you ran
    them with `check.ps1`), then the full review
    (section 11) and the review comment. **Never count on a notification**
@@ -985,7 +986,8 @@ Before telling the human, review your own PR as a demanding reviewer would:
    `check.ps1` again, then `git push --force-with-lease`. Otherwise touch
    nothing: the merge queue tests the PR with the latest `main` anyway, and
    each needless rebase restarts CI.
-2. **Green CI**: `gh pr checks <n> --watch` waits for the end of CI. On a
+2. **Green CI**: `gh pr checks <n> --watch --required` waits for the end of
+   CI. On a
    failure, `gh run view <id> --log-failed` shows the error: fix, push, and
    wait again.
 3. **Non-regression**: run again the demo scenarios touched by your PR
@@ -1011,11 +1013,10 @@ It is advisory: nothing waits on its review or its threads before a merge
 review comment, read its findings and answer each one in its thread.
 
 Its review shows as the `CodeRabbit` check of the PR, pending until its
-review of the last push is posted. `gh pr checks <n> --watch` (section 8,
-step 8) waits for it with the rest, but may finish before the check even
-appears: look for it in the list. When it reports in time, its threads
-are read with the rest; you do not hold a ready PR back only to wait for
-it.
+review of the last push is posted. `gh pr checks <n> --watch --required`
+(section 8, step 8) does not wait for it: look for it in `gh pr checks <n>`
+once CI is done. When it has reported, its threads are read with the
+rest; you do not hold a ready PR back only to wait for it.
 
 - `./scripts/review-threads.ps1 -Pr <n>` lists its open threads, `-Show
   <id>` reads one whole.
