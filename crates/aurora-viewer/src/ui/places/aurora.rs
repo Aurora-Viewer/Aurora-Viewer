@@ -6,6 +6,7 @@
 //   newview/llteleporthistorystorage.cpp, newview/llteleporthistorystorage.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, place buttons under RLVa)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -673,7 +674,7 @@ impl PlacesUi {
         // The rail used to paint every folder without a scroll area, so a
         // tall tree clipped with no way to reach the bottom, and no way to
         // collapse nested folders (#3001).
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("places-rail")
             .auto_shrink([false, false])
             .show(&mut r, |ui| self.rail(ui, p, c.world, cat));
@@ -684,7 +685,7 @@ impl PlacesUi {
 
         let mut v = ui.new_child(egui::UiBuilder::new().max_rect(preview.shrink(14.0)));
         v.set_clip_rect(preview);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("places-preview")
             .auto_shrink([false, false])
             .show(&mut v, |ui| self.preview(ui, c, cat, link, actions));
@@ -820,7 +821,13 @@ impl PlacesUi {
                 Some(n),
                 self.aurora.source == Source::Folder(f.id),
                 f.depth,
-                branch.then_some(!collapsed),
+                // every folder keeps the caret's room, so that siblings
+                // line up whether they have sub-folders or not (#4769)
+                if branch {
+                    widgets::RailCaret::Branch { open: !collapsed }
+                } else {
+                    widgets::RailCaret::Leaf
+                },
             );
             if caret.is_some_and(|c| c.clicked()) {
                 if collapsed {
@@ -913,7 +920,7 @@ impl PlacesUi {
         );
         let mut list = ui.new_child(egui::UiBuilder::new().max_rect(rows));
         list.set_clip_rect(rows);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-aurora-list", self.aurora.source == Source::History))
             .auto_shrink([false, false])
             .show(&mut list, |ui| self.rows(ui, c, lines, true, actions));
@@ -1645,7 +1652,7 @@ impl PlacesUi {
                 );
             });
             ui.add_space(8.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("places-link")
                 .auto_shrink([false, false])
                 .show(ui, |ui| self.preview(ui, c, cat, true, actions));
@@ -1722,7 +1729,7 @@ impl PlacesUi {
                 Line::Place(k, pl) => Line::Place(*k, pl.clone()),
             })
             .collect();
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt(("places-narrow", self.aurora.source == Source::History))
             .auto_shrink([false, false])
             .show(ui, |ui| self.rows(ui, c, &shown, false, actions));

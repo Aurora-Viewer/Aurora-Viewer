@@ -89,7 +89,7 @@
 //! version is only built once an object asks for it.
 
 use super::fetch_priority::{self, urgent};
-use super::jobs::{JobResult, Jobs, mesh_to_faces};
+use super::jobs::{JobResult, Jobs, mesh_job_faces};
 use super::level_cache::{self, Kept, Source};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
 use super::{BUDGETS, GeomKey, HIGH_BANDS};
@@ -554,9 +554,9 @@ pub struct MeshStreamer {
     pub fetching: usize,
     /// Failures written to the log (the first ones, then one in 50).
     logged_failures: u32,
-    /// Bumped whenever a mesh's metadata (header, skin) arrives: skeletons
-    /// using worn meshes check their joint offsets again.
-    pub meta_generation: u64,
+    /// Headers and skins that changed since the last skeleton check.
+    /// A mesh may be worn by several avatars, including held impostors.
+    pub(super) changed_meta: HashSet<Uuid>,
     /// The renderer's staging memory, given to the LOD jobs.
     pub staging: Option<Arc<StagingPool>>,
     /// Bytes of mesh assets downloaded, and requests sent (`counts`).
@@ -737,7 +737,7 @@ impl MeshStreamer {
             cache_dir,
             fetching: 0,
             logged_failures: 0,
-            meta_generation: 0,
+            changed_meta: HashSet::new(),
             staging: None,
             downloaded: 0,
             requests: 0,
@@ -1048,6 +1048,27 @@ impl MeshStreamer {
         })
     }
 
+    /// The finest level of detail held of mesh `id` (0 to 3), and what
+    /// decodes its triangles away from the frame: for the footprints of the
+    /// maps (`world::footprints`). None while no level is held. A rigged
+    /// mesh has no triangles to give, whatever is held of it: its shape is
+    /// its skeleton's.
+    pub fn finest_held(&self, id: &Uuid) -> Option<(u8, impl FnOnce() -> Option<Vec<MeshFace>> + Send + 'static + use<>)> {
+        let e = self.entries.get(id)?;
+        let header = e.header.as_ref()?;
+        let (lod, range) = (0..4usize)
+            .rev()
+            .find_map(|lod| Some((lod, header.lods[lod].filter(|range| e.bytes.holds(*range))?)))?;
+        let rigged = e.skin.is_some() || header.skin.is_some();
+        let bytes = e.bytes.clone();
+        Some((if rigged { 3 } else { lod as u8 }, move || {
+            if rigged {
+                return None;
+            }
+            aurora_assets::mesh::decode_mesh_lod(bytes.section(range)?).ok()
+        }))
+    }
+
     /// TE slots of the finest LOD held, including empty material slots.
     pub fn face_count(&self, id: &Uuid) -> Option<usize> {
         let entry = self.entries.get(id)?;
@@ -1064,6 +1085,12 @@ impl MeshStreamer {
                 .map(|lod| (lod.map_or(0, |(_, size)| size) as f32 - 384.0).max(16.0) / 16.0)
                 .fold(0.0, f32::max)
         })
+    }
+
+    /// Read the same skin as `meta` without taking an owning reference
+    /// for each object in an attachment tree.
+    pub(super) fn skin(&self, id: &Uuid) -> Option<&SkinInfo> {
+        self.entries.get(id).filter(|e| e.ready())?.skin.as_deref()
     }
 
     pub fn meta(&self, id: &Uuid) -> Option<MeshMeta> {
@@ -1105,7 +1132,7 @@ impl MeshStreamer {
         if let Some(old) = old {
             self.forget_builds(&old);
         }
-        self.meta_generation += 1;
+        self.changed_meta.insert(id);
     }
 
     /// A mesh held in memory has its poor levels replaced like a downloaded
@@ -1173,7 +1200,7 @@ impl MeshStreamer {
     pub fn remove_local(&mut self, id: &Uuid) {
         if let Some(old) = self.entries.remove(id) {
             self.forget_builds(&old);
-            self.meta_generation += 1;
+            self.changed_meta.insert(*id);
         }
     }
 
@@ -1182,13 +1209,13 @@ impl MeshStreamer {
     pub fn retire_local(&mut self, id: &Uuid, jobs: &Jobs) {
         if let Some(entry) = self.entries.remove(id) {
             self.forget_builds(&entry);
-            self.meta_generation += 1;
+            self.changed_meta.insert(*id);
             jobs.discard(entry);
         }
     }
 
     pub fn insert_demo_skin(&mut self, id: Uuid, skin: SkinInfo) {
-        self.meta_generation += 1;
+        self.changed_meta.insert(id);
         let old = self.entries.insert(
             id,
             MeshEntry {
@@ -1680,7 +1707,7 @@ impl MeshStreamer {
         }
         if let Some(h) = a.header {
             e.header = Some(h);
-            self.meta_generation += 1;
+            self.changed_meta.insert(id);
         }
         if e.header.is_some() && matches!(e.stage, Stage::Reading | Stage::Fetching | Stage::ToFetch | Stage::Failed) {
             e.stage = Stage::Known;
@@ -1688,7 +1715,7 @@ impl MeshStreamer {
         match a.skin {
             Some(Ok(s)) => {
                 e.skin = Some(Arc::new(s));
-                self.meta_generation += 1;
+                self.changed_meta.insert(id);
             }
             Some(Err(why)) => {
                 log::debug!("mesh {id} skin: {why}");
@@ -1885,8 +1912,11 @@ fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, me
 }
 
 /// The faces drawn for level `lod`, built from block `actual`: the uploaded
-/// ones, or generated ones (then true) when the level has one of the faults
+/// ones, or generated ones when the level has one of the faults
 /// `aurora_assets::mesh_lod::repair` looks for and `max_error` allows it.
+/// When generated, also return the original source for the level cache:
+/// it needs the source indices of the drawn vertices. Reusing the buffers
+/// saves a clone of the level or a second decode of the high block.
 /// `count`: the first time this geometry is built, which `Repairs` counts,
 /// apart too for a mesh worn by an avatar (`worn`).
 #[allow(clippy::too_many_arguments)]
@@ -1899,27 +1929,28 @@ fn repaired(
     faces: Vec<MeshFace>,
     max_error: f32,
     (count, worn): (bool, bool),
-) -> (Vec<MeshFace>, bool) {
+) -> (Vec<MeshFace>, Option<Vec<MeshFace>>) {
     let (plan, Some(high_block)) = planned(lod, actual, header) else {
-        return (faces, false);
+        return (faces, None);
     };
     if plan == Plan::Keep {
-        return (faces, false);
+        return (faces, None);
     }
     let start = Instant::now();
     let uploaded: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
     let mut fault = None;
+    let mut high_faces = None;
     let level = if matches!(plan, Plan::Rebuild | Plan::Check) {
         // (the block is held: the level was not built before it came)
-        let high = bytes
+        high_faces = bytes
             .section(high_block)
             .and_then(|section| aurora_assets::decode_mesh_lod(section).ok());
-        high.and_then(|high| {
+        high_faces.as_deref().and_then(|high| {
             // too few triangles for the shape; else, with enough of them,
             // the wrong shape, or the wrong texture on the right one
-            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(&high, uploaded, lod, max_error));
+            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(high, uploaded, lod, max_error));
             sparse.flatten().or_else(|| {
-                let (level, found) = repair::reshape(&high, &faces, lod, max_error)?;
+                let (level, found) = repair::reshape(high, &faces, lod, max_error)?;
                 fault = Some(found);
                 Some(level)
             })
@@ -1939,7 +1970,7 @@ fn repaired(
             let kept = if high { &HIGH_KEPT } else { &KEPT };
             kept.fetch_add(1, Ordering::Relaxed);
         }
-        return (faces, false);
+        return (faces, None);
     };
     if count {
         let (levels, from, to) = match (high, plan) {
@@ -1969,7 +2000,7 @@ fn repaired(
         level.error,
         start.elapsed().as_secs_f64() * 1e3
     );
-    (level.faces, true)
+    (level.faces, Some(high_faces.unwrap_or(faces)))
 }
 
 fn build_mesh_lod(
@@ -2009,7 +2040,7 @@ fn build_mesh_lod(
             .as_ref()
             .filter(|s| !s.joint_names.is_empty())
             .map(|s| (0..s.joint_names.len()).map(|i| i.min(255) as u8).collect());
-        JobResult::geometry(key, mesh_to_faces(&faces, xform, map.as_deref()), (1.0, 0.0), pool)
+        JobResult::geometry(key, mesh_job_faces(faces, xform, map), (1.0, 0.0), pool)
     };
     match aurora_assets::decode_mesh_lod(section) {
         Ok(faces) => {
@@ -2068,22 +2099,11 @@ fn build_mesh_lod(
                             return finish(faces);
                         }
                         None => {
-                            let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
-                            let (made, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
-                            match stored {
-                                Some(path) if generated => {
-                                    let from = match source {
-                                        Source::High => high(),
-                                        Source::Level => uploaded,
-                                    };
-                                    if let Some(from) = from {
-                                        level_cache::save(path, max_error, Some((source, &made, &from)));
-                                    }
-                                }
-                                Some(path) => level_cache::save(path, max_error, None),
-                                None => {}
+                            let (made, from) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                            if let Some(path) = stored {
+                                level_cache::save(path, max_error, from.as_deref().map(|from| (source, made.as_slice(), from)));
                             }
-                            (made, generated)
+                            (made, from.is_some())
                         }
                     };
                     made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
@@ -2747,7 +2767,7 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert!(generated, "level {lod}");
+            assert_eq!(generated.as_deref(), Some(top.as_slice()), "level {lod}");
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             assert!(
                 count(&drawn) > 40 && count(&drawn) <= count(&top) >> (3 - lod),
@@ -2795,7 +2815,7 @@ mod tests {
                     (false, false),
                 );
                 let after = measure(&drawn, &top).expect("measure");
-                assert_eq!(generated, scrambled, "level {lod}: {before:?}");
+                assert_eq!(generated.is_some(), scrambled, "level {lod}: {before:?}");
                 if scrambled {
                     assert_eq!(drawn.len(), 2, "both materials keep their face");
                     assert!(count(&drawn) <= count(&top) >> (3 - lod), "level {lod}: {}", count(&drawn));
@@ -3479,7 +3499,7 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert!(generated);
+            assert_eq!(generated, Some(if collapsed { level(3) } else { uploaded.clone() }));
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             let (before, after) = (count(&uploaded), count(&drawn));
             if collapsed {
@@ -3492,7 +3512,7 @@ mod tests {
             // the high level: lightened from its own triangles, less than
             // a level drawn smaller
             let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, (false, false));
-            assert!(generated);
+            assert_eq!(generated, Some(level(3)));
             assert_eq!(top.len(), 2, "both materials keep their face");
             assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }

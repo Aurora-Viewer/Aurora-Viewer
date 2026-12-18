@@ -184,6 +184,7 @@ impl Document {
         let rotations_only = matches!(mode, LoadMode::Rotations | LoadMode::SelectiveRotations);
         let mut pose = (*session.pose).clone();
         let mut lock = Vec::new();
+        let mut released = vec![false; rig.len()];
         for joint in &self.joints {
             let Some(&bone) = rig.names.get(&joint.name) else { continue };
             if selective && session.edited(bone) {
@@ -194,6 +195,7 @@ impl Document {
                 pose.rotations[bone] = (pose.origin[bone] * rotation).normalize();
             } else {
                 pose.rotations[bone] = rotation;
+                released[bone] = !pose.exports_in_full(rig, bone);
                 pose.origin[bone] = rig.local_rot[bone];
                 pose.hold_rotation[bone] = joint.change == Some(false);
             }
@@ -219,6 +221,9 @@ impl Document {
         if !pose.valid(rig) {
             return false;
         }
+        // a joint kept in a selective load keeps its lock, unless the file
+        // now drives its chain (`Pose::forget_locks`)
+        pose.forget_locks(rig, &released);
         pose.keep_offsets(rig, &session.base);
         let world = pose.matrices(rig, model);
         for bone in lock {

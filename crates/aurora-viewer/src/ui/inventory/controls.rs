@@ -272,7 +272,9 @@ pub fn search(ui: &mut egui::Ui, p: &Palette, inv: &Inventory, st: &mut Inventor
                     (SearchField::Uuid, "UUID"),
                     (SearchField::All, aurora_i18n::tr!("ui-inventory-controls-all-fields")),
                 ] {
-                    ui.selectable_value(&mut prefs.search_field, field, label);
+                    if ui.selectable_value(&mut prefs.search_field, field, label).changed() {
+                        st.view_changed();
+                    }
                 }
                 // A mode, not a field: it keeps the typed text as rules.
                 if ui
@@ -369,11 +371,14 @@ pub fn after_search(inv: &Inventory, st: &mut InventoryUi, searching: bool) {
     if searching && st.search.trim().is_empty() && !st.result_view() {
         st.plain_scroll_restore = Some(st.plain_scroll);
     }
-    if searching
-        && st.search.trim().is_empty()
-        && let Some(id) = st.selected.filter(|id| st.selection.contains(id))
-    {
-        st.reveal_item(inv, id);
+    if searching && st.search.trim().is_empty() {
+        // "Copy to inventory"'s folder selected in this very frame gives the
+        // selection it replaced back on a change of the view
+        // (`drop_stale_pending`): that one is revealed, not the folder
+        st.drop_stale_pending();
+        if let Some(id) = st.selected.filter(|id| st.selection.contains(id)) {
+            st.reveal_item(inv, id);
+        }
     }
 }
 
@@ -392,7 +397,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut st.preferences_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
@@ -416,7 +421,7 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
     )
     .show(ctx, p, &mut filters_open, |ui| {
         let height = ui.available_height().min(ctx.content_rect().height() - 90.0).max(180.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
