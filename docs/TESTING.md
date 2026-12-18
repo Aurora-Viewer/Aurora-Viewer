@@ -6321,6 +6321,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
+| `AURORA_DEMO_GLITTER=1` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a fine grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections) |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
@@ -16111,6 +16112,14 @@ What the inventory must show with these scenarios:
     `FEATURE_NO_EMISSIVE`) and the hits still send theirs, as before:
     compare the two with HDR on.
 
+  The reflections' name:
+  - `grain`: a normal map whose texels are no larger than a pixel widens
+    the roughness the reflections choose their rays by (object.wgsl
+    `eval_material_base`, `GRAIN_TEXELS_FROM`); then the material's own, as
+    since #5745: a polished surface with a fine grain sends one mirror ray
+    a pixel and shows bright dots where a few of them meet a lamp (the demo
+    of `AURORA_DEMO_GLITTER=1`).
+
   `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
@@ -17350,6 +17359,26 @@ What the inventory must show with these scenarios:
   of the two faces does not run into each other in blocks along the edge
   (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
   from the traced pixels of the same facing as well as the same depth).
+- **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
+  the room's south wall, four panels 0.9 m wide with a grain normal map
+  (128 texels a side, each tilted its own way up to 40°, repeated so that
+  a texel is 2.3 mm: under a pixel from the start position). From the
+  right: a metal at a roughness of 0.05, 0.12 and 0.3, then a dark
+  non-metal at 0.05. Before the east wall, three polished rods a
+  centimetre across; on the north wall, a thin white emissive strip. Our
+  avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
+  AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` and a capture at frame 2500,
+  under TAA (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`):
+  the panels show an even sheen, with no bright dot. With
+  `AURORA_RT_AB=grain,off` the two most polished ones are strewn with
+  dots, pink and cyan where a pixel's mirror ray meets a neon (count the
+  pixels more than 25 levels over the median of the 7 × 7 around them: 60
+  on the right panel under TAA, 55 under FSR with 17 over 50 levels; none
+  without the switch). A grain a pixel cannot resolve is a roughness: the
+  reflections read it as one (object.wgsl `eval_material_base`). Check
+  with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps are drawn over many
+  pixels and must mirror as before (the same picture with and without
+  `AURORA_RT_AB=grain,off`), and `AURORA_DEMO_CHROME_RIM=1`.
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced

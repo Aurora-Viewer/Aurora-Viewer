@@ -2188,6 +2188,11 @@ const READ_SKIP_OFF: u32 = 0x2000u;
 // (`AURORA_RT_AB`'s `lying`, rt_shadows.rs `ab_lying_off`; object.wgsl
 // `texel_lies`)
 const LAYER_LYING_OFF: u32 = 0x8000u;
+// frame.light_mode.w, main view only: the reflections' roughness is the
+// material's own on a normal map's fine grain too, as it was
+// (`AURORA_RT_AB`'s `grain`, rt_shadows.rs `ab_grain_off`; object.wgsl
+// `eval_material_base`)
+const GRAIN_OWN_OFF: u32 = 0x10000u;
 // frame.light_mode.w, main view only: the traced reflections take the
 // place of the reflection the shading gives a pixel (ssr.wgsl `fs_ssr_rt`),
 // which works it out again from the G-buffer's roughness (object.wgsl
@@ -2257,6 +2262,14 @@ fn toksvig_variance(map_len: f32) -> f32 {
     let len = clamp(map_len, 1e-3, 1.0);
     return max(SPECULAR_AA_TOKSVIG_FROM - len, 0.0) / len;
 }
+
+// How many texels of its normal map a pixel covers along its longer side,
+// from which the map's relief counts as a grain the pixel cannot resolve,
+// and from which all of it does (object.wgsl `eval_material_base`). Under
+// half a texel a pixel the relief is drawn over several pixels: a mirror
+// shows it whole.
+const GRAIN_TEXELS_FROM: f32 = 0.5;
+const GRAIN_TEXELS_ALL: f32 = 1.0;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {

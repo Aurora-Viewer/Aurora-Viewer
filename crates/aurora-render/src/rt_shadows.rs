@@ -3144,6 +3144,8 @@ struct Ab {
     hair: bool,
     /// `glowmap`: a hit's emission by its emissive map.
     glow_map: bool,
+    /// `grain`: the reflections' roughness on a normal map's fine grain.
+    grain: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3172,6 +3174,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         strands: false,
         hair: false,
         glow_map: false,
+        grain: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3192,6 +3195,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "strands" => ab.strands = true,
             "hair" => ab.hair = true,
             "glowmap" => ab.glow_map = true,
+            "grain" => ab.grain = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3281,6 +3285,13 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (contact_shadows.wgsl `march_side`).
 pub(crate) fn ab_march_off() -> bool {
     ab_out().is_some_and(|ab| ab.march)
+}
+
+/// Whether `grain` is taken out this frame: the reflections then choose
+/// their rays by a material's own roughness whatever the grain of its normal
+/// map, as they did since #5745 (object.wgsl `eval_material_base`).
+pub(crate) fn ab_grain_off() -> bool {
+    ab_out().is_some_and(|ab| ab.grain)
 }
 
 /// Whether `lying` is taken out this frame: a blended layer lying on the
@@ -10041,6 +10052,7 @@ mod tests {
             strands: false,
             hair: false,
             glow_map: false,
+            grain: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -10063,6 +10075,7 @@ mod tests {
         assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(ab_of("glowmap"), Ok(Ab { glow_map: true, ..none }));
+        assert_eq!(ab_of("grain"), Ok(Ab { grain: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -10080,6 +10093,7 @@ mod tests {
                 strands: false,
                 hair: false,
                 glow_map: false,
+                grain: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

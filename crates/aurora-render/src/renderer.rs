@@ -15904,6 +15904,12 @@ impl Backend {
         if crate::rt_shadows::ab_lying_off() {
             main.light_sets.mode[3] |= 0x8000;
         }
+        // `AURORA_RT_AB`'s `grain` taken out: the reflections' roughness is
+        // the material's own on a normal map's grain too, as it was
+        // (common.wgsl GRAIN_OWN_OFF, object.wgsl `eval_material_base`)
+        if crate::rt_shadows::ab_grain_off() {
+            main.light_sets.mode[3] |= 0x10000;
+        }
         // the traced reflections take the place of the shading's reflection
         // this frame (common.wgsl TRACED_REFLECTIONS, the condition of
         // `fs_ssr_rt`'s pass below)
@@ -24824,6 +24830,41 @@ mod tests {
         // (every kind of face is on screen: well over a tenth of the samples)
         assert!(drawn > SIZE * SIZE * SAMPLES / 10, "{drawn} samples drawn");
         assert_eq!(differ, 0, "samples whose scene depth is not the prepass depth, of {drawn} drawn");
+    }
+
+    /// A normal map's grain no larger than a pixel widens the roughness the
+    /// reflections choose their rays by; the face's own turn and a relief
+    /// drawn over several pixels do not: a polished grained panel takes no
+    /// mirror ray a pixel, a polished rim and a polished bump keep theirs
+    /// (#5745). `AURORA_RT_AB`'s `grain` takes it out again.
+    #[test]
+    fn a_normal_maps_grain_widens_the_roughness_the_reflections_read() {
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
+        assert!(common.contains("const GRAIN_OWN_OFF: u32 = 0x10000u;"));
+        // (a relief drawn over two pixels a texel or more is no grain)
+        assert!(common.contains("const GRAIN_TEXELS_FROM: f32 = 0.5;"));
+        assert!(common.contains("const GRAIN_TEXELS_ALL: f32 = 1.0;"));
+        for line in [
+            "let face_turn = normal_variance(m.geo_n);",
+            "let texels = max(length(dpdx(in.uv_n) * map_size), length(dpdy(in.uv_n) * map_size));",
+            "let grain = (max(turn - face_turn, 0.0) + toksvig) * smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
+            "if (grain > SPECULAR_AA_FLOOR && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
+            "m.own_roughness = specular_aa_roughness(m.roughness, grain);",
+        ] {
+            assert!(object.contains(line), "object.wgsl lacks `{line}`");
+        }
+        // (the reflections' roughness is set before the highlights' widens
+        // the material's)
+        let own = object
+            .find("m.own_roughness = specular_aa_roughness(m.roughness, grain);")
+            .expect("the grain's line");
+        let highlights = object
+            .find("m.roughness = specular_aa_roughness(m.roughness, n_var);")
+            .expect("the highlights' line");
+        assert!(own < highlights);
+        let renderer = include_str!("renderer.rs");
+        assert!(renderer.contains("if crate::rt_shadows::ab_grain_off() {\n            main.light_sets.mode[3] |= 0x10000;"));
     }
 
     /// The traced reflections take the shading's reflection out of the lit

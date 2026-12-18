@@ -1642,10 +1642,17 @@ struct Material {
     // the face's normal without its normal map, which offsets the shadow
     // lookup (shadow_normal)
     geo_n: vec3<f32>,
-    // the material's roughness without what the specular anti-aliasing
-    // adds to it: the G-buffer's (`shade_material`)
+    // the roughness the reflections choose their rays by, the G-buffer's
+    // (`shade_material`): the material's, without what the specular
+    // anti-aliasing adds to it for the face's own turn, with what the grain
+    // of its normal map adds (`eval_material_base`)
     own_roughness: f32,
 };
+
+// The size of a texture's finest level here, in texels.
+fn tex_size(idx: u32) -> vec2<f32> {
+    return vec2<f32>(textureDimensions(tex_pages[texture_page_index(tex_loc.values[idx])]));
+}
 
 // The roughness a material's reflection of its surroundings is shaded with:
 // the one the lights' highlights take, widened by the specular
@@ -2512,8 +2519,33 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     }
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
-    let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    let toksvig = toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    let turn = normal_variance(m.n);
+    let face_turn = normal_variance(m.geo_n);
+    let n_var = turn + toksvig;
+    // The reflections' roughness. A normal map whose texels are no larger
+    // than a pixel (a glitter finish, a fine weave, seen from a few metres)
+    // gives each pixel a normal of its own: one mirror ray a pixel then
+    // shows a lamp in the few pixels whose ray meets it and the dark room in
+    // their neighbours, bright dots that change with every move of the eye
+    // (a polished frame in a dark room with light strips, under any
+    // anti-aliasing). Such a relief is a roughness the pixel cannot resolve:
+    // the share of the normal's variance the map makes widens the roughness
+    // the reflections read, as it widens the highlights', and the pixel
+    // takes the glossy rays or the probes' image. Neither the face's own
+    // turn (a polished rim keeps its mirror ray, #5745) nor a relief drawn
+    // over several pixels (`GRAIN_TEXELS_FROM`: the far slope of a bump
+    // mirrors a whole image, AURORA_DEMO_GLOSSY_BUMPS) does. Whatever the
+    // specular anti-aliasing's setting: this chooses the reflection a pixel
+    // can show, not the width of a highlight.
     m.own_roughness = m.roughness;
+    let map_size = tex_size(rec.tex.y);
+    let texels = max(length(dpdx(in.uv_n) * map_size), length(dpdy(in.uv_n) * map_size));
+    let grain = (max(turn - face_turn, 0.0) + toksvig) * smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+    // (a face without such a grain keeps its roughness to the bit)
+    if (grain > SPECULAR_AA_FLOOR && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        m.own_roughness = specular_aa_roughness(m.roughness, grain);
+    }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
         if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
             if (m.legacy_spec.a > 0.0) {

@@ -577,7 +577,7 @@ fn a_map_a_face_does_not_have_is_its_reserved_texel_unread() {
             "nrm_s = sample_tex(rec.tex.y, in.uv_n);",
             "let mapped = perturb_normal(n, in.world_pos, in.uv_t, in.tangent, in.tangent_sign, front, nrm_s.xyz);",
             "let gloss = rec.legacy.z * select(nrm_s.a, 1.0, rec.tex.y == 1u);",
-            "let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
+            "let toksvig = toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));",
         ]
     );
     assert!(body.contains(

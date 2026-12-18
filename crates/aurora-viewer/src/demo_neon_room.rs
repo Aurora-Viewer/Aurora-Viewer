@@ -18,6 +18,12 @@
 //! `closed`: the doorway walled up, the neons the room's only light; `dark`:
 //! walled up and the neons plain, no light at all: the traced light must
 //! leave the room black (no light the bounces make up).
+//!
+//! AURORA_DEMO_GLITTER=1 adds, in any of them, what sparkled under the
+//! ray-traced reflections in a resident's dark room: four polished panels
+//! with a fine grain normal map on the south wall, three thin polished rods
+//! and a thin white emissive strip on the wall across. The avatar then
+//! starts facing the panels.
 
 use super::{height, prim, shape, te};
 use aurora_net::objects::ObjectUpdate;
@@ -33,6 +39,24 @@ pub const NEON: [Uuid; 2] = [
 ];
 /// Local ids taken by `objects` (the open room takes one less).
 pub const COUNT: u32 = 19;
+/// The grain panels of AURORA_DEMO_GLITTER: a metal at a roughness of 0.05,
+/// 0.12 and 0.3 (rt_reflect.wgsl: the mirror ray, the fade between the two
+/// and the glossy rays), then a dark non-metal at 0.05.
+pub const GLITTER_PANEL: [Uuid; 4] = [
+    Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0062),
+    Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0063),
+    Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0064),
+    Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0065),
+];
+const GLITTER_ROUGHNESS: [f32; 4] = [0.05, 0.12, 0.3, 0.05];
+/// Its polished rods and its white strip.
+pub const GLITTER_ROD: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0066);
+pub const GLITTER_LIGHT: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0067);
+/// The panels' normal map: `GRAIN` texels a side, each tilted its own way.
+pub const TEX_GRAIN: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0062);
+const GRAIN: u32 = 128;
+/// Local ids taken by `glitter_objects`.
+pub const GLITTER_COUNT: u32 = 8;
 
 /// The room's center on the ground, its length along X, width along Y and
 /// height (m).
@@ -84,6 +108,18 @@ pub fn enabled() -> bool {
     variant().is_some()
 }
 
+/// AURORA_DEMO_GLITTER=1, in the room.
+fn glitter() -> bool {
+    static GLITTER: std::sync::LazyLock<bool> =
+        std::sync::LazyLock::new(|| enabled() && std::env::var("AURORA_DEMO_GLITTER").is_ok_and(|v| v.trim() == "1"));
+    *GLITTER
+}
+
+/// Local ids the room takes.
+pub fn count() -> u32 {
+    COUNT + if glitter() { GLITTER_COUNT } else { 0 }
+}
+
 /// The room's floor level: a metre over the ground at its center, clear of
 /// the ground's slope under its east end (the plaza is far: the ground is
 /// the terrain).
@@ -114,8 +150,16 @@ fn at(x: f32, y: f32, z: f32) -> Vec3 {
 /// pink strip.
 pub fn start() -> (Vec3, Vec3) {
     // (on the slab, its top 5 cm over the floor level)
+    if glitter() {
+        return (at(-1.0, 0.0, 0.05 + 0.84), GLITTER_LOOK.normalize());
+    }
     (at(-1.0, 0.0, 0.05 + 0.84), Vec3::X)
 }
+
+/// AURORA_DEMO_GLITTER: from the start position to the panels on the south
+/// wall, seen at a slant (the camera, 3 m behind the avatar, stays inside
+/// the north wall).
+const GLITTER_LOOK: Vec3 = Vec3::new(2.7, -3.4, 0.0);
 
 /// The neon materials: dark faces that send their colour (no light of their
 /// own), as a resident's emissive strip.
@@ -130,9 +174,127 @@ pub fn materials() -> [(Uuid, aurora_assets::PbrMaterial); 2] {
     [(NEON[0], neon([1.0, 0.12, 0.55])), (NEON[1], neon([0.1, 0.85, 1.0]))]
 }
 
+/// The materials of AURORA_DEMO_GLITTER.
+pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
+    // the grain three times across a panel and six up it: square texels of
+    // 2.3 mm, under a pixel from the start position
+    let mut grain = [aurora_assets::TextureTransform::default(); 4];
+    grain[1].scale = [3.0, 6.0];
+    let mut list: Vec<_> = GLITTER_PANEL
+        .into_iter()
+        .zip(GLITTER_ROUGHNESS)
+        .enumerate()
+        .map(|(k, (id, roughness_factor))| {
+            let metal = k < 3;
+            let shade = if metal { 0.6 } else { 0.02 };
+            (
+                id,
+                aurora_assets::PbrMaterial {
+                    base_color_factor: [shade, shade, shade, 1.0],
+                    normal_texture: Some(TEX_GRAIN),
+                    metallic_factor: if metal { 1.0 } else { 0.0 },
+                    roughness_factor,
+                    transforms: grain,
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    list.push((
+        GLITTER_ROD,
+        aurora_assets::PbrMaterial {
+            base_color_factor: [0.8, 0.8, 0.8, 1.0],
+            metallic_factor: 1.0,
+            roughness_factor: 0.05,
+            ..Default::default()
+        },
+    ));
+    list.push((
+        GLITTER_LIGHT,
+        aurora_assets::PbrMaterial {
+            base_color_factor: [0.05, 0.05, 0.05, 1.0],
+            metallic_factor: 0.0,
+            roughness_factor: 0.4,
+            emissive_factor: [1.0, 1.0, 1.0],
+            ..Default::default()
+        },
+    ));
+    list
+}
+
+/// The grain normal map (RGBA, width, height): each texel's normal tilted
+/// up to 40° its own way, as a glitter finish's flakes.
+pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
+    if *id != TEX_GRAIN {
+        return None;
+    }
+    // (a texel's two numbers in -1..1, the same at every run)
+    let hash = |x: u32, y: u32, salt: u32| {
+        let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt.wrapping_mul(0xC2B2_AE35);
+        h ^= h >> 15;
+        h = h.wrapping_mul(0x2C1B_3C6D);
+        h ^= h >> 12;
+        (h & 0xFFFF) as f32 / 32767.5 - 1.0
+    };
+    let mut px = Vec::with_capacity((GRAIN * GRAIN * 4) as usize);
+    for y in 0..GRAIN {
+        for x in 0..GRAIN {
+            let n = Vec3::new(hash(x, y, 1) * 0.6, hash(x, y, 2) * 0.6, 1.0).normalize();
+            let e = |v: f32| ((v * 0.5 + 0.5) * 255.0) as u8;
+            px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
+        }
+    }
+    Some((px, GRAIN, GRAIN))
+}
+
 /// The room, the porch and what stands in them, from local id `first`.
 pub fn objects(first: u32) -> Vec<ObjectUpdate> {
-    objects_of(first, variant().unwrap_or(Variant::Open))
+    let mut objects = objects_of(first, variant().unwrap_or(Variant::Open));
+    if glitter() {
+        objects.extend(glitter_objects(first + COUNT));
+    }
+    objects
+}
+
+/// AURORA_DEMO_GLITTER: the panels on the south wall, the rods before the
+/// east wall and the white strip on the north wall, from local id `first`.
+fn glitter_objects(first: u32) -> Vec<ObjectUpdate> {
+    let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let cylinder = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
+    let hw = WIDTH * 0.5;
+    let with = |id, pos, scale, shape, mat: Uuid| {
+        prim(
+            id,
+            pos,
+            Quat::IDENTITY,
+            scale,
+            shape,
+            te([1.0; 4], 0, false, 0.0),
+            ExtraParams {
+                render_materials: (0..6).map(|f| (f, mat)).collect(),
+                ..Default::default()
+            },
+            "",
+        )
+    };
+    let mut objects = Vec::with_capacity(GLITTER_COUNT as usize);
+    let mut id = first;
+    for (k, mat) in GLITTER_PANEL.into_iter().enumerate() {
+        objects.push(with(id, at(0.2 + k as f32, -hw + 0.13, 1.3), Vec3::new(0.9, 0.04, 1.8), boxp, mat));
+        id += 1;
+    }
+    for k in 0..3 {
+        objects.push(with(
+            id,
+            at(3.6, 1.2 + 0.3 * k as f32, 1.0),
+            Vec3::new(0.01, 0.01, 1.6),
+            cylinder,
+            GLITTER_ROD,
+        ));
+        id += 1;
+    }
+    objects.push(with(id, at(1.7, hw - 0.12, 2.0), Vec3::new(3.0, 0.03, 0.02), boxp, GLITTER_LIGHT));
+    objects
 }
 
 fn objects_of(first: u32, variant: Variant) -> Vec<ObjectUpdate> {
@@ -296,6 +458,24 @@ mod tests {
         assert_eq!(floor_under(pos.x, pos.y), None);
         // the south wall's pieces and the doorway cover the whole wall
         assert!((DOOR.0 + hl) + (DOOR.1 - DOOR.0) + (hl - DOOR.1) - LENGTH < 1e-5);
+        // the glitter scene: its ids follow one another, its panels stand
+        // inside the walls, one grain map of unit normals
+        let glitter = glitter_objects(40);
+        assert_eq!(glitter.len() as u32, GLITTER_COUNT);
+        assert!(glitter.iter().enumerate().all(|(k, o)| o.local_id == 40 + k as u32));
+        assert!(
+            glitter
+                .iter()
+                .all(|o| (o.position.y - CENTER.1).abs() < hw && (o.position.x - CENTER.0).abs() < hl)
+        );
+        assert_eq!(glitter_materials().len(), GLITTER_PANEL.len() + 2);
+        let (grain, w, h) = texture(&TEX_GRAIN).expect("the grain map");
+        assert_eq!(grain.len() as u32, w * h * 4);
+        assert!(grain.as_chunks::<4>().0.iter().all(|p| {
+            let n = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 127.5 - Vec3::ONE;
+            (n.length() - 1.0).abs() < 0.02 && n.z > 0.75
+        }));
+        assert_eq!(texture(&NEON[0]), None);
         // two emissive materials, sending light, with a dark base
         for (_, m) in materials() {
             assert!(m.emissive_factor.iter().any(|&c| c > 0.8));
