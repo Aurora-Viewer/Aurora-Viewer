@@ -306,6 +306,9 @@ pub(super) struct Snapshots {
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
+    /// Counts the messages said: each one is new, the same text said again
+    /// included (a long error scrolls from its top each time).
+    pub(super) message_seq: u64,
     /// Why photos were given up (each cleared as the next of its kind
     /// starts), and whether the last frame said the video memory refused its
     /// targets.
@@ -447,7 +450,7 @@ impl Snapshots {
         if let Some(job) = self.job.take() {
             self.draw_failures.set(job.purpose, why);
         }
-        self.message = Some((why.message(), true));
+        self.say(why.message(), true);
     }
 
     /// What to say of a photo asked for `purpose` that ended without its
@@ -667,9 +670,10 @@ struct DemoInventory {
 }
 
 impl Snapshots {
-    /// The photo window's line (the reel's outcomes).
-    pub(super) fn reel_message(&mut self, text: String, error: bool) {
+    /// The photo window's line (an outcome), said anew.
+    pub(super) fn say(&mut self, text: String, error: bool) {
         self.message = Some((text, error));
+        self.message_seq = self.message_seq.wrapping_add(1);
     }
 
     /// The photo window's latest photos read again from the folder (one of
@@ -696,6 +700,7 @@ impl Default for Snapshots {
             camera_moved: None,
             saving: None,
             message: None,
+            message_seq: 0,
             last_saved: None,
             gallery: Vec::new(),
             gallery_folder: None,
@@ -1230,7 +1235,7 @@ impl App {
     /// of the web profile first when it is not known for this login.
     fn photo_post(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let Some(web) = self.photo_profile_web() else {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true);
             return;
         };
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -1293,7 +1298,7 @@ impl App {
         }
         if !aurora_net::postcard::valid_recipients(&self.snapshots.ui.postcard.to) {
             let text = aurora_i18n::tr!("photo-email-bad-recipient");
-            self.snapshots.message = Some((text.to_owned(), true));
+            self.snapshots.say(text.to_owned(), true);
             self.photo_vf_error(text);
             return;
         }
@@ -1346,7 +1351,7 @@ impl App {
     pub(super) fn photo_postcard(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let url = self.world.main().and_then(|r| r.caps.get("SendPostcard").cloned());
         if url.is_none() && !self.demo {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-email-unavailable").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-email-unavailable").to_owned(), true);
             return;
         }
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -1402,7 +1407,7 @@ impl App {
             Ok(()) => {
                 log::info!("photo: postcard sent");
                 s.reel.done(Some(Place::Email), None);
-                s.message = Some((aurora_i18n::tr!("photo-email-sent").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-email-sent").to_owned(), false);
                 self.photo_review_show();
             }
             Err(e) => {
@@ -1413,7 +1418,7 @@ impl App {
                     aurora_net::postcard::Error::TooBig => aurora_i18n::tr!("photo-email-too-big"),
                     aurora_net::postcard::Error::Failed(_) => aurora_i18n::tr!("photo-email-failed"),
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 self.photo_vf_error(text);
             }
         }
@@ -1952,7 +1957,7 @@ impl App {
                 // openInventoryPanelAndSetSelection)
                 crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 self.inventory_ui.show_original(&self.world.inventory, id);
-                self.snapshots.message = Some((aurora_i18n::tr!("photo-uploaded").to_owned(), false));
+                self.snapshots.say(aurora_i18n::tr!("photo-uploaded").to_owned(), false);
                 self.snapshots.message_item = Some(id);
                 self.snapshots.reel.done(Some(Place::Inventory(id)), None);
                 self.snapshots.message_profile = false;
@@ -1970,7 +1975,7 @@ impl App {
                     other => aurora_i18n::tr!("photo-upload-failed", error = other.to_string()).to_owned(),
                 };
                 self.photo_vf_error(&text);
-                self.snapshots.message = Some((text, true));
+                self.snapshots.say(text, true);
                 self.snapshots.message_item = None;
             }
         }
@@ -1999,7 +2004,7 @@ impl App {
             Ok(()) => {
                 log::info!("photo: posted to the profile feed");
                 s.reel.done(Some(Place::Profile), None);
-                s.message = Some((aurora_i18n::tr!("photo-profile-posted").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-profile-posted").to_owned(), false);
                 s.message_profile = true;
                 self.photo_review_show();
             }
@@ -2015,7 +2020,7 @@ impl App {
                 } else {
                     aurora_i18n::tr!("photo-profile-failed")
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 s.message_profile = false;
                 self.photo_vf_error(text);
             }
@@ -2104,7 +2109,8 @@ impl App {
                         self.snapshots.reel.done(None, None);
                     }
                     self.snapshots.upload = None;
-                    self.snapshots.message = Some((aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true));
+                    self.snapshots
+                        .say(aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true);
                 }
             }
         }
@@ -2125,7 +2131,7 @@ impl App {
                         saved.bytes >> 10,
                         saved.millis
                     );
-                    s.message = Some((aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false));
+                    s.say(aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false);
                     let (w, h, px) = saved.thumb;
                     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
                     let tex = self.egui_ctx.load_texture("photo_thumb", image, egui::TextureOptions::LINEAR);
@@ -2153,7 +2159,7 @@ impl App {
                     let text = aurora_i18n::tr!("photo-failed", error = e.as_str()).to_owned();
                     let now = self.egui_ctx.input(|i| i.time);
                     s.vf.say(text.clone(), true, now);
-                    s.message = Some((text, true));
+                    s.say(text, true);
                 }
             }
         }
@@ -2444,7 +2450,7 @@ impl App {
         self.photo_luts().poll();
         for failure in self.photo_luts().take_failures() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failure);
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
         let names = self.photo_luts().names().to_vec();
@@ -2495,13 +2501,13 @@ impl App {
                 editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
             }
             self.settings.save();
-            self.snapshots.message = Some((text.clone(), false));
+            self.snapshots.say(text.clone(), false);
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, false, now);
         }
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
     }
@@ -2798,6 +2804,7 @@ LUT_3D_SIZE {n}
                 preview: None,
                 busy,
                 message: message.as_ref(),
+                message_seq: self.snapshots.message_seq,
                 last_saved: last_saved.as_deref(),
                 gallery: &gallery,
                 // (the dock has the reel's stack)
@@ -2888,6 +2895,7 @@ LUT_3D_SIZE {n}
                 preview: s.held.as_ref().and_then(|h| h.texture.as_ref()).or(s.preview.as_ref()),
                 busy,
                 message: s.message.as_ref(),
+                message_seq: s.message_seq,
                 last_saved: s.last_saved.as_deref(),
                 gallery: &gallery,
                 reel: (!classic).then(|| s.reel.view(&[], &no_time)),
@@ -3962,6 +3970,17 @@ mod tests {
 
     /// An outfit's picture that failed keeps its reason through a portrait's
     /// shutter and a portrait that fails after it; previews keep none.
+    #[test]
+    fn the_same_message_said_again_is_a_new_one() {
+        // (a long error scrolls from its top each time it is said)
+        let mut s = Snapshots::default();
+        s.say("no LUT".to_owned(), true);
+        let first = s.message_seq;
+        s.say("no LUT".to_owned(), true);
+        assert_ne!(s.message_seq, first);
+        assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
+    }
+
     #[test]
     fn failure_reasons_stay_with_their_request() {
         let outfit = Purpose::Outfit(Uuid::from_u128(1));

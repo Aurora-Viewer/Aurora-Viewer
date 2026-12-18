@@ -200,6 +200,8 @@ pub struct View<'a> {
     pub busy: Option<(f32, String)>,
     /// Last outcome: (text, is an error).
     pub message: Option<&'a (String, bool)>,
+    /// Which message it is (each one counted, the same text again included).
+    pub message_seq: u64,
     pub last_saved: Option<&'a Path>,
     pub gallery: &'a [(PathBuf, Option<egui::TextureHandle>)],
     /// The session's photos, shown instead of the folder's once there is
@@ -557,10 +559,10 @@ impl SnapshotUi {
             widgets::progress(ui, p, "photo_progress", *fraction, ui.available_width(), what, None);
         } else if let Some((text, true)) = view.message {
             // an error has no button beside it: its reason wraps, never cut,
-            // and scrolls past a few lines (from its top: each message has
-            // its own place)
+            // and scrolls past a few lines (from its top: each message said,
+            // the same text again included, has its own place)
             egui::ScrollArea::vertical()
-                .id_salt(("photo_error", text))
+                .id_salt(("photo_error", view.message_seq))
                 .max_height(ERROR_MAX_HEIGHT)
                 .show(ui, |ui| {
                     ui.add(egui::Label::new(RichText::new(text).size(12.0).color(p.danger)).wrap())
@@ -2116,6 +2118,7 @@ mod tests {
             preview: None,
             busy: None,
             message: None,
+            message_seq: 0,
             last_saved: None,
             gallery: &[],
             reel: None,
