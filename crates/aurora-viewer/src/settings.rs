@@ -5240,8 +5240,17 @@ pub struct MapSettings {
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
-    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    /// Firestorm), on by default since the sectors came (a human choice,
+    /// 2026-12-18). Off, the flat map, whose widest view goes on to the
+    /// globe.
     pub world_globe: bool,
+    /// The sectors of Second Life's main grid on the world map: named areas
+    /// from Veyrn Ashrynthal's community atlas (its Sectors layer,
+    /// `ui/worldmap/sectors.rs`; not in Firestorm).
+    pub world_sectors: bool,
+    /// The regions' faint borders on the world map (its layer options and
+    /// the side panel's legend; not in Firestorm).
+    pub world_region_borders: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -5275,7 +5284,9 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
-            world_globe: false,
+            world_globe: true,
+            world_sectors: true,
+            world_region_borders: true,
             ban_lines: 1,
         }
     }
@@ -5519,6 +5530,19 @@ mod tests {
         assert!(!old.world_keep_place_on_teleport);
         let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
         assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
+    fn the_world_map_shows_its_sectors_and_borders_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        let new = MapSettings::default();
+        assert!(new.world_sectors && new.world_region_borders && new.world_globe);
+        // saved before the sectors: both on, the globe as it was saved
+        let old: MapSettings = serde_json::from_str(r#"{"world_globe":false}"#).expect("older map preferences");
+        assert!(old.world_sectors && old.world_region_borders);
+        assert!(!old.world_globe);
+        let off: MapSettings = serde_json::from_str(r#"{"world_sectors":false,"world_region_borders":false}"#).expect("map preferences");
+        assert!(!off.world_sectors && !off.world_region_borders);
     }
 
     #[test]

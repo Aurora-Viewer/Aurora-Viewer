@@ -79,6 +79,8 @@ const BUTTON_H: f32 = 26.0;
 const NAV_BUTTON: f32 = 28.0;
 /// Widest row of layer pills.
 const LAYERS_MAX_W: f32 = 520.0;
+/// The Sectors pill's place among the layers (`layers`).
+const SECTORS_PILL: usize = 6;
 /// One click of the zoom buttons: twice or half the pixels per region.
 const ZOOM_STEP: f32 = 1.0;
 const ASSET_LANDMARK: i32 = 3;
@@ -1594,6 +1596,15 @@ impl WorldMapUi {
                 name: None,
             },
             PillFace {
+                icon: "polygon",
+                tint: p.violet_light,
+                label: aurora_i18n::tr!("ui-worldmap-sectors"),
+                badges: Vec::new(),
+                on: opts.world_sectors,
+                enabled: self.agni,
+                name: None,
+            },
+            PillFace {
                 icon: "globe-filled",
                 tint: p.teal,
                 label: aurora_i18n::tr!("ui-worldmap-globe"),
@@ -1619,9 +1630,19 @@ impl WorldMapUi {
             aurora_i18n::tr!("ui-worldmap-landmarks-layer"),
             aurora_i18n::tr!("ui-worldmap-infohubs"),
             aurora_i18n::tr!("ui-worldmap-telehubs"),
+            aurora_i18n::tr!("ui-worldmap-sectors-hint"),
             aurora_i18n::tr!("ui-worldmap-globe-hint"),
             aurora_i18n::tr!("ui-worldmap-layer-options"),
         ];
+        // a greyed pill says why: the details wait for a closer zoom, the
+        // sectors for Agni
+        let greyed = |i: usize| {
+            if i == SECTORS_PILL {
+                aurora_i18n::tr!("ui-worldmap-sectors-agni-only")
+            } else {
+                aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details")
+            }
+        };
         // rows filled from the left, each pushed against the right edge
         let side_width = map.width() - SEARCH_W - 2.0 * EDGE - GAP - 2.0 * f32::from(PAD) - 2.0;
         let compact = faces.iter().any(|face| face.width(ui) > side_width);
@@ -1676,7 +1697,7 @@ impl WorldMapUi {
                 resp = if faces[i].enabled {
                     resp.on_hover_text(tips[i])
                 } else {
-                    resp.on_hover_text(aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details"))
+                    resp.on_hover_text(greyed(i))
                 };
                 if i == faces.len() - 1 {
                     crate::ui::menu::dropdown(&resp, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
@@ -1701,6 +1722,13 @@ impl WorldMapUi {
                             "grid-pattern-filled",
                             aurora_i18n::tr!("ui-worldmap-grid-coordinates"),
                             &mut opts.world_grid_coords,
+                        );
+                        crate::ui::menu::toggle(
+                            ui,
+                            p,
+                            "border-inner",
+                            aurora_i18n::tr!("ui-worldmap-region-borders"),
+                            &mut opts.world_region_borders,
                         );
                         crate::ui::menu::toggle(
                             ui,
@@ -1732,7 +1760,8 @@ impl WorldMapUi {
             Some(3) => opts.world_landmarks ^= true,
             Some(4) => opts.world_infohubs ^= true,
             Some(5) => opts.world_telehubs ^= true,
-            Some(6) => opts.world_globe ^= true,
+            Some(SECTORS_PILL) => opts.world_sectors ^= true,
+            Some(7) => opts.world_globe ^= true,
             _ => {}
         }
         layer_rect

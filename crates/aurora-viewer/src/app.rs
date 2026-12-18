@@ -20656,6 +20656,15 @@ impl App {
         crate::login_accounts::second_life(&self.settings.grid, &self.settings.login_uri()) && !(self.demo && crate::demo::home::opensim())
     }
 
+    /// The session's grid is Second Life's main grid (Agni): Second Life's,
+    /// and neither the beta grid nor a typed Aditi address. The demo counts
+    /// as Agni, as for `second_life`, so that its map shows the sectors.
+    fn agni(&self) -> bool {
+        self.second_life()
+            && self.settings.grid != crate::settings::GridChoice::SecondLifeBeta
+            && !self.settings.login_uri().to_ascii_lowercase().contains(".aditi.")
+    }
+
     /// The preferences window, in the world and over the login screen. Every
     /// setting is the viewer's own (settings.rs), so all of them can change
     /// before login; only the transcripts folder belongs to an account, and
@@ -24689,6 +24698,7 @@ impl App {
                 };
                 self.worldmap_ui.history_zone = self.places_ui.demo_zone.unwrap_or(self.settings.tp_history_zone);
                 self.worldmap_ui.second_life = self.second_life();
+                self.worldmap_ui.agni = self.agni();
                 let wm = self.worldmap_ui.show(
                     &ctx,
                     &p,

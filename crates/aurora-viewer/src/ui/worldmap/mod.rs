@@ -31,6 +31,7 @@
 mod globe;
 mod overlay;
 mod projection;
+mod sectors;
 mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
@@ -134,6 +135,10 @@ pub struct WorldMapUi {
     /// frame: the globe seen whole is then around the mainland, on another
     /// grid around the place the map shows (`globe::middle_for`).
     pub second_life: bool,
+    /// The session's grid is Second Life's main grid (Agni), set by the app
+    /// before each frame: the only one the sectors' atlas maps
+    /// (`sectors.rs`).
+    pub agni: bool,
     /// The globe, shown in place of the flat map once zoomed out past its
     /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
     globe: Option<globe::Globe>,
@@ -183,6 +188,8 @@ impl Default for WorldMapUi {
             demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
             second_life: true,
+            // the app says so before each frame; no atlas built until then
+            agni: false,
             globe: None,
             globe_pending: false,
             demo_whole: false,
@@ -731,6 +738,7 @@ impl WorldMapUi {
             world.map.sim_at_global(g.0, g.1).map(|(k, _)| k)
         };
         let mut visible = Vec::new();
+        let mut shown = Vec::new();
         for (key, s) in &world.map.sims {
             let x0 = key.0 as f64 * 256.0;
             let y0 = key.1 as f64 * 256.0;
@@ -741,6 +749,23 @@ impl WorldMapUi {
                 continue;
             }
             visible.push(*key);
+            shown.push((*key, r));
+        }
+        // --- the regions' faint borders, then the sectors of Agni's
+        // community atlas, under the regions' names and the marks ---
+        if opts.world_region_borders {
+            sectors::paint_region_borders(&painter, &proj, &visible, &world.map.sims, scale);
+        }
+        if self.agni
+            && opts.world_sectors
+            && let Some(atlas) = sectors::agni(painter.ctx())
+        {
+            sectors::paint_sectors(&painter, &proj, rect, atlas, scale, !world.rlva.has("showloc"));
+        }
+        for (key, r) in shown.iter().map(|(k, r)| (k, *r)) {
+            let Some(s) = world.map.sims.get(key) else {
+                continue;
+            };
             if s.is_down() {
                 painter.rect_filled(r, 0.0, DOWN_FILL);
             }
@@ -998,7 +1023,12 @@ impl WorldMapUi {
             } else if let Some((_, kind, i)) = item {
                 world_ref_items(&world.map.items, item_type(kind), i).map(|it| item_tooltip_of(it, kind))
             } else {
-                proj.to_global(m).and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
+                let at = proj.to_global(m);
+                // the sector's name, over the sea too (not under RLVa @showloc)
+                let sector = at
+                    .filter(|_| self.agni && opts.world_sectors && !world.rlva.has("showloc"))
+                    .and_then(|g| sectors::agni(painter.ctx()).and_then(|a| sectors::tooltip(a, g.0 / 256.0, g.1 / 256.0)));
+                let region = at.and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
                     let name = if world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -1018,7 +1048,11 @@ impl WorldMapUi {
                         t.push_str(f);
                     }
                     t
-                })
+                });
+                match (region, sector) {
+                    (Some(region), Some(sector)) => Some(format!("{region}\n{sector}")),
+                    (region, sector) => region.or(sector),
+                }
             };
             if let Some(t) = text {
                 resp.clone().on_hover_text_at_pointer(t);
@@ -1266,6 +1300,29 @@ impl WorldMapUi {
                 });
             });
         });
+        // the sectors of Agni's community atlas (sectors.rs), greyed on
+        // another grid
+        ui.add_enabled_ui(self.agni, |ui| {
+            legend_check(
+                ui,
+                p,
+                &mut opts.world_sectors,
+                aurora_i18n::tr!("ui-worldmap-sectors"),
+                Some("polygon"),
+                p.violet_light,
+            );
+        })
+        .response
+        .on_hover_text(aurora_i18n::tr!("ui-worldmap-sectors-hint"))
+        .on_disabled_hover_text(aurora_i18n::tr!("ui-worldmap-sectors-agni-only"));
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_region_borders,
+            aurora_i18n::tr!("ui-worldmap-region-borders"),
+            Some("border-inner"),
+            p.ink,
+        );
         legend_check(
             ui,
             p,
@@ -1844,7 +1901,10 @@ fn legend_check(ui: &mut egui::Ui, p: &Palette, on: &mut bool, label: &str, icon
                     .circle(r.center(), 4.0, col, Stroke::new(1.0, Color32::from_black_alpha(160)));
             }
         }
-        ui.label(RichText::new(label).size(12.5).color(p.ink));
+        // cut to the column, whose width is fixed (SIDE_W): a longer label
+        // (a translation, a larger text) widened the side list past its
+        // window; egui shows the whole label on hover
+        ui.add(egui::Label::new(RichText::new(label).size(12.5).color(p.ink)).truncate());
     });
 }
 
@@ -2202,7 +2262,11 @@ mod size_tests {
                 ui: WorldMapUi::default(),
                 world,
                 tiles: MapTiles::new(),
-                opts: MapSettings::default(),
+                // the flat map (the globe has its own tests)
+                opts: MapSettings {
+                    world_globe: false,
+                    ..MapSettings::default()
+                },
             }
         }
 
@@ -2543,7 +2607,11 @@ mod focus_tests {
                     far: 128.0,
                     detached: false,
                 },
-                settings: MapSettings::default(),
+                // the flat map (the globe has its own tests)
+                settings: MapSettings {
+                    world_globe: false,
+                    ..MapSettings::default()
+                },
                 images: HashMap::new(),
                 avatars: HashMap::new(),
                 style,
