@@ -137,6 +137,11 @@ pub enum PeopleAction {
     Unblock(Uuid, String),
     /// Block an object by its name (LLFloaterGetBlockedObjectName).
     BlockByName(String),
+    /// Open the block notes' editor on an entry (#6782).
+    EditBlockNote {
+        key: crate::world::block_notes::Key,
+        name: String,
+    },
     /// Mute (true) / unmute one property of an entry (mutes::flag).
     BlockFlag {
         id: Uuid,
@@ -1264,6 +1269,15 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                                 }
                             }
                         }
+                        if world.block_notes.enabled {
+                            menu::separator(ui, p);
+                            if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("ui-block-note-edit")) {
+                                actions.push(PeopleAction::EditBlockNote {
+                                    key: crate::world::block_notes::Key::of_mute(m),
+                                    name: name.to_owned(),
+                                });
+                            }
+                        }
                         menu::separator(ui, p);
                         if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("common-profile"), m.kind == MuteType::Agent) {
                             actions.push(PeopleAction::Profile(m.id));
@@ -1280,6 +1294,18 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                         );
                     });
                 });
+                // the block notes (#6782): its date and note under the entry
+                if let Some(note) = blocked::note_of(world, m) {
+                    let mut line = crate::ui::block_note::date_line(note);
+                    if !note.text.is_empty() {
+                        line.push_str(" · ");
+                        line.push_str(&crate::ui::block_note::one_line(&note.text));
+                    }
+                    let r = ui.add(egui::Label::new(RichText::new(line).size(11.5).color(p.muted)).truncate());
+                    if !note.text.is_empty() {
+                        r.on_hover_text(note.text.as_str());
+                    }
+                }
             }
         });
     widgets::remember_scroll_bar(ui, list, &out);

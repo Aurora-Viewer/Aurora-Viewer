@@ -36,6 +36,7 @@ pub mod backdrop;
 pub mod balance_gains;
 pub mod bar_scale;
 pub mod bars;
+pub mod block_note;
 pub mod bidi;
 pub mod blacklist;
 pub mod board;
