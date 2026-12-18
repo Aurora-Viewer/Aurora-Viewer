@@ -1147,6 +1147,7 @@ import-animation-model-remove = Remove { $name } from list
 import-animation-model-kept = The previous preview is kept.
 import-animation-model-help = Add local rigged DAE, glTF or GLB models once, then select them from this saved list. The choice applies to every queued animation and is remembered for future imports. Models must use Second Life joints, including Bento. Removing an entry keeps its file. Models are used only for previews and are not uploaded.
 import-animation-model-rigged = Choose a model weighted to the Second Life skeleton.
+import-animation-base = Base pose
 import-animation-base-help = Choose the animation played on the preview mannequin alongside the selected file. This choice does not modify the imported file.
 import-lod-preview-help = Display this level in the preview.
 import-no-source-file = No file selected
@@ -2532,6 +2533,12 @@ ui-options-fsr-fg-needs = FSR frame generation needs TAA or FSR 3.1 in Anti-alia
 ui-options-metalfx-reactive = MetalFX reactive mask
 ui-options-metalfx-reactive-help = MetalFX takes the glass, particles and water of each frame as they are drawn, so that they leave no trail behind them. Experimental and off by default: it costs a few percent of the frame, and no visible gain has been shown yet.
 ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 or later.
+ui-options-frame-generation = Frame generation
+ui-options-metalfx-fg = MetalFX frame interpolation
+ui-options-metalfx-fg-help = Use Apple MetalFX frame interpolation to show up to twice as many frames on screen: it makes one between each two the viewer draws. It adds about half a frame of delay, and fast motion or new particles can leave artifacts. Not used in VR or for photos.
+ui-options-metalfx-fg-no-device = This Mac's graphics or its version of macOS has no MetalFX frame interpolation: it needs macOS 26 or later.
+ui-options-metalfx-fg-failed = MetalFX could not interpolate frames at this window size. The log says why.
+ui-options-metalfx-fg-power-saving = Paused while Low Power Mode or the computer's heat limits the frame rate. It starts again by itself when the limit ends.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calm the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free.
 ui-options-transparency = Transparency
@@ -8074,6 +8081,7 @@ ui-options-page-was-reset = { $page }: default settings
 ui-options-all-were-reset = Every setting has been reset to its default
 ui-options-modified-were-reset = The modified settings have been reset to their defaults
 ui-options-changes-apply-immediately = Changes apply immediately
+ui-options-cache-folder-at-restart = The cache folder changes when you restart Aurora
 ui-options-search-settings = Search a setting…
 ui-options-search-title = Search
 ui-options-search-found = { $count ->
@@ -8422,7 +8430,9 @@ common-empty-trash = Empty Trash
 ui-options-clear-cache = Clear cache
 ui-options-cache-folder = Location
 ui-options-cache-folder-help = The folder of the cache. A new folder applies at the next start; the cache in the old one is then removed, and downloaded again as needed.
-ui-options-cache-folder-next-start = At the next start: { $path } (the current cache will be removed)
+ui-options-cache-move-text = The cache will be moved to { $path } after you restart Aurora. Note: this will clear the cache, which is then downloaded again as needed.
+ui-options-cache-move-title = The cache will be moved
+ui-options-cache-folder-pending = Moves here when you restart Aurora. Until then the cache stays in { $path }
 ui-options-change-folder = Change folder
 ui-options-default-folder = Default folder
 ui-profile-real-life = Real life
@@ -9306,6 +9316,21 @@ photo-saved = { $name } saved
 photo-saved-title = Photo saved
 photo-failed = Could not save the photo: { $error }
 photo-draw-failed = Could not draw the photo.
+photo-draw-why-memory =
+    { $failed }
+    Not enough video memory.
+photo-draw-why-lost =
+    { $failed }
+    The graphics card was reset.
+photo-draw-why-late =
+    { $failed }
+    It was not ready in time.
+photo-draw-why-nothing =
+    { $failed }
+    No picture came back.
+photo-draw-why-360 =
+    { $failed }
+    A 360° snapshot is under way.
 photo-open = Open
 photo-exit-full-frame = Press Esc to exit full frame
 photo-guide-thirds = Rule of thirds
@@ -10323,6 +10348,7 @@ monitor-fps-shown = { $fps } FPS/{ $shown }
 fg-tag = FG
 fg-tag-tip = Frame generation shows these frames: DLSS makes one between each two the viewer draws.
 fg-tag-tip-fsr = Frame generation shows these frames: FSR makes one between each two the viewer draws.
+fg-tag-tip-metalfx = Frame generation shows these frames: MetalFX makes one between each two the viewer draws.
 monitor-unit-ms-frame = ms per frame
 monitor-tile-gpu-sub = Shadows { $shadows } · objects { $objects }
 monitor-peak = peak { $value }
@@ -17911,6 +17937,7 @@ import-lod-short-sloppy = Sloppy
 import-lod-short-reliable = Reliable
 import-lod-short-above = Above
 import-lod-same-as = same mesh as { $level }
+import-lod-file-floor = The { $file } file has { $has } triangles, fewer than the { $needed } { $level } needs to keep every material. Use the level above for { $level }, or load another file for { $file }.
 import-model-card = Model
 import-tile-drag-help = Drag sideways to change it, double-click to go back to the file's value
 import-tile-textures-on = { $count ->
@@ -18047,7 +18074,8 @@ import-check-silence-start-detail = The first { $seconds } s are silent, so it w
 import-check-silence-end = Silence at the end
 import-check-silence-end-detail = It is silent after { $seconds } s.
 import-check-silence-fix = Trim the silence
-import-check-silence-done = Silence trimmed
+import-check-silence-start-done = Silence at the start trimmed
+import-check-silence-end-done = Silence at the end trimmed
 import-check-silence-done-detail = The file on disk is not changed.
 import-check-too-long = Too long for one sound
 import-check-too-long-detail = Second Life plays up to { $limit } s per sound. Cut into pieces, it goes up as several sounds.

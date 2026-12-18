@@ -21,6 +21,8 @@
 //   newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2001-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, Resident name toggle) and Tonya
+//     Souther (FS:TS, legacy usernames in name tags)
 //   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
 //     Copyright (C) 2012, Cinder Roxley
 //     originally LGPL 2.1 only

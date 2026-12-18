@@ -245,6 +245,19 @@ choose the best implementation for Aurora.
     "wrote this file" of a Beer-Ware notice. No e-mail address in the block.
     A source without a copyright line is said to have none: never invent a
     holder, a year or a licence.
+  - **Every contributor**, not only the holders. Inside the Linden files,
+    Firestorm, Alchemy and residents' patches mark their changes with tags
+    (`<FS:Name>`, `[RLVa:KB]`, `[SL:KB]`, `<AW: …>`, `<exodus>`…), and the
+    reference viewers' commit messages credit people too ("patch by",
+    "original code by", "ported from Phoenix by"). When the code, setting,
+    text or layout you follow sits inside such a tag or comes from such a
+    commit, name its author under that source's entry, after its licence
+    line: `//     with changes by PanteraPolnocy (FS:PP, translucent menus)`.
+    The tag gives the name, and the reference viewer's history confirms it
+    (`git blame` and `git log -S`; the folders next to the repository are
+    shallow clones, so use GitHub's blame or a full clone in your tool's
+    temporary folder). A tag that merely sits elsewhere in a source you follow
+    for something else is not credited.
   - **The licence of that header.** An LGPL line reads "originally LGPL …": the port is
     distributed under the GPL (section 3 of the LGPL 2.1), so the line must
     not read as the licence of the Aurora file. A BSD, Boost, Beer-Ware or
@@ -273,8 +286,10 @@ choose the best implementation for Aurora.
   Linden Research or The Phoenix Firestorm Project (a resident, another
   viewer's project, a shader's author), add or extend their line in the
   "Authors of the ported code" table of [NOTICE.md](NOTICE.md), with the
-  Aurora files that follow it. Code under another licence (MIT, BSD, Boost,
-  Beer-Ware, Apache…) keeps its notice: its own NOTICE.md section with the
+  Aurora files that follow it. The same goes for every contributor named
+  under an entry (`with changes by`, above): their row of the table lists
+  their changes and the Aurora files that follow them. Code under another
+  licence (MIT, BSD, Boost, Beer-Ware, Apache…) keeps its notice: its own NOTICE.md section with the
   notice copied as it stands in the source file, and that notice at the top
   of the Aurora file that ports most of it; the other Aurora files that
   follow the same source name its copyright and its licence, and say where
@@ -433,7 +448,7 @@ worktree, branch, `target` folder and logs.
   A task that resumes rebuilds: its dependencies come from sccache.
 - To see the space taken by builds and free some: `./scripts/clean.ps1`
   (deletes nothing without `-Apply`).
-- `aurora-tools.cmd` (repository root; `aurora-tools.sh` on Linux) is the
+- `aurora-tools.cmd` (repository root; `aurora-tools.sh` on Linux and macOS) is the
   humans' menu: do not launch it, it waits for key presses. Its actions exist without the menu if needed:
   `./scripts/tools/aurora-tools.ps1 -Action diagnose` (environment),
   `repair`, `tasks`… If you change these tools, update HUMANS.md.
@@ -546,8 +561,8 @@ Before each significant commit, and always before the PR:
   optimisation, section 3), more memory than clippy either way. Run it once
   the code compiles and lints, not after every edit.
 - **Tools.** "Repair / update" of `aurora-tools.cmd` installs `rg`
-  (ripgrep), `fd`, `jq` and `ast-grep`; Linux and macOS take them from
-  their packages ([docs/LINUX.md](docs/LINUX.md),
+  (ripgrep), `fd`, `jq` and `ast-grep`: winget on Windows, the system's
+  packages on Linux, Homebrew on macOS ([docs/LINUX.md](docs/LINUX.md),
   [docs/MACOS.md](docs/MACOS.md)). One that is missing is no reason to
   stop: say so to your human and use what you have.
   - **Search** text and files with your own search tools, or with `rg` and
@@ -1114,7 +1129,7 @@ outside contributor's own review doesn't move their PR there):
 | Legacy Viewer fidelity | ✅ protocol: Second Life viewer (Default release); features: Firestorm / Alchemy, files checked: … |
 | Creators' permissions | ✅ same as the reference viewers or stricter, both interface styles |
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
-| Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
+| Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers, and names the contributors of the tagged or commit-credited changes it follows; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
 | Docs (README, ARCHITECTURE, TASKS) | ✅ |
 

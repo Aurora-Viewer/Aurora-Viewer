@@ -14,6 +14,8 @@
 //   llmessage/lltemplatemessagebuilder.cpp
 //     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Nicky Dasmijn (FS:ND, text paste truncation) and
+//     PanteraPolnocy (FS:PP, contact sets in profiles)
 //   newview/skins/default/xui/en/panel_profile_pick.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

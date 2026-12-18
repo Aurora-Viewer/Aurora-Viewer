@@ -1126,6 +1126,7 @@ import-animation-model-remove = 「{ $name }」を一覧から削除
 import-animation-model-kept = 前のプレビューを引き続き表示します。
 import-animation-model-help = ローカルのdae、gltf、glbモデルを一度追加すると、保存した一覧から選択できます。選択はキュー内のすべてのアニメーションに適用され、次回のインポートにも引き継がれます。Second Lifeのボーン（Bentoを含む）にウェイトを設定したモデルを使用してください。一覧から削除してもファイルは残ります。モデルはプレビューだけで使用され、アップロードされません。
 import-animation-model-rigged = Second Lifeのスケルトンにウェイトを設定したモデルを選択してください。
+import-animation-base = ベースポーズ
 import-animation-base-help = 選択したファイルと同時にプレビュー用マネキンで再生されるアニメーションです。この選択はインポートするファイルを変更しません。
 import-lod-preview-help = このレベルをプレビューに表示します。
 import-no-source-file = ファイルが選択されていません
@@ -2463,6 +2464,12 @@ ui-options-fsr-fg-needs = FSR Frame Generationには、「アンチエイリア�
 ui-options-metalfx-reactive = MetalFXのリアクティブマスク
 ui-options-metalfx-reactive-help = MetalFXが各フレームのガラス、パーティクル、水を描画されたとおりに使うため、それらの後ろに残像が残りません。実験的な機能で、既定ではオフです。フレームの数％の負荷がかかり、目に見える効果はまだ確認されていません。
 ui-options-metalfx-reactive-needs = MetalFXのリアクティブマスクには、macOS１４．４以降が必要です。
+ui-options-frame-generation = フレーム生成
+ui-options-metalfx-fg = MetalFXのフレーム補間
+ui-options-metalfx-fg-help = Apple MetalFXのフレーム補間です。ビューアーが描画する２つのフレームの間に１つ作り、画面に表示されるフレームが最大で約２倍になります。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
+ui-options-metalfx-fg-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのフレーム補間に対応していません。macOS２６以降が必要です。
+ui-options-metalfx-fg-failed = このウィンドウサイズでは、MetalFXでフレームを補間できませんでした。理由はログにあります。
+ui-options-metalfx-fg-power-saving = 低電力モードまたはコンピュータの高温によりフレームレートが制限されている間は一時停止します。制限が終わると自動的に再開します。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度
@@ -7966,6 +7973,7 @@ ui-options-page-was-reset = { $page }：デフォルト設定
 ui-options-all-were-reset = すべての設定がデフォルトに戻りました
 ui-options-modified-were-reset = 変更した設定がデフォルトに戻りました
 ui-options-changes-apply-immediately = 変更はすぐに適用されます
+ui-options-cache-folder-at-restart = キャッシュのフォルダはAuroraの再起動時に変わります
 ui-options-search-settings = 設定を検索…
 ui-options-search-title = 検索
 ui-options-search-found = 「{ $query }」に一致する設定{ $count ->
@@ -8314,7 +8322,9 @@ common-empty-trash = ゴミ箱を空に
 ui-options-clear-cache = キャッシュクリア
 ui-options-cache-folder = 場所
 ui-options-cache-folder-help = キャッシュのフォルダです。新しいフォルダは次回の起動時に適用され、そのとき古いフォルダのキャッシュは削除され、必要に応じて再ダウンロードされます。
-ui-options-cache-folder-next-start = 次回の起動時：{ $path }（現在のキャッシュは削除されます）
+ui-options-cache-move-text = Auroraを再起動すると、キャッシュは{ $path }に移動されます。注意：キャッシュは消去され、必要に応じて再ダウンロードされます。
+ui-options-cache-move-title = キャッシュの移動
+ui-options-cache-folder-pending = Auroraを再起動すると、ここに移動します。それまではキャッシュは{ $path }にあります
 ui-options-change-folder = フォルダを変更
 ui-options-default-folder = デフォルトのフォルダ
 ui-profile-real-life = リアルライフ
@@ -9192,6 +9202,21 @@ photo-saved = 保存しました：{ $name }
 photo-saved-title = 写真を保存しました
 photo-failed = 写真は保存されませんでした：{ $error }
 photo-draw-failed = 写真を描画できませんでした。
+photo-draw-why-memory =
+    { $failed }
+    ビデオメモリが不足しています。
+photo-draw-why-lost =
+    { $failed }
+    グラフィックカードがリセットされました。
+photo-draw-why-late =
+    { $failed }
+    時間内に準備できませんでした。
+photo-draw-why-nothing =
+    { $failed }
+    画像が返されませんでした。
+photo-draw-why-360 =
+    { $failed }
+    ３６０度画像の作成中でした。
 photo-open = 開く
 photo-exit-full-frame = Escでフルフレームを終了
 photo-guide-thirds = 三分割法
@@ -10203,6 +10228,7 @@ monitor-fps-shown = { $fps }ＦＰＳ／{ $shown }
 fg-tag = FG
 fg-tag-tip = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＤＬＳＳが１つ作ります。
 fg-tag-tip-fsr = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＦＳＲが１つ作ります。
+fg-tag-tip-metalfx = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、MetalFXが１つ作ります。
 monitor-unit-ms-frame = ㎳/フレーム
 monitor-tile-gpu-sub = 影{ $shadows }・オブジェクト{ $objects }
 monitor-peak = ピーク{ $value }
@@ -17664,6 +17690,7 @@ import-lod-short-sloppy = 簡易
 import-lod-short-reliable = 確実
 import-lod-short-above = 上と同じ
 import-lod-same-as = { $level }と同じメッシュ
+import-lod-file-floor = { $file }のファイルは{ $has }ポリゴンで、{ $level }がすべてのマテリアルを保つのに必要な{ $needed }ポリゴンより少ないです。{ $level }には上のLODを使うか、{ $file }に別のファイルを読み込んでください。
 import-model-card = モデル
 import-tile-drag-help = 横にドラッグして変更、ダブルクリックでファイルの値に戻ります
 import-tile-textures-on = { $count ->
@@ -17785,7 +17812,8 @@ import-check-silence-start-detail = 最初の { $seconds } 秒が無音のため
 import-check-silence-end = 最後に無音があります
 import-check-silence-end-detail = { $seconds } 秒以降は無音です。
 import-check-silence-fix = 無音を切る
-import-check-silence-done = 無音を切りました
+import-check-silence-start-done = 最初の無音を切りました
+import-check-silence-end-done = 最後の無音を切りました
 import-check-silence-done-detail = ディスク上のファイルは変更されません。
 import-check-too-long = 1 つのサウンドには長すぎます
 import-check-too-long-detail = Second Life は 1 サウンドにつき最長 { $limit } 秒まで再生します。分割すると複数のサウンドとしてアップロードされます。

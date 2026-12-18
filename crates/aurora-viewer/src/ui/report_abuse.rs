@@ -3,6 +3,8 @@
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, screenshot refresh button
+//     and screenshot without the window)
 //   newview/skins/default/xui/en/floater_report_abuse.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)

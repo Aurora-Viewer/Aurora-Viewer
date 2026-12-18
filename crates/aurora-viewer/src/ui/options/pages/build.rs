@@ -7,11 +7,13 @@
 //   [Firestorm] newview/llpanelface.cpp, newview/llpanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Cinder Roxley (FS:CR, build decimal precision)
 //   [Firestorm] newview/app_settings/settings.xml,
 //   newview/skins/default/xui/en/floater_build_options.xml,
 //   newview/skins/default/xui/en/panel_preferences_firestorm.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Alexie Birman (patch provided, rez under land group)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
