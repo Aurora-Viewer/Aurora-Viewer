@@ -301,6 +301,12 @@ pub fn shadow_step_x(step: f32, taps: u32) -> f32 {
     if taps > 4 {
         k = k.min((n * 0.5).floor());
     }
+    // Six taps two thirds of a texel apart repeat only three stripe phases,
+    // so the half shadow still depends on where the stripes fall: an even
+    // period count there becomes three, a spacing of one texel.
+    if taps == 6 && k == 2.0 {
+        k = 3.0;
+    }
     2.0 * k / n
 }
 
@@ -784,7 +790,11 @@ mod tests {
     /// penumbra size and sub-texel position (no bands through glass).
     #[test]
     fn shadow_filter_evens_out_alternating_columns() {
-        for span in [1.5f32, 2.0, 2.4, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0] {
+        // every hundredth of a texel from half a texel to six, so that no
+        // span between the round ones (4.1, where six taps began two thirds
+        // of a texel apart) is left unchecked
+        let spans = (50..=600).map(|i| i as f32 / 100.0);
+        for span in spans {
             let taps = shadow_taps(span);
             let step = shadow_step_x(span / (taps - 1) as f32, taps);
             if taps > 4 {

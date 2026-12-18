@@ -157,6 +157,12 @@ fn shadow_step_x(step: f32, texel: f32, taps: u32) -> f32 {
     if (taps > 4u) {
         k = min(k, floor(n * 0.5));
     }
+    // Six taps two thirds of a texel apart repeat only three stripe phases,
+    // so the half shadow still depends on where the stripes fall: an even
+    // period count there becomes three, a spacing of one texel.
+    if (taps == 6u && k == 2.0) {
+        k = 3.0;
+    }
     return 2.0 * k * texel / n;
 }
 
