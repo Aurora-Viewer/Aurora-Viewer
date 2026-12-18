@@ -181,6 +181,9 @@ impl VehicleHud {
             crossing: crossing(world, velocity),
             waypoint: waypoint(world, velocity),
             contacts: contacts(world, seat, velocity, now),
+            // (the app's: `vehicle_hud_windows`)
+            sea: None,
+            wind_trend: None,
         }
     }
 }
@@ -211,10 +214,36 @@ impl App {
         }
     }
 
-    /// Each frame: the instruments of the chosen mode, over the world.
+    /// The weather tile is shown: its switch, or the demo's.
+    pub(super) fn weather_tile_shown(&self) -> bool {
+        self.settings.vehicle_hud.weather || (self.demo && ui::vehicle_hud::weather_demo_size().is_some())
+    }
+
+    /// The weather at a glance (the weather tile's, the top bar's readout).
+    pub(super) fn weather_glance(&self, p: &crate::theme::Palette) -> ui::weather_window::Glance {
+        ui::weather_window::glance(p, &self.settings.weather, &self.auto_weather)
+    }
+
+    /// How much the wind rises within the hour, from the auto weather's
+    /// forecast (its gusts, now and an hour on).
+    fn wind_trend(&self) -> Option<f32> {
+        let points = &self.auto_weather.forecast()?.points;
+        let hour = points.iter().position(|pt| pt.unix - points[0].unix >= 3600.0)?;
+        Some(points[hour].wind - points[0].wind)
+    }
+
+    /// Each frame: the weather tile, and the instruments of the chosen
+    /// mode, over the world.
     pub(super) fn vehicle_hud_windows(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         if self.demo && !std::mem::replace(&mut self.vehicle_hud.demo_read, true) {
             self.vehicle_hud.demo = crate::demo::vehicle::Demo::from_env();
+        }
+        if self.in_world() && self.weather_tile_shown() {
+            let glance = self.weather_glance(p);
+            let size = if self.demo { ui::vehicle_hud::weather_demo_size() } else { None };
+            if let Some(action) = ui::vehicle_hud::show_weather(ctx, p, &glance, self.auto_weather.forecast(), size) {
+                self.vehicle_hud_action(action);
+            }
         }
         let Some(mode) = self.vehicle_mode().filter(|_| self.in_world()) else {
             return;
@@ -225,6 +254,11 @@ impl App {
             reading = made_up;
         } else if self.settings.vehicle_hud.aboard_only && !self.vehicle_hud.aboard.vehicle() {
             return;
+        } else {
+            // the waves Aurora draws (enhanced water's): none without them
+            reading.sea = (self.settings.water_effects.enabled && self.settings.water_effects.waves)
+                .then(|| hud::SeaReading::of(&self.scene.lists.water_sea));
+            reading.wind_trend = self.wind_trend();
         }
         // the radar of a car lies on the region's picture (none under
         // @showminimap and @showworldmap: region_image)
@@ -267,6 +301,18 @@ impl App {
 
     pub(super) fn vehicle_hud_action(&mut self, action: Action) {
         let now = Instant::now();
+        match action {
+            Action::OpenWeather => {
+                self.env_ui.weather_open = true;
+                return;
+            }
+            Action::Fahrenheit => {
+                self.settings.weather.auto.fahrenheit = !self.settings.weather.auto.fahrenheit;
+                self.settings.save();
+                return;
+            }
+            _ => {}
+        }
         let prefs = &mut self.settings.vehicle_hud;
         match action {
             Action::Toggle(mode) => {
@@ -278,6 +324,8 @@ impl App {
             Action::Widget(mode, widget) => prefs.flip(mode, widget),
             Action::Speed(mode, unit) => prefs.of_mut(mode).speed = unit,
             Action::Feet => prefs.feet = !prefs.feet,
+            Action::Weather => prefs.weather = !prefs.weather,
+            Action::OpenWeather | Action::Fahrenheit => return,
             Action::AboardOnly => prefs.aboard_only = !prefs.aboard_only,
             // the session's own: nothing to save
             Action::Calibrate => {

@@ -31,7 +31,7 @@ impl Mode {
     pub fn widgets(self) -> &'static [Widget] {
         use Widget::*;
         match self {
-            Mode::Boating => &[Speed, Wind, Depth, Attitude, Navigation, Radar],
+            Mode::Boating => &[Speed, Wind, Sea, Depth, Attitude, Navigation, Radar],
             Mode::Flying => &[Speed, Attitude, Altitude, Navigation, Radar],
             Mode::Driving => &[Speed, Lap, Drift, Navigation, Radar],
         }
@@ -52,6 +52,9 @@ impl Mode {
 pub enum Widget {
     Speed,
     Wind,
+    /// The waves Aurora draws (enhanced water): their height, their sea
+    /// state, where the swell comes from.
+    Sea,
     Depth,
     /// The horizon of a plane, the heel of a boat.
     Attitude,
@@ -68,6 +71,7 @@ impl Widget {
         match self {
             Widget::Speed => "speed",
             Widget::Wind => "wind",
+            Widget::Sea => "sea",
             Widget::Depth => "depth",
             Widget::Attitude => "attitude",
             Widget::Altitude => "altitude",
@@ -123,6 +127,9 @@ pub struct Prefs {
     pub aboard_only: bool,
     /// Heights, depths and distances in feet.
     pub feet: bool,
+    /// The weather tile (Aurora Weather's, `ui/vehicle_hud/weather.rs`):
+    /// shown on its own, with or without a mode, off by default.
+    pub weather: bool,
     pub boating: ModePrefs,
     pub flying: ModePrefs,
     pub driving: ModePrefs,
@@ -134,6 +141,7 @@ impl Default for Prefs {
             mode: None,
             aboard_only: false,
             feet: false,
+            weather: false,
             boating: ModePrefs::default(),
             flying: ModePrefs::default(),
             driving: ModePrefs {
@@ -192,6 +200,12 @@ pub enum Action {
     LapLine,
     LapClear,
     TopSpeedClear,
+    /// The weather tile shown or hidden.
+    Weather,
+    /// The weather tile's temperatures in °F or °C (the Forecast card's).
+    Fahrenheit,
+    /// The Aurora Weather window, from the weather tile.
+    OpenWeather,
 }
 
 /// The bearing of a horizontal direction, 0..360.
@@ -575,6 +589,88 @@ pub struct Reading {
     pub crossing: Option<Crossing>,
     pub waypoint: Option<Waypoint>,
     pub contacts: Vec<Contact>,
+    /// The waves drawn here (none without enhanced water).
+    pub sea: Option<SeaReading>,
+    /// How much the wind will rise (+) or ease (-) within the hour, from
+    /// the auto weather's forecast (0..1 of its gusts' scale); none
+    /// without it.
+    pub wind_trend: Option<f32>,
+}
+
+/// The waves Aurora draws (`aurora_render::water_sea::Sea`, the Sea page's
+/// "Sea now"), on this viewer only: other viewers draw flat water.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct SeaReading {
+    /// The swell, trough to crest (m), how often its crests come (s), and
+    /// where it comes from (a bearing).
+    pub swell: f32,
+    pub period: f32,
+    pub swell_from: f32,
+    /// The wind chop's significant height (m).
+    pub chop: f32,
+}
+
+impl SeaReading {
+    /// The sea drawn now (the renderer's): its first train is the swell,
+    /// its chop the spectrum's significant height, or the other trains'
+    /// (as the Sea page's profile reads it, `ui/environment/sea.rs`).
+    pub fn of(sea: &aurora_render::water_sea::Sea) -> SeaReading {
+        let [dx, dy, k, a] = sea.trains[0];
+        let chop = if sea.shore[3] > 0.0 {
+            sea.shore[3]
+        } else {
+            2.0 * sea.trains[1..].iter().map(|t| t[3]).sum::<f32>()
+        };
+        // deep water: ω² = g·k
+        let period = if k > 1e-4 { std::f32::consts::TAU / (9.81 * k).sqrt() } else { 0.0 };
+        SeaReading {
+            swell: (2.0 * a).max(0.0),
+            period,
+            swell_from: bearing(-Vec2::new(dx, dy)),
+            chop: chop.max(0.0),
+        }
+    }
+
+    /// The sea's height: the swell and the chop together (their energies
+    /// add), as a sea state counts it.
+    pub fn height(&self) -> f32 {
+        self.swell.hypot(self.chop)
+    }
+}
+
+/// The sea state of the World Meteorological Organization's code (the
+/// Douglas sea scale), by the waves' height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeaState {
+    Calm,
+    Smooth,
+    Slight,
+    Moderate,
+    Rough,
+    VeryRough,
+    High,
+    VeryHigh,
+    Phenomenal,
+}
+
+impl SeaState {
+    /// The state of waves `height` m high (WMO code 3700's upper bounds).
+    pub fn of(height: f32) -> SeaState {
+        const UPPER: [(f32, SeaState); 8] = [
+            (0.1, SeaState::Calm),
+            (0.5, SeaState::Smooth),
+            (1.25, SeaState::Slight),
+            (2.5, SeaState::Moderate),
+            (4.0, SeaState::Rough),
+            (6.0, SeaState::VeryRough),
+            (9.0, SeaState::High),
+            (14.0, SeaState::VeryHigh),
+        ];
+        UPPER
+            .iter()
+            .find(|(top, _)| height < *top)
+            .map_or(SeaState::Phenomenal, |(_, state)| *state)
+    }
 }
 
 impl Reading {
@@ -611,6 +707,45 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn the_sea_state_follows_the_douglas_scale() {
+        assert_eq!(SeaState::of(0.0), SeaState::Calm);
+        assert_eq!(SeaState::of(0.3), SeaState::Smooth);
+        assert_eq!(SeaState::of(1.0), SeaState::Slight);
+        assert_eq!(SeaState::of(2.0), SeaState::Moderate);
+        assert_eq!(SeaState::of(3.0), SeaState::Rough);
+        assert_eq!(SeaState::of(5.0), SeaState::VeryRough);
+        assert_eq!(SeaState::of(8.0), SeaState::High);
+        assert_eq!(SeaState::of(12.0), SeaState::VeryHigh);
+        assert_eq!(SeaState::of(20.0), SeaState::Phenomenal);
+    }
+
+    #[test]
+    fn the_sea_reading_takes_the_swell_and_the_chop_of_the_drawn_sea() {
+        let mut sea = aurora_render::water_sea::Sea::default();
+        // a swell 2 m high, 100 m long, running toward the east (from the west)
+        let k = std::f32::consts::TAU / 100.0;
+        sea.trains = [[1.0, 0.0, k, 1.0], [0.0, 1.0, 0.5, 0.2], [0.0; 4], [0.0; 4]];
+        sea.shore[3] = 0.0;
+        let r = SeaReading::of(&sea);
+        assert!(near(r.swell, 2.0) && near(r.swell_from, 270.0), "{r:?}");
+        // 100 m waves come every 8 s in deep water
+        assert!((r.period - 8.0).abs() < 0.05, "{}", r.period);
+        // the trains' chop without a spectrum, the spectrum's with one
+        assert!(near(r.chop, 0.4));
+        sea.shore[3] = 1.5;
+        assert!(near(SeaReading::of(&sea).chop, 1.5));
+        assert!(near(
+            SeaReading {
+                swell: 3.0,
+                chop: 4.0,
+                ..r
+            }
+            .height(),
+            5.0
+        ));
     }
 
     #[test]

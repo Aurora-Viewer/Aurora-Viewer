@@ -686,6 +686,7 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
 /// The readouts of the system island.
 struct Readouts {
     clock: String,
+    weather: String,
     ping: String,
     fps: String,
     /// Frame generation shows frames: its tag follows the frame rate.
@@ -697,6 +698,7 @@ fn readouts(st: &StatusInfo) -> Readouts {
     let s = st.system_island;
     Readouts {
         clock: clock::text(s),
+        weather: st.weather.as_ref().map(|w| w.text.clone()).unwrap_or_default(),
         ping: ping_text(st.ping_ms),
         fps: fps_readout(st),
         fg: st.fg_rates.is_some(),
@@ -714,6 +716,8 @@ const NET_W: f32 = 36.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Item {
     Clock,
+    /// Aurora Weather's glance (`StatusInfo::weather`).
+    Weather,
     Ping,
     Fps,
     /// Firestorm's traffic indicator (ShowNetStats).
@@ -732,6 +736,7 @@ fn items(st: &StatusInfo) -> Vec<Item> {
     let s = st.system_island;
     let mut shown: Vec<Item> = [
         (Item::Clock, s.clock),
+        (Item::Weather, s.weather && st.weather.is_some()),
         (Item::Ping, s.ping),
         (Item::Fps, s.fps),
         (Item::Net, st.net_stats),
@@ -749,6 +754,7 @@ fn items(st: &StatusInfo) -> Vec<Item> {
 fn item_width(ui: &egui::Ui, texts: &Readouts, item: Item) -> f32 {
     match item {
         Item::Clock => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.clock, READOUT)),
+        Item::Weather => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.weather, READOUT)),
         Item::Ping => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.ping, READOUT)),
         Item::Fps => {
             let tag = if texts.fg {
@@ -775,6 +781,7 @@ pub(super) fn system_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
 pub(super) fn system_part_width(ui: &egui::Ui, st: &StatusInfo, item: Item) -> f32 {
     let shown = match item {
         Item::Clock => st.system_island.clock,
+        Item::Weather => st.system_island.weather && st.weather.is_some(),
         Item::Ping => st.system_island.ping,
         Item::Fps => st.system_island.fps,
         Item::Net => st.net_stats,
@@ -882,6 +889,26 @@ pub(super) fn system_parts(
                         ..s
                     });
                 }
+            }
+            Item::Weather => {
+                let Some(w) = &st.weather else { continue };
+                let weather = readout(
+                    ui,
+                    p,
+                    icons,
+                    rect,
+                    Id::unique("bars_island_weather"),
+                    w.icon,
+                    text(ui, texts.weather.clone(), SIZE, p.muted),
+                    p.muted,
+                    true,
+                )
+                .on_hover_text(w.tip.clone());
+                if weather.clicked() {
+                    *action = BarAction::AuroraWeather;
+                }
+                // its own tooltip (the next hours), not the system tip
+                continue;
             }
             Item::Ping => {
                 readout(
@@ -1064,15 +1091,24 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
     menu::separator(ui, p);
     menu::section(ui, p, aurora_i18n::tr!("ui-bars-show-in-island"));
     let s = st.system_island;
-    let shown = [s.clock, s.ping, s.fps, s.media, st.net_stats].into_iter().filter(|on| *on).count();
+    let shown = [s.clock, s.weather, s.ping, s.fps, s.media, st.net_stats]
+        .into_iter()
+        .filter(|on| *on)
+        .count();
     // the last item shown stays: the island keeps something to right-click
     let can = |on: bool| !on || shown > 1;
-    let checks: [(&str, &str, bool, crate::settings::SystemIsland); 4] = [
+    let checks: [(&str, &str, bool, crate::settings::SystemIsland); 5] = [
         (
             "clock-filled",
             aurora_i18n::tr!("ui-bars-show-clock"),
             s.clock,
             crate::settings::SystemIsland { clock: !s.clock, ..s },
+        ),
+        (
+            "umbrella-filled",
+            aurora_i18n::tr!("ui-bars-show-weather"),
+            s.weather,
+            crate::settings::SystemIsland { weather: !s.weather, ..s },
         ),
         (
             "antenna-bars-5",
@@ -1529,6 +1565,7 @@ pub(crate) mod tests {
             recent: Vec::new(),
             favorites: Box::leak(Box::default()),
             system_island: Default::default(),
+            weather: None,
             net_stats: false,
             perf: Box::leak(Box::default()),
             net_loss: 0.0,

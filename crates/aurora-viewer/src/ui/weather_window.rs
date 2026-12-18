@@ -269,10 +269,75 @@ fn draw_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card
 }
 
 /// What the summary shows: its picture, the picture's colour, its title.
-struct SkyNow {
-    icon: &'static str,
-    color: egui::Color32,
-    title: &'static str,
+pub(crate) struct SkyNow {
+    pub(crate) icon: &'static str,
+    pub(crate) color: egui::Color32,
+    pub(crate) title: &'static str,
+}
+
+/// The weather at a glance, for the weather tile and the top bar's
+/// readout (`ui/vehicle_hud/weather.rs`, `ui/bars/islands.rs`): the sky
+/// drawn, as the window's summary names it, and while Aurora decides, its
+/// day, the temperature, the chance of rain within the hour and today's
+/// highest and lowest.
+pub(crate) struct Glance {
+    pub(crate) now: SkyNow,
+    pub(crate) day: Option<String>,
+    pub(crate) temperature: Option<f32>,
+    pub(crate) chance_hour: Option<f32>,
+    pub(crate) today: Option<(f32, f32)>,
+    pub(crate) fahrenheit: bool,
+}
+
+/// The weather `w` draws now, with the auto weather over it.
+pub(crate) fn glance(p: &Palette, w: &WeatherSettings, auto: &AutoWeather) -> Glance {
+    let mut drawn = w.in_effect();
+    auto.apply(&mut drawn);
+    let deciding = w.enabled && auto_on(w);
+    let target = auto.target().filter(|_| deciding);
+    let forecast = auto.forecast().filter(|_| deciding);
+    Glance {
+        now: sky_now(p, &drawn),
+        day: target.map(|t| match outlook_word(auto.outlook()) {
+            Some(o) => aurora_i18n::tr!("ui-weather-auto-day-outlook", day = day_word(t.day_type), outlook = o),
+            None => day_word(t.day_type).to_owned(),
+        }),
+        temperature: target.map(|t| t.temperature),
+        // (the graph's points are 20 minutes apart: now and the next three)
+        chance_hour: forecast.map(|f| f.points.iter().take(4).map(|pt| pt.chance).fold(0.0, f32::max)),
+        today: forecast.and_then(|f| f.days.first()).map(|d| (d.high, d.low)),
+        fahrenheit: w.auto.fahrenheit,
+    }
+}
+
+/// The glance in a few lines, for a tooltip: the sky, Aurora's day,
+/// today's highest and lowest, and the next three hours.
+pub(crate) fn glance_tip(g: &Glance, forecast: Option<&crate::weather::auto::forecast::Forecast>) -> String {
+    let mut lines = vec![g.now.title.to_owned()];
+    lines.extend(g.day.clone());
+    if let Some((high, low)) = g.today {
+        lines.push(aurora_i18n::tr!(
+            "ui-weather-glance-today",
+            high = degrees(high, g.fahrenheit),
+            low = degrees(low, g.fahrenheit)
+        ));
+    }
+    if g.temperature.is_some()
+        && let Some(f) = forecast
+    {
+        // whole hours from the next one
+        for pt in f.points.iter().filter(|pt| pt.unix.rem_euclid(3600.0) < 1.0).take(3) {
+            lines.push(format!(
+                "{}  {}  {}",
+                slt_time(pt.unix),
+                degrees(pt.temperature, g.fahrenheit),
+                chance_text(pt.chance)
+            ));
+        }
+    } else {
+        lines.push(aurora_i18n::tr!("ui-weather-glance-no-forecast").to_owned());
+    }
+    lines.join("\n")
 }
 
 /// Rain at least this strong brings thunder (`scene::thunder::MIN_RAIN`).
@@ -716,7 +781,7 @@ fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Aut
 }
 
 /// A forecast's temperature (°C-like) in the user's unit.
-fn degrees(c: f32, fahrenheit: bool) -> String {
+pub(crate) fn degrees(c: f32, fahrenheit: bool) -> String {
     let v = if fahrenheit { c * 1.8 + 32.0 } else { c };
     format!("{v:.0}°")
 }
@@ -732,12 +797,12 @@ fn wind_speed(gusts: f32, fahrenheit: bool) -> String {
     }
 }
 
-fn chance_text(chance: f32) -> String {
+pub(crate) fn chance_text(chance: f32) -> String {
     aurora_i18n::tr!("ui-weather-forecast-chance", chance = format!("{:.0}", chance * 100.0))
 }
 
 /// The time of `unix` in SLT, as the clock writes hours (12 or 24).
-fn slt_time(unix: f64) -> String {
+pub(crate) fn slt_time(unix: f64) -> String {
     let u = unix as i64;
     let t = (u + crate::ui::bars::clock::offset(crate::settings::ClockZone::Slt, u)).rem_euclid(86_400);
     crate::ui::bars::clock::hour_text(t / 3600, (t / 60) % 60, "", crate::ui::bars::clock::chat_twelve_hours())
@@ -793,7 +858,7 @@ fn forecast_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, f: &cr
                     }
                 });
             });
-            forecast_graph(ui, p, f, tab.min(2), f_unit);
+            forecast_graph(ui, p, f, tab.min(2), f_unit, GRAPH_H);
             ui.add_space(2.0);
             forecast_days(ui, p, f, f_unit);
         },
@@ -812,14 +877,25 @@ fn label_strides(px_per_hour: f32, label_w: f32) -> (i64, i64) {
     (value, even + even % 2)
 }
 
-/// The graph of the hours ahead: `tab` 0 the temperature (a line over an
-/// area), 1 the chance of rain or snow (bars), 2 the wind (a line).
-fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, tab: usize, fahrenheit: bool) {
+/// The Forecast card's graph's height.
+const GRAPH_H: f32 = 120.0;
+
+/// The graph of the hours ahead, `height` high (the card's, or the weather
+/// tile's room): `tab` 0 the temperature (a line over an area), 1 the
+/// chance of rain or snow (bars), 2 the wind (a line).
+pub(crate) fn forecast_graph(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    f: &crate::weather::auto::forecast::Forecast,
+    tab: usize,
+    fahrenheit: bool,
+    height: f32,
+) {
     let points = &f.points;
     if points.len() < 2 {
         return;
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let painter = ui.painter_at(rect);
     let plot = egui::Rect::from_min_max(rect.min + Vec2::new(12.0, 18.0), rect.max - Vec2::new(12.0, 18.0));
     let value = |pt: &crate::weather::auto::forecast::Point| match tab {
@@ -953,7 +1029,7 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
 
 /// The weather days ahead (`model::WEATHER_DAY`), a tile each: when it starts, its look, its highest
 /// and lowest temperature, the chance of rain or snow.
-fn forecast_days(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, fahrenheit: bool) {
+pub(crate) fn forecast_days(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, fahrenheit: bool) {
     let days = &f.days;
     if days.is_empty() {
         return;

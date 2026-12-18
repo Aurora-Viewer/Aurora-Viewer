@@ -123,7 +123,10 @@ dragging a handle switch to `violet_light`, like any selection.
   no needle, no frame inside the tile. The speed and the lap arcs, which
   fill like a progress bar, carry the brand gradient; every other one is a
   single colour, `violet_light` while all is well, `amber`, then `danger`. A
-  warning is a solid `danger` strip across the bottom.
+  warning is a solid `danger` strip across the bottom. The weather tile
+  follows them: the temperature as its figure, the chance of rain within
+  the hour as a gradient arc; wider, the Forecast card's graph beside it,
+  and larger, its day tiles under them (`ui/vehicle_hud/weather.rs`).
 - **Microphone button and panel.** The microphone stays in the centre of
   its button, like the neighbouring icons; the arrow that follows it points
   to the panel it opens above the bar. The panel (window glass) gives the

@@ -1319,6 +1319,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
 | `AURORA_DIRECTOR_FFMPEG=pack` | The Director looks for no ffmpeg but the project's pack, to try its download on a computer that has ffmpeg (see Details) |
 | `AURORA_DEMO_VEHICLE=boating\|flying\|driving[,live]` | The vehicle instruments of that mode, on made-up figures or on the demo's world (see Details) |
+| `AURORA_DEMO_WEATHER_TILE=small\|wide\|large` | The weather tile at that size, and the top bar's weather readout, for this launch |
 | `AURORA_DEMO_SECOND_CAMERA=face\|body\|back[,w,h]` | The second camera's window open on that framing, at that size (see Details) |
 | `AURORA_DEMO_CROSSHAIR=dot\|cross\|circle\|legacy\|off\|image:<file>` | The mouselook crosshair in that shape for the session (see Details) |
 | `AURORA_DEMO_MOUSELOOK_COMBAT=1` | Mouselook combat aids and target markers on for the session (see Details) |
@@ -1382,7 +1383,19 @@ when unfocused") is ignored during a screenshot.
   from 4 s to 16 s. Look for tiles that do not overlap, each moved by a
   drag, resized by its edges and hidden by its right-click menu; figures
   inside their tile; red for shallow water, the land ahead and a collision
-  course.
+  course. Boating's Sea instrument shows a moderate sea, the swell from the
+  west-south-west and the wind rising.
+- **`AURORA_DEMO_WEATHER_TILE=small|wide|large`**: the weather tile (wolf
+  menu › Vehicles › Weather tile) over the plaza, 172 px square, 480 by
+  172 or 480 by 400 the first time, and the weather readout in the top
+  bar's system island; the saved choices are not changed. With
+  `AURORA_DEMO_WEATHER_WINDOW=auto` (the auto weather on) the tile has the
+  temperature, the chance of rain within the hour on its arc and Aurora's
+  day; wide, the graph of the 12 hours ahead (the rain when some comes);
+  large, the weather days under it. Without it, the sky drawn, larger, and
+  how to get a forecast. Look for figures inside the tile at every size,
+  and the readout's tooltip (the next three hours) and click (Aurora
+  Weather).
 - **`AURORA_DEMO_SECOND_CAMERA=face|body|back`**: at frame 300, the second
   camera's window (View › Second camera) opens on that framing, the main
   camera staying behind our avatar (`second camera demo: Face` in the log,

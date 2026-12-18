@@ -7,7 +7,7 @@
 //! instead: with `AURORA_DEMO_LINK=0,vehicle`, our avatar is driven about.
 //! The saved choice is not changed.
 
-use crate::vehicle_hud::{Attitude, Contact, Crossing, Mode, Reading, Waypoint, Wind};
+use crate::vehicle_hud::{Attitude, Contact, Crossing, Mode, Reading, SeaReading, Waypoint, Wind};
 use glam::{Vec2, Vec3};
 use std::time::Instant;
 
@@ -93,6 +93,15 @@ fn reading(mode: Mode, t: f32) -> Reading {
             contact(30.0, -55.0, 25.0, velocity * 0.9, false),
             contact(-60.0, 35.0, -15.0, Vec3::ZERO, false),
         ],
+        // a moderate sea, the swell from the west-south-west, the wind
+        // rising (the Sea instrument)
+        sea: (mode == Mode::Boating).then_some(SeaReading {
+            swell: 1.6 + 0.1 * sway,
+            period: 7.5,
+            swell_from: 250.0,
+            chop: 0.7,
+        }),
+        wind_trend: (mode == Mode::Boating).then_some(0.15),
     }
 }
 
