@@ -300,7 +300,7 @@ pub(super) fn confirmation(ctx: &egui::Context, p: &Palette, world: &World, st: 
                 ))
                 .color(p.warn),
             );
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("outfit_json_missing")
                 .max_height(130.0)
                 .show(ui, |ui| {

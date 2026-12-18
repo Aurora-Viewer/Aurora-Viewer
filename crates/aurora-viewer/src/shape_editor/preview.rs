@@ -994,6 +994,7 @@ mod tests {
                     blocks: Default::default(),
                     decoded: None,
                     size: None,
+                    cache_pending: false,
                     procedural: false,
                 },
             )]),

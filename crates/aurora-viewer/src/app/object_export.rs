@@ -33,6 +33,7 @@ use crate::build::export::rights::{self, Context};
 use crate::build::export::textures::TextureSaver;
 use crate::build::export::{Format, Settings, TextureFiles, collada, model, obj};
 use crate::build::ui::export::{Action, Progress, Summary};
+use crate::scene::textures::{PreviewSource, TextureStreamer};
 use crate::world::inventory::actions::ExportGrid;
 use crate::world::objects::ObjKey;
 use crossbeam_channel::Receiver;
@@ -45,7 +46,7 @@ use uuid::Uuid;
 const REFRESH: Duration = Duration::from_millis(250);
 /// A prim's properties are asked again after this.
 const ASK_AGAIN: Duration = Duration::from_secs(10);
-/// A texture's comment (its uploader) not read by then counts as absent.
+/// Bound the demand for a texture and the worker's read independently.
 const COMMENT_WAIT: Duration = Duration::from_secs(15);
 /// The shapes not held by then are left out of the file.
 const SHAPES_WAIT: Duration = Duration::from_secs(30);
@@ -62,10 +63,22 @@ pub(super) struct Job {
     /// Texture and sculpt map uploaders read from their J2C comments
     /// (None: no comment, or not read in time).
     comments: HashMap<Uuid, Option<Uuid>>,
-    reading: HashMap<Uuid, (Instant, Option<Receiver<Option<Uuid>>>)>,
+    reading: HashMap<Uuid, CommentRead>,
     asked: HashMap<ObjKey, Instant>,
     refreshed: Option<Instant>,
     stage: Stage,
+}
+
+enum CommentRead {
+    Waiting(Instant),
+    /// Stop asking for the image. A refresh can hide a readable source
+    /// longer than COMMENT_WAIT, so its eventual arrival still counts.
+    Deferred,
+    Worker {
+        since: Instant,
+        epoch: u32,
+        reply: Receiver<Option<Uuid>>,
+    },
 }
 
 #[derive(Default)]
@@ -96,6 +109,67 @@ impl Job {
             _ => None,
         };
         saving.into_iter().flatten()
+    }
+
+    fn start_comment_read(
+        &mut self,
+        id: Uuid,
+        now: Instant,
+        textures: &TextureStreamer,
+        wanted: &mut HashSet<Uuid>,
+    ) -> Option<(PreviewSource, crossbeam_channel::Sender<Option<Uuid>>)> {
+        if self.comments.contains_key(&id) || matches!(self.reading.get(&id), Some(CommentRead::Worker { .. })) {
+            return None;
+        }
+        let source = textures.preview_source_unnamed(&id);
+        if source.local.is_some() || source.procedural {
+            self.reading.remove(&id);
+            self.comments.insert(id, None);
+            return None;
+        }
+        let Some(epoch) = textures.readable_epoch(&id) else {
+            self.reading.entry(id).or_insert(CommentRead::Waiting(now));
+            wanted.insert(id);
+            return None;
+        };
+        let (tx, reply) = crossbeam_channel::bounded(1);
+        self.reading.insert(id, CommentRead::Worker { since: now, epoch, reply });
+        Some((source, tx))
+    }
+
+    fn collect_comments(&mut self, now: Instant, textures: &TextureStreamer) {
+        self.reading.retain(|id, read| {
+            match read {
+                CommentRead::Waiting(since) => {
+                    if now.duration_since(*since) > COMMENT_WAIT && textures.readable_epoch(id).is_none() {
+                        // Let the inventory rule decide without uploader evidence.
+                        self.comments.insert(*id, None);
+                        *read = CommentRead::Deferred;
+                    }
+                }
+                CommentRead::Deferred => {
+                    if textures.readable_epoch(id).is_some() {
+                        // Both sculpt maps and face textures will ask for the comment again.
+                        self.comments.remove(id);
+                        return false;
+                    }
+                }
+                CommentRead::Worker { since, epoch, reply } => {
+                    // Never give the new source the old uploader's permissions.
+                    if textures.readable_epoch(id) != Some(*epoch) {
+                        return false;
+                    }
+                    let uploader = match reply.try_recv() {
+                        Ok(uploader) => uploader,
+                        Err(crossbeam_channel::TryRecvError::Empty) if now.duration_since(*since) <= COMMENT_WAIT => return true,
+                        Err(_) => None,
+                    };
+                    self.comments.insert(*id, uploader);
+                    return false;
+                }
+            }
+            true
+        });
     }
 }
 
@@ -182,7 +256,7 @@ impl App {
     fn refresh_object_export(&mut self, now: Instant) {
         let job = &mut self.object_export_job;
         job.refreshed = Some(now);
-        self.collect_comments(now);
+        job.collect_comments(now, &self.scene.textures);
         let grid = self.export_grid();
         let props = |id: Uuid| self.object_export_props(id);
         // every texture and sculpt map of the selection, its items read in
@@ -346,59 +420,25 @@ impl App {
     /// Read a texture's J2C comment (its uploader, "a=") on a worker once
     /// its first bytes are here.
     fn read_comment(&mut self, id: Uuid, now: Instant) {
-        if self.object_export_job.comments.contains_key(&id) {
+        let textures = &self.scene.textures;
+        let Some((source, tx)) = self
+            .object_export_job
+            .start_comment_read(id, now, textures, &mut self.object_export.wanted_images)
+        else {
             return;
-        }
-        let entry = self.object_export_job.reading.entry(id).or_insert((now, None));
-        if entry.1.is_some() {
-            return;
-        }
-        if now.duration_since(entry.0) > COMMENT_WAIT {
-            self.object_export_job.reading.remove(&id);
-            self.object_export_job.comments.insert(id, None);
-            return;
-        }
-        let source = self.scene.textures.preview_source(&id);
-        if source.local.is_some() || source.procedural {
-            // made by the viewer: no comment
-            self.object_export_job.reading.remove(&id);
-            self.object_export_job.comments.insert(id, None);
-            return;
-        }
-        if source.bytes.is_empty() && source.decoded.is_none() {
-            self.object_export.wanted_images.insert(id);
-            return;
-        }
-        let (tx, rx) = crossbeam_channel::bounded(1);
-        entry.1 = Some(rx);
+        };
+        let cache_dir = source.bytes.is_empty().then(|| textures.cache_dir().to_owned());
         let wake = self.egui_ctx.clone();
         self.scene.jobs.execute(move || {
-            let bytes = if source.bytes.is_empty() {
-                crate::cache::read(&source.jpeg).ok().map(std::sync::Arc::new)
+            let bytes = if let Some(dir) = cache_dir {
+                crate::cache::read(&source.with_files(&dir, &id).jpeg).ok().map(std::sync::Arc::new)
             } else {
-                Some(source.bytes.clone())
+                Some(source.bytes)
             };
             let uploader = bytes.and_then(|b| crate::ui::texture_library::texture_view::metadata(&b).uploader);
             let _ = tx.send(uploader);
             wake.request_repaint();
         });
-    }
-
-    fn collect_comments(&mut self, now: Instant) {
-        let job = &mut self.object_export_job;
-        let mut done = Vec::new();
-        for (id, (since, rx)) in &job.reading {
-            match rx.as_ref().map(|rx| rx.try_recv()) {
-                Some(Ok(uploader)) => done.push((*id, uploader)),
-                Some(Err(crossbeam_channel::TryRecvError::Disconnected)) => done.push((*id, None)),
-                _ if now.duration_since(*since) > COMMENT_WAIT => done.push((*id, None)),
-                _ => {}
-            }
-        }
-        for (id, uploader) in done {
-            job.reading.remove(&id);
-            job.comments.insert(id, uploader);
-        }
     }
 
     /// onClickExport: the file dialog, off the frame thread.
@@ -659,6 +699,76 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_refresh_retries_the_comment_once_without_using_the_old_uploader() {
+        let id = Uuid::from_u128(17);
+        let mut textures = TextureStreamer::new(std::env::temp_dir());
+        textures.test_used(id, 1, Some(0));
+        let mut job = Job::default();
+        let mut wanted = HashSet::new();
+        let now = Instant::now();
+        let (_, stale) = job.start_comment_read(id, now, &textures, &mut wanted).unwrap();
+        assert!(textures.refresh(&id));
+        stale.send(Some(Uuid::from_u128(1))).unwrap();
+        job.collect_comments(now, &textures);
+        assert!(!job.comments.contains_key(&id));
+        assert!(job.start_comment_read(id, now, &textures, &mut wanted).is_none());
+        assert!(wanted.remove(&id));
+
+        let later = now + COMMENT_WAIT + REFRESH;
+        job.collect_comments(later, &textures);
+        assert_eq!(job.comments[&id], None);
+        assert!(job.start_comment_read(id, later, &textures, &mut wanted).is_none());
+        assert!(wanted.is_empty(), "the demand for a missing image is bounded");
+
+        textures.test_used(id, 1, Some(0));
+        job.collect_comments(later, &textures);
+        assert!(!job.comments.contains_key(&id), "both sculpt maps and faces can ask again");
+        let (_, fresh) = job.start_comment_read(id, later, &textures, &mut wanted).unwrap();
+        assert!(job.start_comment_read(id, later, &textures, &mut wanted).is_none());
+        let uploader = Uuid::from_u128(2);
+        fresh.send(Some(uploader)).unwrap();
+        job.collect_comments(later + REFRESH, &textures);
+        assert_eq!(job.comments[&id], Some(uploader));
+        assert!(job.reading.is_empty());
+    }
+
+    #[test]
+    fn a_worker_gets_its_own_deadline_and_a_negative_result_is_final() {
+        let mut textures = TextureStreamer::new(std::env::temp_dir());
+        let mut job = Job::default();
+        let mut wanted = HashSet::new();
+        let now = Instant::now();
+        let later = now + COMMENT_WAIT + REFRESH;
+        let absent = Uuid::from_u128(17);
+        let slow = Uuid::from_u128(18);
+        for id in [absent, slow] {
+            assert!(job.start_comment_read(id, now, &textures, &mut wanted).is_none());
+            textures.test_used(id, 1, Some(0));
+        }
+        job.collect_comments(later, &textures);
+        let (_, first) = job.start_comment_read(absent, later, &textures, &mut wanted).unwrap();
+        let (_, second) = job.start_comment_read(slow, later, &textures, &mut wanted).unwrap();
+        first.send(None).unwrap();
+        job.collect_comments(later + REFRESH, &textures);
+        assert_eq!(job.comments[&absent], None);
+        assert!(!job.comments.contains_key(&slow));
+
+        let timeout = later + COMMENT_WAIT + REFRESH;
+        job.collect_comments(timeout, &textures);
+        assert!(second.send(Some(Uuid::from_u128(1))).is_err());
+        assert_eq!(job.comments[&slow], None);
+        assert!(job.reading.is_empty());
+        for id in [absent, slow] {
+            assert!(job.start_comment_read(id, timeout, &textures, &mut wanted).is_none());
         }
     }
 }

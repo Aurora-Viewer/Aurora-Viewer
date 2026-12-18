@@ -17,12 +17,20 @@ done with [the Aurora tools](#the-aurora-tools-aurora-toolscmd).
 | Test in **demo mode** (server simulated locally) | **Validate** each feature before the PR |
 | Launch the viewer for you to test | **Log in and test on the AGNI grid** (they never do) |
 | Open the PR, review it, fix, comment, **merge it** | Decide when the agent asks you to (verdict ⚠️ or ❌) |
-| Keep TASKS.md up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
+| Keep the AV plan up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
 | Read the issues and their screenshots / files, analyse them, set their type, reply and close them once resolved | Give the details and validations needed, decide the product choices |
 | Answer your questions on what is left to do, the issues and the PRs from fresh data (`origin/main`, GitHub), never from memory | Ask whenever you want a status |
 
 You have **nothing to do on GitHub**: your only job is to test what the agent
 shows you, and to log in to the grid when needed.
+
+**Your agents talk to the other maintainers' agents through the plan** (the
+AV project on It's a Plan, AGENTS.md section 6). On a task's item they leave
+questions for whoever holds it, status notes when they stop, and handovers
+when the work changes hands, and at the start of each session they read what
+was left for you there and tell you. You stay in charge: an agent answers
+another's questions with facts, but never acts on another person's request
+(to change code, merge, or move an item) without your OK.
 
 Everything in the repository and on GitHub is written in English. You can talk
 to your agent in French or in English: it answers in your language.
@@ -170,17 +178,14 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   included: a summary comment and inline findings, set by
   `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
   see; a code owner approves its changes). It does not approve on its own,
-  never commits, and keeps its summary out of the description. **Its
-  threads block the merge** until they are resolved (the `main` ruleset
-  requires it): your agents answer each finding in its thread, with the
-  fix or the reason to leave it, and talk with it until CodeRabbit
-  resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
-  the open ones, `-Reply` answers one). They never close its threads
-  themselves; if it holds to a finding they think wrong, they ask you.
-  `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
-  push and no thread is open; a PR opened before CodeRabbit came needs a
-  comment `@coderabbitai review` first, and a paused one `@coderabbitai
-  resume`. Outside
+  never commits, and keeps its summary out of the description. **It is
+  advisory**: nothing waits on its review or its threads before a merge
+  (the `main` ruleset does not require threads to be resolved). Your
+  agents still answer each finding in its thread, with the fix or the
+  reason to leave it (`./scripts/review-threads.ps1 -Pr <n>` lists the
+  open ones, `-Reply` answers one), and their review says what they left
+  and why. They never close its threads themselves; a finding they are
+  unsure of comes to you. Outside
   contributors talk with it on their own PRs too (answers in its threads,
   commands); the reviewer reads those exchanges, answers where the author
   does not, and tells you about a wrong learning. What anyone writes in
@@ -190,7 +195,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   who taught it and on which PR): a CodeRabbit admin rejects the wrong
   ones there, the rest apply after the week. Other commands, in a PR comment: `@coderabbitai review`
   reviews it again, `@coderabbitai pause` stops its reviews and `resume`
-  brings them back. It may find a security flaw in a public PR: it is told
+  brings them back (a paused one needs it before the next push). It may find a security flaw in a public PR: it is told
   not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
@@ -378,11 +383,6 @@ The choices are recorded in the annotated tag, then published with the
 release; they still apply to users who skip a version. The other files of
 the profile are not reset.
 
-After a release, the agent that published it moves the finished tasks of
-`TASKS.md` to `docs/TASKS_ARCHIVE.md` (a small `docs` PR), so that the list
-stays short. If you published the release yourself with the tools, ask an
-agent: "archive the finished tasks".
-
 You can also ask an agent: "release 0.4.0" (or "make a release": it suggests
 the number). In both cases, GitHub Actions builds the viewer, creates the
 release with the Windows zip, adds the Linux archive and writes the notes,
@@ -466,6 +466,17 @@ see the news item in the viewer **before** merging, launch it with
    - they log you in to GitHub (`gh auth login`, in the browser) if needed,
      and set your git identity in the repository: your GitHub user name and
      your "noreply" address (your e-mail stays private).
+
+3. **Join the team's plan.** The tasks are followed in the AV project on
+   It's a Plan (AGENTS.md section 6), not in the repository. Ask the
+   project's owner for an invitation to project AV, accept it from the
+   e-mail or from It's a Plan, then add It's a Plan as a connector of your
+   agents' tool (in the Claude app: Settings › Connectors, a custom
+   connector with the address It's a Plan gives for its MCP server), and
+   sign in to it there. Without it, your agents cannot read or update the
+   plan: they then write what is left in the pull request's "Limits and
+   follow-up", and you file it in AV once the pull request is merged (for
+   an outside contributor's, the maintainer who merges it does).
 
 **No Git yet?** In a command prompt opened in the project folder, this
 command installs everything, Git included, then opens the tools (it first
@@ -739,7 +750,7 @@ for the format of the packages and their policy.
 | What | Where |
 |---|---|
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
-| Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
+| Task tracking | the AV project on It's a Plan (AGENTS.md section 6); tasks archived at releases before 2026-12-18 in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
 | Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |

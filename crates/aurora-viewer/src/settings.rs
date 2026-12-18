@@ -38,6 +38,22 @@
 //   newview/skins/default/xui/en/panel_volume_pulldown.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (FS:Ansariel, about 40 options),
+//     PanteraPolnocy (FS:PP, menu, IM and notice options), Cinder Roxley
+//     (FS:CR, flashing, mini-map, names, pose stand, stream list and
+//     timestamp options), Beq Janus (FS:Beq, turn speed, rigged alpha
+//     debug, environment and teleport options; sounds auto-unmute after a
+//     patch by Rebecca Ashbourne), Liny Odell (FS:LO, home page, chat
+//     window, Growl and teleport cancel options), Hecklezz (FS:TJ, help
+//     buttons and IM opacity), minerjr (FS:minerjr, floating text
+//     background), Kadah Coba (FS:KC, object IM flash, group notices in the
+//     IM log), Zi Ree (FS:Zi, default Bento pose), Tonya Souther (FS:TS,
+//     legacy names in tags), Selo Jacobus (FIRE-2434, unnamed objects
+//     marked), Tinker (FS:TP, outfit list sort order), Holy Gavenkrantz
+//     (patch provided, optional gesture completion), Satomi Ahn (patch
+//     provided, name prediction), Zwagoth Klaar (patch provided, large
+//     surface protection) and Arrehn Oberlander (FIRE-713, that protection
+//     off by default)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1826,6 +1842,9 @@ pub struct Settings {
     /// Surfaces stay opaque, without frosting the world. High contrast
     /// already does this.
     pub disable_glass: bool,
+    /// Preferences › Accessibility › Scrolling: the width, look and
+    /// behaviour of every scroll bar (`crate::scroll_bars`).
+    pub scroll_bars: crate::scroll_bars::ScrollBars,
     /// Preferences › Appearance › Skin: the accent, background and text
     /// colours of the interface (`crate::interface_colors`), each the
     /// skin's by default.
@@ -3311,6 +3330,7 @@ impl Default for Settings {
             color_blindness_strength: 1.0,
             high_contrast: false,
             disable_glass: false,
+            scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
             interface_colors: Default::default(),
             classic_controls: false,
             compact_controls: false,

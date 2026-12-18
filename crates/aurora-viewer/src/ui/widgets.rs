@@ -11,6 +11,8 @@
 //   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner key steps) and minerjr
+//     (FS:minerjr, FIRE-36603, full tab label as tooltip)
 //   [Second Life viewer] llui/llfolderviewitem.cpp
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
@@ -121,8 +123,8 @@ pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 /// the floor, a body taller than the room took the height egui's window
 /// had last frame, so a window squeezed once (the viewer's window made tiny,
 /// a tester's report of 2026-11-17) kept its small height for good.
-pub(crate) fn auto_height_body(room: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical()
+pub(crate) fn auto_height_body(room: f32) -> crate::ui::scroll_area::ScrollArea {
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .auto_shrink([false, true])
@@ -1954,7 +1956,7 @@ impl<'a> Floater<'a> {
                     let room = (work.height() - above - BODY_CHROME).max(MIN_SCROLLED_BODY);
                     // exactly the room tall while it scrolls, not the
                     // smaller room a squeeze left (`auto_height_body`)
-                    let shown = egui::ScrollArea::vertical()
+                    let shown = crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("floater_body")
                         .max_height(room)
                         .min_scrolled_height(room)
@@ -2521,7 +2523,7 @@ const OUTSIDE_SLACK: f32 = 1.0;
 fn sized_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     // (more room below, what is above staying where it is)
     ui.expand_to_include_y(ui.max_rect().bottom() + OUTSIDE_SLACK);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("floater_body")
         .auto_shrink([false, true])
         .show(ui, body)
@@ -3764,17 +3766,11 @@ fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Respo
 /// at rest. The content stops where the drag that scrolls it leaves it, at
 /// the edge of the list (egui 0.37 lets it coast on and spring back past the
 /// edge). `ui/theme_guard.rs` keeps windows from setting another style.
+/// The width is Preferences › Accessibility › Scrolling's
+/// (`crate::scroll_bars`); Aurora's bar paints over the strip
+/// (`ui::scroll_area`).
 pub fn reserved_scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle {
-        dormant_background_opacity: 0.2,
-        dormant_handle_opacity: 0.6,
-        kinetic: egui::style::KineticScrollStyle {
-            decay_time: 0.0,
-            rubber_band: false,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    }
+    crate::scroll_bars::style(&crate::scroll_bars::current())
 }
 
 /// The width left to the rows of a vertical scroll area opened next in `ui`
@@ -4435,6 +4431,19 @@ fn letters_in_middle(painter: &egui::Painter, galley: &egui::Galley, rect: egui:
 /// after its label (Aurora's Places, the money tracker): the chosen one is
 /// lit in `raised`. Returns true when the selection changed.
 pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut usize, tabs: &[(&str, usize)]) -> bool {
+    let marked: Vec<_> = tabs.iter().map(|(label, count)| (*label, Some(*count), false)).collect();
+    count_tabs_marked(ui, p, id_salt, selected, &marked)
+}
+
+/// `count_tabs` where a tab may have no count, and may carry a dot in the
+/// warning colour (something there wants a look: an update to install).
+pub fn count_tabs_marked(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    id_salt: &str,
+    selected: &mut usize,
+    tabs: &[(&str, Option<usize>, bool)],
+) -> bool {
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let radius = ui.visuals().widgets.inactive.corner_radius;
     ui.painter().rect_filled(bar, radius, p.field);
@@ -4460,7 +4469,7 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         ui.painter().layout_job(job)
     };
     let mut changed = false;
-    for (i, (label, count)) in tabs.iter().enumerate() {
+    for (i, (label, count, dot)) in tabs.iter().enumerate() {
         let r = egui::Rect::from_min_size(
             egui::pos2(bar.left() + 2.0 + i as f32 * (tab_w + 2.0), bar.top() + 2.0),
             Vec2::new(tab_w, bar.height() - 4.0),
@@ -4474,11 +4483,19 @@ pub fn count_tabs(ui: &mut egui::Ui, p: &Palette, id_salt: &str, selected: &mut 
         }
         let ink = if on { p.ink } else { p.muted };
         let name = line(label, 12.5, on, tab_w - 30.0);
-        let num = line(&count.to_string(), 11.0, false, 30.0);
-        let (nw, total) = (name.size().x, name.size().x + 6.0 + num.size().x);
+        let num = count.map(|count| line(&count.to_string(), 11.0, false, 30.0));
+        let num_w = num.as_ref().map_or(0.0, |num| 6.0 + num.size().x);
+        let dot_w = if *dot { 11.0 } else { 0.0 };
+        let (nw, total) = (name.size().x, name.size().x + num_w + dot_w);
         let x = r.center().x - total * 0.5;
         paint_row_text(ui.painter(), name, x, r.center().y, ink);
-        paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        if let Some(num) = num {
+            paint_row_text(ui.painter(), num, x + nw + 6.0, r.center().y, p.muted);
+        }
+        if *dot {
+            ui.painter()
+                .circle_filled(egui::pos2(x + nw + num_w + 8.0, r.center().y), 3.0, p.warn);
+        }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, on, *label));
         if resp.clicked() && !on {
             *selected = i;
@@ -5252,6 +5269,16 @@ pub struct DialogButton<'a> {
     pub label: &'a str,
     pub kind: ActionKind,
     pub enabled: bool,
+}
+
+/// A well cut into `surface` for the buttons it holds: about ten steps under
+/// it, toward the bar, so the buttons' face stands out. The near-black field
+/// was seventeen steps under the glass and too harsh, and frosted blocks
+/// lighter than the glass hid the buttons (human request, import window
+/// round 14 grid test, measured on captures: glass 41 44 54, field 24 27 35;
+/// LiveMesh grid test of 2026-12-18).
+pub fn recess(p: &Palette, surface: Color32) -> Color32 {
+    surface.lerp_to_gamma(p.bar, 0.45)
 }
 
 /// The width `action_button` gives `label` with `icon` when it fits its content.

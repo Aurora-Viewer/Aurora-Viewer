@@ -705,6 +705,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "import_animations" => "run",
         "import_materials" => "droplet-filled",
         "import_meshes" => "cube-3d-sphere",
+        // LiveMesh: its toolbar button's icon, never the Blender mark (that
+        // one is for a Blender connection)
+        "blender_live" => "cube-3d-sphere",
         "import_local" => "eye-filled",
         "import_settings" => "settings-filled",
         "toolbar_editor" => "layout-bottombar-filled",
@@ -1201,6 +1204,11 @@ mod tests {
         let item = uuid::Uuid::from_u128(0xb2);
         assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
         assert_eq!(window_icon("task_item_props"), "file-info-filled");
+        assert_eq!(
+            window_icon("blender_live"),
+            "cube-3d-sphere",
+            "LiveMesh keeps its toolbar icon, never the Blender mark"
+        );
     }
 
     #[test]

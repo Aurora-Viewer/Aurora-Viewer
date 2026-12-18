@@ -511,7 +511,7 @@ fn list_card(
     let mut remove: Vec<Uuid> = Vec::new();
     let mut duration: Option<Vec<Uuid>> = None;
     let mut toggle: Option<Uuid> = None;
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("land_people", kind))
         .max_width(width)
         .max_height(list_h)

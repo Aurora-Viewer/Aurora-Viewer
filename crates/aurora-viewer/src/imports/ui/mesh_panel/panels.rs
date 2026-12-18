@@ -55,7 +55,7 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
             |ui| {
                 ui.set_width(215.0);
                 ui.label(aurora_i18n::tr!("import-avatar-joints"));
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt(("import_joint_list", id))
                     .max_height(list_height)
                     .auto_shrink([false, false])
@@ -87,7 +87,7 @@ pub(super) fn avatar_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &
         ui.vertical(|ui| {
             ui.label(aurora_i18n::tr!("import-avatar-positions", joint = selected.as_str()));
             let table_width = (ui.available_width() - 18.0).max(200.0);
-            egui::ScrollArea::both()
+            crate::ui::scroll_area::ScrollArea::both()
                 .id_salt(("import_joint_positions", id))
                 .max_height(list_height)
                 .auto_shrink([false, false])
@@ -135,7 +135,7 @@ pub(super) fn journal_controls(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: 
         .ctx()
         .data(|d| d.get_temp::<f32>(egui::Id::unique(("mesh_content_height", id))))
         .unwrap_or(280.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("import_journal", id))
         .stick_to_bottom(true)
         .max_height((height - 32.0).max(60.0))
