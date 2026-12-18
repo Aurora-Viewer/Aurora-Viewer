@@ -1144,7 +1144,13 @@ impl Plates {
             // frame, its point pulled toward the eye and moving with it)
             aurora_render::world_label_of(painter.ctx(), tag.at, &("name tag", tag.id));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
-            entry.natural = Some(rect.translate(Vec2::new(0.0, entry.lift)));
+            // where it stands on its avatar, from the anchor and not from the
+            // pixel-rounded rectangle: that one would drift a fraction of a
+            // point each frame, and with it the way `declutter` pushes
+            entry.natural = Some(Rect::from_min_size(
+                Pos2::new(rect.min.x, tag.anchor.y - rect.height()),
+                rect.size(),
+            ));
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);

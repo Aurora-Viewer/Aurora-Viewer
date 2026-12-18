@@ -37,6 +37,10 @@ const MAX_HEIGHTS: f32 = 3.0;
 /// does not count as touching.
 const EPS: f32 = 0.01;
 
+/// A plate goes down, not up, when its centre is lower than the other's by
+/// this many of its heights.
+const LOWER: f32 = 0.25;
+
 /// How many times one plate may be pushed on.
 const PASSES: usize = 24;
 
@@ -80,7 +84,9 @@ pub fn separate(rects: &[Option<Rect>], pinned: Pinned, lifts: &mut Vec<f32>) {
             let Some(hit) = placed.iter().find(|p| collide(rect, **p)) else {
                 break;
             };
-            let up = *up.get_or_insert(rect.center().y <= hit.center().y);
+            // down only for a plate clearly lower than the one it meets: two
+            // plates on one spot always go up
+            let up = *up.get_or_insert(rect.center().y <= hit.center().y + rect.height() * LOWER);
             if up {
                 lift += rect.bottom() - (hit.top() - GAP);
             } else {
