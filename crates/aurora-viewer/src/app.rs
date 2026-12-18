@@ -14019,7 +14019,7 @@ impl App {
             // the Create tool's preview, the holograms and the physics
             // shapes. The tools may be open behind the photo view, or in a
             // window outside. (Nor in an inventory item's picture, from its
-            // request to its capture: `ImageJobs::photo_pending`, #5652.)
+            // bare frame to its capture: `ImageJobs::photo_pending`, #5652.)
             let bare = self.photo_full_frame()
                 || self.director_playing()
                 || self.director_filming()
@@ -16390,6 +16390,7 @@ impl App {
         if self.want_scene_capture
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
+            && !self.inventory_images.staged
             && !self.inventory_images.auto_capture_pending
             // Bug report form (disabled, see main.rs):
             // && !self.bug_report.capture_pending
@@ -17258,6 +17259,7 @@ impl App {
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()
+                && !self.inventory_images.staged
                 && !self.scene_capture_pending
                 // (with the MSAA and SSR asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
