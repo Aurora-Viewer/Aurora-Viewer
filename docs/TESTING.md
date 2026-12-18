@@ -8125,6 +8125,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
+| `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
 | `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else as a spinner in the navigation bar |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
@@ -10106,6 +10107,28 @@ Viewer's upload window.
   `d0d0a111-…0100`, the demo animation playing). Prefer J1 to J2 in automated runs:
   J2 copies to the clipboard of the PC. Capture after frame 1000 when names
   are asked (3 s).
+- **`AURORA_DEMO_CACHE_MOVE=<folder>`** (#3239): at frame 600 Preferences
+  open and `<folder>` is chosen as the cache's folder, as the folder dialog of
+  Network and cache › Location would choose it. A modal says the cache will
+  be moved there after a restart (Firestorm's and Alchemy's
+  `CacheWillBeMoved`); after its OK, the Location row shows the new folder
+  with "Moves here when you restart Aurora", and the folder still in use, in
+  the warning colour, and the footer reads "The cache folder changes when
+  you restart Aurora". Combine with
+  `AURORA_DEMO_OPTIONS=network:search=cache` to have the row in view; the
+  notice's OK is pressed for you at frame 1200: capture at 900 for the
+  notice, at 1500 for the row. The scripted choice alone is never saved: at
+  the launch, before anything of the demo changes the settings, the viewer
+  holds the location the settings file has, and every save of the run
+  writes it in place of `<folder>`, even after Debug Settings, a backup
+  restored or Reset everything replaced the settings
+  (`cache_location::ScriptedHold`; Reset everything leaves the scripted
+  choice in place). The scripted choice is told apart by where it came
+  from, not by its path: a folder chosen by hand in the same run, `<folder>`
+  itself included, or "Default folder", is an ordinary Preferences change
+  and is saved like any other, in the demo's settings shared by every
+  worktree, as before. Once another folder is picked, `<folder>` coming back
+  without a pick (an undo, Debug Settings) is held again.
 - **`AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]`**: opens the preferences
   on a page by its name (`aurora`, `graphics`, `camera`, `avatars`, `chat`,
   `sound`, `media`, `privacy`, `layout`, `appearance`, `accessibility`,
@@ -15704,7 +15727,7 @@ What the inventory must show with these scenarios:
 | `AURORA_GTAO_NORMALS=depth` or `alt` | GTAO with the normal rebuilt from the depth (facets on low-poly meshes), as before |
 | `AURORA_DEBUG_MOTION=1` | The screen's motion vectors shown instead of the image |
 | `AURORA_TAA_MOTION=0` or `alt` | TAA reprojected through the camera alone, without the motion vectors, as before |
-| `AURORA_TAA_BLEND_MOTION=0` | TAA without the depth and motion of the blended faces, as before |
+| `AURORA_TAA_BLEND_MOTION=0` | TAA without the depth and motion of the blended faces and of the impostor cards, as before |
 | `AURORA_FSR_QUALITY=<0-4>` | FSR's mode for this launch, with `AURORA_AA=7`: native AA, quality, balanced, performance, ultra performance |
 | `AURORA_DLSS=<1/0>`, `AURORA_DLSS_DIR=<folder>`, `AURORA_DLSS_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS in FSR's place for this launch whatever the DLSS setting (with FSR chosen: `AURORA_AA=7`), 0 keeps NVIDIA's files out of it; the folder of the user's DLSS files (a viewer whose sl-ngx, `libsl_ngx.<commit>.so`, it lacks builds it there in the background at its start: put a test build there under that name too); NVIDIA's render preset number for this launch (11 K, 12 L, 13 M, 0 its own) |
 | `AURORA_DLSS_RR=<1/0>`, `AURORA_DLSS_RR_PRESET=<n>` | Builds with the `dlss` feature only (docs/DLSS.md): 1 draws DLSS Ray Reconstruction with DLSS for this launch whatever the setting, 0 keeps it out, its device extensions too; NVIDIA's Ray Reconstruction preset number for this launch (4 D, 5 E, 6 F, 0 its own) |
@@ -15721,6 +15744,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |
+| `AURORA_FSR_CARDS_MOTION=0` | FSR, DLSS super resolution and MetalFX without the depth and the cleared motion of the impostor cards, as before |
 | `AURORA_FSR_COMPOSITION=0` | FSR without its transparency and composition mask (running texture animations) |
 | `AURORA_FSR_MIP_BIAS=0` | FSR's smaller modes without the textures' mip bias |
 | `AURORA_FSR_FG=0\|1` | FSR Frame Generation (Preferences › Graphics › Image, FSR's group) off or on for this launch |
@@ -16727,7 +16751,21 @@ What the inventory must show with these scenarios:
   are dragged to one side of the head (#5681). `AURORA_DEBUG_MOTION=1`
   shows the cards with the avatar's motion, not the background's, where
   a surface is behind them (that view reads the scene's depth: against
-  the sky it shows the camera's motion). What
+  the sky it shows the camera's motion). The far avatars drawn as
+  impostor cards go with them: a card gives its pixels its depth and no
+  motion of their own, so TAA moves them by the camera through the card's
+  depth, not by the motion of the ground or the wall behind it; with `0`
+  a card keeps that surface's motion, as before. To see it, `AURORA_AA=5`,
+  `AURORA_DEMO_CROWD=40`, `AURORA_MAX_AVATARS=1` and
+  `AURORA_DEMO_CAMERA=alt,640,400`, a capture at frame 645 (the camera
+  orbits): the far avatars at the right are clean figures, and with `0`
+  they break into blocks and streaks. The nearest of them can still show
+  its thin lines doubled in such a capture, about one time in two: a card
+  takes its new picture and its new facing at once, and TAA fades the old
+  picture into it for a few frames (TASKS.md). With `AURORA_DEBUG_MOTION=1` beside
+  them, each card over the ground is a dark figure in the ground's moving
+  colour (the stored motion: none), and with `0` the cards cannot be told
+  from the ground. What
   does not move is the same in both (`AURORA_DEMO_GLASS_PATCH=30,0.3`,
   frame 500); hair on an avatar that stands still follows its idle
   animation.
@@ -16752,6 +16790,22 @@ What the inventory must show with these scenarios:
     jagged. DLSS frame generation with Ray Reconstruction reads the same
     depth and motion: with the switch at 0, a hair's fringe moves with
     the scene behind it in the generated frames.
+  - `AURORA_FSR_CARDS_MOTION=0` drops the depth and the cleared motion
+    the far avatars' impostor cards give FSR, DLSS super resolution and
+    MetalFX, as they give TAA (`AURORA_TAA_BLEND_MOTION` above, the same
+    scenario with `AURORA_AA=7`): with `0` a card's pixel keeps the depth
+    and the motion of the ground or the wall behind it, and its history
+    is moved with that surface while the camera turns. Under DLSS and
+    MetalFX the card clears the mesh normal under it too: they take a
+    pixel for drawn by that normal, and read a card that cleared the
+    motion alone, in front of the ground, as a thing that moves with the
+    camera. With ray-traced reflections (`AURORA_RT_REFLECTIONS=1`) the
+    surface behind a card is then mirrored by its triangles' normal: a
+    card in front of a polished floor is the case to look at, with the
+    switch on and at `0`. Ray Reconstruction is not concerned: it reads
+    copies of its own, which hold the cards. Depth of field and what else
+    reads that depth after the resolve see the card at its own distance
+    too.
   - `AURORA_FSR_COMPOSITION=0` drops the transparency and composition
     mask, which marks the faces with a running texture animation
     (llSetTextureAnim): with `AURORA_DEMO_TEXANIM=1` and
@@ -16854,7 +16908,7 @@ What the inventory must show with these scenarios:
     before: no pass, and no depth copy.
   - Under those anti-aliasings a far avatar's impostor card also clears
     the motion and the mesh normal under it, in the pass that draws its
-    depth (`sprite_cleared`, `BlendMotionReader::cards_cleared`): the
+    depth (`sprite_motion`, `BlendMotionReader::cards_cleared`): the
     motion input takes a pixel for drawn by its normal (dlss_motion.wgsl
     `motion_of`), so a card in front of the ground was moved as the ground
     and torn in the frames made. With `AURORA_AA=6`,

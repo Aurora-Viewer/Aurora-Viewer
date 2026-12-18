@@ -354,6 +354,54 @@ impl Settings {
 mod tests {
     use super::*;
 
+    /// #3239: the demo's scripted cache folder (AURORA_DEMO_CACHE_MOVE) is
+    /// never written, even once the settings were replaced by a backup
+    /// restored, Debug Settings or Reset everything, which carry the
+    /// current folder over without anything of the demo.
+    #[test]
+    fn a_scripted_demo_cache_folder_is_never_saved_after_a_restore() {
+        let hold = crate::cache_location::ScriptedHold::new("/tmp/demo-chosen", "/the/folder/of/the/file");
+        let current = Settings {
+            cache_location: hold.scripted.clone(),
+            ..Settings::default()
+        };
+        let backup = Backup::new(&Settings::default(), None);
+        let restored = backup.settings(&current).expect("backup settings");
+        assert_eq!(restored.cache_location, hold.scripted, "the restore keeps this PC's folder");
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        restored.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(
+            Settings::load_from(&path).cache_location,
+            hold.stored,
+            "the file keeps its own folder"
+        );
+        // Reset everything keeps the scripted choice, so the file keeps its
+        // own folder, not the default one
+        let mut reset = restored.clone();
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, hold.scripted);
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.stored);
+        // a folder chosen by hand is saved, and reset to the default one
+        reset.cache_location = "/picked/by/hand".into();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "/picked/by/hand");
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "");
+        // the scripted folder itself picked by hand is the user's choice:
+        // saved, and reset to the default one like any other
+        hold.picked(&hold.scripted, true);
+        reset.cache_location = hold.scripted.clone();
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, hold.scripted);
+        reset.reset_keeping_account_holding(Some(&hold));
+        assert_eq!(reset.cache_location, "");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aurora-settings-backup-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

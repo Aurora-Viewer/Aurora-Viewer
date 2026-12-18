@@ -954,6 +954,34 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
 }
 
 #[test]
+fn a_refused_pass_splits_below_the_window() {
+    // a 4K window
+    let window = (3840, 2126);
+    let mut cost = GpuCost::default();
+    let before = cost.pass_pixels(window, PASS_GPU_MS);
+    assert!(before >= 3840 * 2126);
+    // a 2688 x 2304 part refused: a quarter of it, under the window's frame
+    assert!(cost.refused(2688 * 2304));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 2688 * 2304 / 4);
+    // down to the floor, then given up
+    assert!(cost.refused(2688 * 2304 / 4));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), MIN_REFUSED_PIXELS);
+    assert!(!cost.refused(MIN_REFUSED_PIXELS));
+    // a new photo is planned without it
+    cost.new_photo();
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), before);
+}
+
+#[test]
+fn a_blank_pass_still_stops_at_the_window() {
+    let window = (1920, 1080);
+    let mut cost = GpuCost::default();
+    assert!(!cost.failed(1920 * 1080, window));
+    assert!(cost.failed(3840 * 2160, window));
+    assert_eq!(cost.pass_pixels(window, PASS_GPU_MS), 1920 * 1080);
+}
+
+#[test]
 fn a_pass_without_a_frame_is_drawn_again_unless_it_holds_overlays() {
     let black = [0, 0, 0, 255, 0, 0, 0, 255];
     let drawn = [0, 0, 0, 255, 9, 0, 0, 255];

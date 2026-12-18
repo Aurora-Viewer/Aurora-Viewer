@@ -179,6 +179,18 @@ struct Job {
     paused: snapshot::PausedWait,
 }
 
+impl Job {
+    /// Drawn again from its first part, in `tiles`: a new instant, so the
+    /// whole photo's depth is drawn again before them.
+    fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
+        self.context = ContextPass::plan(self.size, tiles.len(), occlusion);
+        self.tiles = tiles;
+        self.next = 0;
+        self.pixels = Vec::new();
+        self.hold = None;
+    }
+}
+
 /// A held photo (freeze frame) and what shows it.
 struct Held {
     width: u32,
@@ -924,6 +936,11 @@ impl App {
         let Some(answer) = renderer.snapshot.take() else {
             return;
         };
+        // (for a photo drawn again, read before the job is borrowed)
+        let occlusion = self.photo_ambient_occlusion() > 0;
+        let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
+            return;
+        };
         let Some(job) = self.snapshots.job.as_mut() else {
             return;
         };
@@ -951,16 +968,22 @@ impl App {
         // limit) reads back black, its alpha opaque, and one the renderer
         // could not draw (the video memory refused what it needs) sends no
         // frame: drawn again from the start in smaller parts, for the rest of
-        // the photo. A part no larger than the window's frame, which is drawn
-        // every frame, is not split: its black is real (a dark scene, a
-        // look's bars) and kept, its missing frame gives the photo up
+        // the photo. A black part no larger than the window's frame, which is
+        // drawn every frame, is not split: its black is real (a dark scene, a
+        // look's bars) and kept. A part with no frame is split below the
+        // window's size too (a card over its budget cannot hold the live
+        // frame either), and gives the photo up once the parts are down to
+        // `snapshot::MIN_REFUSED_PIXELS`
         let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
         if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
             && !renderer.device_lost()
-            && self.snapshots.gpu_cost.failed(pass_pixels, renderer.size())
+            && if answer.is_none() {
+                self.snapshots.gpu_cost.refused(pass_pixels)
+            } else {
+                self.snapshots.gpu_cost.failed(pass_pixels, renderer.size())
+            }
         {
             let part = (job.next + 1, job.tiles.len());
-            let size = job.size;
             let missing = answer.is_none();
             let tiles = self.photo_tiles(renderer, size);
             log::warn!(
@@ -977,10 +1000,7 @@ impl App {
                 tiles.len()
             );
             if let Some(job) = self.snapshots.job.as_mut() {
-                job.tiles = tiles;
-                job.next = 0;
-                job.pixels = Vec::new();
-                job.hold = None;
+                job.restart(tiles, occlusion);
             }
             return;
         }
