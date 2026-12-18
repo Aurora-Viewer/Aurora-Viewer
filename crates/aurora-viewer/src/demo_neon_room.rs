@@ -341,9 +341,8 @@ fn pebble_height(x: f32, y: f32) -> f32 {
 
 /// The pebbles' normal map (RGBA), made once: a quarter of a million
 /// texels, nine pebbles looked at for each of a texel's four heights, 53 ms
-/// on one thread and 4 with the rows in parallel. `objects` starts it on a
-/// worker when the scene is built, so that the frame that first shows the
-/// map finds it made (and would wait for the worker's end if it did not).
+/// on one thread and 4 with the rows in parallel. `objects` makes it when
+/// the scene is built, at the demo's start: no frame waits for it.
 fn pebble_map() -> &'static [u8] {
     static MAP: OnceLock<Vec<u8>> = OnceLock::new();
     MAP.get_or_init(|| {
@@ -404,10 +403,10 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
     if glitter() {
         objects.extend(glitter_objects(first + COUNT));
     }
+    // (made here, with the demo's world and before its first frame:
+    // demo.rs `events`, from the app's start)
     if matches!(glitter_variant(), Some(Glitter::Pebble | Glitter::Large)) {
-        rayon::spawn(|| {
-            pebble_map();
-        });
+        pebble_map();
     }
     objects
 }
