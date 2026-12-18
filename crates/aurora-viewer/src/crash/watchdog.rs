@@ -722,7 +722,9 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
     // into place: a complete copy is only ever replaced by a later complete
     // one, so a write cut short or refused never takes back the word that
     // a later freeze began ([`freezes_begun`]), wherever a refused rename
-    // left it.
+    // left it. Once this copy is complete, those earlier attempts left go:
+    // `begun` only grows, so this one tells at least as much, and a refusal
+    // that lasts keeps one copy beside, not one per second.
     let copy = dir.join(format!(
         "{ALIVE_COPY}{}.tmp",
         ALIVE_COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -733,16 +735,14 @@ fn write_alive(dir: &Path, responsive: Option<u64>, begun: u64, answered: Option
         let _ = std::fs::remove_file(&copy);
         return false;
     }
-    if std::fs::rename(&copy, &pending).is_err() {
-        // the complete copy stays beside until a later one is pending
-        return false;
-    }
-    // the pending copy is newer than any a refused rename left (a look at
-    // the session's own folder, a few files)
-    for older in alive_copies(dir) {
+    // refused, the complete copy stays beside until a later one is pending
+    let moved = std::fs::rename(&copy, &pending).is_ok();
+    // whether pending or beside, this copy is newer than any other (a look
+    // at the session's own folder, a few files)
+    for older in alive_copies(dir).into_iter().filter(|older| older.file_name() != copy.file_name()) {
         let _ = std::fs::remove_file(older);
     }
-    std::fs::rename(pending, dir.join("alive.txt")).is_ok()
+    moved && std::fs::rename(pending, dir.join("alive.txt")).is_ok()
 }
 
 /// The start of the name of a copy of `alive.txt` on its way ([`write_alive`]).
@@ -1134,26 +1134,36 @@ mod tests {
         assert!(!freeze_began(&dir, Some(1000), 2, None));
         assert_eq!(alive_copies(&dir).len(), 1);
         assert_eq!(freezes_begun(&dir), Some(2));
-        // the next attempts write copies of their own, refused too; one
-        // cut short (empty) takes nothing back
-        assert!(!write_alive(&dir, Some(1000), 2, None));
+        // one cut short (empty: a viewer ended mid-write) takes nothing back
         std::fs::write(dir.join("alive-999999.tmp"), "").unwrap();
-        assert_eq!(alive_copies(&dir).len(), 3);
+        assert_eq!(alive_copies(&dir).len(), 2);
         assert_eq!(freezes_begun(&dir), Some(2));
+        // CodeRabbit on #6627: the next attempts, refused too, each keep a
+        // copy of their own and drop the ones it supersedes, so a refusal
+        // that lasts (one attempt a second) leaves one copy, not thousands
+        for _ in 0..50 {
+            assert!(!write_alive(&dir, Some(1000), 2, None));
+            assert_eq!(alive_copies(&dir).len(), 1);
+            assert_eq!(freezes_begun(&dir), Some(2));
+        }
+        // and the one kept tells the latest freeze begun
+        assert!(!freeze_began(&dir, Some(1000), 3, None));
+        assert_eq!(alive_copies(&dir).len(), 1);
+        assert_eq!(freezes_begun(&dir), Some(3));
         // the rename into place refused too: the pending copy keeps it
         std::fs::remove_dir_all(dir.join("alive.pending")).unwrap();
         std::fs::remove_file(dir.join("alive.txt")).unwrap();
         std::fs::create_dir_all(dir.join("alive.txt").join("held")).unwrap();
-        assert!(!write_alive(&dir, Some(1001), 2, None));
-        assert!(std::fs::read_to_string(dir.join("alive.pending")).unwrap().contains("freezes=2"));
+        assert!(!write_alive(&dir, Some(1001), 3, None));
+        assert!(std::fs::read_to_string(dir.join("alive.pending")).unwrap().contains("freezes=3"));
         // once a copy is pending, those left beside go: it is newer
         assert!(alive_copies(&dir).is_empty(), "{:?}", alive_copies(&dir));
-        assert_eq!(freezes_begun(&dir), Some(2));
+        assert_eq!(freezes_begun(&dir), Some(3));
         // and once one is in place, nothing is left on the way
         std::fs::remove_dir_all(dir.join("alive.txt")).unwrap();
-        assert!(write_alive(&dir, Some(1002), 2, None));
+        assert!(write_alive(&dir, Some(1002), 3, None));
         assert!(!dir.join("alive.pending").exists() && alive_copies(&dir).is_empty());
-        assert_eq!(freezes_begun(&dir), Some(2));
+        assert_eq!(freezes_begun(&dir), Some(3));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
