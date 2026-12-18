@@ -55,9 +55,19 @@ const GLITTER_ROUGHNESS: [f32; 4] = [0.05, 0.12, 0.3, 0.05];
 /// Its polished rods and its white strip.
 pub const GLITTER_ROD: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0066);
 pub const GLITTER_LIGHT: Uuid = Uuid::from_u128(0xDE40_3A70_0000_0000_0000_0000_0000_0067);
-/// The panels' normal map: `GRAIN` texels a side, each tilted its own way.
+/// The panels' normal map: `GRAIN` texels a side, each tilted its own way,
+/// up to 40° (`GRAIN_TILT` on each axis).
 pub const TEX_GRAIN: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0062);
 const GRAIN: u32 = 128;
+const GRAIN_TILT: f32 = 0.6;
+/// `gentle`'s: the same grain tilted under 10°, a brushed or satin finish.
+pub const TEX_GRAIN_GENTLE: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0064);
+const GENTLE_TILT: f32 = 0.12;
+/// `pebble`'s normal map: `PEBBLE` texels a side, smooth pebbles of about
+/// `PEBBLE_CELL` texels with creases between them, as a pebbled leather.
+pub const TEX_PEBBLE: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0063);
+const PEBBLE: u32 = 512;
+const PEBBLE_CELL: u32 = 16;
 /// Local ids taken by `glitter_objects`.
 pub const GLITTER_COUNT: u32 = 8;
 
@@ -120,6 +130,10 @@ enum Glitter {
     Close,
     /// `rods`: the fine grain, the avatar facing the rods.
     Rods,
+    /// `pebble`: smooth pebbles a few pixels wide, creases between them.
+    Pebble,
+    /// `gentle`: the fine grain, its texels tilted under 10°.
+    Gentle,
 }
 
 fn glitter_of(value: &str) -> Option<Glitter> {
@@ -127,6 +141,8 @@ fn glitter_of(value: &str) -> Option<Glitter> {
         "1" => Some(Glitter::Fine),
         "close" => Some(Glitter::Close),
         "rods" => Some(Glitter::Rods),
+        "pebble" => Some(Glitter::Pebble),
+        "gentle" => Some(Glitter::Gentle),
         _ => None,
     }
 }
@@ -203,6 +219,8 @@ const ROD_WIDTH: [f32; 3] = [0.01, 0.025, 0.05];
 /// position; close: of 28 mm, a dozen pixels each.
 const GRAIN_REPEATS: f32 = 3.0;
 const GRAIN_REPEATS_CLOSE: f32 = 0.25;
+/// `pebble`: pebbles of 28 mm, about three pixels each.
+const PEBBLE_REPEATS: f32 = 1.0;
 
 /// The neon materials: dark faces that send their colour (no light of their
 /// own), as a resident's emissive strip.
@@ -219,10 +237,11 @@ pub fn materials() -> [(Uuid, aurora_assets::PbrMaterial); 2] {
 
 /// The materials of AURORA_DEMO_GLITTER.
 pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
-    let repeats = if glitter_variant() == Some(Glitter::Close) {
-        GRAIN_REPEATS_CLOSE
-    } else {
-        GRAIN_REPEATS
+    let (map, repeats) = match glitter_variant() {
+        Some(Glitter::Close) => (TEX_GRAIN, GRAIN_REPEATS_CLOSE),
+        Some(Glitter::Pebble) => (TEX_PEBBLE, PEBBLE_REPEATS),
+        Some(Glitter::Gentle) => (TEX_GRAIN_GENTLE, GRAIN_REPEATS),
+        _ => (TEX_GRAIN, GRAIN_REPEATS),
     };
     let mut grain = [aurora_assets::TextureTransform::default(); 4];
     grain[1].scale = [repeats, repeats * 2.0];
@@ -237,7 +256,7 @@ pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
                 id,
                 aurora_assets::PbrMaterial {
                     base_color_factor: [shade, shade, shade, 1.0],
-                    normal_texture: Some(TEX_GRAIN),
+                    normal_texture: Some(map),
                     metallic_factor: if metal { 1.0 } else { 0.0 },
                     roughness_factor,
                     transforms: grain,
@@ -268,12 +287,18 @@ pub fn glitter_materials() -> Vec<(Uuid, aurora_assets::PbrMaterial)> {
     list
 }
 
-/// The grain normal map (RGBA, width, height): each texel's normal tilted
-/// up to 40° its own way, as a glitter finish's flakes.
+/// Whether `id` is one of the panels' normal maps: they take a mip chain, as
+/// every texture of the grid has (without one a map is read at its full
+/// size from any distance, and its grain is harsher than any on the grid).
+pub fn is_normal_map(id: &Uuid) -> bool {
+    *id == TEX_GRAIN || *id == TEX_GRAIN_GENTLE || *id == TEX_PEBBLE
+}
+
+/// The panels' normal maps (RGBA, width, height). The grain: each texel's
+/// normal tilted its own way, up to 40° as a glitter finish's flakes, or
+/// under 10° (`gentle`). The pebbles: flat tops that slope down to the
+/// creases between them.
 pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
-    if *id != TEX_GRAIN {
-        return None;
-    }
     // (a texel's two numbers in -1..1, the same at every run)
     let hash = |x: u32, y: u32, salt: u32| {
         let mut h = x.wrapping_mul(0x9E37_79B1) ^ y.wrapping_mul(0x85EB_CA6B) ^ salt.wrapping_mul(0xC2B2_AE35);
@@ -282,15 +307,67 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
         h ^= h >> 12;
         (h & 0xFFFF) as f32 / 32767.5 - 1.0
     };
-    let mut px = Vec::with_capacity((GRAIN * GRAIN * 4) as usize);
-    for y in 0..GRAIN {
-        for x in 0..GRAIN {
-            let n = Vec3::new(hash(x, y, 1) * 0.6, hash(x, y, 2) * 0.6, 1.0).normalize();
-            let e = |v: f32| ((v * 0.5 + 0.5) * 255.0) as u8;
+    let e = |v: f32| ((v * 0.5 + 0.5) * 255.0) as u8;
+    let tilt = if *id == TEX_GRAIN {
+        Some(GRAIN_TILT)
+    } else if *id == TEX_GRAIN_GENTLE {
+        Some(GENTLE_TILT)
+    } else {
+        None
+    };
+    if let Some(tilt) = tilt {
+        let mut px = Vec::with_capacity((GRAIN * GRAIN * 4) as usize);
+        for y in 0..GRAIN {
+            for x in 0..GRAIN {
+                let n = Vec3::new(hash(x, y, 1) * tilt, hash(x, y, 2) * tilt, 1.0).normalize();
+                px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
+            }
+        }
+        return Some((px, GRAIN, GRAIN));
+    }
+    if *id != TEX_PEBBLE {
+        return None;
+    }
+    // A pebble a cell, its centre anywhere in the cell: the height is flat
+    // (1) inside and falls to the crease, where the two nearest centres are
+    // as far (the map repeats: the cells wrap).
+    let cells = PEBBLE / PEBBLE_CELL;
+    let centre = |cx: i32, cy: i32| {
+        let (wx, wy) = (cx.rem_euclid(cells as i32) as u32, cy.rem_euclid(cells as i32) as u32);
+        (cx as f32 + 0.5 + 0.35 * hash(wx, wy, 3), cy as f32 + 0.5 + 0.35 * hash(wx, wy, 4))
+    };
+    let height = |x: f32, y: f32| {
+        let (u, v) = (x / PEBBLE_CELL as f32, y / PEBBLE_CELL as f32);
+        let (mut near, mut next) = (f32::MAX, f32::MAX);
+        for cy in v.floor() as i32 - 1..=v.floor() as i32 + 1 {
+            for cx in u.floor() as i32 - 1..=u.floor() as i32 + 1 {
+                let (px, py) = centre(cx, cy);
+                let d = (px - u).hypot(py - v);
+                if d < near {
+                    (near, next) = (d, near);
+                } else if d < next {
+                    next = d;
+                }
+            }
+        }
+        let t = ((next - near) / 0.45).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let mut px = Vec::with_capacity((PEBBLE * PEBBLE * 4) as usize);
+    for y in 0..PEBBLE {
+        for x in 0..PEBBLE {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let slope = PEBBLE_CELL as f32 * 0.12;
+            let n = Vec3::new(
+                (height(fx - 0.5, fy) - height(fx + 0.5, fy)) * slope,
+                (height(fx, fy - 0.5) - height(fx, fy + 0.5)) * slope,
+                1.0,
+            )
+            .normalize();
             px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
         }
     }
-    Some((px, GRAIN, GRAIN))
+    Some((px, PEBBLE, PEBBLE))
 }
 
 /// The room, the porch and what stands in them, from local id `first`.
@@ -518,6 +595,8 @@ mod tests {
         assert_eq!(glitter_of("1"), Some(Glitter::Fine));
         assert_eq!(glitter_of(" close "), Some(Glitter::Close));
         assert_eq!(glitter_of("rods"), Some(Glitter::Rods));
+        assert_eq!(glitter_of("pebble"), Some(Glitter::Pebble));
+        assert_eq!(glitter_of("gentle"), Some(Glitter::Gentle));
         assert_eq!(glitter_of("0"), None);
         // the rods stand to the left of the `rods` view, clear of the avatar
         let rods: Vec<_> = glitter.iter().filter(|o| o.scale.z == 1.6).collect();
@@ -529,6 +608,35 @@ mod tests {
             let n = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 127.5 - Vec3::ONE;
             (n.length() - 1.0).abs() < 0.02 && n.z > 0.75
         }));
+        // the gentle grain: the same texels, each within 10° of the face
+        let (gentle, w, h) = texture(&TEX_GRAIN_GENTLE).expect("the gentle grain map");
+        assert_eq!((w, h, gentle.len() as u32), (GRAIN, GRAIN, GRAIN * GRAIN * 4));
+        assert!(gentle.as_chunks::<4>().0.iter().all(|p| {
+            let n = Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 127.5 - Vec3::ONE;
+            (n.length() - 1.0).abs() < 0.02 && n.z > 0.98
+        }));
+        assert!(gentle != grain);
+        // every one of them takes a mip chain, as a texture of the grid
+        assert!([TEX_GRAIN, TEX_GRAIN_GENTLE, TEX_PEBBLE].iter().all(is_normal_map));
+        assert!(!is_normal_map(&GLITTER_ROD));
+        // the pebbles: unit normals, flat tops and sloping sides, and no
+        // seam where the map repeats (its two edges are as close as two
+        // neighbouring lines of texels inside it)
+        let (pebble, w, h) = texture(&TEX_PEBBLE).expect("the pebble map");
+        assert_eq!((w, h, pebble.len() as u32), (PEBBLE, PEBBLE, PEBBLE * PEBBLE * 4));
+        let texels = pebble.as_chunks::<4>().0;
+        let normal = |p: &[u8; 4]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32) / 127.5 - Vec3::ONE;
+        assert!(texels.iter().all(|p| (normal(p).length() - 1.0).abs() < 0.02 && normal(p).z > 0.7));
+        let flat = texels.iter().filter(|p| normal(p).z > 0.999).count() as f32 / texels.len() as f32;
+        let steep = texels.iter().filter(|p| normal(p).z < 0.9).count() as f32 / texels.len() as f32;
+        assert!(flat > 0.1 && steep > 0.1, "flat {flat}, steep {steep}");
+        let at = |x: u32, y: u32| normal(&texels[(y * PEBBLE + x) as usize]);
+        let apart = |a: (u32, u32), b: (u32, u32)| at(a.0, a.1).distance(at(b.0, b.1));
+        let mean = |pair: &dyn Fn(u32) -> f32| (0..PEBBLE).map(pair).sum::<f32>() / PEBBLE as f32;
+        let half = PEBBLE / 2;
+        let inside = mean(&|k| apart((half - 1, k), (half, k)) + apart((k, half - 1), (k, half)));
+        let seam = mean(&|k| apart((PEBBLE - 1, k), (0, k)) + apart((k, PEBBLE - 1), (k, 0)));
+        assert!(inside > 0.01 && seam < 2.0 * inside, "seam {seam}, inside {inside}");
         assert_eq!(texture(&NEON[0]), None);
         // two emissive materials, sending light, with a dark base
         for (_, m) in materials() {

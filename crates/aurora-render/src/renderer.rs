@@ -335,6 +335,8 @@ struct FrameU {
     photo: [f32; 4],
     /// x: the material textures' mip bias (main view under FSR drawing the
     /// world smaller, [`crate::fsr::mip_bias`]); 0 in every other pass.
+    /// y: 1 when the objects fade at the edge of the draw distance.
+    /// zw: this frame's jitter in pixels, y down (`taa_jitter`).
     tex_lod: [f32; 4],
     /// x: 1 when the shading reads the soft shadows' mask (main view only);
     /// y: the share of the light the sun's shadows let through
@@ -15674,6 +15676,10 @@ impl Backend {
         if self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
         }
+        // where the jitter moved the image, for what must not follow it (the
+        // grain of a normal map, object.wgsl `eval_material_base`)
+        main.tex_lod[2] = self.taa_jitter.x;
+        main.tex_lod[3] = self.taa_jitter.y;
         // the objects fade at the edge of the draw distance: only where the
         // GPU culls them, which says how much of each goes
         if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
@@ -24842,10 +24848,16 @@ mod tests {
     }
 
     /// A normal map's grain no larger than a pixel widens the roughness the
-    /// reflections choose their rays by; the face's own turn and a relief
-    /// drawn over several pixels do not: a polished grained panel takes no
-    /// mirror ray a pixel, a polished rim and a polished bump keep theirs
-    /// (#5745). `AURORA_RT_AB`'s `grain` takes it out again.
+    /// traced reflections choose their rays by; the face's own turn and a
+    /// relief drawn over several pixels do not: a polished grained panel
+    /// takes no mirror ray a pixel, a polished rim and a polished bump keep
+    /// theirs (#5745). The grain is read from the map, a level above the
+    /// one a pixel resolves, at the point the pixel's centre shows without
+    /// the anti-aliasing's jitter: the same answer at every frame of a still
+    /// view. Measured between the frame's jittered samples it changed with
+    /// each, and a polished pebbled frame took a mirror ray on one frame in
+    /// nine: flashes at the jitter's pace. `AURORA_RT_AB`'s `grain` takes it
+    /// out again.
     #[test]
     fn a_normal_maps_grain_widens_the_roughness_the_reflections_read() {
         let object = crate::object_wgsl();
@@ -24854,15 +24866,22 @@ mod tests {
         // (a relief drawn over two pixels a texel or more is no grain)
         assert!(common.contains("const GRAIN_TEXELS_FROM: f32 = 0.5;"));
         assert!(common.contains("const GRAIN_TEXELS_ALL: f32 = 1.0;"));
+        assert!(common.contains("const GRAIN_LOD: f32 = 1.0;"));
+        assert!(common.contains("fn frame_jitter() -> vec2<f32> {"));
+        assert!(common.contains("return frame.tex_lod.zw;"));
         for line in [
-            "let face_turn = normal_variance(m.geo_n);",
-            "let texels = max(length(dpdx(in.uv_n) * map_size), length(dpdy(in.uv_n) * map_size));",
-            "let grain = (max(turn - face_turn, 0.0) + toksvig) * smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
-            "if (grain > SPECULAR_AA_FLOOR && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
+            "if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {",
+            "let texels = max(length(across * map_size), length(down * map_size));",
+            "let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);",
+            "let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;",
+            "let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;",
+            "let grain = toksvig_variance(length(wide)) * share;",
             "m.own_roughness = specular_aa_roughness(m.roughness, grain);",
         ] {
             assert!(object.contains(line), "object.wgsl lacks `{line}`");
         }
+        // (nothing of it is measured between two of the frame's samples)
+        assert!(!object.contains("face_turn"));
         // (the reflections' roughness is set before the highlights' widens
         // the material's)
         let own = object
@@ -24873,7 +24892,10 @@ mod tests {
             .expect("the highlights' line");
         assert!(own < highlights);
         let renderer = include_str!("renderer.rs");
-        assert!(renderer.contains("if crate::rt_shadows::ab_grain_off() {\n            main.light_sets.mode[3] |= 0x10000;"));
+        assert!(renderer.contains("if crate::rt_shadows::ab_grain_off() {"));
+        assert!(renderer.contains("main.light_sets.mode[3] |= 0x10000;"));
+        assert!(renderer.contains("main.tex_lod[2] = self.taa_jitter.x;"));
+        assert!(renderer.contains("main.tex_lod[3] = self.taa_jitter.y;"));
     }
 
     /// The traced reflections take the shading's reflection out of the lit

@@ -222,7 +222,7 @@ struct Frame {
     lightning: vec4<f32>,       // the lightning's glow: xy the way to it, z its height (sine), w how bright
     aurora: vec4<f32>,          // the aurora: x how bright (0: none), y its heading (rad, clockwise from north), z its foot's height (0..1), w colours (0 green, 1 violet, 2 red)
     photo: vec4<f32>,           // the main view of a photo tile: its part of the photo (left, top, width, height); zero otherwise
-    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view)
+    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view). zw: this frame's anti-aliasing jitter in pixels, x right and y down (frame_jitter)
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
@@ -480,6 +480,13 @@ fn frame_fog_mode() -> f32 {
 fn frame_sky_obj_light_w() -> f32 {
     if ((FOLD_MORE & MORE_VALUES) != 0u) { return FOLD_SKY_OBJ_LIGHT_W; }
     return frame.sky_obj_light.w;
+}
+
+// This frame's anti-aliasing jitter in pixels (x right, y down): where it
+// moved the image. What a pixel's centre shows this frame is drawn that far
+// from it without the jitter. Zero without a jittered anti-aliasing.
+fn frame_jitter() -> vec2<f32> {
+    return frame.tex_lod.zw;
 }
 
 // (the mip bias: 0 unless FSR draws the world smaller than the window)
@@ -2270,6 +2277,12 @@ fn toksvig_variance(map_len: f32) -> f32 {
 // shows it whole.
 const GRAIN_TEXELS_FROM: f32 = 0.5;
 const GRAIN_TEXELS_ALL: f32 = 1.0;
+// The level of the map the grain is read from, above the one whose texels
+// are a pixel wide: texels of two pixels, which hold the pixel, what the
+// jitter adds around it and its neighbours' share, and whose filtered read
+// changes smoothly from a pixel to the next (no dot of mirror in a grained
+// face, no dot of grain in a mirror).
+const GRAIN_LOD: f32 = 1.0;
 
 // Perceptual roughness widened by the normal's variance.
 fn specular_aa_roughness(perceptual: f32, variance: f32) -> f32 {

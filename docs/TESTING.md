@@ -6321,7 +6321,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_DECK=1`, `below`, `map` or `map-below` | A wide pale deck 3 m over a white floor, 60 m above the plaza, seen from beside or from under it; `map`: its material has a white emissive colour and a black emissive map (no glow) |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_GLITTER=1\|close\|rods` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods |
+| `AURORA_DEMO_GLITTER=1\|close\|rods\|pebble\|gentle` | With `AURORA_DEMO_NEON_ROOM`: four polished panels with a grain normal map, three thin polished rods and a white emissive strip in the room (ray-traced reflections); `close`: the grain drawn large; `rods`: the view on the rods; `pebble`: a pebbled map; `gentle`: the grain tilted under 10° |
 | `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
@@ -16114,11 +16114,13 @@ What the inventory must show with these scenarios:
 
   The reflections' name:
   - `grain`: a normal map whose texels are no larger than a pixel widens
-    the roughness the reflections choose their rays by (object.wgsl
-    `eval_material_base`, `GRAIN_TEXELS_FROM`); then the material's own, as
-    since #5745: a polished surface with a fine grain sends one mirror ray
-    a pixel and shows bright dots where a few of them meet a lamp (the demo
-    of `AURORA_DEMO_GLITTER=1`).
+    the roughness the reflections choose their rays by, by the variance of
+    its normals within the pixel, read from the map itself at a point the
+    anti-aliasing's jitter does not move (object.wgsl
+    `eval_material_base`, `GRAIN_TEXELS_FROM`, `GRAIN_LOD`); then the
+    material's own, as since #5745: a polished surface with a fine grain
+    sends one mirror ray a pixel and shows bright dots where a few of them
+    meet a lamp (the demos of `AURORA_DEMO_GLITTER=1` and `pebble`).
   - `steady`: a mirror ray keeps last frame's reflection where the normal
     turns fast from one pixel to the next (rt_reflect.wgsl `mirror_kept`,
     `MIRROR_TURN_FROM`); then each frame's ray alone, as before: under an
@@ -17369,43 +17371,75 @@ What the inventory must show with these scenarios:
 - **`AURORA_DEMO_GLITTER=1`** (with `AURORA_DEMO_NEON_ROOM=closed`): on
   the room's south wall, four panels 0.9 m wide with a grain normal map
   (128 texels a side, each tilted its own way up to 40°, repeated so that
-  a texel is 2.3 mm: under a pixel from the start position). From the
+  a texel is 2.3 mm: under a pixel from the start position; the scene's
+  normal maps take a mip chain, as every texture of the grid). From the
   right: a metal at a roughness of 0.05, 0.12 and 0.3, then a dark
   non-metal at 0.05. Before the east wall, three polished rods 1, 2.5
   and 5 cm across; on the north wall, a thin white emissive strip. Our
   avatar starts facing the panels. With `AURORA_RT_SHADOWS=1
-  AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1` and a capture at frame 2500,
-  under TAA (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`):
-  the panels show an even sheen, with no bright dot. With
-  `AURORA_RT_AB=grain,off` the two most polished ones are strewn with
-  dots, pink and cyan where a pixel's mirror ray meets a neon (count the
-  pixels more than 25 levels over the median of the 7 × 7 around them: 60
-  on the right panel under TAA, 55 under FSR with 17 over 50 levels; none
-  without the switch). A grain a pixel cannot resolve is a roughness: the
-  reflections read it as one (object.wgsl `eval_material_base`). Check
-  with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps are drawn over many
-  pixels and must mirror as before (the same picture with and without
-  `AURORA_RT_AB=grain,off`), and `AURORA_DEMO_CHROME_RIM=1`.
+  AURORA_RT_LIGHTS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`, under TAA
+  (`AURORA_AA=5`) and FSR (`AURORA_AA=7 AURORA_FSR_QUALITY=1`): the panels
+  show an even sheen, with no bright dot, and nothing in them moves in a
+  still view. With `AURORA_RT_AB=grain+steady,off` the two most polished
+  ones are strewn with dots, pink and cyan where a pixel's mirror ray
+  meets a neon, that change at every frame. Two counts on the right panel
+  (8,925 pixels). At frame 2500, the pixels more than 25 levels over the
+  median of the 7 × 7 around them: 696 under TAA, 318 under FSR with 88
+  over 50 levels; none without the switch. Over frames 2500 to 2535, the
+  pixels whose brightest level less their darkest passes 16: 2,079 under
+  TAA, 3,483 under FSR with 209 over 80; none without the switch. A grain
+  a pixel cannot resolve is a roughness: the reflections read it as one
+  (object.wgsl `eval_material_base`), from the map itself and at a point
+  the anti-aliasing's jitter does not move, so that a still pixel keeps
+  one roughness. Check with it `AURORA_DEMO_GLOSSY_BUMPS=1`, whose bumps
+  are drawn over many pixels and must mirror as before (the same picture
+  with and without `AURORA_RT_AB=grain,off`), `AURORA_DEMO_SATIN=1` (the
+  same strips; on the far ones, where the relief's texels pass under a
+  pixel, some 850 pixels of 80,000 differ by more than 10 levels and 40
+  by more than 30) and `AURORA_DEMO_CHROME_RIM=1` (the same rim).
+  **`pebble`**: a pebbled map (512 texels a side, smooth pebbles of 16
+  with flat tops and creases between them, about three pixels each from
+  the start position), as a pebbled leather or a hammered metal seen from
+  a few metres. The same counts over frames 2500 to 2535: no pixel of the
+  right panel moves by more than 16 levels, under TAA or under FSR, and
+  the relief shows in an even sheen; with `AURORA_RT_AB=grain+steady,off`
+  1,131 move under TAA, and 2,407 under FSR with 136 over 80. This is the
+  scene of the grain's measure: taken between the frame's samples (the
+  turn of the mapped normal from a pixel to the next), it followed the
+  jitter, a pebble's flat top read as a mirror on one frame of the
+  jitter's cycle and as rough on the others, and the panel kept 39 pixels
+  that flashed every 9 frames under FSR, as a pebbled frame did on the
+  grid. **`gentle`**: the fine grain tilted under 10°, a brushed finish.
+  An 8-bit map cannot tell such a grain from its own rounding (common.wgsl
+  `toksvig_variance`): it keeps its mirror rays, and their memory steadies
+  it. Over the same frames 110 pixels of the right panel move by more than
+  16 levels under TAA (3 by more than 40), 620 under FSR (46 by more than
+  40, none by more than 80): a faint shimmer in the lamp's image. With
+  the switch: 906 and 5,590, 2,018 of them by more than 80.
   **`close`**: the same grain a quarter of a time across a panel, each
   texel 28 mm and a dozen pixels wide, as a hammered rim seen from near: a
-  relief the pixels resolve, which keeps its mirror rays. Capture frames
-  2500 to 2523 under TAA and take, for each pixel of the right panel, its
-  brightest level less its darkest over the 24: no pixel moves by more
-  than 40 levels and a handful by more than 16 (2 of 8,925); with
-  `AURORA_RT_AB=steady,off` 523 move by more than 16 and 24 by more than
-  40, the relief's glints crawling in a still view. Without an
-  anti-aliasing (`AURORA_AA=0`) nothing moves either way: the frame's
-  offset is what sent each mirror ray elsewhere. **`rods`**: our avatar
-  faces the east wall, the rods to its left, 1, 2.5 and 5 pixels wide.
-  Over the same 24 frames 4 of their pixels move by more than 16 levels,
-  172 with `AURORA_RT_AB=steady,off`. Check with them
-  `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole and
-  as sharp, their outlines smoother; no pixel 30 levels from the picture
-  of `AURORA_RT_AB=steady,off`), `AURORA_DEMO_SATIN=1` (the same picture),
-  `AURORA_DEMO_CHROME_RIM=1` (over frames 1200 to 1223, fewer pixels that
-  move), and the view in motion (`AURORA_DEMO_CAMERA=swing,950,440,30`
-  with `close`, frames 3020 and 3040: the relief as sharp as without the
-  switch, no trail behind its glints).
+  relief the pixels resolve, which keeps its mirror rays. Over frames 2500
+  to 2535 under TAA, no pixel of the right panel moves by more than 40
+  levels and a handful by more than 16 (2 of 8,925); with
+  `AURORA_RT_AB=grain+steady,off` 530 move by more than 16 and 23 by more
+  than 40, the relief's glints crawling in a still view. Under FSR 48
+  move by more than 16 (3 by more than 40), 621 with the switch (26 by
+  more than 80); with the traced reflections off (`AURORA_RT_REFLECTIONS=0`)
+  893 do: what is left is the upscaler's own on a relief of that size.
+  Without an anti-aliasing (`AURORA_AA=0`) nothing moves either way: the
+  frame's offset is what sent each mirror ray elsewhere. **`rods`**: our
+  avatar faces the east wall, the rods to its left, 1, 2.5 and 5 pixels
+  wide. Over the same frames 4 of their pixels move by more than 16 levels
+  under TAA, 170 with the switch; under FSR 122 (15 by more than 40), 479
+  with the switch, and 544 with the traced reflections off. Check with
+  them `AURORA_DEMO_GLOSSY_BUMPS=1` (the mirror images in the bumps whole
+  and as sharp, their outlines smoother; no pixel 30 levels from the
+  picture of `AURORA_RT_AB=steady,off`), `AURORA_DEMO_SATIN=1` (the same
+  picture), `AURORA_DEMO_CHROME_RIM=1` (over frames 1200 to 1223, fewer
+  pixels that move), and the view in motion
+  (`AURORA_DEMO_CAMERA=swing,950,440,30` with `close` and with `pebble`,
+  frames 3020 and 3040: the relief as sharp as without the switch, no
+  trail behind its glints, the pebbled panels an even sheen).
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced

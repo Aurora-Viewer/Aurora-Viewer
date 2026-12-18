@@ -2519,31 +2519,55 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     }
     // geometric specular anti-aliasing (specular_aa_roughness): the normal's
     // variance read here, where the derivatives are still allowed
-    let toksvig = toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
-    let turn = normal_variance(m.n);
-    let face_turn = normal_variance(m.geo_n);
-    let n_var = turn + toksvig;
-    // The reflections' roughness. A normal map whose texels are no larger
-    // than a pixel (a glitter finish, a fine weave, seen from a few metres)
-    // gives each pixel a normal of its own: one mirror ray a pixel then
-    // shows a lamp in the few pixels whose ray meets it and the dark room in
-    // their neighbours, bright dots that change with every move of the eye
-    // (a polished frame in a dark room with light strips, under any
-    // anti-aliasing). Such a relief is a roughness the pixel cannot resolve:
-    // the share of the normal's variance the map makes widens the roughness
-    // the reflections read, as it widens the highlights', and the pixel
-    // takes the glossy rays or the probes' image. Neither the face's own
-    // turn (a polished rim keeps its mirror ray, #5745) nor a relief drawn
-    // over several pixels (`GRAIN_TEXELS_FROM`: the far slope of a bump
-    // mirrors a whole image, AURORA_DEMO_GLOSSY_BUMPS) does. Whatever the
-    // specular anti-aliasing's setting: this chooses the reflection a pixel
-    // can show, not the width of a highlight.
+    let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
+    // The traced reflections' roughness. A normal map whose texels are no
+    // larger than a pixel (a glitter finish, a pebbled leather, a fine
+    // weave, seen from a few metres) gives each pixel a normal of its own:
+    // one mirror ray a pixel then shows a lamp in the few pixels whose ray
+    // meets it and the dark room in their neighbours, bright dots that
+    // change with every move of the eye (a polished frame in a dark room
+    // with light strips, under any anti-aliasing). Such a relief is a
+    // roughness the pixel cannot resolve: the variance of the map's normals
+    // within the pixel widens the roughness the reflections read, as it
+    // widens the highlights', and the pixel takes the glossy rays or the
+    // probes' image. Neither the face's own turn (a polished rim keeps its
+    // mirror ray, #5745) nor a relief drawn over several pixels
+    // (`GRAIN_TEXELS_FROM`: the far slope of a bump mirrors a whole image,
+    // AURORA_DEMO_GLOSSY_BUMPS) does. Whatever the specular anti-aliasing's
+    // setting: this chooses the reflection a pixel can show, not the width
+    // of a highlight.
+    //
+    // The variance is read from the map itself: the shortening of its
+    // normals (`toksvig_variance`) a level above the one whose texels are a
+    // pixel wide (`GRAIN_LOD`), at the point the pixel's centre shows
+    // without the anti-aliasing's jitter (`frame_jitter`). A still view then
+    // gives a pixel the same roughness at every frame. Measured between the
+    // frame's samples (the turn of the mapped normal from a pixel to the
+    // next), it followed the jitter: a pebble's flat top a pixel or two wide
+    // read as a mirror on the one frame in nine whose samples all fell on
+    // it, and as rough on the others, a flash at the jitter's pace that no
+    // history of the mirror rays could hold (the pixel had none on the
+    // other frames). The face's own turn has no part in it: the map knows
+    // nothing of the face. A grain tilted under some 10° shortens its
+    // normals less than an 8-bit map's rounding does (`toksvig_variance`'s
+    // floor): it keeps its mirror rays, and their memory steadies it
+    // (rt_reflect.wgsl `mirror_kept`).
+    //
+    // (a face without a normal map, a legacy material, and every pixel
+    // while the reflections are not traced: nothing read, the roughness
+    // kept to the bit. The slots and the mode are the draw's and the
+    // frame's: the four fragments that share their derivatives take the
+    // same branch.)
     m.own_roughness = m.roughness;
-    let map_size = tex_size(rec.tex.y);
-    let texels = max(length(dpdx(in.uv_n) * map_size), length(dpdy(in.uv_n) * map_size));
-    let grain = (max(turn - face_turn, 0.0) + toksvig) * smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
-    // (a face without such a grain keeps its roughness to the bit)
-    if (grain > SPECULAR_AA_FLOOR && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+    if (rec.tex.y != 1u && (rec.flags.x & FLAG_LEGACY_MAT) == 0u && traced_mode(TRACED_REFLECTIONS) && (frame_light_mode_w() & GRAIN_OWN_OFF) == 0u) {
+        let map_size = tex_size(rec.tex.y);
+        let across = dpdx(in.uv_n);
+        let down = dpdy(in.uv_n);
+        let texels = max(length(across * map_size), length(down * map_size));
+        let share = smoothstep(GRAIN_TEXELS_FROM, GRAIN_TEXELS_ALL, texels);
+        let still = in.uv_n + across * frame_jitter().x + down * frame_jitter().y;
+        let wide = sample_tex_level(rec.tex.y, still, log2(max(texels, GRAIN_TEXELS_FROM)) + GRAIN_LOD).xyz * 2.0 - 1.0;
+        let grain = toksvig_variance(length(wide)) * share;
         m.own_roughness = specular_aa_roughness(m.roughness, grain);
     }
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
