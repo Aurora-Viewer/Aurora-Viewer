@@ -31,6 +31,8 @@ mod compact;
 mod controls;
 mod data;
 mod document;
+mod expression_store;
+mod expressions;
 mod kinematics;
 mod legacy_pose;
 mod overlay;
@@ -165,6 +167,10 @@ pub(super) struct State {
     options_anchor: Option<egui::Pos2>,
     library_open: bool,
     storage: storage::Service,
+    /// The Face tab's expression slots, and the one being renamed with the
+    /// name typed so far.
+    expressions: expression_store::Library,
+    expression_rename: Option<(usize, String)>,
     preset: usize,
     drag_checkpoint: bool,
     /// The drag in progress (`data::Gesture`).
@@ -600,6 +606,9 @@ impl Editor {
         }
         self.leave_clip();
         let clip = std::mem::take(&mut self.clip);
+        // the account's slots outlive the window: dropping them here would
+        // wait for their file on the frame thread
+        let expressions = std::mem::take(&mut self.poser.expressions);
         *self = Self {
             clip,
             open: true,
@@ -608,6 +617,7 @@ impl Editor {
                 open_frame_pending: true,
                 name: aurora_i18n::tr!("poser-new-name").to_string(),
                 priority: 4,
+                expressions,
                 ..Default::default()
             },
             ..Default::default()
@@ -680,6 +690,11 @@ impl Editor {
     pub fn tick_pose_storage(&mut self, jobs: &Jobs, ctx: &egui::Context, world: &World) {
         if !self.poser.active {
             return;
+        }
+        self.poser.expressions.open(world.agent_id);
+        // the file's slots took the list: a rename begun on it names another
+        if self.poser.expressions.poll() {
+            self.poser.expression_rename = None;
         }
         let loaded = self.poser.storage.tick(
             jobs,
@@ -805,6 +820,23 @@ impl Editor {
             self.poser.transform = 1;
             self.position = from + Vec3::new(0.06, 0.0, 0.08);
             self.commit_poser_manipulation(rig, &pose, false);
+        }
+        // expressions: the Face tab and an expression
+        // (AURORA_DEMO_EXPRESSION, its index, Smile by default), the head
+        // turned back; `add`: the Smile, then added as a slot of its own
+        if mode == "poser-expressions"
+            && frame == 460
+            && let Some(pose) = self.editor_frame(world)
+        {
+            let rig = &world.avatar_lib.rig;
+            self.pose_operation(rig, &pose, controls::Operation::ResetAll);
+            self.poser.group = 1;
+            self.select_pose_group(1, rig, &pose);
+            let chosen = std::env::var("AURORA_DEMO_EXPRESSION").unwrap_or_default();
+            self.face_expression(rig, chosen.parse().unwrap_or(0));
+            if chosen == "add" {
+                self.expression_action(rig, expressions::Action::Add);
+            }
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

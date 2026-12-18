@@ -144,7 +144,18 @@ list (Left / Right / Mirror) chooses which one is edited, and Mirror is the
 symmetry (the left joint is edited and its counterpart follows). A joint
 picked in the world shows its side in the selector. The Hands tab has the
 five presets, applied to the chosen side (both in Mirror, in one undo step),
-and a finger grid: finger × base, middle and tip. Edited joints have violet dots, including their
+and a finger grid: finger × base, middle and tip. The Face tab has eight
+expressions above its joints (Smile, Laugh, Sad, Angry, Surprised, Wink, Eyes
+closed, Kiss), after Anamnesis's expression library: each takes the face
+back to its captured pose, then moves the lips, brows, cheeks and eyelids and
+turns the jaw, in one undo step, so expressions replace each other and fit
+any face shape. The Wink closes the left eye, the right one with Side on
+Right. They show on a Bento head only (a system head follows the head joint
+alone). The slots are the user's: the last tile adds the face being posed
+(its turns and moves, not its scales), and a right click on a slot renames
+it, replaces it with the face being posed or deletes it; Restore brings back
+the deleted built-ins. They are kept per account in
+`poser-expressions.json`, written off the frame thread. Edited joints have violet dots, including their
 in-world markers.
 **Several joints at once**: Shift + click a joint's marker, row or finger
 cell (Ctrl + click works in the lists too) adds it to the selected joint, or

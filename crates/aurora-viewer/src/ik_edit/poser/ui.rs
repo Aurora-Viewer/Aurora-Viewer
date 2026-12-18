@@ -397,6 +397,9 @@ impl Editor {
                     if self.poser.group == 2 {
                         self.hands_panel(ui, p, rig, frame);
                     } else {
+                        if self.poser.group == 1 && self.poser.filter.is_empty() {
+                            self.expressions_panel(ui, p, rig);
+                        }
                         self.bone_list(ui, p, rig, frame);
                     }
                 });
