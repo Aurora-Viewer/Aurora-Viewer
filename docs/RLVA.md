@@ -13,10 +13,18 @@ login screen, before RLVa has started, the switch applies at once both ways;
 turning it on during a session waits for the next login. Starting with it
 off releases all restrictions and discards queued commands.
 The preference persists; object locks never do. The native next-login flag
-persists separately by avatar UUID after tploc or a locked sitting session,
-forcing the last position while RLVa remains enabled. It initially defaults
-to the last position, as in the reference. A start with RLVa off ignores it
-and keeps it: only a running RLVa changes it.
+persists separately, by avatar UUID and by a one-way hash of the grid and login
+name (so an account whose UUID was never saved, with Remember username off, is
+still found; no login name is written to disk). Case, spaces, `first.last` and a
+bare name (last name Resident) are one account; other accounts and other grids
+stay separate. A remembered avatar's UUID flag is read first, the hashed key
+when the UUID is unknown. As in Firestorm, where `RLVaLoginLastLocation`
+defaults to true (`RlvSettings::getLoginLastLocation`), an account with no
+stored flag logs in at the last location. A flag stored false (the last ready
+session had neither `@tploc` nor a sit under `@unsit`) keeps the chosen start
+location, and one stored true forces the last position
+(`RlvSettings::updateLoginLastLocation`). A start with RLVa off
+ignores the flag and keeps it: only a running RLVa changes it.
 Its ordered, coalesced writes run off the frame thread and flush at shutdown;
 offline demos never read or write this catalogue.
 

@@ -6,6 +6,9 @@
 //   newview/rlvcommon.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
 //   newview/rlvhandler.cpp
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
@@ -16,16 +19,44 @@
 // See NOTICE.md.
 
 //! RlvSettings::updateLoginLastLocation and LLStartUp's start SLURL override
-//! (rlvcommon.cpp, llstartup.cpp, LGPL 2.1). Only avatar UUIDs and next-login
-//! flags persist. Ordered, coalesced writes run off the frame thread. Only a
-//! running RLVa changes them, as in Firestorm, where RlvHandler alone calls
-//! updateLoginLastLocation: they are kept, unread, while it does not run.
-//! Session restrictions are never serialized.
+//! (rlvcommon.cpp, rlvcommon.h, llstartup.cpp, LGPL 2.1). Only next-login
+//! flags persist, keyed by avatar UUID and by a one-way hash of the grid and
+//! login name, so an account whose UUID was never saved (Remember username
+//! off) is still found. Ordered, coalesced writes run off the frame thread.
+//! Only a running RLVa changes them, as in Firestorm, where RlvHandler alone
+//! calls updateLoginLastLocation: they are kept, unread, while it does not
+//! run. As in Firestorm (RLVaLoginLastLocation, default true), an account
+//! with no stored flag logs in at the last location. Session restrictions
+//! are never serialized.
 use crossbeam_channel::{Receiver, Sender, TrySendError};
 use std::{collections::BTreeMap, path::PathBuf, thread::JoinHandle};
 use uuid::Uuid;
 
-type Flags = BTreeMap<Uuid, bool>;
+type Flags = BTreeMap<String, bool>;
+
+/// One account on one grid, as a one-way digest: no login name is written
+/// to disk. Case, spaces, `first.last` and a bare name (last name Resident)
+/// all give the same key.
+fn account_key(grid: &str, login: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let words: Vec<String> = login.replace('.', " ").split_whitespace().map(str::to_lowercase).collect();
+    let name = match words.as_slice() {
+        [] => String::new(),
+        [first] => format!("{first} resident"),
+        [first, last, ..] => format!("{first} {last}"),
+    };
+    let grid = grid.trim().trim_end_matches('/').to_lowercase();
+    let mut hash = Sha256::new();
+    hash.update(grid.as_bytes());
+    hash.update([0]);
+    hash.update(name.as_bytes());
+    let digest = hash.finalize();
+    let mut key = String::from("acct:");
+    for byte in digest {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
 
 struct Writer {
     sender: Option<Sender<Flags>>,
@@ -89,6 +120,9 @@ impl Drop for Writer {
 #[derive(Default)]
 pub struct State {
     flags: Flags,
+    /// The account of the login in progress, and the avatar it arrived as.
+    session: Option<String>,
+    session_agent: Option<Uuid>,
     path: Option<PathBuf>,
     writer: Option<Writer>,
 }
@@ -110,24 +144,64 @@ impl State {
         };
         Self {
             flags,
+            session: None,
+            session_agent: None,
             path: Some(path),
             writer: None,
         }
     }
 
-    pub fn requires_last(&self, enabled: bool, agent: Option<Uuid>) -> bool {
-        enabled && agent.and_then(|agent| self.flags.get(&agent)).copied().unwrap_or(true)
+    /// A login starts for this account: later `update` calls store under it.
+    /// Called before the login request, so logout never leaves the previous
+    /// account's key in place for the next one.
+    pub fn begin_session(&mut self, grid: &str, login: &str) {
+        self.session = Some(account_key(grid, login));
+        self.session_agent = None;
+    }
+
+    /// Whether this login must use the last location, as Firestorm's
+    /// `LLStartUp::idle_startup` (llstartup.cpp) does with
+    /// `RlvSettings::getLoginLastLocation` (rlvcommon.h): the flag defaults to
+    /// true (`RLVaLoginLastLocation`, `settings_per_account.xml`), so an
+    /// account with no stored flag logs in at the last location, and a stored
+    /// false keeps the chosen start. A remembered avatar UUID is read first;
+    /// with none known, or none stored, the grid and login name key is used.
+    /// `update` stores the flag only after the avatar has arrived with RLVa
+    /// running, true when `@tploc` is set or the avatar sits under `@unsit`
+    /// (`RlvSettings::updateLoginLastLocation`).
+    pub fn requires_last(&self, enabled: bool, agent: Option<Uuid>, grid: &str, login: &str) -> bool {
+        if !enabled {
+            return false;
+        }
+        agent
+            .and_then(|agent| self.flags.get(&agent.to_string()))
+            .or_else(|| self.flags.get(&account_key(grid, login)))
+            .copied()
+            .unwrap_or(true)
     }
 
     /// Called every frame, on the login screen too, where RLVa does not run
     /// before the first login (`switch.rs`): without a running RLVa and an
-    /// agent arrived in the world, nothing changes. Clearing the flags there
-    /// forced every first login to the last location.
+    /// agent arrived in the world, nothing changes. The flag goes under the
+    /// avatar UUID and under the session's account key; an avatar other than
+    /// the first one of the session only gets its UUID.
     pub fn update(&mut self, running: bool, agent: Uuid, ready: bool, locked: bool) {
         if !running || !ready || agent.is_nil() {
             return;
         }
-        if self.flags.insert(agent, locked) == Some(locked) {
+        let account = match self.session_agent {
+            None => {
+                self.session_agent = Some(agent);
+                self.session.clone()
+            }
+            Some(first) if first == agent => self.session.clone(),
+            Some(_) => None,
+        };
+        let mut changed = self.flags.insert(agent.to_string(), locked) != Some(locked);
+        if let Some(account) = account {
+            changed |= self.flags.insert(account, locked) != Some(locked);
+        }
+        if !changed {
             return;
         }
         if self.writer.is_none()
@@ -144,73 +218,162 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const GRID: &str = "https://login.example.org/cgi-bin/login.cgi";
+
+    fn last(state: &State, agent: Option<Uuid>, login: &str) -> bool {
+        state.requires_last(true, agent, GRID, login)
+    }
+
     #[test]
-    fn rlva_next_login_policy_keeps_native_initial_last_location_and_account_isolation() {
+    fn a_missing_flag_means_last_location_as_in_firestorm() {
+        let state = State::default();
+        assert!(last(&state, None, "ada.lovelace"));
+        assert!(last(&state, Some(Uuid::from_u128(1)), "ada.lovelace"));
+        assert!(!state.requires_last(false, None, GRID, "ada.lovelace"));
+    }
+
+    #[test]
+    fn a_flag_under_grid_and_login_name_is_found_without_a_uuid() {
+        let a = Uuid::from_u128(1);
+        let mut state = State::default();
+        state.begin_session(GRID, "Ada Lovelace");
+        state.update(true, a, true, false);
+        assert!(!last(&state, None, "ada.lovelace"), "unlocked logout lets the chosen start hold");
+        state.update(true, a, true, true);
+        assert!(last(&state, None, "ada.lovelace"));
+        state.update(true, a, true, false);
+        assert!(!last(&state, None, "ada.lovelace"));
+        state.update(true, a, false, true);
+        assert!(!last(&state, None, "ada.lovelace"), "incomplete crossings cannot change it");
+    }
+
+    #[test]
+    fn name_case_spaces_dots_and_bare_names_are_one_account() {
+        let mut state = State::default();
+        state.begin_session(GRID, "  Ada.Lovelace ");
+        state.update(true, Uuid::from_u128(1), true, false);
+        for name in ["ada lovelace", "ADA LOVELACE", "ada.lovelace", "Ada  Lovelace"] {
+            assert!(!last(&state, None, name), "{name}");
+        }
+        let mut bare = State::default();
+        bare.begin_session(GRID, "Zed");
+        bare.update(true, Uuid::from_u128(2), true, false);
+        for name in ["zed", "Zed Resident", "zed.resident", "ZED.RESIDENT"] {
+            assert!(!last(&bare, None, name), "{name}");
+        }
+        assert!(last(&bare, None, "zed.other"));
+    }
+
+    #[test]
+    fn a_stored_lock_still_forces_the_last_location() {
+        let mut state = State::default();
+        state.begin_session(GRID, "ada.lovelace");
+        state.update(true, Uuid::from_u128(1), true, true);
+        assert!(last(&state, None, "Ada Lovelace"));
+        assert!(last(&state, Some(Uuid::from_u128(1)), "other.name"));
+    }
+
+    #[test]
+    fn another_account_or_grid_is_not_affected() {
+        let mut state = State::default();
+        state.begin_session(GRID, "ada.lovelace");
+        state.update(true, Uuid::from_u128(1), true, false);
+        assert!(!last(&state, None, "ada.lovelace"));
+        assert!(last(&state, None, "grace.hopper"), "another account keeps Firestorm's default");
+        assert!(state.requires_last(true, None, "https://login.other.org/cgi-bin/login.cgi", "ada.lovelace"));
+        assert!(!state.requires_last(true, None, "HTTPS://LOGIN.EXAMPLE.ORG/cgi-bin/login.cgi/", "ada.lovelace"));
+    }
+
+    #[test]
+    fn a_remembered_avatar_reads_its_uuid_flag_first() {
+        let a = Uuid::from_u128(1);
+        let mut state = State::default();
+        state.begin_session(GRID, "ada.lovelace");
+        state.update(true, a, true, true);
+        // the account key says locked, the avatar's own flag says free
+        state.flags.insert(a.to_string(), false);
+        assert!(!last(&state, Some(a), "ada.lovelace"));
+        assert!(last(&state, None, "ada.lovelace"));
+        // an unknown avatar falls back to the account key
+        assert!(last(&state, Some(Uuid::from_u128(9)), "ada.lovelace"));
+    }
+
+    #[test]
+    fn logout_never_writes_the_previous_avatar_under_the_next_account() {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
         let mut state = State::default();
-        assert!(!state.requires_last(false, None));
-        assert!(state.requires_last(true, None), "the native per-account flag defaults to true");
-        assert!(state.requires_last(true, Some(a)));
-        state.update(true, a, true, false);
-        assert!(!state.requires_last(true, Some(a)));
-        assert!(state.requires_last(true, Some(b)));
+        state.begin_session(GRID, "ada.lovelace");
         state.update(true, a, true, true);
-        assert!(state.requires_last(true, Some(a)));
-        state.update(true, a, false, false);
-        assert!(state.requires_last(true, Some(a)), "incomplete crossings cannot clear a lock");
-        assert!(!state.requires_last(false, Some(a)));
+        state.begin_session(GRID, "grace.hopper");
+        // the old avatar's frames before the new one arrives
+        state.update(true, Uuid::nil(), true, true);
+        state.update(true, b, true, false);
+        assert!(!last(&state, None, "grace.hopper"));
+        assert!(last(&state, None, "ada.lovelace"));
+        // a second avatar in the same session only gets its UUID
+        state.update(true, a, true, true);
+        assert!(!last(&state, None, "grace.hopper"));
     }
 
     /// The viewer's start: the login screen's frames run before RLVa does,
     /// and must leave what the last session stored.
     #[test]
-    fn the_login_screen_keeps_the_stored_flags_until_rlva_runs() {
+    fn login_screen_frames_and_rlva_off_starts_neither_read_nor_write_the_flag() {
         use crate::world::rlva::switch::Switch;
         let free = Uuid::from_u128(1);
         let locked = Uuid::from_u128(2);
         let mut state = State::default();
+        state.begin_session(GRID, "free.one");
         state.update(true, free, true, false);
+        state.begin_session(GRID, "locked.one");
         state.update(true, locked, true, true);
+        let before = state.flags.clone();
 
         let mut switch = Switch::new(true);
         switch.follow(true, true);
+        state.begin_session(GRID, "free.one");
         state.update(switch.running(), Uuid::nil(), false, false);
         switch.login_starts(true);
-        assert!(
-            !state.requires_last(switch.running(), Some(free)),
-            "the chosen start location holds"
-        );
-        assert!(state.requires_last(switch.running(), Some(locked)));
+        assert!(!state.requires_last(switch.running(), Some(free), GRID, "free.one"));
+        assert!(state.requires_last(switch.running(), None, GRID, "locked.one"));
 
-        // a session without RLVa neither reads nor changes them
         let off = Switch::new(false);
+        state.begin_session(GRID, "locked.one");
         state.update(off.running(), locked, true, false);
-        assert!(!state.requires_last(off.running(), Some(locked)));
-        assert!(state.requires_last(true, Some(locked)));
-        assert!(!state.requires_last(true, Some(free)));
+        assert!(!state.requires_last(off.running(), None, GRID, "locked.one"), "not read");
+        assert_eq!(state.flags, before, "not written");
+        assert!(state.requires_last(true, None, GRID, "locked.one"));
     }
 
     #[test]
-    fn rlva_login_state_coalesces_writes_and_flushes_the_latest_without_frame_thread_io() {
+    fn rlva_login_state_coalesces_writes_flushes_the_latest_and_stores_no_login_name() {
         let directory = std::env::temp_dir().join(format!("aurora-rlva-login-{}", Uuid::new_v4()));
         let path = directory.join("login.json");
         let a = Uuid::from_u128(1);
         {
             let mut state = State::load(path.clone());
+            state.begin_session(GRID, "Ada.Lovelace");
             for locked in [true, false, true, false, true] {
                 state.update(true, a, true, locked);
             }
         }
+        let text = std::fs::read_to_string(&path).unwrap();
+        for plain in ["Ada", "lovelace", "Lovelace", "example.org"] {
+            assert!(!text.contains(plain), "{plain} must not be on disk: {text}");
+        }
         {
             let mut restored = State::load(path.clone());
-            assert!(restored.requires_last(true, Some(a)));
-            assert_eq!(restored.flags.len(), 1);
+            assert!(last(&restored, None, "ada lovelace"));
+            assert_eq!(restored.flags.len(), 2);
+            restored.begin_session(GRID, "ada.lovelace");
             restored.update(true, a, true, false);
             restored.update(false, Uuid::nil(), false, false);
         }
         let restored = State::load(path.clone());
-        assert!(!restored.requires_last(true, Some(a)), "shutdown flushes the latest snapshot");
+        assert!(!last(&restored, None, "ada lovelace"), "shutdown flushes the latest snapshot");
+        assert!(!last(&restored, Some(a), "x"));
         drop(restored);
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_dir(&directory).unwrap();
