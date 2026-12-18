@@ -30,6 +30,7 @@ struct Fixture {
     movement_prefs: crate::movement::Preferences,
     quick: Option<quick::Quick>,
     manager_open: bool,
+    preview_hidden: bool,
 }
 
 impl Fixture {
@@ -56,6 +57,7 @@ impl Fixture {
             movement_prefs: Default::default(),
             quick: None,
             manager_open: true,
+            preview_hidden: false,
         };
         // (the slots open on a click; most tests work in Standing's)
         fixture.state.open_slots[0] = Some(State::Standing);
@@ -113,6 +115,7 @@ impl Fixture {
                 &mut self.movement,
                 &mut self.movement_prefs,
                 "",
+                &mut self.preview_hidden,
             ));
         });
         output.textures_delta.clear();
@@ -529,6 +532,7 @@ fn ao_manager_keeps_its_size_across_frames() {
                 &mut f.movement,
                 &mut f.movement_prefs,
                 "",
+                &mut f.preview_hidden,
             );
         },
     );
@@ -1761,6 +1765,45 @@ fn the_preview_resizes_from_its_left_edge() {
     // (the window's body starts at x 160: the sidebar, then the page)
     let page = title(&mut f) - 36.0 - 160.0 - super::SIDEBAR;
     assert!((page - super::PAGE_LEAST).abs() < 3.0, "the page keeps its least: {page}");
+}
+
+/// The title bar button hides the preview and shows it again: the choice is
+/// reported to be saved, the stage is not asked for while hidden (the app
+/// then drops the preview's copy), and no row says it is previewed.
+#[test]
+fn the_title_button_hides_the_preview_and_shows_it_again() {
+    let mut f = Fixture::new();
+    let preview = aurora_i18n::tr!("ao-preview");
+    assert!(f.state.take_stage(), "shown without a choice made");
+    assert!(shows_text(&mut f, preview));
+    let out = f.click_icon("layout-sidebar-right-collapse-filled");
+    assert!(f.preview_hidden);
+    assert!(out.iter().any(|a| matches!(a, Action::Preferences)), "the choice is saved");
+    f.settle();
+    f.state.take_stage();
+    f.draw(Vec::new());
+    assert!(!f.state.take_stage(), "no stage while hidden");
+    assert!(!shows_text(&mut f, preview), "neither the column nor a row says Preview");
+    let out = f.click_icon("layout-sidebar-right-expand-filled");
+    assert!(!f.preview_hidden);
+    assert!(out.iter().any(|a| matches!(a, Action::Preferences)));
+    f.settle();
+    assert!(f.state.take_stage());
+    assert!(shows_text(&mut f, preview));
+}
+
+/// Without the preview, a save is still said (in the title bar), and goes
+/// after the same moment.
+#[test]
+fn a_saved_edit_shows_a_moment_with_the_preview_hidden() {
+    let mut f = Fixture::new();
+    f.preview_hidden = true;
+    f.settle();
+    f.state.note_saved();
+    assert!(shows_text(&mut f, aurora_i18n::tr!("ao-saved")));
+    f.state.saved_at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3));
+    f.settle();
+    assert!(!shows_text(&mut f, aurora_i18n::tr!("ao-saved")), "gone after its moment");
 }
 
 /// A saved edit says so over the preview a moment, not above the page.
