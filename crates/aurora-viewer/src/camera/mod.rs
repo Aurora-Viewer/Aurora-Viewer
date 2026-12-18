@@ -3092,7 +3092,12 @@ impl Camera {
             CameraMode::Mouselook => self.mouselook_eye(agent, s, f),
             CameraMode::Follow if self.focus_on_avatar => self.follow.eye,
             CameraMode::ThirdPerson if self.focus_on_avatar => match self.sit_camera_point(world, f.now, true) {
-                Some(p) => p,
+                // a valid sit camera establishes the view without the boom
+                // frame that clears the pending distance (leaving mouselook)
+                Some(p) => {
+                    self.distance_target_pending = false;
+                    p
+                }
                 None => self.third_person_camera(agent, s, f),
             },
             CameraMode::ThirdPerson | CameraMode::Follow => {
@@ -5928,6 +5933,26 @@ mod tests {
         assert!(!cam.on_avatar(), "still easing out of the head");
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "eased out and settled");
+    }
+
+    #[test]
+    fn a_sit_camera_clears_the_pending_distance_from_leaving_mouselook() {
+        let s = CameraSettings::default();
+        let mut w = hover_world(true);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let avatar = w.objects.index_of_uuid(&w.agent_id).unwrap();
+        let seat = w.objects.parent_of(w.objects.get(avatar).unwrap()).unwrap();
+        let seat_id = w.objects.get(seat).unwrap().full_id;
+        cam.on_sit_response(seat_id, Vec3::new(-4.0, 0.0, 2.0), Vec3::Z, false);
+        cam.on_sit_response(seat_id, Vec3::ZERO, Vec3::ZERO, false);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.sit_camera_active(), "the seat's camera holds the view");
+        // As leaving mouselook onto this seat leaves it: the boom frame
+        // never runs, so the sit camera itself must clear the pending flag.
+        cam.distance_target_pending = true;
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.distance_target_pending, "the sit camera settles the pending distance");
     }
 
     #[test]
