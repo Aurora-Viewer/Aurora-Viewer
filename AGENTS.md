@@ -701,12 +701,17 @@ answers.
 | Canceled | dropped, with a comment saying why |
 
 - **Find the AV issue of your task first** (search AV by a few words of the
-  feature) before you create one. One task, one AV issue.
+  feature) before you create one. One task, one AV issue. Every task has
+  one, except Dependabot's pull requests and a change with nothing to
+  remember (a typo).
 - **Move it as soon as a step moves forward**: In Progress when your task
   starts; Grid check once merged when it still needs the grid; Done once
   validated. Never Done on a 🟡-like state.
 - **In Progress means someone is on it now**, and the AV issue is assigned
-  to them (for an agent, to its human). When you stop without an open PR,
+  to them (for an agent, to its human). The assignee is who is on it now:
+  from In Progress until the pull request is merged, or while they check it
+  on the grid; no one in the other columns, so clear it when the item
+  leaves In Progress. When you stop without an open PR,
   move it back: to Grid check if what is left is the grid check; otherwise
   to Todo if it has a priority, to Backlog if it has none. Never move an
   In Progress item assigned to someone else: when it looks abandoned (no
@@ -719,8 +724,13 @@ answers.
   Alchemy or the Second Life viewer, and why that one; options; demo
   variable. It names its GitHub issue(s) and its PR as links.
 - **What is left goes into its own AV issue** in Backlog, linked to the
-  task (`relates`), never as a line hidden in a description. Only a
-  finished detail may be a subtask (child) of its task.
+  task (`relates`), never as a line hidden in a description: a part not
+  done, a follow-up, a review finding you did not fix, a known limit.
+- **An AV issue has a parent only once it is in Done**: the plan's list
+  shows a subtask under its parent only, so an open one would be hidden
+  from its column. When an AV issue moves to Done, the task it relates to
+  becomes its parent; one that has a parent in any other column loses it
+  and gets a `relates` link to that parent instead.
 - **Priority** comes from the board: when you create or update an AV issue
   linked to a GitHub issue, copy that issue's Priority (the highest, if
   several). Without one, it takes the priority of the task it belongs to
@@ -734,10 +744,24 @@ answers.
   sits under an epic goes in that epic's initiative.
 - **Labels**: the area of the work (the repository's area labels, section
   9), and the old TASKS.md section label it came from, if any.
+- **The `GitHub owner` field** is the author of the task's pull request,
+  set once it is open, on the task's AV issue only (a follow-up has none
+  until someone takes it as a task). A contributor who is not one of its
+  choices yet gets one added.
 - **Do not rewrite other people's AV issues**: add a comment, or a linked
-  issue.
-- **An outside contributor's PR**: the reviewing maintainer's agent creates
-  or updates its AV issue.
+  issue. Never change another task's assignee or `GitHub owner` unless your
+  human asks.
+- **An AV issue's text follows rule 2 of section 1** like the repository:
+  no secret, no personal data, no grid place named.
+- **Without the plan.** A contributor, or an agent whose tool has no
+  It's a Plan connector, writes what is left under the pull request's
+  "Limits and follow-up", one line each, the grid checks included. The
+  maintainer who merges it files them in AV: the task's AV issue (created
+  if there is none) in Done or Grid check, its `GitHub owner` set to the
+  pull request's author and no assignee; each grid check as its own AV
+  issue in Grid check, and each other line without an `AV-<n>` yet as its
+  own AV issue in Backlog, both linked to the task's. A line with an
+  `AV-<n>` is filed already.
 - **PRs name their AV issue** (`AV-123`) in "Limits and follow-up", with
   the AV issues they add for what is left.
 
