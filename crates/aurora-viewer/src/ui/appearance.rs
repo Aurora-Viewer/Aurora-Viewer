@@ -2064,7 +2064,7 @@ pub fn show(
                     ui.set_width(ui.available_width());
                     let list_width = ui.available_width();
                     clipboard::list_focus(ui, egui::Rect::from_min_size(ui.cursor().min, Vec2::new(list_width, height)));
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("appearance_list", view))
                         .max_height(height)
                         .min_scrolled_height(height)

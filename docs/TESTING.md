@@ -8149,6 +8149,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_COLORBLIND=protan\|deutan\|tritan\|mono[:strength]` | Colour blindness of this run (Preferences › Accessibility), never saved |
 | `AURORA_DEMO_CONTRAST=1\|0` | High contrast palette on or off for this run (Preferences › Accessibility), never saved |
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
+| `AURORA_DEMO_SCROLL_BARS=<choices>` | Scroll bar choices for this run (Preferences › Accessibility › Scrolling), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
@@ -10316,6 +10317,18 @@ Viewer's upload window.
   colours, the world sharp behind them; combine with
   `AURORA_DEMO_OPTIONS=14` (the Accessibility page). High contrast already
   skips the glass by making surfaces opaque.
+- **`AURORA_DEMO_SCROLL_BARS=<choices>`**: the scroll bar choices of
+  Preferences › Accessibility › Scrolling for this run, comma-separated
+  over the saved ones, without touching the saved settings: `standard`,
+  `wide` or `extra` (the width: 6, 14 or 24 points), `visible` (the
+  high-visibility look), `arrows` (arrow buttons), `jump` (a press on the
+  track jumps the handle there instead of paging), `nofine` (no Shift fine
+  control) and `autoscroll` (middle-click auto-scroll); an unknown word is
+  ignored. What to look for: with `wide,visible`, a recessed track and a
+  light handle inset at rest that fills the bar on hover, three grip lines
+  in it; with `AURORA_DEMO_CONTRAST=1`, a white handle with a violet outline
+  while dragged; combine with `AURORA_DEMO_OPTIONS=14` (the Accessibility
+  page, whose side list scrolls).
 - **`AURORA_DEMO_OPACITY=active:1,inactive:0.3,bars:0.5`**: the opacity
   sliders for this run, any of them, as Preferences › Appearance › Skin ›
   Opacity does, without touching the saved settings. What to look for: the
