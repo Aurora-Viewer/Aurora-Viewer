@@ -6307,6 +6307,10 @@ ui-options-lod-test-bar-hint = 画面下部のバーで、各最適化をワン�
 ui-options-deluxe-rt-warning-title = デラックス (RT) をオンにしますか？
 ui-options-deluxe-rt-warning-text = デラックス (RT) は、影と間接光をグラフィックスカードのレイトレーシングで描く「高」です。ハードウェアレイトレーシング対応のカード（NVIDIA RTX、AMD Radeon RX 6000 以降、Intel Arc）と最新のドライバーが必要で、「高」よりはるかに負荷がかかります。ミドルクラスのカードでは、混雑した場所でフレームレートが大きく下がることがあります。レイトレーシングはまだテスト中です。画像がおかしい、またはビューアーが重くなった場合は「高」に戻してください。設定は「レイトレーシング」タブにあります。
 ui-options-deluxe-rt-warning-turn-on = オンにする
+ui-options-gpu-resets-warning-title = グラフィックの引き上げ
+ui-options-gpu-resets-warning-text = この数分間にグラフィックカードが２回リセットされたため、Auroraは安全なグラフィック（ポテトレベル）に切り替えました。この先数分以内にもう一度リセットされると、Auroraは終了します。グラフィックを上げる前に、数分待つか、Auroraを再起動してください。
+ui-options-gpu-resets-warning-keep = 安全なグラフィックを維持
+ui-options-gpu-resets-warning-raise = それでも上げる
 ui-options-ray-tracing-needs-shadows = 影が必要です
 ui-options-ray-tracing-needs-ssr = スクリーンスペース反射が必要です
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = アンビエントオクルージョン、反射（水面、ミラー、プローブ）、スクリーンスペース反射
@@ -8226,6 +8230,10 @@ login-safe-graphics-use = 安全なグラフィックを使用
 login-safe-graphics-keep = 自分の設定を維持
 login-safe-graphics-active-title = 安全なグラフィックがオンです
 login-safe-graphics-active = グラフィックカードが応答しなくなったため、Auroraはポテトレベルで動作しています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、自分の設定に戻してください。
+login-safe-graphics-asked = --safeの指定により、Auroraは安全なグラフィック（ポテトレベル）で起動しました。自分の設定は別に保存されています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、ここで元に戻してください。
+login-safe-graphics-older = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、現在の設定は別に保存できませんでした。「自分のグラフィック設定を復元」では、以前に別に保存された古い設定に戻ります。
+login-safe-graphics-unread = 別に保存された設定を読み込めなかったため、何も変更されていません。しばらくしてから「自分のグラフィック設定を復元」をもう一度お試しください（別のプログラムがファイルを使用している可能性があります）。破棄する場合は「安全なグラフィックを維持」を選んでください。
+login-safe-graphics-not-kept = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、設定を別に保存できなかったため、戻せる設定はありません。原因を解決したら（ドライバを更新、オーバーレイをオフ）、初期設定 › グラフィックでレベルを選び直してください。
 login-safe-graphics-restore = 自分のグラフィック設定を復元
 login-safe-graphics-stay = 安全なグラフィックを維持
 login-photo-quality-off-title = 写真の品質をオフにしました
@@ -10047,7 +10055,7 @@ hud-move-locked = クイック移動をロック
 hud-local-scale-reset = １００％にリセット
 hud-local-scale-forget = 保存したサイズを消去
 hud-local-scale-help = ＨＵＤでキーを押したまま、左ドラッグで移動、ホイールでサイズ変更、Shiftでより細かく調整します。サイズは名前と制作者ごとに、このアカウント用としてこのＰＣに保存されます。ＨＵＤの編集中は、このキーを押さずにホイールを回すとすべてのＨＵＤの表示がズームします。
-cli-usage = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
+cli-usage-text = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  --safe           安全なグラフィック（ポテトレベル）で起動する。自分の設定は別に保存され、\u000A                   ログイン画面で元に戻せる\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Auroraメディア</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='クリックされました！'\" style='font-size:48px;padding:10px 40px'>クリック</button><br><input placeholder='ここに記入' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>広場の映画館</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>映画館</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隣の区画</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隣の区画</h1></body></html>" }

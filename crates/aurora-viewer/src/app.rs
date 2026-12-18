@@ -1646,6 +1646,9 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    /// The login card's Use waiting for the settings it replaces to be kept
+    /// aside (app/safe_graphics.rs).
+    safe_graphics: safe_graphics::Job,
     /// The stream list being exported or imported (app/stream_list.rs).
     stream_list: stream_list::Job,
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
@@ -3015,6 +3018,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
                 let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
@@ -8584,6 +8588,13 @@ impl App {
         for (_, key) in std::mem::take(&mut self.login_form.store_saves) {
             self.password_save_refused(key);
         }
+        // the saves' wait at exit (below): a disk that does not answer
+        // keeps the viewer 5 s at most (#3466), the answer of a safe
+        // graphics Use or Restore chosen just before included, so that the
+        // settings saved are the ones it gives (its steps written here when
+        // the system gives no save thread, as the saves' wait does)
+        let saves_wait = Duration::from_secs(5);
+        let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -8600,8 +8611,9 @@ impl App {
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
-        // (#3466: a minute in the inventory cache's write)
-        crate::saves::wait(Duration::from_secs(5));
+        // (#3466: a minute in the inventory cache's write), the safe
+        // graphics' wait above included
+        crate::saves::wait(saves_wait.saturating_sub(spent));
         // the settings, an edit of the account list or a dictionary word
         // whose write was refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
@@ -18827,6 +18839,9 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // a Use whose backup is written takes effect, and the forced safe
+        // graphics' answers settle the card, before the next choice
+        self.poll_safe_graphics();
         match a.login {
             LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
@@ -25148,6 +25163,10 @@ impl ApplicationHandler for App {
         // Build dense offline shirts while the graphics device starts.
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
+        // `--safe`: the safe graphics before the renderer opens (#2637)
+        if crate::cli::get().safe {
+            self.safe_graphics_from_command_line();
         }
         let created = self.open_renderer(&window);
         let renderer = match created {
