@@ -286,6 +286,11 @@ fn stage(
     let moving = response.dragged_by(egui::PointerButton::Secondary)
         || response.dragged_by(egui::PointerButton::Middle)
         || (response.dragged_by(egui::PointerButton::Primary) && ui.input(|i| i.modifiers.shift));
+    if response.dragged_by(egui::PointerButton::Middle) {
+        // the middle-drag pans: not the auto-scroll of Preferences ›
+        // Accessibility › Scrolling in a list around the preview
+        egui::scroll_area::stop_autoscroll(ui.ctx());
+    }
     if response.dragged() {
         let delta = ui.input(|i| i.pointer.delta());
         if moving {

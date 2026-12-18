@@ -1907,7 +1907,7 @@ checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 [[package]]
 name = "ecolor"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "bytemuck",
  "emath",
@@ -1923,7 +1923,7 @@ checksum = "7bd50d24b1b75aa817bb0339cb9f2e0e664bdfab1e160a69a0fda9145b77fab2"
 [[package]]
 name = "egui"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "accesskit",
  "ahash",
@@ -1943,7 +1943,7 @@ dependencies = [
 [[package]]
 name = "egui-wgpu"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1960,7 +1960,7 @@ dependencies = [
 [[package]]
 name = "egui-winit"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1989,7 +1989,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "emath"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "bytemuck",
  "serde",
@@ -2102,7 +2102,7 @@ dependencies = [
 [[package]]
 name = "epaint"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -2128,7 +2128,7 @@ dependencies = [
 [[package]]
 name = "epaint_default_fonts"
 version = "0.37.0"
-source = "git+https://github.com/Aurora-Viewer/egui?rev=04514e0d85b5057b59ffee7530c9238a1f29f021#04514e0d85b5057b59ffee7530c9238a1f29f021"
+source = "git+https://github.com/Aurora-Viewer/egui?rev=c34391d781ad5f7593a28f1d99a1b3138f62982f#c34391d781ad5f7593a28f1d99a1b3138f62982f"
 
 [[package]]
 name = "equivalent"

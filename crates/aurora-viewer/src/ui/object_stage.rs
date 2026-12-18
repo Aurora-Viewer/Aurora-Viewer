@@ -352,6 +352,11 @@ impl StageUi {
         let shift = ui.input(|i| i.modifiers.shift);
         let d = resp.drag_delta();
         let moving = resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Middle) || (shift && resp.dragged());
+        if resp.dragged_by(PointerButton::Middle) {
+            // the middle-drag pans: not the auto-scroll of Preferences ›
+            // Accessibility › Scrolling in a list around the stage
+            egui::scroll_area::stop_autoscroll(ui.ctx());
+        }
         if moving {
             camera.pan[0] += d.x / rect.width();
             camera.pan[1] += d.y / rect.height();

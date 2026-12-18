@@ -418,24 +418,93 @@ mod drive_tests {
     const ROWS_TALL: f32 = 20.0;
     const VIEW: f32 = 300.0;
 
-    /// A list of `rows` rows of 20 points in a 300-point area at (0, 0),
+    /// Where the list is drawn.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Host {
+        /// A fixed area of its own.
+        Area,
+        /// A movable window without a title bar, as `widgets::Floater` makes
+        /// them: dragging its body moves it.
+        Window,
+        /// The background layer (panels, windows moved outside the viewer).
+        Background,
+    }
+
+    /// A list of `rows` rows of 20 points in a `view`-point area near (0, 0),
+    /// optionally inside a 400-point outer scroll area with more below it,
     /// and optionally a window in front of it over (100, 100)–(180, 180).
     struct Bench {
         ctx: egui::Context,
         time: f64,
         rows: usize,
+        view: f32,
+        host: Host,
+        stick_to_bottom: bool,
+        nested: bool,
         front: bool,
         modifiers: egui::Modifiers,
         pointer: egui::Pos2,
-        /// The scroll area's inner rect and offset after the last frame.
+        /// The scroll area's inner rect and offset after the last frame,
+        /// and the outer area's offset when nested.
         inner: egui::Rect,
         offset: f32,
+        outer_offset: f32,
         /// Rows that act on a middle click by stopping the auto-scroll.
         middle_click_rows: bool,
+        /// Primary clicks the rows received.
+        clicks: usize,
+    }
+
+    /// The list: its inner rect and offset.
+    fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
+        let out = egui::ScrollArea::vertical()
+            .id_salt("list")
+            .max_height(b.view)
+            .auto_shrink(false)
+            .stick_to_bottom(b.stick_to_bottom)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                for _ in 0..b.rows {
+                    let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                    if b.middle_click_rows && r.middle_clicked() {
+                        egui::scroll_area::stop_autoscroll(ui.ctx());
+                    }
+                    if r.clicked() {
+                        *clicks += 1;
+                    }
+                }
+            });
+        (out.inner_rect, out.state.clamped_offset().y)
+    }
+
+    /// The list, nested in an outer scroll area when asked: (inner rect,
+    /// offset, outer offset).
+    fn body(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32, f32) {
+        ui.set_width(200.0);
+        if !b.nested {
+            let (inner, offset) = list(ui, b, clicks);
+            return (inner, offset, 0.0);
+        }
+        let mut seen = (egui::Rect::NOTHING, 0.0);
+        let out = egui::ScrollArea::vertical()
+            .id_salt("outer")
+            .max_height(400.0)
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                seen = list(ui, b, clicks);
+                ui.allocate_space(egui::vec2(180.0, 600.0));
+            });
+        (seen.0, seen.1, out.state.clamped_offset().y)
     }
 
     impl Bench {
         fn new(bars: ScrollBars, rows: usize) -> Self {
+            Self::build(bars, rows, |_| {})
+        }
+
+        /// A bench set up by `setup` before its first frames; scroll
+        /// animations off unless `setup` asks for them.
+        fn build(bars: ScrollBars, rows: usize, setup: impl FnOnce(&mut Self)) -> Self {
             let ctx = egui::Context::default();
             let p = crate::theme::Theme::default().palette();
             ctx.all_styles_mut(|s| {
@@ -446,19 +515,31 @@ mod drive_tests {
                 ctx,
                 time: 0.0,
                 rows,
+                view: VIEW,
+                host: Host::Area,
+                stick_to_bottom: false,
+                nested: false,
                 front: false,
                 modifiers: egui::Modifiers::NONE,
                 pointer: egui::pos2(500.0, 500.0),
                 inner: egui::Rect::NOTHING,
                 offset: 0.0,
+                outer_offset: 0.0,
                 middle_click_rows: false,
+                clicks: 0,
             };
+            setup(&mut bench);
             // (the bar takes its strip from the frame after the one that
             // measures the content)
             for _ in 0..6 {
                 bench.frame(Vec::new());
             }
             bench
+        }
+
+        fn animated(&self) {
+            self.ctx
+                .all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation::default());
         }
 
         fn frame(&mut self, mut events: Vec<egui::Event>) {
@@ -472,30 +553,29 @@ mod drive_tests {
                 events,
                 ..Default::default()
             };
-            let (rows, front, middle_click_rows) = (self.rows, self.front, self.middle_click_rows);
-            let mut seen = (egui::Rect::NOTHING, 0.0);
+            let mut seen = (egui::Rect::NOTHING, 0.0, 0.0);
+            let mut clicks = 0;
             crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
                 let ctx = ui.ctx().clone();
-                egui::Area::new(egui::Id::unique("bench list"))
-                    .fixed_pos(egui::Pos2::ZERO)
-                    .show(&ctx, |ui| {
-                        ui.set_width(200.0);
-                        let out = egui::ScrollArea::vertical()
-                            .id_salt("list")
-                            .max_height(VIEW)
-                            .auto_shrink(false)
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
-                                for _ in 0..rows {
-                                    let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
-                                    if middle_click_rows && r.middle_clicked() {
-                                        egui::scroll_area::stop_autoscroll(ui.ctx());
-                                    }
-                                }
-                            });
-                        seen = (out.inner_rect, out.state.clamped_offset().y);
-                    });
-                if front {
+                match self.host {
+                    Host::Area => {
+                        egui::Area::new(egui::Id::unique("bench list"))
+                            .fixed_pos(egui::Pos2::ZERO)
+                            .show(&ctx, |ui| seen = body(ui, self, &mut clicks));
+                    }
+                    Host::Window => {
+                        egui::Window::new("bench window")
+                            .title_bar(false)
+                            .resizable(false)
+                            .default_pos(egui::Pos2::ZERO)
+                            .show(&ctx, |ui| seen = body(ui, self, &mut clicks));
+                    }
+                    Host::Background => {
+                        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 600.0));
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(room), |ui| seen = body(ui, self, &mut clicks));
+                    }
+                }
+                if self.front {
                     egui::Area::new(egui::Id::unique("bench front"))
                         .order(egui::Order::Foreground)
                         .fixed_pos(egui::pos2(100.0, 100.0))
@@ -504,7 +584,22 @@ mod drive_tests {
                         });
                 }
             }));
-            (self.inner, self.offset) = seen;
+            (self.inner, self.offset, self.outer_offset) = seen;
+            self.clicks += clicks;
+        }
+
+        /// A middle click in place at `at`.
+        fn middle_click(&mut self, at: egui::Pos2) {
+            self.pointer = at;
+            self.frame(Vec::new());
+            self.button(egui::PointerButton::Middle, true);
+            self.button(egui::PointerButton::Middle, false);
+        }
+
+        fn idle(&mut self, frames: usize) {
+            for _ in 0..frames {
+                self.frame(Vec::new());
+            }
         }
 
         fn button(&mut self, button: egui::PointerButton, pressed: bool) {
@@ -706,5 +801,90 @@ mod drive_tests {
             b.frame(Vec::new());
         }
         assert_eq!(b.offset, 0.0);
+    }
+
+    /// Auto-scroll works in a movable window (the viewer's windows: their
+    /// body drags them) and on the background layer (panels, windows moved
+    /// outside the viewer), not only in a fixed area.
+    #[test]
+    fn auto_scroll_works_in_movable_windows_and_on_the_background() {
+        for host in [Host::Window, Host::Background] {
+            let mut b = Bench::build(autoscroll(), 200, |b| b.host = host);
+            let at = b.inner.left_top() + egui::vec2(60.0, 60.0);
+            b.middle_click(at);
+            b.move_to(at + egui::vec2(0.0, 150.0), 10);
+            b.idle(10);
+            assert!(b.offset > 0.0, "the list scrolls");
+        }
+    }
+
+    /// The press that ends a clicked auto-scroll does nothing else, as in
+    /// web browsers: the row under it gets no click.
+    #[test]
+    fn the_click_that_stops_the_auto_scroll_clicks_nothing() {
+        let mut b = Bench::new(autoscroll(), 200);
+        b.middle_click(egui::pos2(60.0, 60.0));
+        b.move_to(egui::pos2(60.0, 200.0), 5);
+        b.button(egui::PointerButton::Primary, true);
+        b.button(egui::PointerButton::Primary, false);
+        assert_eq!(b.clicks, 0, "the stopping click reaches no row");
+        b.idle(2);
+        b.button(egui::PointerButton::Primary, true);
+        b.button(egui::PointerButton::Primary, false);
+        assert_eq!(b.clicks, 1, "the next click does");
+    }
+
+    /// In a list inside another scroll area, the middle click that stops the
+    /// inner list's auto-scroll does not start the outer one's.
+    #[test]
+    fn stopping_a_nested_list_does_not_start_the_outer_one() {
+        let mut b = Bench::build(autoscroll(), 200, |b| b.nested = true);
+        let at = b.inner.left_top() + egui::vec2(60.0, 60.0);
+        b.middle_click(at);
+        b.move_to(at + egui::vec2(0.0, 120.0), 5);
+        b.idle(5);
+        assert!(b.offset > 0.0, "the inner list scrolls");
+        b.middle_click(at + egui::vec2(0.0, 120.0));
+        b.move_to(at + egui::vec2(0.0, 200.0), 5);
+        b.idle(10);
+        assert_eq!(b.outer_offset, 0.0, "the outer area stays");
+    }
+
+    /// A list that sticks to its bottom (chat) pages up with the animation
+    /// on, from the bottom.
+    #[test]
+    fn a_list_stuck_to_its_bottom_pages_up_with_the_glide() {
+        let mut b = Bench::build(wide(), 100, |b| b.stick_to_bottom = true);
+        b.animated();
+        b.idle(3);
+        let bottom = b.offset;
+        assert!(bottom > 0.0, "starts at the bottom");
+        b.pointer = egui::pos2(b.bar_x(), b.inner.top() + 4.0);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Primary, true);
+        b.button(egui::PointerButton::Primary, false);
+        b.idle(40);
+        assert_eq!(b.offset, bottom - (VIEW - LINE), "one page up");
+    }
+
+    /// A high-visibility handle (40 points at least) on a bar shortened by
+    /// its arrow buttons stays within its track: dragging it down scrolls
+    /// down, and a press just beside it in jump mode does not panic.
+    #[test]
+    fn a_long_handle_on_a_short_bar_still_drags_the_right_way() {
+        let bars = ScrollBars {
+            high_visibility: true,
+            arrow_buttons: true,
+            track_click_pages: false,
+            ..wide()
+        };
+        let mut b = Bench::build(bars, 200, |b| b.view = 70.0);
+        let top = b.inner.top() + 20.0;
+        b.pointer = egui::pos2(b.bar_x(), top);
+        b.frame(Vec::new());
+        b.button(egui::PointerButton::Primary, true);
+        b.move_to(egui::pos2(b.bar_x(), top + 10.0), 10);
+        b.button(egui::PointerButton::Primary, false);
+        assert!(b.offset > 0.0, "down is down: {}", b.offset);
     }
 }
