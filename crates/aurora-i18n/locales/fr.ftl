@@ -7103,7 +7103,7 @@ ui-options-private-edit-beam = Masquer le rayon d’édition
 ui-options-private-edit-beam-help = Masque totalement le rayon pendant que vous éditez ou saisissez des objets, sur votre écran et chez les autres. Les indications de sélection et les rayons de don ou de dépôt restent inchangés.
 ui-options-private-look-at-help = Les autres vous voient regarder droit devant vous au lieu de l'endroit que vous regardez
 ui-options-private-local-look-at = Ne communiquer aucun point de mire, même à moi
-ui-options-private-local-look-at-help = La tête et les yeux de votre avatar regardent droit devant au lieu de ce que vous regardez, dans votre propre vue aussi. Avec le réglage du dessus, plus rien n'est envoyé
+ui-options-no-look-at-target-help = Les yeux de votre avatar regardent droit devant au lieu de ce que vous regardez, dans votre propre vue aussi, et sa tête cesse de suivre votre vue (la courbure du cou d’une pose réapparaît). Avec le réglage du dessus, plus rien n’est envoyé
 ui-options-limit-look-at-distance = Distance limite depuis la tête
 ui-options-head-follows-mouse = La tête suit la souris
 ui-options-head-vertical-range = Amplitude verticale
@@ -15621,15 +15621,12 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = Identifiant d’objet live invalide ou en double.
 blender-live-connection = Connexion
 blender-live-objects = Objets
-blender-live-plugins = Plugins
-blender-shape-send = Ajouter un squelette avec ma shape
 livemesh-import-connect = Connectez Blender avec le plugin 0.11.0 ou supérieur, ou Maya avec le plugin 0.2.0 ou supérieur, pour préparer les LOD de l’import.
 livemesh-import-preparing = Préparation de l’objet et de ses LOD dans Blender ou Maya…
 livemesh-import-ready = LOD reçus. Prêts dans l’importateur.
 livemesh-import-failed = Échec de la préparation de l’import : { $error }
 livemesh-import-timeout = Blender ou Maya n’a pas terminé la préparation. Vérifiez la connexion (dans Blender, passez en mode Objet) et réessayez.
 import-preview-bend = Flexion de test (°)
-blender-shape-apply = Appliquer ma shape au squelette sélectionné
 livemesh-shape-apply-tooltip = Vérifier les droits de modification puis adapter le squelette sélectionné dans Blender ou Maya et ses maillages liés (par MayaStar pour un rig MayaStar). Le squelette doit être local et compatible Second Life.
 livemesh-shape-update-apply = Mettez le plugin Blender à jour vers la version 0.10.0 ou supérieure, ou le plugin Maya vers la version 0.4.0 ou supérieure, puis reconnectez-le.
 livemesh-shape-applied = Shape appliquée au squelette sélectionné.
@@ -15645,9 +15642,7 @@ livemesh-shape-success = Shape importée sous forme d’un nouveau corps de réf
 blender-shape-failed = Échec du transfert de la shape : { $error }
 blender-shape-invalid = Cette shape ne contient pas de définition d’avatar valide et utilisable.
 blender-shape-too-large = Cette shape dépasse la limite de transfert de 8 Mio.
-blender-live-bundled-version = Aurora LiveMesh { $version }
 blender-live-detect = Rechercher Blender
-blender-live-choose-blender = Installer dans Blender…
 blender-live-choose-executable = Choisir l’exécutable Blender où installer le plugin
 blender-live-choosing = Choisissez l’exécutable Blender…
 blender-live-checking = Vérification du Blender choisi…
@@ -15672,7 +15667,6 @@ blender-live-invalid-executable = Choisissez l’exécutable de Blender (blender
 blender-live-installer-timeout = Blender n’a pas terminé à temps. Réessayez l’opération. Les fichiers précédents sont sauvegardés pendant l’installation.
 blender-live-installer-no-report = Blender n’a pas pu terminer cette opération. Vérifiez que cet exécutable démarre normalement, puis réessayez.
 blender-live-empty = Aucun objet dans cet aperçu.
-blender-live-visible = Afficher cet objet sur mon avatar
 blender-live-upload = Importer
 blender-live-restore = Restaurer les objets retirés
 blender-live-upload-frozen = Copie de LiveMesh. Les retouches live suivantes ne modifient pas ce brouillon. Utilisez à nouveau Importer pour prendre une nouvelle copie.
@@ -15685,7 +15679,6 @@ blender-live-package-extension = Blender 4.2+ (extension)
 blender-live-package-legacy = Blender 2.93–4.1 (plugin classique)
 blender-live-addon-saved = Plugin enregistré. Installez ce ZIP dans les préférences de Blender.
 blender-live-addon-error = Impossible d’enregistrer le plugin : { $error }
-blender-live-maya-version = Aurora LiveMesh pour Maya { $version }
 blender-live-maya-instructions = Enregistrez le ZIP et décompressez-le, puis faites glisser install.mel dans une vue de Maya. Ouvrez LiveMesh depuis l’étagère Aurora, ajoutez vos maillages et cliquez sur Connect.
 blender-live-save-maya = Enregistrer le plugin Maya…
 blender-live-maya-saved = Plugin enregistré. Décompressez le ZIP et faites glisser install.mel dans une vue de Maya.
@@ -15704,7 +15697,6 @@ blender-live-invalid-weights = Sommet sans poids, normale invalide ou indice d�
 blender-live-invalid-revision = Les révisions doivent augmenter au cours d’une connexion.
 blender-live-port = Port
 livemesh-plugin-connected = Plugin connecté
-blender-live-addon-outdated = Le plugin Blender n’est pas à jour et ne peut pas se connecter. Mettez-le à jour dans l’onglet Plugins, puis redémarrez Blender.
 livemesh-token-refused = Un programme a tenté de se connecter sans la clé de cet aperçu. Seul le plugin Aurora de Blender ou de Maya peut se connecter.
 livemesh-waiting-plugin = En attente de Blender ou Maya…
 blender-live-stopped = Aperçu désactivé
@@ -15719,7 +15711,6 @@ blender-live-counts =
         [one] { $triangles } triangle
        *[other] { $triangles } triangles
     }
-blender-live-revision = Révision { $revision }
 blender-live-error = Aperçu : { $error }
 blender-live-no-avatar = Votre avatar n’est pas encore disponible. Renvoyez le maillage après son apparition.
 blender-live-instructions = Dans Blender, installez Aurora LiveMesh, sélectionnez vos maillages, puis ouvrez le panneau latéral › Aurora › Connecter à Aurora.
@@ -15787,59 +15778,19 @@ blender-object-root = { $name } (root)
 blender-object-child = { $name } — lié à { $root }
 blender-object-child-frame = Position et rotation relatives au root : { $root }
 
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects } objet
-       *[other] { $objects } objets
-    } · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
 blender-object-linkset = { $name } — root #1 · { $prims } prims
 blender-object-linked-prim = #{ $number } · { $name }
-blender-live-tab-place = Placer
 blender-live-tab-avatar = Avatar
-blender-live-objects-help = Les maillages que Blender ou Maya envoie. Sélectionnez-en un pour le placer, ou importez-le depuis son menu.
 blender-live-more = Plus
-blender-live-place = Placer
 blender-live-linked-prims = Afficher ou masquer les prims liées
 blender-live-tag-rigged = Riggé
-blender-live-card-rigged = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-static = Statique · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-card-linkset = Statique · { $prims ->
-        [one] { $prims } prim
-       *[other] { $prims } prims
-    } · { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-triangles = { $triangles ->
-        [one] { $triangles } triangle
-       *[other] { $triangles } triangles
-    }
-blender-live-place-help = L’emplacement du maillage statique sélectionné. Les maillages riggés suivent toujours votre avatar.
-blender-live-place-none = Sélectionnez un objet statique pour le placer.
 blender-live-where = Emplacement
-blender-live-transform = Position, rotation et taille
 blender-live-size-note = La taille multiplie ce que le plug-in envoie : les modifications suivantes dans Blender ou Maya la conservent.
-blender-live-avatar-help = Pour les maillages riggés : envoyez votre silhouette à Blender ou Maya pour modéliser dessus.
 livemesh-shape-section = Votre silhouette dans Blender ou Maya
-blender-live-import-help = Fige un instantané de l’objet pour l’import normal : vérification, prix, puis confirmation. Les modifications suivantes dans Blender ou Maya ne le changent pas.
-blender-live-from = Source
 blender-live-plugins-help = Aurora installe le plug-in correspondant dans chaque Blender, garde une sauvegarde du précédent et n’installe jamais une version plus ancienne.
 blender-live-ago-seconds = { $count } s
 blender-live-ago-minutes = { $count } min
 blender-live-ago-hours = { $count } h
-blender-live-changed-tip = Temps écoulé depuis la dernière modification de cet objet dans Blender ou Maya
 blender-live-show-all = Tout afficher
 blender-live-hide-all = Tout masquer
 blender-live-bend-section = Vérifier les poids
@@ -15878,12 +15829,8 @@ fit-lab-remove = Retirer les mannequins
 fit-lab-choose = Choisissez au moins un corps.
 fit-lab-clip = Montrer où le corps traverse
 fit-lab-clip-note = Rouge : le corps sort du vêtement. Ambre : le corps et le vêtement se touchent. Sur votre avatar et les mannequins, vus depuis la caméra. Tout autre objet riggé porté compte comme le corps : retirez une veste ou des cheveux portés par-dessus le vêtement.
-blender-live-levels = Niveaux de détail
-blender-live-levels-pending = Blender ou Maya prépare les niveaux de détail quand vous cliquez sur Importer.
 blender-live-levels-note = Préparés dans Blender ou Maya d’après les réglages LiveMesh de chaque objet.
-blender-live-quick-look-tip = Aperçu rapide : voir cet objet en plus grand
 blender-live-quick-look-drag = Faites glisser pour le tourner, double-cliquez pour le remettre de face.
-blender-live-quick-look-changed = Modifié dans Blender ou Maya il y a { $ago }.
 blender-live-quick-look-bend = Plié comme dans l’onglet Avatar : coudes { $elbows }°, genoux { $knees }°.
 blender-live-undo = Annuler
 blender-live-warning-textures = Textures ignorées, couleur unie affichée
@@ -15892,6 +15839,89 @@ blender-live-undo-derez = { $name } dérezzé · toujours dans la liste du plug-
 blender-live-undo-detach = { $name } détaché · toujours dans la liste du plug-in
 blender-live-undo-drop = { $name } posé au sol
 blender-live-undo-attach = { $name } déplacé vers { $point }
+livemesh-tab-setup = Installation
+livemesh-connected-blender = Blender { $version } connecté
+livemesh-connected-maya = Maya { $version } connecté
+livemesh-summary-changed = Révision { $revision } · modifiée il y a { $ago }
+livemesh-summary-nothing = Rien d’envoyé pour l’instant
+livemesh-summary-waiting = Connectez-vous depuis le panneau Aurora de Blender ou Maya
+livemesh-summary-off = Activez-le pour voir vos maillages sur vous, en direct
+livemesh-figure-objects = Objets
+livemesh-figure-prims = Prims
+livemesh-figure-triangles = Triangles
+livemesh-figure-joints = Articulations
+livemesh-figure-materials = Matériaux
+livemesh-figure-changed = Modifié
+livemesh-footer = Cet aperçu est visible uniquement par vous
+livemesh-addon-outdated = Le plugin Blender n’est pas à jour et ne peut pas se connecter. Mettez-le à jour dans l’onglet Installation, puis redémarrez Blender.
+livemesh-view = Affichage
+livemesh-search-objects = Rechercher des objets
+livemesh-sort-by = Trier par
+livemesh-sort-name = Nom
+livemesh-sort-changed = Dernière modification
+livemesh-sort-triangles = Triangles
+livemesh-show = Afficher
+livemesh-show-all = Tous
+livemesh-show-rigged = Riggés
+livemesh-show-static = Statiques
+livemesh-no-match = Aucun objet ne correspond à la recherche.
+livemesh-no-match-filter = Aucun objet de ce genre : Affichage ne montre que les objets riggés ou que les objets statiques.
+livemesh-empty-off = L’aperçu est désactivé
+livemesh-empty-off-text = Activez-le ci-dessus, puis connectez-vous depuis Blender ou Maya. Vos maillages s’affichent sur vous, en direct.
+livemesh-empty-waiting = Rien du plugin pour l’instant
+livemesh-empty-waiting-text = Dans Blender, sélectionnez vos maillages, puis ouvrez le panneau latéral › Aurora › Connecter à Aurora. Dans Maya, ouvrez LiveMesh depuis l’étagère Aurora.
+livemesh-open-setup = Ouvrir l’installation
+livemesh-hide-object = Masquer de l’aperçu
+livemesh-show-object = Afficher dans l’aperçu
+livemesh-row-open-tip = L’ouvrir : aperçu rapide, emplacement et chiffres
+livemesh-thousands = { $count } k
+livemesh-row-prims = { $prims ->
+        [one] { $prims } prim
+       *[other] { $prims } prims
+    } · { $triangles }
+livemesh-follows-avatar = Suit votre avatar
+livemesh-follows-avatar-text = Les maillages riggés sont portés par vous, localement. Pliez vos coudes et vos genoux pour vérifier les poids.
+livemesh-check-weights = Vérifier les poids
+livemesh-import-note = S’ouvre dans l’importateur avec ses niveaux de détail, prêt à chiffrer.
+livemesh-import-tip = Blender ou Maya prépare ses niveaux de détail, puis l’importateur s’ouvre avec lui
+livemesh-import-busy = L’importateur est occupé par un autre modèle.
+livemesh-placing = Placement de l’objet…
+livemesh-bend-only-you = vous seul voyez la flexion
+livemesh-bend-shown = Coudes { $elbows }°, genoux { $knees }° sur votre avatar et dans l’aperçu rapide
+livemesh-shape-create-title = Ajouter un squelette à ma silhouette
+livemesh-shape-create-text = Un nouveau corps de référence riggé sur lequel modéliser
+livemesh-shape-apply-title = Appliquer ma silhouette au squelette sélectionné
+livemesh-shape-apply-text = Adapte le squelette sélectionné dans Blender ou Maya, et ses maillages
+livemesh-get-started = Premiers pas
+livemesh-get-started-note = environ une minute
+livemesh-step-install = Installer le plugin
+livemesh-step-install-text = Aurora trouve Blender et l’installe pour vous
+livemesh-step-connect = Se connecter depuis Blender
+livemesh-step-connect-text = Sélectionnez vos maillages, puis panneau latéral › Aurora › Connecter à Aurora
+livemesh-step-see = Le voir sur vous, en direct
+livemesh-step-see-text = Chaque modification dans Blender s’affiche ici en un instant. Vous seul la voyez.
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = LiveMesh { $version } inclus
+livemesh-maya-included = LiveMesh pour Maya { $version }
+livemesh-not-searched = Aucune recherche de Blender pour l’instant.
+livemesh-up-to-date = À jour
+livemesh-install-in-blender = Installer dans Blender
+livemesh-maya-plugin = Aurora LiveMesh pour Maya
+livemesh-save-plugin = Enregistrer le plugin
+livemesh-save-blender-plugin = Enregistrer le plugin Blender
+livemesh-port-local = sur 127.0.0.1, cet ordinateur uniquement
+livemesh-port-note = Le port ne peut changer que lorsque l’aperçu est désactivé.
+fit-lab-note = des mannequins que vous seul voyez
+fit-lab-bodies = Des corps, habillés de ce que vous portez
+fit-lab-motion-range-short = Amplitude
+fit-lab-clip-out = Le corps ressort
+fit-lab-clip-meet = Corps et vêtement se touchent
+fit-lab-place-short = Amener ici
+fit-lab-standing = { $count ->
+        [one] Un mannequin se tient devant vous
+       *[other] { $count } mannequins se tiennent devant vous
+    }
 
 inventory-bulk-permissions = Permissions par lot
 inventory-bulk-adjust = Modifier les permissions des éléments
@@ -16233,6 +16263,22 @@ scene-nav-vertical = Personnage vertical
 about-tab-info = Infos
 about-tab-licences = Licences
 about-tab-libraries = Bibliothèques
+about-tab-credits = Crédits
+about-credits-team = L'équipe d'Aurora Viewer
+about-credits-team-intro = Aurora Viewer est fait par son équipe et ses contributeurs :
+about-credits-founders = Fondatrices et fondateurs
+about-credits-project-management = Gestion de projet
+about-credits-development = Développement
+about-credits-infrastructure-management = Gestion de l'infrastructure
+about-credits-quality-assurance = Assurance qualité
+about-credits-community-management = Gestion de la communauté
+about-credits-community-mediation = Médiation de la communauté
+about-credits-every-contributor = Tous les contributeurs
+about-credits-authors = Auteurs du code que suit Aurora
+about-credits-authors-intro = Aurora Viewer porte le code du viewer Second Life, de Firestorm et d'Alchemy. Celles et ceux qui ont écrit ou modifié le code qu'il suit, comme ses licences les créditent :
+about-credits-who-wrote-what = Qui a écrit quoi
+about-credits-secondlife = Contributeurs du viewer Second Life
+about-credits-secondlife-intro = Second Life vous est proposé par les Linden, avec les contributions Open Source de :
 about-copy = Copier dans le presse-papiers
 about-copied = Copié
 about-copy-hint = Copie tout ce qui précède, en anglais, pour une demande d'aide ou un rapport de bug.

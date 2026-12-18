@@ -314,6 +314,22 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(received[0], {"type": "features", "features": ["shape-transfer", "shape-apply"]})
         self.assertEqual(received[1], {"type": "shape-result", "id": identity, "error": None})
 
+    def test_features_name_the_program_the_plugin_runs_in(self):
+        received = []
+
+        def server(listener):
+            with listener.accept()[0] as connection:
+                connection.settimeout(5)
+                self.assertEqual(receive(connection, len(GREETING)), GREETING)
+                connection.sendall(b'{"protocol":1,"joints":["mPelvis"],"features":["pbr-materials","shape-transfer"]}\n')
+                received.append(snapshot(connection))
+                connection.sendall(b'{"ok":true}\n')
+
+        client, thread, failures = self.serve(server, program=("maya", "2025"))
+        self.finish(client, thread, failures)
+        self.assertEqual(received[0], {"type": "features", "features": ["shape-transfer"],
+                                       "client": {"app": "maya", "version": "2025"}})
+
     def test_source_identity_is_negotiated_without_mutating_the_capture(self):
         value = {"revision": 1, "meshes": [{"name": "Shirt", "source_id": "stable-id"}]}
         self.assertIs(module.wire_snapshot(value, ["pbr-materials", "source-ids"]), value)
@@ -349,7 +365,7 @@ class ClientTests(unittest.TestCase):
         self.finish(client, thread, failures)
         self.assertEqual(received, [b""], "an older viewer must receive no unsupported material data")
 
-    def serve(self, callback):
+    def serve(self, callback, program=None):
         listener = socket.socket()
         listener.bind(("127.0.0.1", 0))
         listener.listen()
@@ -366,7 +382,7 @@ class ClientTests(unittest.TestCase):
 
         thread = threading.Thread(target=worker, daemon=True)
         thread.start()
-        client = module.Client(listener.getsockname()[1])
+        client = module.Client(listener.getsockname()[1], program=program)
         self.addCleanup(client.close)
         return client, thread, failures
 
