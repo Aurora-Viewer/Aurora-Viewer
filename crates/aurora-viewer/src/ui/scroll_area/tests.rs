@@ -47,19 +47,45 @@ struct Bench {
     scale: f32,
     /// What the last frame drew.
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The list hands back its offset every pass, as a table that keeps
+    /// it itself.
+    hands_back: bool,
+    /// The first row is a text field (`field_text` holds its text).
+    field: bool,
+    /// Rows that take the middle press with `claim_middle`.
+    claiming_rows: bool,
+    /// The list is not shown.
+    hidden: bool,
+}
+
+fn field_text(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<String>(egui::Id::unique("bench field")))
+        .unwrap_or_default()
 }
 
 /// The list: its inner rect and offset.
 fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
-    let out = ScrollArea::vertical()
+    let mut area = ScrollArea::vertical();
+    if b.hands_back {
+        area = area.vertical_scroll_offset(b.offset);
+    }
+    let out = area
         .id_salt("list")
         .max_height(b.view)
         .auto_shrink(false)
         .stick_to_bottom(b.stick_to_bottom)
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+            if b.field {
+                let mut text = field_text(ui.ctx());
+                ui.add_sized(egui::vec2(180.0, ROWS_TALL), egui::TextEdit::singleline(&mut text));
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bench field"), text));
+            }
             for _ in 0..b.rows {
                 let (_, r) = ui.allocate_exact_size(egui::vec2(180.0, ROWS_TALL), egui::Sense::click());
+                if b.claiming_rows {
+                    claim_middle(ui, &r);
+                }
                 if b.middle_click_rows && r.middle_clicked() {
                     stop_autoscroll(ui.ctx());
                 }
@@ -125,6 +151,10 @@ impl Bench {
             clicks: 0,
             scale: 1.0,
             shapes: Vec::new(),
+            hands_back: false,
+            field: false,
+            claiming_rows: false,
+            hidden: false,
         };
         setup(&mut bench);
         // (the bar takes its strip from the frame after the one that
@@ -156,6 +186,7 @@ impl Bench {
         let output = crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
             let ctx = ui.ctx().clone();
             match self.host {
+                _ if self.hidden => {}
                 Host::Area => {
                     let area = egui::Area::new(egui::Id::unique("bench list"))
                         .fixed_pos(egui::Pos2::ZERO)
@@ -181,12 +212,16 @@ impl Bench {
                     .order(egui::Order::Foreground)
                     .fixed_pos(egui::pos2(100.0, 100.0))
                     .show(&ctx, |ui| {
-                        ui.allocate_exact_size(egui::vec2(80.0, 80.0), egui::Sense::click());
+                        if ui.allocate_exact_size(egui::vec2(80.0, 80.0), egui::Sense::click()).1.clicked() {
+                            clicks += 1;
+                        }
                     });
             }
         }));
         self.shapes = output.shapes;
-        (self.inner, self.offset, self.outer_offset) = seen;
+        if !self.hidden {
+            (self.inner, self.offset, self.outer_offset) = seen;
+        }
         self.clicks += clicks;
     }
 
@@ -626,4 +661,122 @@ fn a_handle_held_at_the_bottom_of_a_growing_chat_keeps_it_stuck() {
     b.rows = 100;
     b.idle(3);
     assert_eq!(b.offset, 100.0 * ROWS_TALL - VIEW, "at the new bottom");
+}
+
+/// With paging off, a Shift press on the track still jumps the handle
+/// under the pointer; Shift slows the drag that follows.
+#[test]
+fn a_shift_press_on_the_track_jumps_like_a_plain_one() {
+    let jump = ScrollBars {
+        track_click_pages: false,
+        ..wide()
+    };
+    let mut b = Bench::new(jump, 100);
+    b.modifiers = egui::Modifiers::SHIFT;
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.frame(Vec::new());
+    assert!(b.offset > VIEW, "the handle jumps under the pointer: {}", b.offset);
+}
+
+/// The press that stops a clicked auto-scroll does not move the list on
+/// its own pass either.
+#[test]
+fn the_press_that_stops_the_auto_scroll_moves_nothing() {
+    let mut b = Bench::new(autoscroll(), 200);
+    b.middle_click(egui::pos2(60.0, 60.0));
+    b.move_to(egui::pos2(60.0, 250.0), 5);
+    b.idle(3);
+    let before = b.offset;
+    assert!(before > 0.0, "it scrolls");
+    b.button(egui::PointerButton::Primary, true);
+    assert_eq!(b.offset, before);
+}
+
+/// A list whose caller hands its offset back every pass (a table that keeps
+/// it itself) still pages from the track; a new offset from the caller
+/// still moves it.
+#[test]
+fn a_list_that_hands_its_offset_back_still_pages() {
+    let mut b = Bench::build(wide(), 100, |b| b.hands_back = true);
+    b.pointer = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    b.idle(2);
+    assert_eq!(b.offset, VIEW - LINE);
+}
+
+/// A middle press that pastes the primary selection into a text field
+/// (X11, Wayland) pastes and starts no auto-scroll; once one runs, the
+/// press that stops it pastes nothing.
+#[test]
+fn a_middle_press_that_pastes_starts_no_auto_scroll() {
+    let paste = |at| egui::Event::MiddleClickPaste {
+        pos: at,
+        text: "pasted".to_owned(),
+    };
+    let middle = |at, pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Middle,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let mut b = Bench::build(autoscroll(), 200, |b| b.field = true);
+    let on_field = egui::pos2(60.0, ROWS_TALL * 0.5);
+    b.pointer = on_field;
+    b.frame(Vec::new());
+    b.frame(vec![middle(on_field, true), paste(on_field)]);
+    b.frame(vec![middle(on_field, false)]);
+    b.move_to(egui::pos2(60.0, 250.0), 5);
+    b.idle(5);
+    assert_eq!(b.offset, 0.0, "no auto-scroll");
+    assert_eq!(field_text(&b.ctx), "pasted");
+
+    // a run started below the field, stopped by a middle press over it
+    let mut b = Bench::build(autoscroll(), 200, |b| b.field = true);
+    b.middle_click(egui::pos2(60.0, 120.0));
+    b.pointer = on_field;
+    b.idle(2);
+    b.frame(vec![middle(on_field, true), paste(on_field)]);
+    b.frame(vec![middle(on_field, false)]);
+    b.idle(2);
+    assert_eq!(field_text(&b.ctx), "", "the stopping press pastes nothing");
+}
+
+/// A widget that claims the middle press (an explorer folder, a tab, a 3D
+/// view) keeps the auto-scroll from starting while the button is held.
+#[test]
+fn a_widget_that_claims_the_middle_press_starts_no_auto_scroll() {
+    let mut b = Bench::build(autoscroll(), 200, |b| b.claiming_rows = true);
+    b.pointer = egui::pos2(60.0, 60.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Middle, true);
+    b.move_to(egui::pos2(60.0, 250.0), 10);
+    b.idle(5);
+    assert_eq!(b.offset, 0.0);
+    let run = b
+        .ctx
+        .data(|d| d.get_temp::<Autoscroll>(autoscroll_key(egui::ViewportId::ROOT)))
+        .and_then(|a| a.run);
+    assert!(run.is_none(), "no run, so no mark nor auto-scroll cursor");
+    b.button(egui::PointerButton::Middle, false);
+}
+
+/// Once the list that ran a clicked auto-scroll is no longer shown, the
+/// next click reaches what is under it.
+#[test]
+fn a_click_after_the_auto_scroll_list_went_away_is_not_taken() {
+    let mut b = Bench::build(autoscroll(), 200, |b| b.front = true);
+    b.middle_click(egui::pos2(60.0, 60.0));
+    b.idle(2);
+    // gone for one pass, the pointer goes to the window in front, and the
+    // click comes on the very next pass
+    b.hidden = true;
+    b.pointer = egui::pos2(140.0, 140.0);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    assert_eq!(b.clicks, 1, "the click reaches the window in front");
 }

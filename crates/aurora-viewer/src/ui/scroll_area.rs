@@ -86,8 +86,8 @@ pub struct ScrollArea {
     enabled: Vec2b,
     salt: Option<IdSalt>,
     source: ScrollSource,
-    /// The caller set the offset of that axis for this pass.
-    offset_set: [bool; 2],
+    /// The offset the caller set on that axis for this pass.
+    offset_set: [Option<f32>; 2],
 }
 
 impl ScrollArea {
@@ -98,7 +98,7 @@ impl ScrollArea {
             enabled,
             salt: None,
             source: ScrollSource::default(),
-            offset_set: [false; 2],
+            offset_set: [None; 2],
         }
     }
 
@@ -142,19 +142,19 @@ impl ScrollArea {
     }
 
     pub fn scroll_offset(mut self, offset: Vec2) -> Self {
-        self.offset_set = [true; 2];
+        self.offset_set = [Some(offset.x), Some(offset.y)];
         self.inner = self.inner.scroll_offset(offset);
         self
     }
 
     pub fn vertical_scroll_offset(mut self, offset: f32) -> Self {
-        self.offset_set[1] = true;
+        self.offset_set[1] = Some(offset);
         self.inner = self.inner.vertical_scroll_offset(offset);
         self
     }
 
     pub fn horizontal_scroll_offset(mut self, offset: f32) -> Self {
-        self.offset_set[0] = true;
+        self.offset_set[0] = Some(offset);
         self.inner = self.inner.horizontal_scroll_offset(offset);
         self
     }
@@ -253,10 +253,13 @@ impl ScrollArea {
             // not shown for a while: no press, glide or geometry carries over
             bar = Bar::default();
         }
+        // the caller moves the list this pass (a row brought into view, an
+        // anchor kept in place), not only hands back where it is (a table
+        // that sets its offset every pass): a glide gives way
+        let caller_moves: [bool; 2] =
+            std::array::from_fn(|d| self.offset_set[d].is_some_and(|o| (o - offset[d]).abs() > 0.5) && bar.axes[d].drag.is_none());
         for d in 0..2 {
-            if self.offset_set[d] && bar.axes[d].drag.is_none() {
-                // the caller moves the list this pass (a row brought into
-                // view, an anchor kept in place): a glide gives way
+            if caller_moves[d] {
                 bar.axes[d].glide = None;
             }
         }
@@ -264,7 +267,7 @@ impl ScrollArea {
         let mut nudge = Vec2::ZERO;
         for d in 0..2 {
             let Some(target) = targets[d] else { continue };
-            if !self.enabled[d] || target == offset[d] || (self.offset_set[d] && bar.axes[d].drag.is_none()) {
+            if !self.enabled[d] || target == offset[d] || caller_moves[d] {
                 continue;
             }
             nudge[d] = NUDGE;
@@ -595,6 +598,7 @@ impl Bar {
                     let handle = |range: (f32, f32), offset: f32| handle_span(&geom, d, range.0, range.1, offset);
                     let range = axis.drag.map_or((geom.content, geom.max_offset), |g| g.range);
                     let fresh = axis.drag.is_none() && axis.repeat.is_none();
+                    let mut jumped = false;
                     let at_start = geom.arrow_len > 0.0 && p < geom.strip.min[d] + geom.arrow_len;
                     let at_end = geom.arrow_len > 0.0 && p > geom.strip.max[d] - geom.arrow_len;
                     if fresh && (at_start || at_end) {
@@ -623,6 +627,7 @@ impl Bar {
                     } else if fresh {
                         // the handle jumps under the pointer, then drags
                         axis.glide = None;
+                        jumped = true;
                         let span = handle(range, current);
                         axis.drag = Some(Drag {
                             grab: span.span() * 0.5,
@@ -662,7 +667,8 @@ impl Bar {
                         let (_, range_max) = drag.range;
                         let span = handle(drag.range, current);
                         let travel = geom.track.size()[d] - span.span();
-                        let target = if shift && config.bars.fine_drag {
+                        // (the jump itself lands under the pointer, Shift or not)
+                        let target = if shift && config.bars.fine_drag && !jumped {
                             // slower than a plain drag, always: a quarter of its
                             // speed, at most a line per point on long lists; the
                             // handle is grabbed again where it is, so a plain drag
@@ -922,6 +928,37 @@ fn autoscroll_key(viewport: egui::ViewportId) -> Id {
     Id::unique(("aurora autoscroll", viewport))
 }
 
+/// The middle press of this pass pastes the primary selection (X11,
+/// Wayland) into a text field under `at` (in the layer's points): the field
+/// takes the press, as egui's `TextEdit` does (it keeps its state under its
+/// widget's id).
+fn pastes_into_field(ui: &Ui, at: Pos2) -> bool {
+    if !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::MiddleClickPaste { .. }))) {
+        return false;
+    }
+    let ctx = ui.ctx();
+    // (the ids first: the context's lock is not reentrant)
+    let under: Vec<Id> = ctx.viewport(|vp| {
+        vp.this_pass
+            .widgets
+            .get_layer(ui.layer_id())
+            .filter(|w| w.enabled && w.interact_rect.contains(at))
+            .map(|w| w.id)
+            .collect()
+    });
+    under.into_iter().any(|id| egui::text_edit::TextEditState::load(ctx, id).is_some())
+}
+
+/// A widget that gives the middle button a meaning of its own under it
+/// (opening a folder in a tab, closing a tab, panning a 3D view) takes the
+/// press before an auto-scroll starts: call it with its response every pass.
+pub fn claim_middle(ui: &Ui, response: &egui::Response) {
+    use egui::PointerButton::Middle;
+    if response.contains_pointer() && ui.input(|i| i.pointer.button_pressed(Middle) || i.pointer.button_down(Middle)) {
+        stop_autoscroll(ui.ctx());
+    }
+}
+
 /// Stop the middle-click auto-scroll. For a widget that gives the middle
 /// click a meaning of its own (opening a tab, closing one): call it when it
 /// acts on the click.
@@ -939,6 +976,7 @@ fn autoscroll_velocity(ui: &Ui, id: Id, bar: &Bar) -> Option<Vec2> {
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let run = ctx
         .data(|d| d.get_temp::<Autoscroll>(autoscroll_key(ctx.viewport_id())))
+        .filter(|a| !a.ended_by_input)
         .and_then(|a| a.run)
         .filter(|r| r.area == id && r.seen + 1 >= pass)?;
     let to_local = ctx.layer_transform_to_global(ui.layer_id()).unwrap_or_default().inverse();
@@ -990,6 +1028,7 @@ fn autoscroll(ui: &Ui, id: Id, config: &Config, bar: &mut Bar, inner: Rect) {
             if enabled
                 && pressed
                 && !stopped
+                && !local.is_some_and(|p| pastes_into_field(ui, p))
                 && !held_elsewhere
                 && movable.iter().any(|m| *m)
                 && let (Some(p), Some(screen)) = (local, screen)
@@ -1079,17 +1118,24 @@ impl egui::Plugin for Plugin {
                 // a release that goes to another window never comes back
                 auto.swallowed = [false; 5];
             }
-            let live = auto.run.filter(|r| r.seen + 2 >= pass);
+            // (the counter moves at the end of a pass: here it is the pass
+            // about to run, so the owner was shown in the last one)
+            let live = auto.run.filter(|r| r.seen + 1 >= pass);
             if live.is_none() && !auto.swallowed.iter().any(|s| *s) {
                 return;
             }
             let latched = live.is_some_and(|r| r.latched);
+            let mut middle_taken = false;
             input.events.retain(|e| match e {
                 egui::Event::PointerButton { button, pressed: true, .. } if latched => {
                     auto.ended_by_input = true;
                     auto.swallowed[*button as usize] = true;
+                    middle_taken |= *button == egui::PointerButton::Middle;
                     false
                 }
+                // the primary selection's paste that comes with the middle
+                // press taken (X11, Wayland): it pastes nothing either
+                egui::Event::MiddleClickPaste { .. } if middle_taken => false,
                 egui::Event::PointerButton { button, pressed: true, .. } if auto.swallowed[*button as usize] => {
                     // the release of the swallowed press was lost: this press
                     // and its release are the user's

@@ -12513,6 +12513,9 @@ impl App {
             self.palette = self.skin.theme.palette();
             self.cursors.set_palette(&self.palette);
             apply_ui_scale(&self.egui_ctx, &self.settings);
+            // the reload brought egui's motion back: Reduce motion holds
+            // from this pass on (a track press must not glide)
+            crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         }
 
         self.frame_profile.lap(Lap::Start);

@@ -857,6 +857,8 @@ fn tile(
         (_, Some(_)) => {
             let mut open = false;
             let r = folder_response(ui, p, inv, id, r, None, &mut open, st, prefs, facts, actions);
+            // the middle click opens a tab behind: no auto-scroll
+            crate::ui::scroll_area::claim_middle(ui, &r);
             // a double-click, or cargo held over it, goes into the folder
             // (LLInventoryGalleryItem::handleDoubleClick)
             if r.double_clicked() || open {
@@ -864,7 +866,6 @@ fn tile(
                 st.selection.clear();
                 st.selected = None;
             } else if r.middle_clicked() {
-                crate::ui::scroll_area::stop_autoscroll(ui.ctx());
                 super::tabs::open(st, prefs, id, false);
             }
         }
