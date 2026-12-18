@@ -1385,10 +1385,12 @@ when unfocused") is ignored during a screenshot.
   `follow-menu` shows the active follow's menu at 1400. `manual`, `stop` and
   `lost` start a follow, then cancel it at 1500 through the movement controls,
   Stop following or target removal respectively. `escape` starts a follow,
-  cams round at 1400, then puts Escape's reset action on it at 1500: the
-  camera comes back to the avatar and the follow stays active (the milestone
-  logs still show `following=true` at 2000); Escape again at 2650, with the
-  camera on the avatar, cancels the follow (`following=false` at 2701).
+  cams round at 1400, then presses Escape itself (through `on_input`, as a
+  real key press, so the scenario fails if the ResetCamera action is ever
+  unwired from the staged reset) at 1500: the camera comes back to the
+  avatar and the follow stays active (the milestone logs still show
+  `following=true` at 2000); Escape again at 2650, with the camera on the
+  avatar, cancels the follow (`following=false` at 2701).
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
   and 3200; flight must follow the leader and remain active after each landing.

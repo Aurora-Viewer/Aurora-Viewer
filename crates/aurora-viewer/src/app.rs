@@ -6208,8 +6208,10 @@ impl App {
     /// autopilot together: camming round while following, then Escape to
     /// come back, used to lose the follow. A movement key, or the follow
     /// window's Stop, still cancels the pilot (`update_autopilot`,
-    /// `follow_window`). The menus, the controls window, RLVa and the
-    /// gamepad resets call `reset_camera_view` itself and never cancel.
+    /// `follow_window`). Every other reset — the menus, the toolbar, the
+    /// controls window, Reset Camera Angles, RLVa and the gamepad — calls
+    /// `reset_camera_view` itself and keeps stopping the pilot as before:
+    /// only this key stages.
     ///
     /// One exception: a walk that performs an action on arrival (ground-sit,
     /// attach: `Arrival`) is cancelled by the recentring Escape too, its
@@ -6225,8 +6227,8 @@ impl App {
     /// running, and Escape — like a movement key — is how that hop is
     /// called off before fresh target data fires it (`finish_friend_join`).
     /// Before this staging, every camera reset cancelled it through
-    /// `stop_autopilot(true)`; the direct resets above keep it now, the
-    /// Escape key keeps cancelling it.
+    /// `stop_autopilot(true)`; the direct resets above still do, and the
+    /// Escape key cancels it here independently of the pilot staging.
     ///
     /// Pressed again while the recentring glide is still running, Escape
     /// leaves it to finish rather than restarting it: the glide is settled
@@ -6252,12 +6254,32 @@ impl App {
                 }
             }
         }
-        self.reset_camera_view();
+        self.reset_camera_view_only();
     }
 
-    /// "Reset camera" (handle_reset_view): back on the avatar, the pilot
-    /// left as it is.
+    /// "Reset camera" (handle_reset_view): back on the avatar and the
+    /// autopilot stopped, together, as `LLAgentCamera::resetView` does in
+    /// the Second Life viewer and Firestorm. Every reset but the Escape
+    /// key goes through here (the toolbar, the context menu, the controls
+    /// window, Reset Camera Angles, RLVa, the gamepad), so they keep
+    /// cancelling a Follow, a Go-to walk, a walk carrying an arrival
+    /// action and a pending friend join, exactly as on `main`. Only
+    /// `escape_reset_camera_view` stages, through the camera-only core.
     fn reset_camera_view(&mut self) {
+        if self.vr_mode.is_some() {
+            self.reset_gamepad_view();
+            return;
+        }
+        self.stop_autopilot(true);
+        self.reset_camera_view_only();
+    }
+
+    /// The camera half of "Reset camera" (`handle_reset_view`): back on
+    /// the avatar, nothing else touched. The direct resets reach it
+    /// through `reset_camera_view`, which stops the pilot first; the
+    /// staged Escape key reaches it directly when it recentres a pure
+    /// travel pilot and leaves that pilot going.
+    fn reset_camera_view_only(&mut self) {
         if self.vr_mode.is_some() {
             self.reset_gamepad_view();
             return;
@@ -6613,7 +6635,7 @@ impl App {
             }
             Action::ResetCamera => {
                 if !self.photo_escape() {
-                    self.reset_camera_view();
+                    self.escape_reset_camera_view();
                 }
             }
             Action::ResetCameraAngles => self.reset_camera_angles(),
