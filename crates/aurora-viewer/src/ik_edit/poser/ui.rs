@@ -276,7 +276,6 @@ impl Editor {
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 let size = egui::vec2(0.0, 26.0);
-                cancel = widgets::action_button(ui, p, "x", aurora_i18n::text("common-cancel"), widgets::ActionKind::Flat, size).clicked();
                 minimize = widgets::action_button(
                     ui,
                     p,
@@ -295,6 +294,7 @@ impl Editor {
                     size,
                 )
                 .clicked();
+                cancel = widgets::action_button(ui, p, "x", aurora_i18n::text("common-cancel"), widgets::ActionKind::Flat, size).clicked();
             });
         });
         let answer = match (cancel || response.should_close(), minimize, close) {
