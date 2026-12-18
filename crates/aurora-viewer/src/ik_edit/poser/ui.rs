@@ -37,6 +37,17 @@ fn pane(ui: &mut egui::Ui, id: &str, rect: egui::Rect) -> egui::Ui {
     pane
 }
 
+/// The answer to "Close the poser?".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CloseAnswer {
+    /// The window stays as it was.
+    Cancel,
+    /// The window goes to its bar, the pose kept.
+    Minimize,
+    /// The window closes and the pose stops.
+    Close,
+}
+
 impl Editor {
     pub(in crate::ik_edit) fn poser_ui(&mut self, ctx: &egui::Context, p: &Palette, world: &World, frame: &Frame) {
         if !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
@@ -250,10 +261,11 @@ impl Editor {
         Some(history)
     }
     /// Closing stops the pose (`stop_on_close`) and loses its edited joints:
-    /// Minimize keeps them in the window's bar, Close anyway goes on, Escape
-    /// or a click beside the dialog leaves the window as it was.
+    /// Cancel leaves the window as it was, as Escape or a click beside the
+    /// dialog do; Minimize keeps the joints in the window's bar; Close
+    /// anyway goes on.
     fn close_confirm_ui(&mut self, ctx: &egui::Context, p: &Palette) {
-        let (mut minimize, mut close) = (false, false);
+        let (mut cancel, mut minimize, mut close) = (false, false, false);
         let response = widgets::Modal::new(egui::Id::unique("poser-close-confirm")).show(ctx, |ui| {
             ui.set_width(380.0);
             ui.label(egui::RichText::new(aurora_i18n::tr!("poser-close-title")).size(17.0).color(p.ink));
@@ -282,22 +294,33 @@ impl Editor {
                     size,
                 )
                 .clicked();
+                cancel = widgets::action_button(ui, p, "x", aurora_i18n::text("common-cancel"), widgets::ActionKind::Flat, size).clicked();
             });
         });
-        if minimize || close {
-            if self.poser.close_dont_ask {
-                self.poser.confirm_close = false;
-            }
-            self.poser.close_dont_ask = false;
-        }
-        if minimize {
-            self.poser.close_asked = false;
+        let answer = match (cancel || response.should_close(), minimize, close) {
+            (_, true, _) => CloseAnswer::Minimize,
+            (_, _, true) => CloseAnswer::Close,
+            (true, ..) => CloseAnswer::Cancel,
+            _ => return,
+        };
+        self.answer_close(answer);
+        if answer == CloseAnswer::Minimize {
             widgets::minimize_floater(ctx, window_id(self.compact_mode()));
-        } else if close {
+        }
+    }
+
+    /// What the close question's answer does to the Poser. "Do not ask
+    /// again" counts only with an answer that goes on (Minimize, Close
+    /// anyway): Cancel forgets it.
+    pub(super) fn answer_close(&mut self, answer: CloseAnswer) {
+        if answer != CloseAnswer::Cancel && self.poser.close_dont_ask {
+            self.poser.confirm_close = false;
+        }
+        self.poser.close_dont_ask = false;
+        self.poser.close_asked = false;
+
+        if answer == CloseAnswer::Close {
             self.close_poser();
-        } else if response.should_close() {
-            self.poser.close_asked = false;
-            self.poser.close_dont_ask = false;
         }
     }
     /// The subject, how many joints it has edited, the local-only notice and
