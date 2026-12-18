@@ -351,7 +351,7 @@ fn spinner(
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
     // onDownBtn, which step from the typed text and commit it; here the
     // wheel leaves a field being typed in alone, as a spin arrow pressed
-    // while typing does (TASKS.md). With the window's "wheel on hover" off
+    // while typing does (the AV plan). With the window's "wheel on hover" off
     // (the default) only the field clicked into takes the wheel, and steps
     // while nothing is typed there yet (`wheel_targets`).
     let (take, typed_keeps) = wheel_targets(ui, &r);

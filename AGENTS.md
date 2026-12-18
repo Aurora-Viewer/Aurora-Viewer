@@ -2,7 +2,8 @@
 
 This file is for the AI agents (Claude Code, Codex, etc.) working on Aurora
 Viewer. **Read it in full at the start of every session**, then
-[ARCHITECTURE.md](ARCHITECTURE.md) and [TASKS.md](TASKS.md). It overrides your
+[ARCHITECTURE.md](ARCHITECTURE.md); the team's tasks are in the AV plan
+(section 6). It overrides your
 default habits. Humans have their own guide: [HUMANS.md](HUMANS.md).
 
 Several humans work on this repository, each with several agents in parallel
@@ -38,7 +39,7 @@ else's work.
    what to do while it waits.
 6. **English in the repository and on GitHub, the human's language in
    conversation.** Everything that is committed or published is in English:
-   code, comments, names, documentation, `TASKS.md`, commit messages, PR
+   code, comments, names, documentation, the AV plan, commit messages, PR
    titles and descriptions, review comments, issue comments and labels.
    Testers and contributors read them. **Reply to your human in the language
    they write to you** (French or English). PRs, issues and commits made
@@ -109,7 +110,7 @@ read the reference of this table for that part.
   other.
 - **Existing code** ported from Firestorm stays as it is until its part is
   checked against its reference: network and rendering code is checked
-  against the Second Life viewer's Default release (TASKS.md, "Three reference
+  against the Second Life viewer's Default release (the AV plan, "Three reference
   viewers"), and a change you make to it for another reason follows the new
   reference.
 
@@ -123,7 +124,7 @@ read the reference of this table for that part.
   each does it, and at the Second Life viewer's version they both start
   from. Where they differ, follow the one better for the user (rules,
   options, defaults, edge cases), or combine them. Say which one you
-  followed and why in the code comment, in `TASKS.md` and in the PR. A
+  followed and why in the code comment, in the AV issue and in the PR. A
   feature only one of them has follows that one. An option Firestorm users
   rely on is not dropped because Alchemy lacks it.
 - **We do not copy** their outdated techniques: constraints inherited from
@@ -306,7 +307,7 @@ choose the best implementation for Aurora.
 - An implementation that differs from the reference viewers' is normal. A
   difference in **visible behaviour** (feature, rendering, defaults) from
   the reference of its part is not: only when it is justified (and then
-  better for the user), and noted in the code and in `TASKS.md`.
+  better for the user), and noted in the code and in the AV issue.
 
 ### Creators' permissions
 
@@ -369,7 +370,7 @@ notecards, environment settings, gestures, wearables and object contents.
   Viewer greys the control out or refuses the drop before anything is sent:
   do the same.
 - **Differences.** Stricter than the reference viewers is allowed: say so in
-  the code comment, in `TASKS.md` and in the PR. Looser, never. If a feature
+  the code comment, in the AV issue and in the PR. Looser, never. If a feature
   cannot be done within these rules, stop and ask the human.
 - **Tests.** Each rule has unit tests for an item of the owner, a group-owned
   item, someone else's item, a Library item, no copy, no transfer, no modify,
@@ -677,30 +678,52 @@ Before each significant commit, and always before the PR:
   its part (section 2: the behaviour and the rendering, not the
   implementation).
 
-## 6. TASKS.md
+## 6. The plan (It's a Plan, project AV)
 
-[TASKS.md](TASKS.md) is the reference list: ✅ done (and verified on the grid
-when it depends on it), 🟡 done but not yet verified on the grid, 🔧 in
-progress, ⬜ to do. It is written in English.
+The team's task list is the **AV** project on It's a Plan (Aurora Hub Plan),
+not a file of the repository. Every maintainer and every agent writes to it;
+agents through the It's a Plan connector. It replaced `TASKS.md` on
+2026-12-18; [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) keeps the tasks
+finished before then, as frozen history.
 
-- Update it **as soon as a step moves forward**: set the line to 🔧 when your
-  task starts, to ✅ when it is validated, with a summary of what was done
-  (rule taken from Firestorm, Alchemy or the Second Life viewer, and why
-  that one; options, demo variable…).
-- What is left to do goes in a clear ⬜ "later" line.
-- Do not rewrite the lines of other tasks.
-- **Archive.** `TASKS.md` holds the open work (⬜, 🔧, 🟡) and what was
-  finished since the last release; older finished tasks are in
-  [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md), under the same headings.
-  Do not read the archive at the start of a session: search it when you need
-  the history of a feature. After a release is published (section 13), the
-  agent that published it creates a `docs` task, runs
-  `./scripts/archive-tasks.ps1 -Apply` and opens the PR; when the human
-  published the release themselves, they ask an agent to do it. The script
-  moves every ✅ task with its sub-lines and leaves the rest, including a ✅
-  task that still lists an open point (a ⬜, 🔧 or 🟡 sub-line); without
-  `-Apply` it only lists what would move. Never archive by hand, and never a
-  🟡 task: it stays until it is verified on the grid.
+GitHub issues and the "Aurora Team Planning" board (section 15) do not move:
+an AV issue is the work, a GitHub issue is the report or the request it
+answers.
+
+| Column | Meaning |
+|---|---|
+| Backlog | to do |
+| Todo | sorted, next to take |
+| In Progress | being worked on |
+| Grid check | done, not yet verified on the grid (was 🟡) |
+| Done | done, and verified on the grid when it depends on it (was ✅) |
+| Canceled | dropped, with a comment saying why |
+
+- **Find the AV issue of your task first** (search AV by a few words of the
+  feature) before you create one. One task, one AV issue.
+- **Move it as soon as a step moves forward**: In Progress when your task
+  starts; Grid check once merged when it still needs the grid; Done once
+  validated. Never Done on a 🟡-like state.
+- **Its description** says what was done: the rule taken from Firestorm,
+  Alchemy or the Second Life viewer, and why that one; options; demo
+  variable. It names its GitHub issue(s) and its PR as links.
+- **What is left goes into its own AV issue** in Backlog, linked to the
+  task (`relates`), never as a line hidden in a description. Only a
+  finished detail may be a subtask (child) of its task.
+- **Priority** comes from the board: when you create or update an AV issue
+  linked to a GitHub issue, copy that issue's Priority (the highest, if
+  several). Without a linked issue, leave it empty: the project manager sets
+  priorities, not agents.
+- **Initiatives** follow the GitHub epics: an AV issue whose GitHub issue
+  sits under an epic goes in that epic's initiative.
+- **Labels**: the area of the work (the repository's area labels, section
+  9), and the old TASKS.md section label it came from, if any.
+- **Do not rewrite other people's AV issues**: add a comment, or a linked
+  issue.
+- **An outside contributor's PR**: the reviewing maintainer's agent creates
+  or updates its AV issue.
+- **PRs name their AV issue** (`AV-123`) in "Limits and follow-up", with
+  the AV issues they add for what is left.
 
 ## 7. Interface and branding
 
@@ -771,10 +794,10 @@ change to the interface:
      linked to your task (section 15), then check their type and reply. To
      choose what to take next, follow the Priority the project manager set
      on the project board (`issue-board.ps1 -Todo`, section 15).
-1. **Read** AGENTS.md, ARCHITECTURE.md, TASKS.md; study the reference
+1. **Read** AGENTS.md, ARCHITECTURE.md, and the AV issue of your task; study the reference
    viewers (section 2: the Second Life viewer for the protocol and the
    rendering, Firestorm and Alchemy for the features).
-2. **Create the worktree** (`new-task.ps1`), set the task to 🔧 in TASKS.md;
+2. **Create the worktree** (`new-task.ps1`), move its AV issue to In Progress (section 6);
    then **look for an issue that already covers the task**, even when your
    human asked for it directly (section 15, "Find the issue of your task"),
    and take it on the board right away: assigned to your human, area
@@ -882,7 +905,8 @@ in English and must be **readable by a human in two minutes**:
 - **Screenshots**: demo mode images (section 12).
 - **Tests**: `check.ps1`, demo scenarios, human validation (date and what
   was tested).
-- **Limits and follow-up**: what is not done, ⬜ lines added to TASKS.md.
+- **Limits and follow-up**: what is not done, the AV issue of the task and
+  the AV issues added for what is left.
 
 **Keep the template's headings** (`## What it is for`, `## Legacy Viewer
 origin`, `## What changes`, `## How to test`, `## Screenshots`, `## Tests`,
@@ -960,8 +984,8 @@ The link goes both ways: the issue shows its PR, the PR names its issue.
 - **A follow-up PR** on an issue already handled by a merged PR references
   the same issue, and the first PR when it helps (`Refs #941`, "follows
   #943").
-- **In TASKS.md**, the task's line names its issue, then its PR once it
-  exists.
+- **In the AV plan**, the task's AV issue names its GitHub issue, then its
+  PR once it exists.
 
 ## 10. Commits, identity and mentions
 
@@ -972,7 +996,7 @@ The link goes both ways: the issue shows its PR, the PR names its issue.
   with…", no "AI-assisted" in commits, PRs or comments.
 - **Name the viewers.** Write "Firestorm", "the Second Life viewer" and any
   other viewer by their names, in everything: PR titles, descriptions and
-  reviews, commit messages, code comments, `TASKS.md`, the docs, issue
+  reviews, commit messages, code comments, the AV plan, the docs, issue
   comments and the interface. Credits and licence notices name them with
   their repositories. Older text says "Legacy Viewer" for the C++ viewer we
   compare with and port from: do not rewrite it only to rename it; a line
@@ -1007,7 +1031,7 @@ Before telling the human, review your own PR as a demanding reviewer would:
    and Alchemy, the one followed named; visible differences are justified.
 5. **Secrets and personal data**: `git diff origin/main...HEAD` contains no
    secret, capability URL, credential or personal path.
-6. **Quality**: readable code, no dead code, README / ARCHITECTURE / TASKS
+6. **Quality**: readable code, no dead code, README / ARCHITECTURE / the AV issue
    up to date.
 
 **CodeRabbit** reviews every PR that is not a draft (`.coderabbit.yaml`):
@@ -1138,7 +1162,7 @@ outside contributor's own review doesn't move their PR there):
 | No data of our own in shared places | ✅ nothing Aurora-only written to or read from assets, objects, names or chat (section 2) |
 | Credits | ✅ each ported file opens with the notices of every source it follows, checked against their headers, and names the contributors of the tagged or commit-credited changes it follows; authors in NOTICE.md, each with the licence its header states (a BSD, Boost or MIT file keeps its notice); website Attributions page to update or not needed; THIRD-PARTY-LICENSES.md regenerated if Cargo.lock changed |
 | Secrets / personal data | ✅ none |
-| Docs (README, ARCHITECTURE, TASKS) | ✅ |
+| Docs (README, ARCHITECTURE, AV issue) | ✅ |
 
 ### Findings
 - Fixed: …
@@ -1195,7 +1219,6 @@ the review comment.
   The Release workflow builds the viewer and publishes the zip; give the
   release link to the human. The notes are generated from the type labels of
   the PRs (`.github/release.yml`), hence the importance of labelling well.
-  Then archive the finished tasks (section 6).
 - Dependabot PRs (dependency updates): check that they build, pass the tests
   and the demo, then tell the human; merge them (`merge-pr.ps1`) only with
   their agreement.
@@ -1217,8 +1240,8 @@ the review comment.
   the project (what is left to do, missing features, progress of a task,
   issues, PRs, what was merged):
   - run `git fetch origin`;
-  - read `TASKS.md` from `origin/main` (`git show origin/main:TASKS.md`),
-    not a worktree's copy nor an earlier reading in the session;
+  - read the AV plan (the It's a Plan connector), not an earlier reading
+    in the session;
   - list the open issues (`gh issue list`), the open PRs and the recently
     merged ones (`gh pr list --state open`, `gh pr list --state merged
     --limit 30`);
@@ -1320,7 +1343,7 @@ gh issue edit <n> --repo Aurora-Viewer/Aurora-Viewer --add-label chat
 
 Do not change the type set by a human without a reason. Before taking an
 issue, check the assignments, comments and PRs to avoid duplicating another
-agent's work. Link the issue number in `TASKS.md` and the PR; keep the work
+agent's work. Link the issue number in the AV issue and the PR; keep the work
 in your own worktree. Read the thread again just before a mutation, to
 preserve the changes made in the meantime by others.
 
@@ -1337,7 +1360,7 @@ stands:
 | `In progress` | actively worked on | the agent that takes the issue |
 | `On hold` | paused on purpose, until something named in a comment unblocks it | an agent or the project manager |
 | `Waiting for user response` | waiting for an answer from the reporter or another user: information, a file, a reproduction, a test | the agent that asked for it |
-| `Waiting Review` | fix merged or ready, waiting for the human's or the QA's validation (🟡 in TASKS.md); closed once the fix is released ("Reply and close") | the agent, at the end of the work |
+| `Waiting Review` | fix merged or ready, waiting for the human's or the QA's validation (Grid check in the AV plan); closed once the fix is released ("Reply and close") | the agent, at the end of the work |
 | `Done` | resolved and closed | the agent, or GitHub after `Closes #<n>` |
 
 - **`Waiting for user response`**: as soon as a comment asks the reporter (or
@@ -1402,7 +1425,7 @@ gh issue list --repo Aurora-Viewer/Aurora-Viewer --state open --search "<words> 
 ```
 
 - One matches: it is your task's issue. Take it as below, link it in your
-  `TASKS.md` line (then the PR, once it exists), and close it from the PR
+  AV issue (then the PR, once it exists), and close it from the PR
   (`Closes #<n>`, or `Refs #<n>` while a grid validation stays pending;
   section 9, "Link the PR and its issues").
 - It is an epic: never take the epic itself. Take the sub-issue that matches
@@ -1441,7 +1464,7 @@ both are done:
     the Status after an automatic close by `Closes #<n>` too, the board may
     not have followed);
   - `Waiting Review` when the fix is merged or ready and waits for your
-    human's validation or a grid test (🟡 in TASKS.md);
+    human's validation or a grid test (Grid check in the AV plan);
   - `Waiting for user response` when your comment asks the reporter for
     information, a file or a test, including a test of the next release;
   - `On hold` when the work is blocked by something outside it, with a
@@ -1487,15 +1510,15 @@ both are done:
   Post a summary with the link of every PR that fixed it, the tests and the
   available version, or state that the fix is still waiting for a release.
   Check the final state, including after an automatic close.
-- **Fix released, validation pending** (🟡 in TASKS.md, `Waiting Review`):
+- **Fix released, validation pending** (Grid check in the AV plan, `Waiting Review`):
   once every PR that fixes the issue is in a published release, close it
   with `--reason completed`, even before the QA's or the reporter's
   validation. The comment names the PRs and the first version that has
   them, says that the testers will still check it, and asks the reporter
   to reply on the issue if the problem is still there, so that it is
-  reopened (a reporter cannot reopen an issue a maintainer closed). The 🟡
-  line stays in TASKS.md for the QA. Keep the issue open while a part is
-  left (a ⬜ line, an open PR that names it, a reporter who says it still
+  reopened (a reporter cannot reopen an issue a maintainer closed). The AV
+  issue stays in Grid check for the QA. Keep the issue open while a part is
+  left (an open AV issue, an open PR that names it, a reporter who says it still
   happens), and do not close an epic this way.
 - **Established duplicate**: explain the link with the reference issue (its
   number in the comment), then close with

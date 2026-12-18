@@ -391,7 +391,7 @@ impl App {
     /// The wait holds the event loop, as the whole recovery does (it made
     /// the new renderer in up to 11 s in the crash reports): on this path
     /// the viewer used to end. Making the recovery wait in the event loop
-    /// instead is noted in TASKS.md.
+    /// instead is noted in the AV plan.
     fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
         // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
         // device lost while it starts, with wgpu's panic; =all: every start

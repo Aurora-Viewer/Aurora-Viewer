@@ -47,4 +47,4 @@ Closes #
 
 ## Limits and follow-up
 
-<!-- What is not done; ⬜ lines added to TASKS.md. -->
+<!-- What is not done; the task's AV issue (AV-n) and the AV issues added for what is left. -->

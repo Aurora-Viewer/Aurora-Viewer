@@ -85,8 +85,8 @@ behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
 > **Status:** early development (0.x). Usable for exploring, chatting and
-> testing. Some implemented features still await live-grid validation — see
-> [TASKS.md](TASKS.md).
+> testing. Some implemented features still await live-grid validation — they sit
+> in the Grid check column of the team's plan (the AV project on It's a Plan).
 
 ## Why Aurora
 
@@ -749,8 +749,8 @@ frame on your own PC.
 
 Voice calls, photo uploads, environment saving and several group / region
 operations are implemented and tested in the offline demo, but still need
-end-to-end validation on the main grid. [TASKS.md](TASKS.md) distinguishes
-completed work from features awaiting that validation.
+end-to-end validation on the main grid. The team's plan (the AV project on It's a Plan)
+distinguishes completed work from features awaiting that validation.
 
 
 ## Roadmap
@@ -772,8 +772,9 @@ Voice is WebRTC only; Vivox is not supported.
 - Immersive sound out of its experimental stage.
 - VR beyond viewing: controllers, menus and moving around in the headset.
 
-The detailed list of what is done, in progress and to do is in
-[TASKS.md](TASKS.md).
+The detailed list of what is done, in progress and to do is the team's plan,
+the AV project on It's a Plan; tasks finished before 2026-12-18 are in
+[docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md).
 
 ## Using Aurora
 
@@ -1424,8 +1425,8 @@ its own task in its own git worktree:
 - [AGENTS.md](AGENTS.md) — rules for AI agents (testing, safety, PRs, reviews)
 - [HUMANS.md](HUMANS.md) — how the repository works for humans
 - [ARCHITECTURE.md](ARCHITECTURE.md) — scope, crates and file layout
-- [TASKS.md](TASKS.md) — what is in progress and to do; finished work is in
-  [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md)
+- [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) — tasks finished before
+  2026-12-18; the work since is in the AV plan (AGENTS.md section 6)
 - [docs/BRANDING.md](docs/BRANDING.md) — palette, logos, icons and UI rules
 - [docs/TESTING.md](docs/TESTING.md) — test switches (demo scenarios,
   captures, diagnostics) and profiling

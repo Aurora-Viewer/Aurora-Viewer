@@ -17,7 +17,7 @@ done with [the Aurora tools](#the-aurora-tools-aurora-toolscmd).
 | Test in **demo mode** (server simulated locally) | **Validate** each feature before the PR |
 | Launch the viewer for you to test | **Log in and test on the AGNI grid** (they never do) |
 | Open the PR, review it, fix, comment, **merge it** | Decide when the agent asks you to (verdict ⚠️ or ❌) |
-| Keep TASKS.md up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
+| Keep the AV plan up to date, publish the releases | **Ask** for a release when you want one ("release 0.4.0") |
 | Read the issues and their screenshots / files, analyse them, set their type, reply and close them once resolved | Give the details and validations needed, decide the product choices |
 | Answer your questions on what is left to do, the issues and the PRs from fresh data (`origin/main`, GitHub), never from memory | Ask whenever you want a status |
 
@@ -375,11 +375,6 @@ The choices are recorded in the annotated tag, then published with the
 release; they still apply to users who skip a version. The other files of
 the profile are not reset.
 
-After a release, the agent that published it moves the finished tasks of
-`TASKS.md` to `docs/TASKS_ARCHIVE.md` (a small `docs` PR), so that the list
-stays short. If you published the release yourself with the tools, ask an
-agent: "archive the finished tasks".
-
 You can also ask an agent: "release 0.4.0" (or "make a release": it suggests
 the number). In both cases, GitHub Actions builds the viewer, creates the
 release with the Windows zip, adds the Linux archive and writes the notes,
@@ -736,7 +731,7 @@ for the format of the packages and their policy.
 | What | Where |
 |---|---|
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
-| Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
+| Task tracking | the AV project on It's a Plan (AGENTS.md section 6); tasks finished before 2026-12-18 in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
 | Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |

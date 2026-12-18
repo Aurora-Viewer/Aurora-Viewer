@@ -1,9 +1,9 @@
 # Aurora Viewer - archived tasks
 
-Finished tasks moved out of [TASKS.md](../TASKS.md) by
-`scripts/archive-tasks.ps1`, under the same headings, most recently archived
-first. Search this file when you need the history of a feature; open work
-is in TASKS.md.
+Frozen history: tasks finished before 2026-12-18, when the task list moved
+from TASKS.md to the team's plan (the AV project on It's a Plan, AGENTS.md
+section 6). Search this file when you need the history of a feature; the
+work since, open or finished, is in the AV plan.
 
 ## General
 
