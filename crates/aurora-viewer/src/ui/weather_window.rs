@@ -743,7 +743,7 @@ fn slt_time(unix: f64) -> String {
     crate::ui::bars::clock::hour_text(t / 3600, (t / 60) % 60, "", crate::ui::bars::clock::chat_twelve_hours())
 }
 
-/// A sky day's icon and its colour.
+/// A weather day's icon and its colour.
 fn day_icon(p: &Palette, d: &crate::weather::auto::forecast::Day) -> (&'static str, egui::Color32) {
     if d.snow {
         ("snowflake", p.ink)
@@ -761,7 +761,7 @@ fn day_icon(p: &Palette, d: &crate::weather::auto::forecast::Day) -> (&'static s
 }
 
 /// "Forecast": the hours ahead as a graph (temperature, rain or wind) and
-/// the sky days ahead as tiles, from the auto weather's model.
+/// the weather days ahead as tiles, from the auto weather's model.
 fn forecast_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, f: &crate::weather::auto::forecast::Forecast) {
     let f_unit = w.auto.fahrenheit;
     card(
@@ -844,7 +844,7 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
         1 => p.indigo_light,
         _ => p.teal,
     };
-    // the sky days' starts
+    // the weather days' starts
     for d in &f.days {
         let t = (d.start - points[0].unix) / (points[points.len() - 1].unix - points[0].unix);
         if t > 0.0 && t < 1.0 {
@@ -951,7 +951,7 @@ fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::fore
     }
 }
 
-/// The sky days ahead, a tile each: when it starts, its look, its highest
+/// The weather days ahead (`model::WEATHER_DAY`), a tile each: when it starts, its look, its highest
 /// and lowest temperature, the chance of rain or snow.
 fn forecast_days(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, fahrenheit: bool) {
     let days = &f.days;

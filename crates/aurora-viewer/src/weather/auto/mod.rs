@@ -291,7 +291,7 @@ impl AutoWeather {
                     }
                 };
                 // (the window may have closed meanwhile: nobody to tell)
-                let _ = tx.send(forecast::forecast(&place, unix, &day, &climate, &limits, sun_at));
+                let _ = tx.send(forecast::forecast(&place, unix, &climate, &limits, sun_at));
             });
             self.forecast_job = Some(rx);
         }
@@ -374,13 +374,12 @@ impl AutoWeather {
         if starting || self.snap || self.since_eval >= EVAL_EVERY {
             self.since_eval = 0.0;
             let was_snow = self.target.map_or(manual.snowing(), |t| t.snow);
-            let target = model::weather_at(&place, inputs.unix, &inputs.day, &self.climate, sun, &limits, was_snow);
+            let target = model::weather_at(&place, inputs.unix, &self.climate, sun, &limits, was_snow);
             if starting || self.since_trend >= TREND_EVERY {
                 self.since_trend = 0.0;
                 let ahead = model::weather_at(
                     &place,
                     inputs.unix + TREND_AHEAD,
-                    &inputs.day,
                     &self.climate,
                     sun_at(inputs.unix + TREND_AHEAD),
                     &limits,
@@ -644,6 +643,24 @@ mod tests {
             arrived: false,
             forecast_wanted: false,
         }
+    }
+
+    #[test]
+    fn the_weather_pattern_ignores_the_place_s_day_cycle() {
+        // the same place and time under a 4-hour, a 1-hour and a 24-hour
+        // day cycle (the same sun drawn): the same weather
+        let w = on();
+        let targets: Vec<_> = [(14_400.0, 57_600.0), (3_600.0, 0.0), (86_400.0, 12_345.0)]
+            .into_iter()
+            .map(|(length_s, offset_s)| {
+                let mut a = AutoWeather::default();
+                let mut i = inputs(T0 + 7_000.0, 1, 10.0);
+                i.day = SkyDay { length_s, offset_s };
+                a.update(true, &w.auto, &w, &i, 0.016);
+                *a.target().expect("a weather")
+            })
+            .collect();
+        assert!(targets.windows(2).all(|t| t[0] == t[1]), "{targets:?}");
     }
 
     fn on() -> WeatherSettings {

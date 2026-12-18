@@ -5291,11 +5291,11 @@ both open states and the selection count. Capture at frame 620.
   card (`weather/auto`). `AURORA_AUTO_WEATHER=1` turns it on with the
   weather's main switch until the window is used. `AURORA_AUTO_WEATHER_AT`
   sets its clock, for example `1798761600:120` (1 January 2027 at 00:00
-  UTC, a sky day of 4 hours in 2 minutes): the clouds gather and darken
+  UTC, a weather day of 4 hours in 2 minutes): the clouds gather and darken
   before each rain, the rain gets heavier and eases, days without rain come
   in spells; the model's sun is the sky day's, sped up with it (the sky
   drawn keeps its own clock). The Forecast card under the Auto card shows
-  the 12 hours and 6 sky days ahead. `AURORA_AUTO_CLIMATE` replaces the
+  the 12 hours and 6 weather days (4 hours each) ahead. `AURORA_AUTO_CLIMATE` replaces the
   climate measured from the region's ground (the demo's is plain): `snowy`
   snows in any season and lays the snow on arrival, `coast` and `island`
   rain less and bring sea fog in the cool season, `desert` hardly rains and
