@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## Spanish localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Español
@@ -7541,7 +7548,6 @@ login-camera-limits-title = Límites de la cámara reactivados
 login-camera-limits = Como en el Legacy Viewer, la cámara vuelve a mantenerse dentro de la distancia de dibujo y se detiene ante paredes y objetos. Para volver a desactivarlo: Preferencias › Cámara › Comportamiento, «Cámara sin restricciones» y «Desactivar colisiones de la cámara».
 login-camera-limits-ok = Aceptar
 login-camera-limits-preferences = Preferencias de cámara
-ui-perf-downloaded = Descargado
 common-teleport-2 = Teleportar
 common-teleport-accepted = Teleporte aceptado…
 world-mod-teleporting = Teleportando…
@@ -7634,7 +7640,6 @@ common-empty-trash = Vaciar la Papelera
 ui-options-clear-cache = Vaciar la caché
 ui-options-cache-folder = Ubicación
 ui-options-cache-folder-help = La carpeta de la caché. Una carpeta nueva se aplica en el próximo inicio; la caché de la anterior se elimina entonces y se vuelve a descargar según se necesite.
-ui-options-cache-folder-next-start = En el próximo inicio: { $path } (se eliminará la caché actual)
 ui-options-change-folder = Cambiar la carpeta
 ui-options-default-folder = Carpeta predeterminada
 ui-profile-real-life = Vida real
@@ -8830,7 +8835,6 @@ ui-bars-conversations-open = Abrir las conversaciones
 ui-bars-conversations-no-nearby-flash = No parpadear con el chat local
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " sin leer)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB de memoria de vídeo detectados" }
-ui-perf-active-queued = { $value0 }{ " activas · " }{ $value1 }{ " en cola" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " cielos · " }{ $value1 }{ " aguas · " }{ $value2 }{ " ciclos del día" }
 ui-land-access-entries-imported = { $value0 }{ " entradas importadas." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objeto(s) enviado(s) a la Papelera" }

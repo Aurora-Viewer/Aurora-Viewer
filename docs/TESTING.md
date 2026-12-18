@@ -4256,7 +4256,7 @@ no item of, is never written. A megaprim someone else made is not exportable
 in Aurora, where the Legacy Viewer exports it: Aurora is stricter there
 (`build/export/rights.rs`).
 
-**`AURORA_DEMO_WORN=1|animated|menu|edit|move|freeze|inspect|detach-delete|detach-delete-confirm|derender-part|inventory|library|sound|temporary|temporary-detach|temporary-drop`** — our avatar wears on its
+**`AURORA_DEMO_WORN=1|animated|menu|edit|move|freeze|freeze-other|inspect|detach-delete|detach-delete-confirm|derender-part|inventory|library|sound|temporary|temporary-detach|temporary-drop`** — our avatar wears on its
 back (Spine point) a two-prim object, touchable, modifiable, linked to an
 inventory item ("Demo backpack", in the current outfit). No
 access to a grid.
@@ -4344,6 +4344,21 @@ access to a grid.
   the same pose (LLSelectMgr::pauseAssociatedAvatars). The log writes
   `demo worn freeze: frame … paused=… head=…` at frames 690, 720, 900,
   1099, 1130 and 1200: the head stays put between 720 and 1099.
+- `freeze-other`: the same backpack on the chest of the resident nearest
+  to us, who dances from frame 600. At 700 the backpack is selected as a
+  right click on it selects it for its menu (the menu itself is not drawn,
+  so the step does not depend on where the camera finds the resident); at
+  740 Inspect opens on it and that selection goes, as when the menu
+  closes; the Inspect window closes at 1000. That resident stands still
+  from 700 to 999, held by the menu's selection then by the Inspect
+  window, on our screen only; our avatar is not paused. Add
+  `AURORA_DEMO_CROWD=6`: the demo's own residents can be grey silhouettes,
+  which show no attachment. The log writes
+  `demo worn freeze-other: frame … paused=… ours_paused=… selection=… inspect=… head=…`
+  at frames 690, 720, 900, 999, 1030 and 1100: the head stays put between
+  720 and 999, and moves again at 1030. To try the right click by hand,
+  launch with the same variables and right-click the purple box on the
+  dancing resident.
 
 The steps are counted in frames: capture with `AURORA_FPS_LIMIT=60`,
 around frames 720 (menu), 770 (edit, inspect), 850 (move), 680, 800,
@@ -7553,7 +7568,7 @@ both open states and the selection count. Capture at frame 620.
     (`demo arrival: all …`), when the animations arrived (`demo arrival:
     animations …`), when what the avatars wear showed (`demo arrival: worn
     …`, built and textured), then the requests and megabytes served (`demo arrival:
-    done`). The `texture load:` line gives the decodes and their CPU.
+    done`). The `texture load:` line gives the decodes and their cumulative elapsed times.
   - A run lasts about 20 s at 200 ms; to compare two builds, alternate
     their runs (see [Profiling](#profiling)).
 
@@ -8125,6 +8140,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
+| `AURORA_DEMO_CACHE_MOVE=<folder>` | At frame 600, that folder chosen as the cache's: the "cache will be moved" notice and the pending folder in Preferences; that scripted choice is never saved |
 | `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else as a spinner in the navigation bar |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
@@ -8180,7 +8196,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
-| `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
+| `AURORA_DEMO_SAFE_GRAPHICS=offer\|active\|asked\|older\|unread\|not-kept` | The safe graphics card on the login screen |
 | `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality is off" card on the login screen |
 | `AURORA_DEMO_VR_START_CRASH=1` | With `--vr`: a start that dies where the VR runtime opens the graphics card, then the next start without VR |
 | `AURORA_DEMO_CAMERA_LIMITS=1` | The "Camera limits are back on" card on the login screen |
@@ -10106,6 +10122,28 @@ Viewer's upload window.
   `d0d0a111-…0100`, the demo animation playing). Prefer J1 to J2 in automated runs:
   J2 copies to the clipboard of the PC. Capture after frame 1000 when names
   are asked (3 s).
+- **`AURORA_DEMO_CACHE_MOVE=<folder>`** (#3239): at frame 600 Preferences
+  open and `<folder>` is chosen as the cache's folder, as the folder dialog of
+  Network and cache › Location would choose it. A modal says the cache will
+  be moved there after a restart (Firestorm's and Alchemy's
+  `CacheWillBeMoved`); after its OK, the Location row shows the new folder
+  with "Moves here when you restart Aurora", and the folder still in use, in
+  the warning colour, and the footer reads "The cache folder changes when
+  you restart Aurora". Combine with
+  `AURORA_DEMO_OPTIONS=network:search=cache` to have the row in view; the
+  notice's OK is pressed for you at frame 1200: capture at 900 for the
+  notice, at 1500 for the row. The scripted choice alone is never saved: at
+  the launch, before anything of the demo changes the settings, the viewer
+  holds the location the settings file has, and every save of the run
+  writes it in place of `<folder>`, even after Debug Settings, a backup
+  restored or Reset everything replaced the settings
+  (`cache_location::ScriptedHold`; Reset everything leaves the scripted
+  choice in place). The scripted choice is told apart by where it came
+  from, not by its path: a folder chosen by hand in the same run, `<folder>`
+  itself included, or "Default folder", is an ordinary Preferences change
+  and is saved like any other, in the demo's settings shared by every
+  worktree, as before. Once another folder is picked, `<folder>` coming back
+  without a pick (an undo, Debug Settings) is held again.
 - **`AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]`**: opens the preferences
   on a page by its name (`aurora`, `graphics`, `camera`, `avatars`, `chat`,
   `sound`, `media`, `privacy`, `layout`, `appearance`, `accessibility`,
@@ -11022,7 +11060,10 @@ Viewer's upload window.
   `| Window | answering again 3 s before the end, after not answering for about 8 s |`
   (the seconds may differ by one; where no watcher sees the end, as on
   Linux, the end is the last sign of life and the row says
-  `0 s before the end`). `start-hang` stops the start just before the
+  `0 s before the end`), then a `### Stack` section that opens with "At
+  the freeze the window came out of before the end (Window row): what
+  held it." and the main thread's frames, and the render thread's.
+  `start-hang` stops the start just before the
   renderer is made, its window never shown: 10 s later the watchdog saves
   the stacks (90 s for a real start), and 14 s in the process ends itself
   with exit code 1. The report holds `| Window | never shown |`,
@@ -11401,16 +11442,37 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `AURORA_DEMO_CRASH=freeze`, the report then says
   `| Overlay hooks | Discord (in-game overlay or Go Live capture), DiscordHook64.dll |`
   (#1342). Nothing is injected: the image is not touched.
-- **`AURORA_DEMO_SAFE_GRAPHICS=offer|active`**, with `AURORA_DEMO=1` and
+- **`AURORA_DEMO_SAFE_GRAPHICS=offer|active|asked|older|unread|not-kept`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_LOGIN=cards` or `empty`: the login screen's safe graphics
   card, above the driver warning. `offer` is what a start after a GPU stall,
   a device loss or a frozen window shows ("Use the safe graphics" applies the
-  Potato level and keeps the level's values in `graphics-before-safe.json`
-  of the profile folder; "Keep my settings" hides it); `active` is what
+  Potato level and keeps the level's values, with the Weather quality and
+  the saved profile it changes, in `graphics-before-safe.json` of the
+  profile folder; "Keep my settings" hides it), unless the Potato level
+  would change nothing of the settings: then no offer, but the way back if
+  settings are kept aside, else no card (the demo's values show their card
+  whatever the settings; a Use on such settings, here or after the level
+  was set to Potato in Preferences, writes nothing and leaves the way back
+  or no card); `active` is what
   shows while those values are kept ("Restore my graphics" puts them back,
-  "Keep the safe graphics" drops them). Without the variable the real state
-  is shown: the crash root's `gpu-trouble` mark, consumed at start, or the
-  file kept aside.
+  "Keep the safe graphics" drops them); `asked` is the same card after a
+  start with `--safe` (README, *Command line*), which says so; `older` is
+  the same card when the safe graphics forced (`--safe`, a second GPU loss)
+  could not keep the current settings aside over older ones, which stay:
+  it says Restore gives back those older settings, at the next starts too
+  (`graphics-before-safe.older`, beside the file, until it is replaced,
+  restored or dropped); `unread` is the card after a Restore that could
+  not read the file (held by another program, or written by a later
+  version): nothing changed, the file stays, and Restore can be tried
+  again; `not-kept` is the card when the safe graphics forced could not
+  keep the settings aside and none were kept before: the Potato level is
+  on, with nothing to restore and no offer, and "Keep the safe graphics"
+  only hides it. Without the
+  variable the real state is shown: the crash root's `gpu-trouble` mark,
+  consumed at start, the file kept aside, or `--safe`. `--safe` itself works
+  in demo too: it really applies the Potato level and keeps the values
+  aside, in the demo's settings shared by every worktree, so restore them
+  from the card before closing.
 - **`AURORA_DEMO_SOFTWARE_GPU=<case>`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_LOGIN=cards` or `empty`: as if a software renderer (Mesa's
   llvmpipe) drew in place of a graphics card (#3740), whatever card draws:
@@ -15637,10 +15699,12 @@ What the inventory must show with these scenarios:
 | `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_UI_STEADY=0` or `alt` | The interface's lookups as before: the friends list walked whole for each avatar, each mini-map gathering the avatars for itself |
 | `AURORA_UI_LAYERS=all` | Every layer egui made for a tooltip or popup kept and walked, as before, instead of forgotten once not shown |
-| `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
+| `AURORA_J2K=openjpeg` | Textures decoded by OpenJPEG instead of pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
 | `AURORA_TEXTURE_BC7_CACHE=0` | BC7 without its disk cache |
+| `AURORA_TEXTURE_BC7_ORDER=arrival` or `initial` | Compare cached texture read order |
+| `AURORA_TEXTURE_FETCH_RANK=cycle` | Reprioritize downloads only on completed usage passes |
 | `AURORA_RENDER_THREAD=0` | Frames drawn on the main thread |
 | `AURORA_FRAME_PACING=0\|always` | No frame pacing (the input waits in the frame queue when the GPU sets the pace), or the wait on every frame (0.8.4) |
 | `AURORA_FG_PACING=0` | DLSS frame generation on Linux (`dlss` feature): no pace before the input. With it, while sl-ngx's presenter sets the pace (frames wait for it, it neither idles nor waits on the GPU), the next frame reads its input once the presenter has taken the frame before, instead of waiting a presenter period behind it with stale input; counted in the profile's `pace`, and its numbers in the log every 600 generations. Needs an sl-ngx with `slngxPresenterPace` |
@@ -15662,6 +15726,7 @@ What the inventory must show with these scenarios:
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` | wgpu validation layers |
+| `AURORA_GPU_DEVICE_FAULT=0` | Opens the graphics card without the driver's fault report (`VK_EXT_device_fault`) |
 | `AURORA_VULKAN_LAYERS=keep` | Loads the third-party Vulkan layers the viewer keeps out (Overwolf's, and the other overlays' unless allowed in Preferences) |
 | `AURORA_VULKAN_DRIVERS=keep` | Loads Dozen (Vulkan on Direct3D 12) when installed, which the viewer keeps out |
 | `AURORA_GPU=<number>`, `<name>` or `auto` | The GPU to draw with for this launch, over Preferences › Graphics |
@@ -16338,6 +16403,24 @@ What the inventory must show with these scenarios:
   dedicated card that cannot present). The list of that choice comes from
   the renderer's own list as soon as it is created, so the login screen has
   it too.
+- **`AURORA_GPU_DEVICE_FAULT=0`**: the card is opened without the
+  driver's fault report, which is otherwise asked for wherever the driver
+  offers `VK_EXT_device_fault` and its `deviceFault` feature (never the
+  vendor's binary dump). The log says which at each start (`Driver fault
+  report: asked for; no loss`, `not offered by the driver`, `offered by the
+  driver, not asked for`, or `asked for; not readable after a loss` when
+  the fence that confirms a loss could not be made). A device that does not open with it opens
+  without it, the log saying why, before anything else is given up (frame
+  generation's second queue, DLSS in VR, ray queries). After a real loss
+  (`AURORA_DEMO_GPU_HANG`, which resets the GPU for every program: run it
+  where nothing else uses the card) the log has `Driver fault report after
+  the loss: …`, the crash report a **Driver fault report** row, and, once
+  the report was asked for and read, the session's crash folder
+  `gpu-device-fault-private.txt` with the addresses and the driver's text.
+  A simulated loss (`AURORA_DEMO_GPU_LOST`) reads nothing: the row says
+  `not read: the loss was simulated` where the report was asked for, and
+  keeps `not offered by the driver` or `offered by the driver, not asked
+  for` otherwise.
 - **`AURORA_GPU_START_FAIL=1`**: the renderer is not created, as when no
   adapter can present or Vulkan is missing. Before #894's follow-up the
   viewer exited silently in that case, its window still hidden (no crash
@@ -16509,9 +16592,12 @@ What the inventory must show with these scenarios:
   map is taken as n MB (`aurora-render/src/vram.rs`, `mappable_mb`). A
   discrete GPU with no Resizable BAR gives the CPU a window of about
   256 MB, shared by every program that draws; under 1024 MB the viewer
-  keeps its staging pool to 64 MB (2 × 32 MB instead of 8 × 32 MB; an
-  integrated GPU or a card under 4 GB keeps its 4 × 16 MB). 246 is the figure of an NVIDIA card without Resizable
-  BAR. The log line `staging pool: … MB in … MB chunks (mappable video memory: …)` says
+  keeps its staging pool to 64 MB. The 32 and 28 MB buffers each fit a
+  2048² RGBA mip chain. Two 2 MB buffers can take smaller uploads while
+  both large ones are in flight. Only the largest accepts a single region
+  over 28 MB. An integrated GPU or a card under 4 GB keeps its 4 × 16 MB.
+  246 is the figure of an NVIDIA card without Resizable BAR.
+  The log line `staging pool: … MB, largest chunk … MB (mappable video memory: …)` says
   which pool was made; on Linux with an NVIDIA card,
   `nvidia-smi -q` (`BAR1 Memory Usage`) shows what the viewer takes of
   the window, before and after.
@@ -18296,53 +18382,34 @@ What the inventory must show with these scenarios:
   the screen under the window and its refresh rate at each change
   (`screen under the window: \\.\DISPLAY2, 144 Hz`); `present=` and
   `screen_hz=` appear in the `perf settings` line.
-- **`AURORA_J2K=openjpeg|aurora-j2k`**: the textures are decoded by pnj2k
-  (the codec of the Alchemy viewer) unless this names another decoder, to
-  compare them on the same place: the image, and the decode time of the
-  `texture load:` line. `openjpeg`: every JPEG2000 texture by OpenJPEG, as
-  before the Rust decoders; `aurora-j2k`: by the Rust decoder of the
-  workspace that came before pnj2k (a port of neo-j2k, with OpenJPEG's
-  pixels), until the grid has validated pnj2k. Without it, OpenJPEG only
-  takes what pnj2k refuses (the log then has `pnj2k: …; decoding with
-  OpenJPEG` at the debug level, target `aurora_assets::j2k`). pnj2k's lossy
-  samples are one value off OpenJPEG's in about half a percent of them,
-  never more (`aurora-assets/examples/pnj2k_diff.rs` draws where);
-  `aurora-j2k` has OpenJPEG's pixels on x86-64 (on Apple Silicon
-  OpenJPEG's own lossy pixels can be one unit off in a few places). A
-  texture whose download is still partial can be finer with either Rust
-  decoder than with OpenJPEG, which drops the code-blocks of the packet the
-  bytes end in. Offline, `cargo run -p aurora-j2k --example pnj2k_compare --
-  [<folder>] [--firestorm <texturecache>] [--cuts N] [--bench]` compares
-  the three (folders of `.j2c`, or a Firestorm texture cache read where it
-  is; textures named by a tag, never their asset id) and `aurora-assets`'
-  `pnj2k_diff` draws where pnj2k and OpenJPEG differ; on a
-  folder of `.j2c` files (a demo cache's `tex`, never the sealed store):
-  `cargo run --release -p aurora-j2k --example j2k_compare -- <folder>
-  [--sample N] [--cuts N] [--bench]` decodes every file with both, whole at
-  each reduce level and cut at N places, counts the decodes that are
-  identical and lists any that are not, and with `--bench` times both on
-  one thread by size and level (a round times each decoder in turn and the
-  best of each is kept: `--rounds N`).
-- **`AURORA_J2K_THREADS=<n>`**: a texture of 512 x 512 pixels or more at
-  the decoded level is decoded by the thread that has its job and by the
-  threads of the background pool that have none at that moment, `n` at most
-  in all (16 without the variable; `1`: one thread a texture, as before).
-  pnj2k spreads every decode and encode over one pool of its own, shared by
-  them all as the Alchemy viewer shares its own (`alimagej2crs.cpp`,
-  `PoolShare`): each takes the pool's threads divided among the decodes
-  running, at least two and `n` at most, and pnj2k hands them work only for
-  tiles with enough to repay them; the decoding thread works too and waits
-  on its own, never on the pool. `aurora-j2k` (`AURORA_J2K=aurora-j2k`)
-  lends the idle threads of the background pool instead, and asks for no
-  help while that pool has as many jobs as threads, or more (an arrival in
-  a busy place). The pixels are the same whatever the number;
-  what changes is the decode time of a large texture that arrives alone
-  (the `texture load:` line). Offline,
-  `j2k_compare … --bench --threads T` also times each decode with T
-  threads lent by an idle pool, next to its time on one, and compares the
-  decodes made with them; with `--busy` the threads never come (a pool
-  with no idle thread: what offering the work costs), and `--retain MB`
-  sets the working memory the bench's decoder keeps between two decodes.
+- **`AURORA_J2K=openjpeg`**: every JPEG2000 texture is decoded by
+  OpenJPEG, as before pnj2k (the codec of the Alchemy viewer), to compare
+  them on the same place: the image, and the decode time of the
+  `texture load:` line. Without it, OpenJPEG only takes what pnj2k refuses
+  (the log then has `pnj2k: …; decoding with OpenJPEG` at the debug level,
+  target `aurora_assets::j2k`). pnj2k's lossy samples are one value off
+  OpenJPEG's in about half a percent of them, never more; offline,
+  `aurora-assets`' `pnj2k_diff` draws where (folders of `.j2c`, or a
+  Firestorm texture cache read where it is; textures named by a tag, never
+  their asset id). A texture whose download is still partial can be finer
+  with pnj2k than with OpenJPEG, which drops the code-blocks of the packet
+  the bytes end in.
+- **`AURORA_J2K_THREADS=<n>`**: pnj2k spreads every decode and encode over
+  one pool of its own, shared by them all as the Alchemy viewer shares its
+  own (`alimagej2crs.cpp`, `PoolShare`): each takes the pool's threads
+  divided among the decodes running, at least two and `n` at most (16
+  without the variable; `1`: every decode on its caller's thread alone),
+  and pnj2k hands them work only for tiles with enough to repay them; the
+  decoding thread works too and waits on its own, never on the pool. The
+  pixels are the same whatever the number; what changes is the decode time
+  of a large texture that arrives alone (the `texture load:` line).
+- **`AURORA_TEXTURE_BC7_ORDER=arrival`** keeps cache reads in submission
+  order. `initial` sorts ordinary BC7 requests by visible demand once.
+  By default the streamer also revisits pending reads in large batches.
+  Compare a second run of `AURORA_DEMO_STREAM` with the same J2C files.
+- **`AURORA_TEXTURE_FETCH_RANK=cycle`** disables early promotion of
+  downloads for newly visible placeholders. Compare first pixels with
+  `AURORA_DEMO_STREAM` and its local server (`net=`).
 - **`AURORA_TEXTURE_BC7_CACHE=0`**: the textures compressed to BC7 are
   neither written to the disk cache (`cache\tex\<id>.bc7`) nor read back:
   each texture is decoded from its JPEG2000 as on a first visit, to measure
@@ -18972,6 +19039,44 @@ every face: drawn (`[fi tex … rgba … legacy / glTF alpha mode, cutoff …
 tex alpha … -> Pass]`) or `left out` with its reason. To check a change of
 these lines, stand the demo avatar near the crowd (`AURORA_DEMO_POS`) and
 grep the session log for `prim ` and `left out`.
+
+## Build and test internals
+
+These variables are set by the build scripts, the build gate or the tests
+themselves: none of them is a test setting to choose by hand.
+
+| Variable | Effect |
+|---|---|
+| `AURORA_BUILD_SLOTS=<n>` | Builds of the viewer crate that may run at once on the PC (default 2), for the build gate and `check.ps1` |
+| `AURORA_GATE_NEXT=<path>` | The compiler wrapper the build gate hands over to (sccache), written by the scripts in `.cargo/config.toml` |
+| `AURORA_COMPILED_VERSION`, `AURORA_LOGIN_VERSION`, `AURORA_BUILD_COMMIT`, `AURORA_UPDATE_TEST_BUILD` | Compile-time values written by `aurora-version`'s build script |
+| `AURORA_BUILD_PROFILE` | Compile-time build profile written by `aurora-viewer`'s build script |
+| `AURORA_TEST_CRASH_ALONE`, `AURORA_TEST_END_ALONE`, `AURORA_TEST_FRENCH_OFFER_ALONE`, `AURORA_TEST_SCRIPT_SEARCH_LANGUAGES_ALONE` | Set by a unit test on the test process it starts to run itself alone |
+
+### Details
+
+- **`AURORA_BUILD_SLOTS`** is the human's setting (AGENTS.md, section 5,
+  "Build slots"); never change it for a test.
+- **`AURORA_GATE_NEXT`** is part of `<project folder>\.cargo\config.toml`,
+  which the scripts write: do not set it, nor change that file.
+- **The compile-time values** are `cargo:rustc-env` lines, read with `env!`:
+  `AURORA_COMPILED_VERSION` is the version the viewer shows (from the Git tag
+  or `AURORA_VERSION_TAG`), `AURORA_LOGIN_VERSION` its four-number form for
+  the login, `AURORA_BUILD_COMMIT` the short commit, `AURORA_UPDATE_TEST_BUILD`
+  `1` for a binary built with `AURORA_UPDATE_TEST_VERSION`, and
+  `AURORA_BUILD_PROFILE` the name of the build folder (`debug`, `release`,
+  `ci`…) that ends the window title. Setting them in the environment changes
+  nothing. Their inputs are elsewhere: the profile is Cargo's build profile
+  (`--release`, `--profile ci`); `AURORA_VERSION_TAG` gives the version of a
+  source archive without Git, and in a Git checkout it must name the tag of
+  the checked-out commit, or the build stops; `AURORA_UPDATE_TEST_VERSION`
+  only builds the update test fixtures (a `dev` build without
+  `AURORA_VERSION_TAG`, refused otherwise), whose binaries refuse a normal
+  start.
+- **The `AURORA_TEST_…_ALONE` variables** mark a test that runs again in a
+  process of its own (a fatal signal, the end of `main`, a language or a
+  layout chosen for the whole process): the outer test sets it on the child
+  and reads its result.
 
 ## Profiling
 
@@ -19615,10 +19720,13 @@ line gives:
   coarser level and those whose texture goes to BC7, and their number per
   reduction level (`discard 0..5`, 0 = full resolution); the megapixels
   decoded;
-- the CPU time of the decoding tasks, all threads added up, and its
-  breakdown: `codec` (OpenJPEG), `convert` (32-bit planes to 8-bit pixels),
-  `rgba` (conversion to RGBA and alpha class), `mips`, `bc7` (BC7 encoding
-  and quality check), `staging` (picking mask and copy to staging memory);
+- `decode jobs` sums elapsed time across workers, including waits.
+  `codec` and `convert` cover JPEG2000 and conversion to 8-bit pixels.
+  `rgba`, `mips` and `bc7` cover expansion, alpha classification, filtering,
+  encoding and quality checks. `staging` includes the picking mask, cache
+  serialization, waiting for mapped space and the write lock, and the CPU
+  copy. GPU commands execute later. Compare pixel work per decoded
+  megapixel and staging per job at similar byte counts and concurrency.
 - the bytes downloaded and the number of responses, the successful and
   missed reads of the disk cache (JPEG2000 data), and the textures read
   back from the transcoded cache (`read as BC7 without a decode`): sent to
@@ -20336,7 +20444,7 @@ Human validation: enable the protection, exercise ordinary inventory/teleport of
 `fuzz/` feeds arbitrary bytes to the readers of data that any resident or
 simulator controls, the way the viewer calls them: JPEG2000 textures
 (`j2k`), the same decoded by OpenJPEG alone behind the viewer's checks
-(`openjpeg`: `j2k` reaches OpenJPEG only with what `aurora-j2k` refuses),
+(`openjpeg`: `j2k` reaches OpenJPEG only with what pnj2k refuses),
 mesh assets and their sections (`mesh`), animations (`anim`), LLSD
 in its three encodings and XML-RPC replies (`llsd`), GLTF materials and
 their per-face overrides (`material`), UDP packets with the object and

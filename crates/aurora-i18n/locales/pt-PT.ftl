@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## European Portuguese localization based on the draft by SmurfCat1234 (branch localization-review of their fork, Aurora-Viewer/Aurora-Viewer#4220).
 
 language-name = Português (Portugal)
@@ -7533,7 +7540,6 @@ login-camera-limits-title = Os limites da câmara estão de novo ativos
 login-camera-limits = Como no Legacy Viewer, a câmara volta a ficar dentro da distância de visão e para diante das paredes e dos objetos. Para voltar a desativar isto: Preferências › Câmara › Comportamento, «Câmara sem restrições» e «Desativar as colisões da câmara».
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Preferências da câmara
-ui-perf-downloaded = Transferido
 common-teleport-2 = Teleporte
 common-teleport-accepted = Teleporte aceite…
 world-mod-teleporting = A teleportar…
@@ -7626,7 +7632,6 @@ common-empty-trash = Esvaziar o Lixo
 ui-options-clear-cache = Limpar a cache
 ui-options-cache-folder = Localização
 ui-options-cache-folder-help = A pasta da cache. Uma nova pasta aplica-se no próximo arranque; a cache da antiga é então removida e transferida novamente conforme necessário.
-ui-options-cache-folder-next-start = No próximo arranque: { $path } (a cache atual será removida)
 ui-options-change-folder = Mudar de pasta
 ui-options-default-folder = Pasta predefinida
 ui-profile-real-life = Vida real
@@ -8822,7 +8827,6 @@ ui-bars-conversations-open = Abrir conversas
 ui-bars-conversations-no-nearby-flash = Não piscar para o chat local
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " não lidas)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB de memória de vídeo detetados" }
-ui-perf-active-queued = { $value0 }{ " ativos · " }{ $value1 }{ " em fila" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " céus · " }{ $value1 }{ " águas · " }{ $value2 }{ " ciclos diurnos" }
 ui-land-access-entries-imported = { $value0 }{ " entradas importadas." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " objeto(s) enviado(s) para o Lixo" }

@@ -3,12 +3,14 @@
 //   newview/llfloaterpreference.cpp, newview/llfloaterpreference.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/app_settings/settings.xml
+//   newview/app_settings/settings.xml,
+//   newview/skins/default/xui/en/panel_preferences_graphics1.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Beq Janus (FIRE-16728, focus point follows the pointer
-//     and focus lock; FIRE-32023, focus point shown) and Techwolf Lupindo
-//     (Phoenix, draw distance stepping)
+//     and focus lock; FIRE-32023, focus point shown), Techwolf Lupindo
+//     (Phoenix, draw distance stepping) and Whirly Fizzle (patch provided,
+//     FIRE-4460, glow toggle)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -845,7 +847,7 @@ fn quality(cx: &mut Cx) {
                 tr!("ui-options-preset-level-help"),
                 // a level writes the page's settings: they are the rows below
                 &Nothing,
-                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing),
+                |ui, s, st, _| preset_choice(ui, &p, s, st.ray_tracing, st.gpu_close_risk_until),
             );
         cx.link_as("graphics.saved_profiles").below().row_with(
             tr!("graphics-saved-title"),

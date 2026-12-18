@@ -9,8 +9,7 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The codestreams the pnj2k trial reads (`examples/pnj2k_compare.rs`,
-//! `aurora-assets/examples/pnj2k_encode.rs`): plain `.j2c` / `.j2k` files of
+//! The codestreams `pnj2k_diff` reads: plain `.j2c` / `.j2k` files of
 //! folders, or the textures of a Firestorm texture cache, read where they
 //! are. Aurora's own store is sealed and is never read here.
 //!

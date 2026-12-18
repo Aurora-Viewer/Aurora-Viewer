@@ -25,11 +25,16 @@
 //   newview/llvoavatarself.cpp, newview/llvoavatarself.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, COF version synced before a
+//     rebake) and Ansariel Hiller (FS:Ansariel, as a coroutine)
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llaisapi.cpp
 //     Copyright (C) 2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfloaterperms.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llpbrterrainfeatures.cpp
 //     Copyright (C) 2024, Linden Research, Inc.

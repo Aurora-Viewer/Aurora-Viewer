@@ -405,7 +405,8 @@ struct FetchQueue {
     heap: BinaryHeap<Node>,
     // JoinSet IDs distinguish concurrent attempts for the same key. Retain
     // only live owners, never a generation history of downloaded assets.
-    owners: HashMap<u64, tokio::task::Id>,
+    // The rank can change in flight. Only a retry needs the new value.
+    owners: HashMap<u64, (tokio::task::Id, f32)>,
     // No sleeping worker per failed request. Keep delayed requests indexed
     // both by deadline and by key for cancellation and priority changes.
     deadlines: std::collections::BTreeSet<(Deadline, u64)>,
@@ -430,13 +431,17 @@ impl FetchQueue {
             WorkerResult::Done(result) => result.key,
             WorkerResult::Retry(req, ..) => req.key,
         };
-        if self.owners.get(&key) != Some(&id) {
+        let std::collections::hash_map::Entry::Occupied(owner) = self.owners.entry(key) else {
+            return None;
+        };
+        if owner.get().0 != id {
             return None;
         }
-        self.owners.remove(&key);
+        let (_, priority) = owner.remove();
         match result {
             WorkerResult::Done(result) => Some(result),
-            WorkerResult::Retry(req, due, retry) => {
+            WorkerResult::Retry(mut req, due, retry) => {
+                req.priority = priority;
                 self.park(req, due, retry);
                 None
             }
@@ -493,14 +498,18 @@ impl FetchQueue {
         }
     }
 
-    /// New priority for a request still waiting (false when it is not).
+    /// New priority for a live request, including an attempt that may retry.
     fn reprioritise(&mut self, key: u64, priority: f32) -> bool {
         if let Some((_, r)) = self.delayed.get_mut(&key) {
             r.priority = priority;
             return true;
         }
         let Some(lane) = self.waiting.get(&key).map(|(r, _)| r.lane) else {
-            return false;
+            let Some((_, rank)) = self.owners.get_mut(&key) else {
+                return false;
+            };
+            *rank = priority;
+            return true;
         };
         let generation = self.insert_node(key, lane, priority);
         if let Some((r, g)) = self.waiting.get_mut(&key) {
@@ -612,8 +621,8 @@ impl Fetcher {
         let _ = self.tx.send(Msg::Request(r));
     }
 
-    /// Give a request still waiting for a slot another priority; nothing
-    /// happens once it is sent.
+    /// Update the rank for the next available slot. A transfer already
+    /// under way keeps running and uses the new rank if it needs a retry.
     pub fn reprioritise(&self, key: u64, priority: f32) {
         let _ = self.tx.send(Msg::Priority(key, priority));
     }
@@ -692,7 +701,7 @@ async fn dispatcher(
                             }
                         }
                         Err(error) => {
-                            queue.owners.retain(|_, id| *id != error.id());
+                            queue.owners.retain(|_, (id, _)| *id != error.id());
                             log::warn!("asset worker stopped unexpectedly");
                         }
                     }
@@ -724,7 +733,7 @@ async fn dispatcher(
             probe::http_waited(kind, waited);
         }
         let http = http.clone();
-        let key = req.key;
+        let (key, priority) = (req.key, req.priority);
         let stats = stats.clone();
         let paced = paced.clone();
         let worker = jobs.spawn(async move {
@@ -770,7 +779,7 @@ async fn dispatcher(
             }
             WorkerResult::Done(result)
         });
-        queue.owners.insert(key, worker.id());
+        queue.owners.insert(key, (worker.id(), priority));
     }
 }
 
@@ -1149,9 +1158,47 @@ mod tests {
         q.push(request(2, 50.0, Lane::Bulk));
         assert_eq!(q.len(), 3);
         assert_eq!(q.pop().map(|r| (r.key, r.priority)), Some((1, 100.0)));
-        // once sent, nothing more happens to it
+        // No queued request or active worker owns this key.
         assert!(!q.reprioritise(1, 1.0));
         assert_eq!(drain(&mut q), [2, 4]);
+    }
+
+    #[tokio::test]
+    async fn a_retry_uses_the_last_rank_received_in_flight_or_during_backoff() {
+        let worker = tokio::spawn(async {});
+        let now = Deadline::now();
+        let due = now + Duration::from_secs(2);
+        for (in_flight, parked, order) in [(8.0, None, [1, 2]), (2.0, None, [2, 1]), (8.0, Some(1.0), [2, 1])] {
+            let mut q = FetchQueue::default();
+            let sent = request(1, 1.0, Lane::Bulk);
+            q.owners.insert(sent.key, (worker.id(), sent.priority));
+            q.push(request(2, 5.0, Lane::Bulk));
+            q.apply(Msg::Priority(1, 10.0));
+            q.apply(Msg::Priority(1, in_flight));
+            assert_eq!(q.len(), 1);
+            assert!(q.finish(worker.id(), WorkerResult::Retry(sent, due, 1)).is_none());
+            assert!(q.owners.is_empty());
+            assert_eq!(q.due(now), Some(due));
+            assert_eq!(q.retries[&1], 1);
+            if let Some(priority) = parked {
+                q.apply(Msg::Priority(1, priority));
+            }
+            assert_eq!(q.due(due), None);
+            assert_eq!(drain(&mut q), order);
+        }
+    }
+
+    #[tokio::test]
+    async fn finishing_an_attempt_drops_its_rank() {
+        let mut q = FetchQueue::default();
+        let worker = tokio::spawn(async {});
+        q.owners.insert(1, (worker.id(), 1.0));
+        assert!(q.reprioritise(1, 8.0));
+        assert!(q.finish(worker.id(), WorkerResult::Done(FetchResult::cancelled(1))).is_some());
+        assert!(!q.reprioritise(1, 20.0));
+        assert!(q.owners.is_empty());
+        q.push(request(1, 1.0, Lane::Bulk));
+        assert_eq!(q.pop().unwrap().priority, 1.0);
     }
 
     #[tokio::test]
@@ -1161,20 +1208,24 @@ mod tests {
         let new = tokio::spawn(async {});
         let now = Deadline::now();
         let stale = || WorkerResult::Retry(request(7, 1.0, Lane::Bulk), now, 3);
-        q.owners.insert(7, old.id());
+        q.owners.insert(7, (old.id(), 1.0));
+        q.apply(Msg::Priority(7, 100.0));
         q.apply(Msg::Request(request(7, 8.0, Lane::Urgent)));
         assert!(q.finish(old.id(), stale()).is_none());
         assert_eq!(q.len(), 1);
         assert!(q.deadlines.is_empty() && q.retries.is_empty());
         let replacement = q.pop().unwrap();
         assert_eq!(replacement.lane, Lane::Urgent);
-        q.owners.insert(7, new.id());
+        assert_eq!(replacement.priority, 8.0);
+        q.owners.insert(7, (new.id(), replacement.priority));
+        q.apply(Msg::Priority(7, 9.0));
         assert!(q.finish(old.id(), WorkerResult::Done(FetchResult::cancelled(7))).is_none());
         let due = now + Duration::from_secs(2);
         q.finish(new.id(), WorkerResult::Retry(replacement, due, 1));
         q.finish(old.id(), stale());
         assert_eq!(q.due(now), Some(due));
         assert_eq!(q.retries[&7], 1);
+        assert_eq!(q.delayed[&7].1.priority, 9.0);
         assert!(q.owners.is_empty());
         assert!(q.cancel(7));
         q.finish(old.id(), stale());
