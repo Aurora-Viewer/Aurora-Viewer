@@ -55,8 +55,49 @@ pub struct Folder {
     pub library: bool,
 }
 
+/// A folder counts only once per category, per loader, during a login.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Handoff403 {
+    Seen,
+    Queued,
+    Recovered,
+}
+
+#[derive(Default)]
+pub(crate) struct Folder403s {
+    superseded: HashMap<Uuid, Handoff403>,
+    pub(super) current: HashSet<Uuid>,
+}
+
+impl Folder403s {
+    fn note_superseded(&mut self, id: Uuid, queued: bool) {
+        let state = self.superseded.entry(id).or_insert(Handoff403::Seen);
+        if queued && *state == Handoff403::Seen {
+            *state = Handoff403::Queued;
+        }
+    }
+
+    fn accepted(&mut self, id: Uuid) {
+        if let Some(state @ Handoff403::Queued) = self.superseded.get_mut(&id) {
+            *state = Handoff403::Recovered;
+        }
+    }
+
+    pub(super) fn summary(&self) -> String {
+        format!(
+            "{} superseded, {} queued, {} recovered, {} current",
+            self.superseded.len(),
+            self.superseded.values().filter(|state| **state != Handoff403::Seen).count(),
+            self.superseded.values().filter(|state| **state == Handoff403::Recovered).count(),
+            self.current.len(),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Inventory {
+    pub(crate) foreground_403s: Folder403s,
+    pub(crate) background_403s: Folder403s,
     /// Root/system lookups retained until the inventory changes.
     pub(crate) system_folders: system::Cache,
     /// Full-permission assets retained until the inventory changes.
@@ -372,6 +413,28 @@ impl Inventory {
         }
     }
 
+    /// Requeue an interrupted read without adding a second copy to either
+    /// foreground queue. A replay can arrive before the new read is sent.
+    pub(super) fn reroute_foreground_reads(&mut self, folders: Vec<Uuid>, refused: bool) {
+        let mut waiting: HashSet<_> = self
+            .queue
+            .iter()
+            .map(|(id, _)| *id)
+            .chain(self.held.iter().flatten().copied())
+            .collect();
+        for id in folders {
+            let before = self.queue.len() + self.held.as_ref().map_or(0, Vec::len);
+            if waiting.insert(id) {
+                self.failed(&[id]);
+                self.retry(id);
+            }
+            if refused {
+                self.foreground_403s
+                    .note_superseded(id, self.queue.len() + self.held.as_ref().map_or(0, Vec::len) > before);
+            }
+        }
+    }
+
     /// A shown folder keeps main's paced retry without bypassing background
     /// ownership. Other automatic producers still only request unknown folders.
     pub fn request_shown(&mut self, id: Uuid, now: std::time::Instant) {
@@ -470,6 +533,10 @@ impl Inventory {
                 f.items = item_ids;
                 f.state = FetchState::Fetched;
                 f.info.version = c.version;
+                if acknowledge {
+                    self.foreground_403s.accepted(c.folder_id);
+                    self.background_403s.accepted(c.folder_id);
+                }
             }
             self.retrying_folders.remove(&c.folder_id);
             // A folder that fits again (the resident split it, or a later read
