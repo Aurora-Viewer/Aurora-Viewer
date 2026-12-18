@@ -86,6 +86,8 @@ pub struct ScrollArea {
     enabled: Vec2b,
     salt: Option<IdSalt>,
     source: ScrollSource,
+    /// The caller set the offset of that axis for this pass.
+    offset_set: [bool; 2],
 }
 
 impl ScrollArea {
@@ -96,6 +98,7 @@ impl ScrollArea {
             enabled,
             salt: None,
             source: ScrollSource::default(),
+            offset_set: [false; 2],
         }
     }
 
@@ -153,16 +156,19 @@ impl ScrollArea {
     }
 
     pub fn scroll_offset(mut self, offset: Vec2) -> Self {
+        self.offset_set = [true; 2];
         self.inner = self.inner.scroll_offset(offset);
         self
     }
 
     pub fn vertical_scroll_offset(mut self, offset: f32) -> Self {
+        self.offset_set[1] = true;
         self.inner = self.inner.vertical_scroll_offset(offset);
         self
     }
 
     pub fn horizontal_scroll_offset(mut self, offset: f32) -> Self {
+        self.offset_set[0] = true;
         self.inner = self.inner.horizontal_scroll_offset(offset);
         self
     }
@@ -298,21 +304,43 @@ impl ScrollArea {
         });
 
         let offset = State::load(&ctx, id).map(|s| s.clamped_offset()).unwrap_or_default();
+        let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let mut bar = ctx.data(|d| d.get_temp::<Bar>(bar_key(id))).unwrap_or_default();
+        if bar.pass + 1 < pass {
+            // not shown for a while: no press, glide or geometry carries over
+            bar = Bar::default();
+        }
+        for d in 0..2 {
+            if self.offset_set[d] && bar.axes[d].drag.is_none() {
+                // the caller moves the list this pass (a row brought into
+                // view, an anchor kept in place): a glide gives way
+                bar.axes[d].glide = None;
+            }
+        }
         let targets = bar.drive(ui, id, &config, offset, interactive);
         let mut nudge = Vec2::ZERO;
         for d in 0..2 {
             let Some(target) = targets[d] else { continue };
-            if !self.enabled[d] || (target - offset[d]).abs() < 1e-3 {
+            if !self.enabled[d] || target == offset[d] || (self.offset_set[d] && bar.axes[d].drag.is_none()) {
                 continue;
             }
             nudge[d] = NUDGE;
-            inner = if d == 0 {
-                inner.horizontal_scroll_offset(target + NUDGE)
+            // at an end, past it: egui clamps the offset to the end exactly,
+            // which is what it compares to keep a list stuck to its bottom
+            let max = bar.axes[d].geom.map_or(f32::INFINITY, |g| g.max_offset);
+            let set = if target >= max - 0.5 {
+                max + 1.0
+            } else if target <= 0.5 {
+                -1.0
             } else {
-                inner.vertical_scroll_offset(target + NUDGE)
+                target + NUDGE
             };
-            bar.axes[d].expect = Some(target);
+            inner = if d == 0 {
+                inner.horizontal_scroll_offset(set)
+            } else {
+                inner.vertical_scroll_offset(set)
+            };
+            bar.axes[d].expect = Some(target.clamp(0.0, max));
         }
         if nudge != Vec2::ZERO {
             // the explicit scroll lands at once, not in egui's animation
@@ -406,12 +434,18 @@ impl Prepared {
         debug_assert_eq!(out.id, self.id, "the id egui gave the scroll area");
         let ctx = ui.ctx().clone();
         let mut bar = ctx.data(|d| d.get_temp::<Bar>(bar_key(self.id))).unwrap_or_default();
+        bar.pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         let offset = out.state.clamped_offset();
         let view = out.inner_rect.size();
         for d in 0..2 {
             bar.overflow[d] = self.enabled[d] && out.content_size[d] > view[d] + 0.5;
             // egui's bar of this pass: where it is, whether it shows
             let strip = ctx.viewport(|vp| vp.this_pass.widgets.get(self.id.with(d)).map(|w| w.rect));
+            // never over the content, also while egui's strip opens or closes
+            let strip = strip.map(|mut r| {
+                r.min[1 - d] = r.min[1 - d].max(out.inner_rect.max[1 - d]);
+                r
+            });
             let Some(strip) = strip.filter(|r| r.is_positive()) else {
                 // a press on the bar ends with it
                 bar.axes[d] = Axis::default();
@@ -437,13 +471,15 @@ impl Prepared {
                 min_len: ui.spacing().scroll.handle_min_length,
             };
             bar.axes[d].geom = Some(geom);
+            // as egui's bar: not a keyboard focus stop
             let sense = if self.interactive {
-                Sense::click_and_drag()
+                Sense::CLICK | Sense::DRAG
             } else {
                 Sense::hover()
             };
             let response = ui.interact(strip, bar_id(self.id, d), sense);
-            paint_bar(ui, &self.config, d, &geom, &bar.axes[d], offset[d], &response);
+            response.widget_info(|| egui::WidgetInfo::new(egui::Role::ScrollBar));
+            paint_bar(ui, &self.config, d, &geom, &bar.axes[d], offset[d], &response, self.interactive);
         }
         autoscroll(ui, self.id, &self.config, &mut bar, out.inner_rect);
         ctx.data_mut(|d| d.insert_temp(bar_key(self.id), bar));
@@ -464,6 +500,8 @@ struct Bar {
     axes: [Axis; 2],
     /// The content overflows on that axis (the last pass).
     overflow: [bool; 2],
+    /// The last pass the area was shown in.
+    pass: u64,
 }
 
 /// One bar.
@@ -532,6 +570,9 @@ struct Glide {
 /// The handle's span along the track for `offset`, out of a scroll range of
 /// `content` (`max_offset` the largest offset).
 fn handle_span(geom: &Geom, d: usize, content: f32, max_offset: f32, offset: f32) -> Rangef {
+    // (an offset past the range: a steady drag's range kept from the press
+    // while the list grew)
+    let offset = offset.clamp(0.0, max_offset.max(0.0));
     let track = geom.track.min[d]..=geom.track.max[d];
     let track_len = geom.track.size()[d].max(0.0);
     let from_content = |c: f32| egui::emath::remap_clamp(c, 0.0..=content.max(1.0), track.clone());
@@ -554,22 +595,38 @@ impl Bar {
     /// content is laid out.
     fn drive(&mut self, ui: &Ui, id: Id, config: &Config, offset: Vec2, interactive: bool) -> [Option<f32>; 2] {
         let ctx = ui.ctx();
-        let (now, shift) = ui.input(|i| (i.time, i.modifiers.shift_only()));
+        let (now, shift, wheel) = ui.input(|i| {
+            (
+                i.time,
+                i.modifiers.shift_only(),
+                i.smooth_scroll_delta != Vec2::ZERO || i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })),
+            )
+        });
         let animation = ui.style().scroll_animation;
         let mut targets = [None, None];
         for d in 0..2 {
             let axis = &mut self.axes[d];
             let Some(geom) = axis.geom else { continue };
             let current = offset[d];
-            if axis.expect.is_some_and(|e| (current - e).abs() > 1.0) {
-                axis.glide = None;
+            if let Some(expected) = axis.expect
+                && (current - expected).abs() > 1.0
+            {
+                if wheel {
+                    // the wheel takes over
+                    axis.glide = None;
+                } else if let Some(glide) = &mut axis.glide {
+                    // the content kept its rows in place (rows above measured,
+                    // a row arrived): the glide moves with them
+                    let moved = current - expected;
+                    glide.from += moved;
+                    glide.to = (glide.to + moved).clamp(0.0, geom.max_offset);
+                }
             }
             axis.expect = None;
             let response = if interactive { ctx.read_response(bar_id(id, d)) } else { None };
-            let pressed = response
-                .filter(|r| r.is_pointer_button_down_on())
-                .and_then(|r| r.interact_pointer_pos())
-                .map(|p| p[d]);
+            // (also a press released in the same pass: a tap, a quick click
+            // at a low frame rate)
+            let pressed = response.and_then(|r| r.interact_pointer_pos()).map(|p| p[d]);
             let mut step = |axis: &mut Axis, delta: f32| {
                 let from = axis.glide.map_or(current, |g| g.to);
                 let to = (from + delta).clamp(0.0, geom.max_offset);
@@ -672,6 +729,10 @@ impl Bar {
                             let to = (current + (p - drag.last) * per_point).clamp(0.0, range_max);
                             drag.grab = p - handle(drag.range, to).min;
                             to
+                        } else if travel > 0.0 && p - drag.grab >= geom.track.min[d] + travel - 0.5 {
+                            // the handle held at the end follows the end of a list
+                            // that grows (chat stays stuck to its bottom)
+                            geom.max_offset
                         } else if travel > 0.0 {
                             egui::emath::remap_clamp(p - drag.grab, geom.track.min[d]..=(geom.track.min[d] + travel), 0.0..=range_max)
                         } else {
@@ -714,7 +775,8 @@ impl Bar {
 /// Paint one bar: the track, the handle and the arrow buttons, in the
 /// theme's widget colours (the bar as egui drew it) or the high-visibility
 /// look.
-fn paint_bar(ui: &Ui, config: &Config, d: usize, geom: &Geom, axis: &Axis, offset: f32, response: &egui::Response) {
+#[expect(clippy::too_many_arguments)]
+fn paint_bar(ui: &Ui, config: &Config, d: usize, geom: &Geom, axis: &Axis, offset: f32, response: &egui::Response, interactive: bool) {
     let range = axis.drag.map_or((geom.content, geom.max_offset), |g| g.range);
     let span = handle_span(geom, d, range.0, range.1, offset);
     let cross = geom.strip.min[1 - d]..=geom.strip.max[1 - d];
@@ -723,8 +785,9 @@ fn paint_bar(ui: &Ui, config: &Config, d: usize, geom: &Geom, axis: &Axis, offse
     } else {
         Rect::from_x_y_ranges(cross.clone(), span)
     };
-    let pointer = response.hover_pos();
-    let pressed = response.is_pointer_button_down_on();
+    // a bar that takes no press keeps its colours at rest, as egui's
+    let pointer = response.hover_pos().filter(|_| interactive);
+    let pressed = interactive && response.is_pointer_button_down_on();
     let dragging = axis.drag.is_some();
     let hovering = pointer.is_some_and(|p| handle.contains(p));
     let visuals = ui.visuals();
@@ -955,10 +1018,11 @@ fn autoscroll(ui: &Ui, id: Id, config: &Config, bar: &mut Bar, inner: Rect) {
     let ctx = ui.ctx();
     let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let key = autoscroll_key(ctx.viewport_id());
-    let (pressed, released, focused, screen, now) = ui.input(|i| {
+    let (pressed, released, down, focused, screen, now) = ui.input(|i| {
         (
             i.pointer.button_pressed(PointerButton::Middle),
             i.pointer.button_released(PointerButton::Middle),
+            i.pointer.button_down(PointerButton::Middle),
             i.focused,
             i.pointer.latest_pos(),
             i.time,
@@ -995,7 +1059,9 @@ fn autoscroll(ui: &Ui, id: Id, config: &Config, bar: &mut Bar, inner: Rect) {
                     seen: pass,
                     anchor: p,
                     started: now,
-                    latched: false,
+                    // pressed and released in the same pass (a tap, a quick
+                    // click at a low frame rate): a click in place
+                    latched: released,
                 });
                 auto.ended_by_input = false;
             }
@@ -1008,12 +1074,17 @@ fn autoscroll(ui: &Ui, id: Id, config: &Config, bar: &mut Bar, inner: Rect) {
             // when the pointer goes over another window or the world, leaves
             // the viewer, or the viewer loses the focus
             let away = !focused || screen.is_none_or(|p| !on_own_layer(p));
+            // held, it lasts while the button is down: a release the viewer
+            // never saw (the focus went elsewhere) ends it too
+            let let_go = !run.latched && !down && !released;
             let stop = !enabled
                 || lost
                 || stopped
                 || auto.ended_by_input
                 || !movable.iter().any(|m| *m)
                 || (run.latched && away)
+                || !focused
+                || let_go
                 || (!run.latched && released && (moved || now - run.started > 0.5));
             if stop {
                 auto.run = None;
@@ -1061,6 +1132,10 @@ impl egui::Plugin for Plugin {
         let key = autoscroll_key(input.viewport_id);
         ctx.data_mut(|d| {
             let auto = d.get_temp_mut_or_default::<Autoscroll>(key);
+            if !input.focused {
+                // a release that goes to another window never comes back
+                auto.swallowed = [false; 5];
+            }
             let live = auto.run.filter(|r| r.seen + 2 >= pass);
             if live.is_none() && !auto.swallowed.iter().any(|s| *s) {
                 return;
@@ -1071,6 +1146,12 @@ impl egui::Plugin for Plugin {
                     auto.ended_by_input = true;
                     auto.swallowed[*button as usize] = true;
                     false
+                }
+                egui::Event::PointerButton { button, pressed: true, .. } if auto.swallowed[*button as usize] => {
+                    // the release of the swallowed press was lost: this press
+                    // and its release are the user's
+                    auto.swallowed[*button as usize] = false;
+                    true
                 }
                 egui::Event::PointerButton {
                     button, pressed: false, ..

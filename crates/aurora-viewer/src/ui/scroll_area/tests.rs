@@ -68,6 +68,7 @@ fn list(ui: &mut egui::Ui, b: &Bench, clicks: &mut usize) -> (egui::Rect, f32) {
                 }
             }
         });
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("bench list id"), out.id));
     (out.inner_rect, out.state.clamped_offset().y)
 }
 
@@ -549,4 +550,80 @@ fn only_aurora_paints_the_bar() {
     b.idle(1);
     let strip = egui::Rect::from_x_y_ranges(b.inner.right()..=b.inner.right() + 40.0, b.inner.y_range());
     assert_eq!(painted_in(&b.shapes, strip), 2, "a track and a handle");
+}
+
+impl Bench {
+    /// A press and its release in one frame at `at` (a tap, a quick click
+    /// at a low frame rate).
+    fn tap(&mut self, button: egui::PointerButton, at: egui::Pos2) {
+        self.pointer = at;
+        self.frame(Vec::new());
+        let event = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: self.modifiers,
+        };
+        self.frame(vec![event(true), event(false)]);
+    }
+
+    fn list_id(&self) -> egui::Id {
+        self.ctx
+            .data(|d| d.get_temp::<egui::Id>(egui::Id::unique("bench list id")))
+            .expect("the list was shown")
+    }
+}
+
+/// A tap on the track pages, as a press held over frames does.
+#[test]
+fn a_tap_on_the_track_moves_a_page() {
+    let mut b = Bench::new(wide(), 100);
+    let at = egui::pos2(b.bar_x(), b.inner.bottom() - 4.0);
+    b.tap(egui::PointerButton::Primary, at);
+    b.idle(2);
+    assert_eq!(b.offset, VIEW - LINE);
+}
+
+/// A middle tap is a click in place: the auto-scroll goes on, and the next
+/// click ends it without clicking the row under it.
+#[test]
+fn a_middle_tap_starts_a_clicked_auto_scroll() {
+    let mut b = Bench::new(autoscroll(), 200);
+    b.tap(egui::PointerButton::Middle, egui::pos2(60.0, 60.0));
+    b.move_to(egui::pos2(60.0, 200.0), 5);
+    b.idle(5);
+    assert!(b.offset > 0.0, "it scrolls");
+    b.button(egui::PointerButton::Primary, true);
+    b.button(egui::PointerButton::Primary, false);
+    let stopped = b.offset;
+    b.idle(5);
+    assert_eq!(b.offset, stopped, "the click ended it");
+    assert_eq!(b.clicks, 0, "and clicked nothing");
+}
+
+/// The bar is no keyboard focus stop, as egui's was not.
+#[test]
+fn the_bar_is_no_tab_stop() {
+    let b = Bench::new(wide(), 100);
+    let bar = b.ctx.read_response(bar_id(b.list_id(), 1)).expect("the bar is shown");
+    assert!(bar.sense.senses_drag() && bar.sense.senses_click());
+    assert!(!bar.sense.is_focusable());
+}
+
+/// The handle held at the bottom of a list stuck to its bottom (chat) that
+/// grows follows the bottom, and the list stays stuck after the release.
+#[test]
+fn a_handle_held_at_the_bottom_of_a_growing_chat_keeps_it_stuck() {
+    let mut b = Bench::build(wide(), 60, |b| b.stick_to_bottom = true);
+    let bottom = b.inner.bottom() - 4.0;
+    b.pointer = egui::pos2(b.bar_x(), bottom);
+    b.frame(Vec::new());
+    b.button(egui::PointerButton::Primary, true);
+    b.move_to(egui::pos2(b.bar_x(), bottom + 2.0), 3);
+    b.rows = 80;
+    b.idle(3);
+    b.button(egui::PointerButton::Primary, false);
+    b.rows = 100;
+    b.idle(3);
+    assert_eq!(b.offset, 100.0 * ROWS_TALL - VIEW, "at the new bottom");
 }
