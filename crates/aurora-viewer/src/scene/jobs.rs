@@ -313,7 +313,7 @@ pub enum JobResult {
     TextureFailed {
         id: Uuid,
         /// A failed retry records the source before the frame gets the result.
-        rejection: Option<std::io::Result<std::path::PathBuf>>,
+        rejection: Option<super::textures::RejectedSource>,
     },
     /// A derived normal, fully prepared and staged on the worker. Its slot
     /// stays stable across progressive updates; epoch rejects old source jobs.
