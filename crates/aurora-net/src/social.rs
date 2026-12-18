@@ -33,12 +33,13 @@ pub struct GroupMembership {
     pub contribution: i32,
 }
 
-/// Largest mute list file accepted from the simulator. The longest entry
-/// line is about 300 bytes (`type id name|flags`, a by-name entry's name up
-/// to 254 bytes, the MuteName field), so 4 MiB holds about 14,000 of them:
-/// the viewer's MuteListLimit ceiling of 5000 at the longest names, and a
-/// list raised further by another viewer still loads.
-pub const MAX_MUTE_FILE: usize = 4 << 20;
+/// Largest mute list file accepted from the simulator. An avatar, object or
+/// group entry line (`type id name|flags`, names up to 63 bytes) is at most
+/// about 106 bytes, so 1 MiB holds about 9,900 of them, above the viewer's
+/// MuteListLimit ceiling of 5000. By-name entries typed by the user can have
+/// names up to 254 bytes (the MuteName field): a list made only of those
+/// fits about 3,500.
+pub const MAX_MUTE_FILE: usize = 1 << 20;
 
 /// Where the mute list came from (LLMuteList::EMuteListSource).
 #[derive(Debug, Clone, PartialEq)]

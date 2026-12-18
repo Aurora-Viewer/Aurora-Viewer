@@ -412,7 +412,11 @@ impl MuteList {
         if mute.kind == MuteType::Agent && mute.id == self.agent {
             return Err(AddError::Myself);
         }
-        if self.len() >= self.limit {
+        // A difference from LLMuteList::add, which checks the size before
+        // anything else: on a full list an existing entry can still block one
+        // more property (People › Blocked's checkboxes), as that adds no entry.
+        let existing = mute.kind != MuteType::ByName && self.mutes.contains_key(&mute.id);
+        if !existing && self.len() >= self.limit {
             return Err(AddError::Limit(self.limit));
         }
         if mute.kind == MuteType::ByName {
@@ -862,6 +866,12 @@ mod tests {
         fill(&mut m, 1000, MUTE_LIMIT_DEFAULT);
         assert!(matches!(m.add(agent(5000), 0), Err(AddError::Limit(1000))));
         assert!(AddError::Limit(1000).message().contains("1000"));
+        // an entry already on the full list can still block one more property
+        m.remove(&Uuid::from_u128(1000), "", flag::OBJECT_SOUNDS).expect("sounds unblocked");
+        assert!(!m.sounds_muted(&Uuid::from_u128(1000)));
+        assert!(m.add(agent(1000), flag::OBJECT_SOUNDS).is_ok());
+        assert!(m.sounds_muted(&Uuid::from_u128(1000)));
+        assert_eq!(m.len(), MUTE_LIMIT_DEFAULT);
         m.set_limit(1500);
         assert!(m.add(agent(5000), 0).is_ok());
         assert_eq!(m.len(), MUTE_LIMIT_DEFAULT + 1);
@@ -870,24 +880,23 @@ mod tests {
         assert_eq!(m.limit, 1500);
     }
 
-    /// A full list at the ceiling, every name as long as the server's
-    /// MuteName field allows (254 bytes) in 3-byte characters, still fits
-    /// the file download: otherwise the next login would drop the list.
+    /// A full list at the ceiling, every avatar name as long as the grid
+    /// allows (63 bytes, 31-character first and last names), still fits the
+    /// file download: otherwise the next login would drop the list.
     #[test]
-    fn a_full_list_of_the_longest_names_fits_the_download() {
+    fn a_full_list_of_the_longest_avatar_names_fits_the_download() {
         let mut m = list();
         m.set_limit(MUTE_LIMIT_MAX);
         for n in 0..MUTE_LIMIT_MAX {
-            // 4 digits, 83 three-byte characters, 1 byte: 254 bytes
-            let name = format!("{n:04}{}x", "\u{20AC}".repeat(83));
-            assert_eq!(name.len(), 254);
+            let name = format!("{n:04}{} {}", "x".repeat(27), "y".repeat(31));
+            assert_eq!(name.len(), 63);
             let mute = Mute {
-                id: Uuid::nil(),
+                id: Uuid::from_u128(1_000_000 + n as u128),
                 name,
-                kind: MuteType::ByName,
+                kind: MuteType::Agent,
                 flags: 0,
             };
-            m.add(mute, flag::ALL).expect("room on the list");
+            m.add(mute, 0).expect("room on the list");
         }
         assert_eq!(m.len(), MUTE_LIMIT_MAX);
         let file = m.to_text();
