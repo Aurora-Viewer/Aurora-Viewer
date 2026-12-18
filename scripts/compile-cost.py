@@ -56,6 +56,7 @@ META_ID = re.compile(r'^!(\d+) = ')
 REF = re.compile(r'!(\d+)')
 QUOTED = re.compile(r'"(?:[^"\\]|\\.)*"')
 COLOUR = re.compile(r'\x1b\[[0-9;]*m')
+LINE_SUFFIX = re.compile(r':\d+$')
 
 
 def unquote(value):
@@ -388,17 +389,20 @@ def report(files, out_dir, top):
 def compare(old_dir, out_dir, summary, top):
     """Lines and functions against an earlier run, and the functions that
     moved the most."""
-    marker = os.path.join(old_dir, 'summary.json')
-    if not os.path.isfile(marker):
-        sys.exit(f'{old_dir}: no summary.json, not a finished run (it is written last)')
-    with open(marker, encoding='utf-8') as f:
+    check_finished(old_dir)
+    with open(os.path.join(old_dir, 'summary.json'), encoding='utf-8') as f:
         old = json.load(f)
 
     def load(d):
-        rows = {}
+        # a function is its name and its file: an edit above it moves its
+        # line, not what it is (same-named functions of a file differ by
+        # their path, `impl$N` and `closure$N` included)
+        rows = collections.defaultdict(lambda: [0, 0])
         with open(os.path.join(d, 'ir-functions.csv'), encoding='utf-8', newline='') as f:
             for row in csv.DictReader(f):
-                rows[(row['function'], row['source'])] = (int(row['lines']), int(row['copies']))
+                r = rows[(row['function'], LINE_SUFFIX.sub('', row['source']))]
+                r[0] += int(row['lines'])
+                r[1] += int(row['copies'])
         return rows
 
     before, after = load(old_dir), load(out_dir)
@@ -417,12 +421,21 @@ def compare(old_dir, out_dir, summary, top):
     moved.sort()
     r.append(f'functions that lost the most (top {top // 2}): lines before -> after, copies before -> after')
     for delta, (full, where), a, b in moved[:top // 2]:
-        r.append(f'{delta:>10}  {a[0]} -> {b[0]}, {a[1]} -> {b[1]}  {full}  [{where}]')
+        if delta < 0:
+            r.append(f'{delta:>10}  {a[0]} -> {b[0]}, {a[1]} -> {b[1]}  {full}  [{where}]')
     r.append(f'functions that gained the most (top {top // 4})')
     for delta, (full, where), a, b in reversed(moved[-max(1, top // 4):]):
         if delta > 0:
             r.append(f'{delta:>+10}  {a[0]} -> {b[0]}, {a[1]} -> {b[1]}  {full}  [{where}]')
     return r
+
+
+def check_finished(run_dir):
+    """Stops the script unless `run_dir` holds a finished run: its
+    summary.json (written last) and its function table."""
+    for name in ('summary.json', 'ir-functions.csv'):
+        if not os.path.isfile(os.path.join(run_dir, name)):
+            sys.exit(f'{run_dir}: no {name}, not a finished run (summary.json is written last)')
 
 
 def same_folder(a, b):
@@ -446,8 +459,10 @@ def main():
     args = parser.parse_args()
 
     profile_dir = os.path.join(ROOT, 'target', 'release' if args.release else 'debug')
-    if args.compare and same_folder(args.compare, args.out):
-        sys.exit('--compare needs a copy of the earlier run, not the --out folder this run rewrites')
+    if args.compare:
+        if same_folder(args.compare, args.out):
+            sys.exit('--compare needs a copy of the earlier run, not the --out folder this run rewrites')
+        check_finished(args.compare)
     os.makedirs(args.out, exist_ok=True)
     # summary.json marks a finished run: gone until this one is written whole
     marker = os.path.join(args.out, 'summary.json')
