@@ -206,6 +206,9 @@ pub(super) struct State {
     pub grow: Vec2,
     /// Preferences › "Reduce animations": a team member's light holds still.
     pub still: bool,
+    /// Points the plate is raised off its avatar's anchor so that it does not
+    /// cover another plate (`declutter`); negative lowers it.
+    pub lift: f32,
 }
 
 /// A sub line: its text, and the complexity written after a username.
@@ -419,7 +422,7 @@ pub(super) fn plate(env: &Env<'_>, tag: &Tag<'_>, st: &State, cache: &mut Cache)
     };
     // on whole pixels: the plate and its text stay sharp as the avatar moves
     let ppp = env.pixels_per_point;
-    let min = Pos2::new(tag.anchor.x - size.x * 0.5, tag.anchor.y - size.y);
+    let min = Pos2::new(tag.anchor.x - size.x * 0.5, tag.anchor.y - st.lift - size.y);
     let rect = Rect::from_min_size(Pos2::new((min.x * ppp).round() / ppp, (min.y * ppp).round() / ppp), size);
     let alpha = tag.fade * if c.blocked { BLOCKED_OPACITY } else { 1.0 };
     // the bounce moves the surface alone, on whole pixels too; the plate

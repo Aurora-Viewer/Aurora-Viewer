@@ -149,6 +149,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, jiggle: bool, click_combo: bool, sti
             Vec2::splat(super::bounce_grow(now - play.bounced)) + play.wobble.grow()
         },
         still,
+        lift: 0.0,
     };
     let tag = Tag {
         id: uuid::Uuid::nil(),
