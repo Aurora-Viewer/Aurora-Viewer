@@ -168,7 +168,8 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
         }
     }
     // (the air between: what `apply_fog` lets through of a colour)
-    let through = apply_fog(vec3<f32>(1.0), p) - apply_fog(vec3<f32>(0.0), p);
+    let in_water = water_fogs_source(p);
+    let through = apply_fog_known(vec3<f32>(1.0), p, in_water) - apply_fog_known(vec3<f32>(0.0), p, in_water);
     let given = env * share * spec_ao * through;
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);

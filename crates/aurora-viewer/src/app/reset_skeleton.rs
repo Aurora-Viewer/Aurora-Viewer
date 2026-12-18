@@ -5,6 +5,9 @@
 //   newview/llviewermenu.cpp
 //     Copyright (C) 2010-2024, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, ground sit and Bento idle restart),
+//     Ansariel Hiller (FS:Ansariel, script permissions kept) and Kadah Coba
+//     (FS:KC, static eyes)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

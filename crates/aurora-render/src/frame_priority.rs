@@ -33,6 +33,23 @@ thread_local! {
     static APPLIED: Cell<u8> = const { Cell::new(UNSET) };
 }
 
+/// What the viewer asks of the main and the render thread at each of their
+/// turns, on top of their priority (the viewer's sys_probe/cores.rs keeps
+/// them on the cores it reserves for them); set once at start.
+static FRAME_THREAD_TURN: std::sync::OnceLock<fn()> = std::sync::OnceLock::new();
+
+pub fn set_frame_thread_turn(turn: fn()) {
+    let _ = FRAME_THREAD_TURN.set(turn);
+}
+
+/// A turn of the main or the render thread (not of the pool workers that
+/// help them).
+pub fn frame_thread_turn() {
+    if let Some(turn) = FRAME_THREAD_TURN.get() {
+        turn();
+    }
+}
+
 /// Raise (or not) the frame's threads, from their next turn on.
 pub fn set_raised(raised: bool) {
     WANTED.store(if raised { RAISED } else { NORMAL }, Ordering::Relaxed);

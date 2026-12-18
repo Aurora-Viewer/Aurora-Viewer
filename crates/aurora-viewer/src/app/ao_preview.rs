@@ -5,6 +5,11 @@
 //! (app/inspect.rs `inspect_stage`). It shows our own outfit and no names,
 //! so none of Inspect's RLVa name rules applies; the copy goes whenever the
 //! window is not drawn (`ao_preview_unseen`).
+//!
+//! The import window's animation preview does the same with its own copy
+//! (`import_own_stage`): the animation being imported, over the chosen base
+//! pose (or what our AO plays now), played on our outfit at the preview
+//! player's clock.
 use super::*;
 use crate::object_stage::Place;
 use uuid::Uuid;
@@ -21,6 +26,135 @@ impl App {
         if !std::mem::take(&mut self.ao_preview_seen) {
             self.remove_ao_preview_copy();
         }
+        if !std::mem::take(&mut self.import_preview_seen) {
+            self.remove_import_preview_copy();
+        }
+    }
+
+    /// The import window's copy, its stage's model and the bound animation
+    /// the copy alone needed go.
+    fn remove_import_preview_copy(&mut self) {
+        if let Some(copy) = self.world.import_preview() {
+            self.scene.watched.remove(&copy);
+            self.world.remove_import_preview();
+            self.imports.own_stage.stage.clear(&self.scene);
+            self.imports.own_stage.restart();
+            self.import_preview_body = None;
+        }
+        self.release_import_stage_bound();
+    }
+
+    /// The animation the copy played leaves the scene's store, unless our
+    /// avatar still previews it in the world.
+    fn release_import_stage_bound(&mut self) {
+        if let Some(id) = self.imports.own_stage_bound.take()
+            && self.imports.own_avatar_preview != Some(id)
+            && let Some(bound) = self.scene.anims.remove_local(&id)
+        {
+            self.scene.jobs.discard(bound);
+        }
+    }
+
+    /// Before the import window is drawn: the copy that plays the animation
+    /// its preview shows on our outfit, and the stage that shows it, while
+    /// the preview drew that stage last frame (`own_stage_wanted`); both go
+    /// otherwise.
+    pub(super) fn import_own_stage(&mut self, ctx: &egui::Context) {
+        self.import_preview_seen = true;
+        let in_world = self.in_world();
+        self.imports.own_stage_possible = in_world;
+        let wanted = self.imports.own_stage_wanted.take().filter(|_| in_world);
+        let shown = wanted.and_then(|id| {
+            let entry = self.imports.entries.iter().find(|e| e.id == id)?;
+            let bound = entry.player.bound.clone()?;
+            Some((id, bound, entry.player.clock(), entry.player.base_motion()))
+        });
+        let Some((id, bound, (start, sample), base_motion)) = shown else {
+            self.remove_import_preview_copy();
+            return;
+        };
+        if self.imports.own_stage_bound != Some(id) {
+            self.release_import_stage_bound();
+            self.imports.own_stage_bound = Some(id);
+        }
+        if !self.scene.anims.get(&id).is_some_and(|current| Arc::ptr_eq(&current, &bound)) {
+            self.scene.anims.insert(id, bound);
+        }
+        let now = std::time::Instant::now();
+        // what we play ourselves that the preview keeps (face, tail,
+        // deformers, gestures), not the animation itself, which the copy
+        // plays over the base pose; under a stock base pose, not the AO's
+        // nor the stock states either. The AO base pose keeps all of it:
+        // what our AO (or, without one, the server) plays now.
+        let ao = base_motion.is_none();
+        let base: Vec<_> = self
+            .world
+            .animations_of(&self.world.agent_id)
+            .iter()
+            .filter(|a| a.id != id && (ao || (!self.ao_runtime.plays(&a.id) && crate::ao::State::from_motion(a.id).is_none())))
+            .copied()
+            .collect();
+        // the AO base pose with nothing of a state playing (no AO, a demo
+        // avatar): the standing pose, as the player does
+        let posed = base
+            .iter()
+            .any(|a| self.ao_runtime.plays(&a.id) || crate::ao::State::from_motion(a.id).is_some());
+        let stock = base_motion
+            .or_else(|| (!posed).then(crate::imports::animation::stand))
+            .map(|motion| (motion, 0));
+        let assets: Vec<(Uuid, i32)> = stock.into_iter().chain([(id, 1)]).collect();
+        let Some(copy) = self.world.update_import_preview(base, &assets, start, (id, start, sample), now) else {
+            return;
+        };
+        self.scene.watched.insert(copy);
+        let own = self.world.agent_id;
+        self.scene.share_held_positions(&own, &copy);
+        let mut body = self.import_preview_body;
+        let Some((own, roots)) = self.own_outfit_roots(now, &mut body) else {
+            return;
+        };
+        self.import_preview_body = body;
+        let w = &self.world;
+        let group = |root: &Uuid| super::inspect::stage_group(w, root);
+        let stage = &mut self.imports.own_stage;
+        stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);
+        stage.worn = true;
+        stage.single = false;
+        stage.picking = false;
+        stage.bar_face = false;
+        stage.player = false;
+        stage.follow_player = true;
+        stage.upright = true;
+        let joints = stage.wants_joints().then(|| {
+            let model = stage.stage.model().ok();
+            crate::object_stage::shown_joints(w, &copy, model.map(|m| &**m))
+        });
+        stage.set_joints(joints.flatten());
+    }
+
+    /// What we wear on a preview stage (not the HUDs), with our own body
+    /// first where it shows (looked at again every `BODY_PARTS`, `body`
+    /// keeping when and what): our avatar's index and the roots.
+    fn own_outfit_roots(&self, now: std::time::Instant, body: &mut Option<(std::time::Instant, bool)>) -> Option<(usize, Vec<Uuid>)> {
+        let w = &self.world;
+        let own = w.objects.index_of_uuid(&w.agent_id)?;
+        let mut roots: Vec<Uuid> = super::inspect::worn_roots(w, &w.agent_id)
+            .into_iter()
+            .filter(|id| {
+                w.objects
+                    .index_of_uuid(id)
+                    .and_then(|i| w.objects.get(i))
+                    .is_some_and(|o| !(31..=38).contains(&o.attachment_point()))
+            })
+            .collect();
+        if body.is_none_or(|(at, _)| now.duration_since(at) > BODY_PARTS) {
+            let parts = crate::object_stage::own::body_parts(w, &self.scene, own);
+            *body = Some((now, !parts.is_empty()));
+        }
+        if body.is_some_and(|(_, shows)| shows) {
+            roots.insert(0, w.agent_id);
+        }
+        Some((own, roots))
     }
 
     /// The copy, the stage's model and its watch go.
@@ -66,27 +200,13 @@ impl App {
         self.scene.watched.insert(copy);
         let own = self.world.agent_id;
         self.scene.share_held_positions(&own, &copy);
-        let w = &self.world;
-        let Some(own) = w.objects.index_of_uuid(&w.agent_id) else {
+        // what we wear, not the HUDs, and our own body where it shows
+        let mut body = self.ao_preview_body;
+        let Some((own, roots)) = self.own_outfit_roots(now, &mut body) else {
             return;
         };
-        // what we wear, not the HUDs, and our own body where it shows
-        let mut roots: Vec<Uuid> = super::inspect::worn_roots(w, &w.agent_id)
-            .into_iter()
-            .filter(|id| {
-                w.objects
-                    .index_of_uuid(id)
-                    .and_then(|i| w.objects.get(i))
-                    .is_some_and(|o| !(31..=38).contains(&o.attachment_point()))
-            })
-            .collect();
-        if self.ao_preview_body.is_none_or(|(at, _)| now.duration_since(at) > BODY_PARTS) {
-            let parts = crate::object_stage::own::body_parts(w, &self.scene, own);
-            self.ao_preview_body = Some((now, !parts.is_empty()));
-        }
-        if self.ao_preview_body.is_some_and(|(_, shows)| shows) {
-            roots.insert(0, w.agent_id);
-        }
+        self.ao_preview_body = body;
+        let w = &self.world;
         let group = |root: &Uuid| super::inspect::stage_group(w, root);
         let stage = &mut self.ao_ui.stage;
         stage.stage.update(w, &self.scene, &roots, group, Place::Worn(own), ctx, now);

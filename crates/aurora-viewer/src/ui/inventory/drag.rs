@@ -706,7 +706,16 @@ pub(super) fn drop_cargo(
             Err(reason) => st.message = reason,
         },
         DropMode::Copy | DropMode::Link => {
+            let sent = actions.len();
             super::clipboard::paste_ids(inv, ids, to, false, mode == DropMode::Link, st, prefs, facts, actions);
+
+            // Paste's routes select the folder they create; a drop does not
+            // (#6208): the tab in use stays where it is.
+            for action in &actions[sent..] {
+                if let InvAction::Edit(change) = action {
+                    st.dropped_folders.extend(super::created_folder(change));
+                }
+            }
         }
     }
 }
