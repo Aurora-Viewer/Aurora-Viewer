@@ -8190,7 +8190,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
-| `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
+| `AURORA_DEMO_GPU_RESTART_FAIL=1\|all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `all`: every start |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
 | `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
@@ -11321,7 +11321,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `GPU recovery: the new device failed while the renderer started (attempt
   1)`, the viewer waits 2 s, starts the renderer again, and the session
   goes on with the "The graphics card was reset" notice. No crash report and no
-  "Rust panic". Without it, that panic ended the process.
+  "Rust panic". Without it, that panic ended the process. A crash report of
+  that session made later has the row "Renderer restarts that failed":
+  `1 (0 gave up): at … s, the renderer's start panicked on the new device,
+  started again`. With **`all`**, every start fails: the log has the line
+  for attempt 1 and attempt 2, the recovery gives up and the viewer
+  closes, and the report offered at the next start has the row
+  `2 (1 gave up): …, started again; …, gave up`.
 - **`AURORA_DEMO_GPU_DROP_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#3915): when the recovery drops the lost
   renderer, its drop panics as wgpu's queue does when its last wait fails

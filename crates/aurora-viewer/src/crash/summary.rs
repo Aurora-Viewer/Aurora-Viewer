@@ -365,6 +365,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
         rows.push(("GPU recoveries", recoveries));
     }
+    if let Some(failed) = gpu_restart_failures(&text("gpu-restart-failed.txt"), record.started_unix) {
+        rows.push(("Renderer restarts that failed", failed));
+    }
     // A row only when it has something to say: the hooks seen, the layers
     // listed, a runtime loaded. The snapshot at the loss is written on a
     // loss only (Windows), so its row says "none" when no hook was loaded.
@@ -765,6 +768,44 @@ fn gpu_recoveries(text: &str, started_unix: u64) -> Option<String> {
         .collect();
     let more = if recoveries.len() > shown.len() { ", …" } else { "" };
     Some(format!("{}: {}{more}", recoveries.len(), shown.join(", ")))
+}
+
+/// The starts of a new renderer that failed, after a GPU device loss or
+/// without the VR runtime (`gpu-restart-failed.txt`: `<unix> <word>
+/// again|end` a line, `RestartFailure`), as numbers and fixed words: how
+/// many, how many of them ended the recovery (the viewer closes), and for
+/// the first ones when in the session, why, and whether the renderer was
+/// started again. A line of any other shape is left out. None without any.
+fn gpu_restart_failures(text: &str, started_unix: u64) -> Option<String> {
+    let failures: Vec<(u64, &'static str, bool)> = text
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.split(' ');
+            let unix: u64 = parts.next()?.parse().ok()?;
+            let word = parts.next()?;
+            let gave_up = match parts.next()? {
+                "end" => true,
+                "again" => false,
+                _ => return None,
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            let why = super::RestartFailure::ALL.into_iter().find(|why| why.word() == word)?;
+            Some((unix.saturating_sub(started_unix), why.text(), gave_up))
+        })
+        .collect();
+    if failures.is_empty() {
+        return None;
+    }
+    let ended = failures.iter().filter(|failure| failure.2).count();
+    let shown: Vec<String> = failures
+        .iter()
+        .take(5)
+        .map(|(at, why, gave_up)| format!("at {at} s, {why}, {}", if *gave_up { "gave up" } else { "started again" }))
+        .collect();
+    let more = if failures.len() > shown.len() { ", …" } else { "" };
+    Some(format!("{} ({ended} gave up): {}{more}", failures.len(), shown.join("; ")))
 }
 
 /// The keys of `alive.txt` published, with their labels.
@@ -2709,6 +2750,64 @@ mod tests {
     }
 
     const FREEZE: &str = "Freeze: no answer for 20 s\nThread: main\nNative stack (modules):\n00: ntdll+0x9d0e4\n01: aurora_viewer+0x5000\nModules:\nntdll id=0123456789ABCDEF0123456789ABCDEF1 code=1234ABCD1f8000\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\nThread: aurora-render\nNative stack (modules):\n00: nvoglv64+0x9abc\n01: aurora_viewer+0x7000\nModules:\nnvoglv64 code=65000000200000\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\nThread: Private Name\nNative stack (modules):\n00: secret+0x1\n";
+
+    #[test]
+    fn failed_restarts_are_named_by_fixed_words_and_nothing_else() {
+        assert_eq!(gpu_restart_failures("", 1000), None);
+        // a first start that failed and a second that worked: nothing gave up
+        assert_eq!(
+            gpu_restart_failures("1310 panicked again\n", 1000).as_deref(),
+            Some("1 (0 gave up): at 310 s, the renderer's start panicked on the new device, started again")
+        );
+        // both starts failed: the recovery gave up
+        assert_eq!(
+            gpu_restart_failures("1310 device-lost again\n1312 panicked end\n", 1000).as_deref(),
+            Some(
+                "2 (1 gave up): at 310 s, the new device was lost while the renderer started, started again; at 312 s, the renderer's start panicked on the new device, gave up"
+            )
+        );
+        // a line that is not a time, one of the words and how it went on is
+        // left out: no free text reaches the report
+        assert_eq!(
+            gpu_restart_failures(
+                "1310 C:\\Users\\someone end\nsoon window end\n1400 device refused by NVIDIA\n1450 window\n1460 window end PRIVATE\n1500 memory-full end\n",
+                1000
+            )
+            .as_deref(),
+            Some("1 (1 gave up): at 500 s, video memory full, gave up")
+        );
+        // every word the viewer writes is read back
+        for why in super::super::RestartFailure::ALL {
+            let row = gpu_restart_failures(&format!("1001 {} end\n", why.word()), 1000);
+            assert_eq!(row, Some(format!("1 (1 gave up): at 1 s, {}, gave up", why.text())), "{why:?}");
+        }
+        let many = "1001 window end\n".repeat(7);
+        assert!(gpu_restart_failures(&many, 1000).is_some_and(|s| s.starts_with("7 (7 gave up): ") && s.ends_with(", …")));
+    }
+
+    /// The row is in the report of a session whose recovery gave up, and
+    /// absent from one with no failed start.
+    #[test]
+    fn a_recovery_that_gave_up_is_a_row_of_its_report() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        assert!(!build(&record, &dir).body.contains("Renderer restarts that failed"));
+        std::fs::write(
+            dir.join("gpu-restart-failed.txt"),
+            format!(
+                "{0} panicked again\n{1} panicked end\n",
+                record.started_unix + 40,
+                record.started_unix + 42
+            ),
+        )
+        .unwrap();
+        let body = build(&record, &dir).body;
+        assert!(
+            body.contains("| Renderer restarts that failed | 2 (1 gave up): at 40 s, the renderer's start panicked on the new device, started again; at 42 s, the renderer's start panicked on the new device, gave up |"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn recoveries_are_counted_with_when_and_how_and_nothing_else() {

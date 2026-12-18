@@ -596,6 +596,94 @@ pub fn gpu_recovered(ms: u128, safe: bool) {
     }
 }
 
+/// Why a new renderer could not be made after a GPU device loss, or without
+/// the VR runtime (app/gpu_recovery.rs `open_renderer_after_loss`). The
+/// report names these and nothing else: the error's own text, which may hold
+/// a card's name or a path, stays in the log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestartFailure {
+    /// The new window could not be created.
+    Window,
+    /// The new device was lost while the renderer started.
+    DeviceLost,
+    /// The renderer's start panicked on the new device.
+    Panicked,
+    /// No card opened (`RenderError::NoAdapter`).
+    NoAdapter,
+    /// The card refused the device (`RenderError::Device`).
+    Device,
+    /// The window's surface was refused (`RenderError::Surface`).
+    Surface,
+    /// The card's video memory was full (`RenderError::VideoMemoryFull`).
+    VideoMemoryFull,
+    /// Every card failed and one lacks a feature (`RenderError::Lacks`).
+    Lacks,
+}
+
+impl RestartFailure {
+    pub(crate) const ALL: [Self; 8] = [
+        Self::Window,
+        Self::DeviceLost,
+        Self::Panicked,
+        Self::NoAdapter,
+        Self::Device,
+        Self::Surface,
+        Self::VideoMemoryFull,
+        Self::Lacks,
+    ];
+
+    /// The word of `gpu-restart-failed.txt`.
+    pub(crate) fn word(self) -> &'static str {
+        match self {
+            Self::Window => "window",
+            Self::DeviceLost => "device-lost",
+            Self::Panicked => "panicked",
+            Self::NoAdapter => "no-adapter",
+            Self::Device => "device",
+            Self::Surface => "surface",
+            Self::VideoMemoryFull => "memory-full",
+            Self::Lacks => "lacks",
+        }
+    }
+
+    /// What the report says.
+    pub(crate) fn text(self) -> &'static str {
+        match self {
+            Self::Window => "no new window",
+            Self::DeviceLost => "the new device was lost while the renderer started",
+            Self::Panicked => "the renderer's start panicked on the new device",
+            Self::NoAdapter => "no card opened",
+            Self::Device => "the card refused the device",
+            Self::Surface => "the window's surface was refused",
+            Self::VideoMemoryFull => "video memory full",
+            Self::Lacks => "every card failed, one lacking a feature",
+        }
+    }
+}
+
+/// A start of the new renderer that failed (app/gpu_recovery.rs): one line
+/// each in `gpu-restart-failed.txt`, `<unix> <word> again|end`, which the
+/// session's report names. `gave_up`: no other start follows (`end`), the
+/// viewer closes; else the renderer is started once more (`again`). Without
+/// the line a report says a loss and no recovery, never that one was tried
+/// nor how it failed.
+pub fn gpu_restart_failed(why: RestartFailure, gave_up: bool) {
+    use std::io::Write;
+    let Some(session) = SESSION.get() else {
+        return;
+    };
+    let unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(session.dir.join("gpu-restart-failed.txt"));
+    if let Ok(mut file) = file {
+        let _ = writeln!(file, "{unix} {} {}", why.word(), if gave_up { "end" } else { "again" });
+    }
+}
+
 /// The text of `gpu-lost.txt` for a device lost before the first frame.
 const GPU_LOST_AT_START: &str = "start";
 
