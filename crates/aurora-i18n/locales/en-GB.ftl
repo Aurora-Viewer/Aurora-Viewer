@@ -723,6 +723,8 @@ build-ui-floaters-limit-select-distance = Limit select distance (metres)
 
 build-ui-floaters-limit-drag-distance = Limit drag distance (metres)
 ui-options-scripts-colors-note = The editor’s colours are chosen in its own settings, beside their preview.
+ui-options-script-dialog-color-emoji = Colour emoji in script dialogs
+ui-options-script-dialog-color-emoji-hint = Draw symbols such as ▶ ♥ ⭐ in an object's menus and messages as colour emoji, as in chat. Off by default: like Firestorm and Alchemy, script dialogs draw them as plain text symbols; real emoji such as 😀 ✅ stay in colour either way.
 
 build-layout-organize = Organise options…
 

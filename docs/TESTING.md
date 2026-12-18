@@ -3509,6 +3509,13 @@ as text (▶ ◀ and their look-alikes on plain buttons, ▶ with U+FE0E or
 U+FE0F); the message holds text symbols, the same with U+FE0F (text too),
 then ⌚ ⭐ ☕ ⚡ as text and ✅ ✨ ❌ ⏯ ❣ 🔥 🌡 as pictures (⏯ and ❣ have no
 text glyph: never an empty box).
+With `AURORA_DEMO_DIALOG_COLOR=1` (Preferences › Chat › Notifications ›
+"Color emoji in script dialogs" on, in the demo's own profile; its row with
+`AURORA_DEMO_OPTIONS=chat/1:script-dialog-color`), the same dialog
+draws its emoji as chat does: ▶ ◀ ✔ ♥ ⌚ ⭐ ☕ in colour, ► and the other
+look-alikes, which are no emoji, still as text. Each demo start sets the
+switch from the variable: without it (or with another value) the dialog
+starts with the text symbols again, even after a run that had it on.
 `scripted`: every window a
 scripted object sends at once (an llDialog menu, an llTextBox, an
 llRequestPermissions question, an llLoadURL link and an object's

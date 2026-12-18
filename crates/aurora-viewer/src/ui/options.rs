@@ -367,6 +367,8 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "title-bars" => row(Page::Layout, 0, tr!("ui-options-title-bars-sample")),
         "attention" => row(Page::Chat, 1, tr!("ui-options-flash-on-message")),
         "tip-toast" | "tip-toast-legacy" => row(Page::Chat, 1, tr!("ui-options-toast-friends-seconds")),
+        // the color emoji switch of script dialogs (AURORA_DEMO_DIALOG_COLOR)
+        "script-dialog-color" => row(Page::Chat, 1, tr!("ui-options-script-dialog-color-emoji")),
         "keywords" => row(Page::Chat, 2, tr!("ui-options-keywords-on")),
         "spelling" => row(Page::Chat, 6, tr!("ui-options-spelling-on")),
         "auto-replace" => row(Page::Chat, 6, tr!("ui-options-auto-replace-on")),

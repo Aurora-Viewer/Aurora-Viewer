@@ -21029,6 +21029,8 @@ impl App {
         });
         self.world.refresh_rlva_privacy();
         self.notif_ui.privacy = self.world.rlva_privacy.clone();
+        // Preferences › Chat › Notifications › Script dialogs
+        self.emoji.set_color_dialogs(self.settings.script_dialog_color_emoji);
         let mut a = UiActions::default();
         let p = self.palette;
         let ctx = ui.ctx().clone();
@@ -25358,6 +25360,10 @@ impl ApplicationHandler for App {
                 self.panels.settings = true;
                 self.options_ui.open(ui::options::Page::Protections, 0);
             }
+            // the demo's own profile, set on each start from
+            // AURORA_DEMO_DIALOG_COLOR (off unless it is 1), so a run after
+            // one with the switch on does not keep it from the saved profile
+            self.settings.script_dialog_color_emoji = crate::demo::dialog_color_emoji();
             if std::env::var_os("AURORA_DEMO_OPTIONS").is_some() {
                 self.panels.settings = true;
                 self.panels.perf = false;

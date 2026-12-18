@@ -104,6 +104,9 @@ pub struct Emoji {
     dialog_pictures: Vec<char>,
     /// A script's dialog is being drawn ([`Emoji::script_dialog`]).
     script: bool,
+    /// A script's dialog draws its emoji as chat does (Preferences › Chat ›
+    /// Notifications, off: [`Emoji::set_color_dialogs`]).
+    color_dialogs: bool,
 }
 
 /// What the picker did this pass: an emoji chosen, or Escape pressed (the
@@ -337,6 +340,7 @@ impl Emoji {
             listed,
             dialog_pictures,
             script: false,
+            color_dialogs: false,
         }
     }
 
@@ -367,6 +371,12 @@ impl Emoji {
     /// script's dialog: its font chain decides each glyph (Inter, DejaVu, then
     /// an emoji font gated by Unicode ranges). Not followed: Firestorm's rule
     /// keeps the triangles scripts put on their buttons (#6686).
+    ///
+    /// With Preferences › Chat › Notifications › "Color emoji in script
+    /// dialogs" (off, [`Emoji::set_color_dialogs`]), a script's dialog
+    /// follows the chat's rule instead, as the 0.9.15 betas drew it (#5446):
+    /// ▶ ♥ ⭐ are pictures there too. An Aurora option, for those who prefer
+    /// the colour; neither Firestorm nor Alchemy has it.
     pub fn has(&self, c: char) -> bool {
         // most of a message: nothing ASCII is an emoji on its own (a keycap's
         // digit needs its sequence)
@@ -376,8 +386,18 @@ impl Emoji {
         if (c as u32) >= 0x1F000 {
             return self.in_font(c);
         }
-        let pictures = if self.script { &self.dialog_pictures } else { &self.listed };
+        let pictures = if self.script && !self.color_dialogs {
+            &self.dialog_pictures
+        } else {
+            &self.listed
+        };
         pictures.binary_search(&c).is_ok()
+    }
+
+    /// A script's dialog draws its emoji as chat does, in colour (`on`), or
+    /// with Firestorm's dialog rule (the default; [`Emoji::has`]).
+    pub fn set_color_dialogs(&mut self, on: bool) {
+        self.color_dialogs = on;
     }
 
     /// Draw a script's dialog, its message and its buttons, with Firestorm's
@@ -1091,6 +1111,27 @@ mod tests {
         assert_eq!(painted("✅\u{FE0E} 😀\u{FE0E}", true).0, 2, "nor does U+FE0E");
         assert_eq!(painted("▶ ◀", false).0, 2, "pictures in chat");
         assert!(emoji.only_emoji("▶\u{FE0E}"), "U+FE0E is no character of its own");
+    }
+
+    /// "Color emoji in script dialogs" (Preferences › Chat › Notifications,
+    /// off): a script's dialog then draws its emoji as chat does, ▶ ♥ ⭐ in
+    /// colour, and the dialog's own rule is back once it is off.
+    #[test]
+    fn color_dialogs_draw_a_script_dialog_as_chat() {
+        let mut emoji = Emoji::load();
+        assert!(!emoji.color_dialogs, "off by default");
+        emoji.set_color_dialogs(true);
+        for c in ['▶', '◀', '✔', '♥', '⌚', '⭐', '☕', '❤', '©', '✅', '⏯', '😀'] {
+            assert_eq!(emoji.script_dialog(|e| e.has(c)), emoji.has(c), "{c}: as in chat");
+            assert!(emoji.script_dialog(|e| e.has(c)), "{c} is a picture in a script's dialog");
+        }
+        // no emoji: text everywhere
+        for c in ['►', '✕', '✓', 'a', '⏴'] {
+            assert!(!emoji.script_dialog(|e| e.has(c)), "{c} stays text");
+        }
+        emoji.set_color_dialogs(false);
+        assert!(!emoji.script_dialog(|e| e.has('▶')), "the dialog's rule again");
+        assert!(emoji.has('▶'), "chat is not changed");
     }
 
     /// A script's dialog draws no emoji as a missing glyph: one that no text
