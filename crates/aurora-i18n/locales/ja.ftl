@@ -8240,7 +8240,6 @@ login-camera-limits-title = カメラの制限が再びオンになりました
 login-camera-limits = レガシービューアと同様に、カメラは再び描画距離の内側にとどまり、壁やオブジェクトの手前で止まります。再びオフにするには「初期設定 › カメラ › 動作」の「カメラの制限なし」と「カメラの衝突を無効にする」を使います。
 login-camera-limits-ok = OK
 login-camera-limits-preferences = カメラの初期設定
-ui-perf-downloaded = ダウンロード済み
 common-teleport-2 = テレポート
 common-teleport-accepted = テレポートが受け入れられました…
 world-mod-teleporting = テレポートしています…
@@ -9620,7 +9619,6 @@ ui-bars-conversations-open = 会話を開く
 ui-bars-conversations-no-nearby-flash = 近くのチャットでは点滅しない
 ui-bars-unread = { $value0 }{ "（未読" }{ $unread }{ "）" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ "㎆のビデオメモリを検出しました" }
-ui-perf-active-queued = { $value0 }{ "件処理中・" }{ $value1 }{ "件待機中" }
 ui-environment-skies-waters-day-cycles = { "空" }{ $value0 }{ "・水面" }{ $value1 }{ "・デイサイクル" }{ $value2 }
 ui-land-access-entries-imported = { $value0 }{ "件のエントリをインポートしました。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ "個のオブジェクトをゴミ箱に送りました" }
@@ -10448,6 +10446,10 @@ monitor-palettes-sent = 書き込まれたスケルトンパレット
 monitor-cull-sent = 書き込まれたカリングテーブル
 monitor-journal = 描画スレッドのジャーナル
 monitor-per-frame = １フレームあたり{ $value }
+monitor-network-circuits = ＵＤＰ回線 { $circuits } 本
+monitor-network-scope = 受信はシミュレーターのＵＤＰ通信と、リクエスト完了時に集計した計測対象のＨＴＴＰ応答本文です。送信はシミュレーターのＵＤＰ通信です。
+monitor-asset-queue = アセットのダウンロード待ち { $count } 件
+monitor-asset-downloads = アセットのダウンロード
 monitor-network-sub = { $circuits ->
     [one] １本のＵＤＰ回線
    *[other] { $circuits }本のＵＤＰ回線

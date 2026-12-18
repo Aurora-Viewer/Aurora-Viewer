@@ -8348,7 +8348,6 @@ login-camera-limits-title = Camera limits are back on
 login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behavior.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Camera preferences
-ui-perf-downloaded = Downloaded
 common-teleport-2 = Teleport
 common-teleport-accepted = Teleport accepted…
 world-mod-teleporting = Teleporting…
@@ -9737,7 +9736,6 @@ ui-bars-conversations-open = Open conversations
 ui-bars-conversations-no-nearby-flash = Do not flash for nearby chat
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " unread)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB of video memory detected" }
-ui-perf-active-queued = { $value0 }{ " active · " }{ $value1 }{ " queued" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " skies · " }{ $value1 }{ " waters · " }{ $value2 }{ " day cycles" }
 ui-land-access-entries-imported = { $value0 }{ " entries imported." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " object(s) sent to Trash" }
@@ -10568,6 +10566,13 @@ monitor-palettes-sent = Skeleton palettes written
 monitor-cull-sent = Culling tables written
 monitor-journal = Render thread journal
 monitor-per-frame = { $value } per frame
+monitor-network-circuits = { $circuits ->
+    [one] 1 UDP circuit
+   *[other] { $circuits } UDP circuits
+    }
+monitor-network-scope = Incoming includes simulator UDP and monitored HTTP response bodies, credited when requests finish. Outgoing measures simulator UDP.
+monitor-asset-queue = { $count } queued for asset download
+monitor-asset-downloads = Asset downloads
 monitor-network-sub = { $circuits ->
     [one] 1 UDP circuit
    *[other] { $circuits } UDP circuits
