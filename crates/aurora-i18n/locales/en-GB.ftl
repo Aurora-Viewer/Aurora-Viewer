@@ -183,6 +183,8 @@ ui-options-colored-sky-ambient-help = Light with the sky’s ambient colour at f
 ui-options-planet-curvature-help = Draw the world on a round planet: open water falls away to a real horizon instead of running out to eye level, with the sky below it. Only the view changes: regions, physics and what others see stay flat. On the Earth the drop within the draw distance is a few centimetres; it shows on the far sea. Differs from the Legacy Viewer.
 
 ui-options-planet-radius-help = Adjust the radius of the planet drawn, in kilometres. The Earth’s is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer.
+ui-options-planet-size-help = Pick a quick size. SL-like is the world map’s globe (167 km), with the mainland’s regions spread over a quarter of it: the bend shows from a few hundred metres up. Earth-like is the Earth (6,371 km): the bend barely shows below the build limit. The radius slider snaps to them when you drag close.
+ui-options-thin-air-help = Let the planet’s air thin out high above the ground: the sky darkens to black with stars, a glowing band of air lines the planet’s edge, and sunsets are lit through it. The smaller the planet, the lower its air ends: on an SL-like planet space begins a few kilometres up; on larger ones the sky only deepens toward the build limit, and on an Earth-like one it barely darkens. Nothing changes on the ground. Off, the region’s sky stays the same at every height, as in the Second Life viewer.
 
 ui-options-far-terrain-distance-help = How far the distant land goes, in kilometres. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
 

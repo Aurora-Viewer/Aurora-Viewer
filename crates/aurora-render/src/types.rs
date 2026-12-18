@@ -2884,6 +2884,11 @@ pub struct FrameParams {
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
+    /// Planet curvature's thin air (curvature.rs `thin_air`, Aurora's own):
+    /// the sky darkens to black with stars over the air's base and turns
+    /// physical there. Drawn only with `curvature`; off, the region's sky
+    /// at every height.
+    pub thin_air: bool,
     /// The land past the draw distance (far_terrain.rs, Aurora's own); None:
     /// none, at no cost.
     pub far_terrain: Option<crate::far_terrain::FarFrame>,

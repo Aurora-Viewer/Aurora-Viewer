@@ -369,6 +369,10 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// Planet curvature's thin air (`curvature::thin_air`, common.wgsl
+    /// `air_*`): x 1 when on, y its base over the water (m), z its scale
+    /// height (m); zero: off.
+    air: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -13381,6 +13385,13 @@ impl Backend {
         // centred on the main camera in every pass (`f` is the main view's,
         // reflections and probes included)
         u.curvature = Curvature::new(f.camera_pos, f.curvature).uniform();
+        // and its thin air, a part of it (none on the flat regions)
+        if f.thin_air
+            && let Some(radius) = f.curvature
+        {
+            let (base, scale) = crate::curvature::thin_air(radius);
+            u.air = [1.0, base, scale, 0.0];
+        }
         // the height fog in every view; the main view may read the volume
         // instead (render_frame)
         if let Some((look, ground)) = &self.fog_terms {
@@ -16362,6 +16373,7 @@ impl Backend {
             u.fog[3] = 0.0;
             // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -16393,6 +16405,7 @@ impl Backend {
             u.sky_ll[1] = 0.0;
             u.fog[3] = 0.0;
             u.curvature = [0.0; 4];
+            u.air = [0.0; 4];
             let r = crate::far_survey::PIXELS as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
@@ -16784,11 +16797,19 @@ impl Backend {
             use crate::occlusion::CullDraw;
             let mut cull = std::mem::take(&mut self.cull_cpu);
             cull.clear();
+            // (each sphere grown by its drop on a bent planet, as in
+            // cull.wgsl `bend_pad`: drawn lower than its flat bounds, an
+            // object is never taken for hidden)
+            let bend = Curvature::new(f.camera_pos, f.curvature);
             for (l, kind) in main_lists {
-                cull.extend(l.iter().map(|c| CullDraw {
-                    sphere: c.bounds,
-                    kind,
-                    _pad: [0; 3],
+                cull.extend(l.iter().map(|c| {
+                    let [x, y, z, r] = c.bounds;
+                    CullDraw {
+                        // (a sphere of no radius is never hidden: hiz_test.wgsl)
+                        sphere: [x, y, z, if r > 0.0 { r + bend.drop_at(glam::Vec2::new(x, y)) } else { r }],
+                        kind,
+                        _pad: [0; 3],
+                    }
                 }));
             }
             debug_assert_eq!(cull.len(), main_count);
@@ -16842,6 +16863,9 @@ impl Backend {
                 frame.shadow_cone = planes;
                 frame.shadow_reach = limits;
             }
+            // (the planet's bend, by which the main view's spheres grow:
+            // cull.wgsl `bend_pad`)
+            frame.edge[2] = Curvature::new(f.camera_pos, f.curvature).inv_2r;
             if let Some(c) = &capture {
                 frame.probe_eye = c.origin.extend(c.reach).to_array();
             }
@@ -21623,6 +21647,7 @@ impl Backend {
                         size,
                         jitter: depth_jitter,
                         steady: label_steady,
+                        curvature: self.last_curvature,
                     },
                 );
             } else {
