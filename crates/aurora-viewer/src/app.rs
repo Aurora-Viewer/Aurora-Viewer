@@ -28670,10 +28670,10 @@ impl ApplicationHandler for App {
         };
         // Tab navigates the focused browser's fields. Giving the press to
         // egui as well would focus a viewer widget and steal the next key.
+        // A dialog over the page keeps Tab, for its buttons (`keyboard_taken`).
         let web_tab = bound_key == Some(KeyCode::Tab)
             && self.web_has_focus()
-            && !self.egui_ctx.egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(&self.egui_ctx)
+            && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
         let lens_shortcut = matches!(bound_key, Some(code)
