@@ -7704,6 +7704,7 @@ impl App {
                 self.scene.sounds.trigger(id, pos.0, Some(av), 1.0);
             }
         }
+        let t_placed = Instant::now();
         let engine = self.audio_engine.as_ref();
         let sounds = &mut self.scene.sounds;
         // the 3D sound for headphones (Aurora's own; off: panned)
@@ -7750,6 +7751,7 @@ impl App {
         };
         self.rain_sound.update(engine, &input, self.rain_sound_dt.elapsed().as_secs_f32());
         self.rain_sound_dt = Instant::now();
+        self.scene.parts.add(Part::AgentSounds, t_placed.elapsed().as_secs_f32() * 1000.0);
     }
 
     // ----------------------------------------------------------------------------
@@ -12268,6 +12270,7 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let t_frame_start = Instant::now();
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
         {
@@ -12566,6 +12569,9 @@ impl App {
         // a click whose depth is back already (the render thread finished
         // the last frame while this thread waited for its next one)
         self.resolve_clicks();
+        self.scene
+            .parts
+            .add(Part::BetweenPolls, t_frame_start.elapsed().as_secs_f32() * 1000.0);
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
         if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
@@ -13201,14 +13207,24 @@ impl App {
         self.update_audio();
         self.update_wind_sound(dt, world_now());
         self.update_thunder();
+        self.scene.parts.lap(Part::AgentAudio, t_part);
         let mut late_camera_frame = None;
         let mut late_camera_settings = None;
         let mut late_poser_auto_moves = true;
         let mut late_controls = None;
+        let t_sounds_call = Instant::now();
         if self.in_world() {
             self.update_sounds();
             self.update_attention();
         }
+        // the sound routing call's remaining time rides AgentMove; the
+        // placement inside it is AgentSounds (added in update_sounds)
+        let routed_ms = t_sounds_call.elapsed().as_secs_f32() * 1000.0;
+        let placed_ms = self.scene.parts.ms(Part::AgentSounds);
+        if routed_ms > placed_ms {
+            self.scene.parts.add(Part::AgentMove, routed_ms - placed_ms);
+        }
+        t_part = Instant::now();
         if self.in_world() {
             let ml = self
                 .studio_photo_session
@@ -15346,13 +15362,23 @@ impl App {
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
+        self.scene.parts.add(Part::UiPrepLabels, t_ui.elapsed().as_secs_f32() * 1000.0);
         // the footprints the maps asked for, made away from the frame
+        let t_footprints = Instant::now();
         let scene = &self.scene;
         self.world
             .footprints
             .refresh(t_ui, |mesh| scene.meshes.finest_held(mesh), |job| scene.jobs.run(job));
+        self.scene
+            .parts
+            .add(Part::UiPrepFootprints, t_footprints.elapsed().as_secs_f32() * 1000.0);
         if self.system_fonts_pending && ui::fonts::fallback::ready().is_some() {
+            let t_fonts = Instant::now();
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
+            let fonts_ms = t_fonts.elapsed().as_secs_f32() * 1000.0;
+            if fonts_ms >= 1.0 {
+                self.frame_profile.note_mark("fonts applied", &format!("{fonts_ms:.1} ms"));
+            }
         }
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
@@ -15889,6 +15915,7 @@ impl App {
             && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
         {
+            let t_pick = Instant::now();
             let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
@@ -15917,6 +15944,7 @@ impl App {
                 }
                 idx
             });
+            self.scene.parts.add(Part::HoverPick, t_pick.elapsed().as_secs_f32() * 1000.0);
             if self.demo
                 && ((self.frame_count == 650 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some())
                     || (self.frame_count == 699 && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_some()))
@@ -16103,7 +16131,12 @@ impl App {
 
         // apply UI actions
         if actions.font_changed {
+            let t_fonts = Instant::now();
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
+            let fonts_ms = t_fonts.elapsed().as_secs_f32() * 1000.0;
+            if fonts_ms >= 1.0 {
+                self.frame_profile.note_mark("fonts applied", &format!("{fonts_ms:.1} ms"));
+            }
         }
         if actions.ui_scale_changed {
             // Zoom changes no render/network setting or crash record field.
@@ -16121,7 +16154,12 @@ impl App {
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
         if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+            let t_save = Instant::now();
             self.settings.save();
+            let save_ms = t_save.elapsed().as_secs_f32() * 1000.0;
+            if save_ms >= 1.0 {
+                self.frame_profile.note_mark("settings saved", &format!("{save_ms:.1} ms"));
+            }
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             self.frame_profile.note_mark("settings changed", "");
@@ -16501,7 +16539,12 @@ impl App {
             // pace, the next frame reads its input once the GPU has finished
             // the frame before this one, instead of waiting behind it with
             // stale input; then the frame limiter
+            let t_gpu_wait = Instant::now();
             gfx.renderer.wait_for_gpu();
+            let gpu_wait_ms = t_gpu_wait.elapsed().as_secs_f32() * 1000.0;
+            if gpu_wait_ms >= 0.05 {
+                self.scene.parts.add(Part::GpuWait, gpu_wait_ms);
+            }
             work = Some(self.frame_start.elapsed());
             if let Some(target) = target {
                 wait_until(self.frame_start + target);
@@ -17213,9 +17256,14 @@ impl App {
             {
                 self.inventory_images.auto_capture_pending = false;
                 let (at, file) = files.remove(0);
+                let t_capture = Instant::now();
                 match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),
+                }
+                let capture_ms = t_capture.elapsed().as_secs_f32() * 1000.0;
+                if capture_ms >= 1.0 {
+                    self.frame_profile.note_mark("screenshot saved", &format!("{capture_ms:.1} ms"));
                 }
                 if *exit && files.is_empty() {
                     self.quit_at = Some(Instant::now());
@@ -17228,6 +17276,7 @@ impl App {
         }
         self.perf
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
+        let t_tail = Instant::now();
         self.frame_profile.lap(Lap::Tail);
         self.end_profile_frame(w, h);
         // before the deep profile, which takes the frame's upload bytes
@@ -17236,6 +17285,10 @@ impl App {
         self.monitor_frame(&gfx.renderer);
         self.crash_state(&gfx.renderer, &gfx.window);
         self.gpu_stall_frame(&gfx.renderer);
+        // the work after the Tail lap: the parts were taken inside
+        // end_profile_frame, so this rides the next frame's parts
+        // into its Between lap, with the polls
+        self.scene.parts.add(Part::AfterTail, t_tail.elapsed().as_secs_f32() * 1000.0);
         self.gfx = Some(gfx);
         if let Some(safe) = self.gpu_stall.recover.take() {
             if !self.recover_from_gpu_loss(event_loop, safe) {
@@ -29218,7 +29271,7 @@ impl ApplicationHandler for App {
                 self.request_exit();
             }
             WindowEvent::Resized(s) => {
-                self.frame_profile.note_resize(s.width, s.height);
+                let t_resize = Instant::now();
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
                     g.renderer.apply_settings(crate::snapshot::light::render_settings(
@@ -29230,6 +29283,7 @@ impl ApplicationHandler for App {
                 g.renderer.resize(s.width, s.height);
                 self.geom_changed = Some(Instant::now());
                 self.sync_minimized_mute();
+                self.frame_profile.note_resize_at(t_resize, s.width, s.height);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 // Moving the window to a display of another scale recomputes
