@@ -3083,6 +3083,7 @@ impl App {
         match reply {
             crate::demo::experience::Reply::Events(events) => {
                 for ev in events {
+                    self.frame_profile.note_network_event(&ev);
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
                     }
@@ -27380,6 +27381,9 @@ impl ApplicationHandler for App {
             self.world.mark_unnamed_objects =
                 self.settings.mark_unnamed_objects || crate::demo::object_chat::scene().is_some_and(|s| s.spoof);
             for ev in crate::demo::events() {
+                // the timeline lane, before the world consumes it
+                // (see `receive_event` for the network path)
+                self.frame_profile.note_network_event(&ev);
                 if let Some(e) = self.world.apply(ev) {
                     self.on_app_event(e);
                 }
