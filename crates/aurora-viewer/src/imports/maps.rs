@@ -129,6 +129,13 @@ impl Imports {
     pub fn select_map(&mut self, id: Uuid, slot: usize, asset: Uuid) {
         // A local file contributes pixels to the material's normal upload
         // path; its viewer-only UUID must never become a remote map asset.
+        // its file as that local texture read it
+        let read = self
+            .entries
+            .iter()
+            .find(|entry| entry.id == asset && entry.local)
+            .map(|entry| entry.read_stamp.clone())
+            .unwrap_or_default();
         let local = self
             .entries
             .iter()
@@ -151,12 +158,14 @@ impl Imports {
             && let Some(Source::Material { value, images }) = &mut entry.source
         {
             set(value, slot, (local.is_none() && !asset.is_nil()).then_some(asset));
-            if entry.local
-                && let Some(path) = local.as_ref().and_then(|image| image.path.as_ref())
-            {
-                let mut paths = entry.watch.take().map_or_else(Vec::new, |watch| watch.paths);
-                paths.push(path.clone());
-                entry.watch = Some(local::Watch::new(paths));
+            if let Some(path) = local.as_ref().and_then(|image| image.path.as_ref()) {
+                // a row of the queue keeps what it read, for Refresh turned
+                // on later
+                if entry.local || entry.watch.is_some() {
+                    local::Watch::add(&mut entry.watch, &mut entry.read_stamp, path.clone(), &read);
+                } else {
+                    entry.read_stamp = local::merge(&read, &entry.read_stamp);
+                }
             }
             images[slot] = local;
             entry.material_map_requests[slot] = None;

@@ -8,6 +8,7 @@
 //   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, #FS folders sorting)
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -2126,6 +2127,13 @@ impl ViewCache {
     pub fn result_folders(&self) -> impl Iterator<Item = Uuid> + '_ {
         self.result_children.keys().copied()
     }
+
+    /// Whether the result tree lists `id`: under its parent, or at the top
+    /// (`root`, where Favorites' flat list and Received Items put theirs).
+    pub fn lists(&self, inv: &Inventory, root: Uuid, id: Uuid) -> bool {
+        let under = |parent: Uuid| self.result_children.get(&parent).is_some_and(|children| children.contains(&id));
+        rules::parent(inv, id).is_some_and(under) || under(root)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -2140,11 +2148,20 @@ pub struct TreeRow {
     pub branches: bool,
 }
 
+/// A number no other rebuild of a row list (`TreeState`, `rows::PlainTree`)
+/// has had: a row found in a list stays its row while the list keeps it.
+pub fn rebuild_stamp() -> u64 {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Flatten only the expanded branches for virtual drawing. Collapsed folders
 /// belong to each tab, independently of the unfiltered inventory tree.
 #[derive(Default)]
 pub struct TreeState {
     key: Option<(u64, Uuid, usize, bool)>,
+    /// This list's last rebuild (`rebuild_stamp`).
+    stamp: u64,
     closed: [HashSet<Uuid>; 5],
     /// The folders listed so far with Always show folders, and those of them
     /// closed because no matching item was below them.
@@ -2184,6 +2201,7 @@ impl TreeState {
         if self.key == Some(key) {
             return false;
         }
+        self.stamp = rebuild_stamp();
         self.rows.clear();
         self.order.clear();
         let mut todo = vec![(root, 0)];
@@ -2238,6 +2256,11 @@ impl TreeState {
 
     pub fn is_open(&self, id: Uuid, tab: usize) -> bool {
         !self.closed[tab.min(4)].contains(&id)
+    }
+
+    /// The last rebuild of the rows (`rebuild_stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
     }
 
     /// Whether the folder's row is listed with a caret.

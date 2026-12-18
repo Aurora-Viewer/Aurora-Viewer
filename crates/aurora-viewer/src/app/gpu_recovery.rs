@@ -103,6 +103,12 @@ impl App {
         if !std::mem::take(&mut self.settings.new_profile) {
             return;
         }
+        if crate::cli::get().safe {
+            // `--safe` chose the level already (safe_graphics.rs)
+            log::info!("new profile: the safe graphics of --safe kept");
+            self.settings.save();
+            return;
+        }
         let system_mb = {
             use sysinfo::{MemoryRefreshKind, RefreshKind, System};
             let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
@@ -146,6 +152,7 @@ impl App {
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
+        self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -195,6 +202,15 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
         2 => LossStep::RecoverSafe,
         _ => LossStep::Close,
     }
+}
+
+/// Until when one more loss closes the viewer ([`loss_step`]'s third): the
+/// oldest loss `history` counts, plus [`LOSS_SPAN`], once it holds two.
+/// Preferences asks before raising the graphics level until then (#6169).
+pub(super) fn close_risk_until(history: &std::collections::VecDeque<Instant>) -> Option<Instant> {
+    (history.len() >= 2)
+        .then(|| history.front().map(|first| *first + LOSS_SPAN))
+        .flatten()
 }
 
 /// Whether a loss at `now` begins a run of losses: none in the last
@@ -292,6 +308,9 @@ impl App {
             return false;
         };
         crate::crash::gpu_recovered(started.elapsed().as_millis(), safe);
+        // a third loss within minutes closes: Preferences asks before the
+        // level goes up until then (`ui::options::preset_choice`)
+        self.options_ui.gpu_close_risk_until = close_risk_until(&self.gpu_losses);
         log::warn!(
             "GPU recovery: new window and renderer in {} ms{}",
             started.elapsed().as_millis(),
@@ -500,7 +519,10 @@ mod tests {
         let t = Instant::now();
         let m = |n: u64| Duration::from_secs(n * 60);
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
+        assert_eq!(close_risk_until(&history), None);
         assert_eq!(loss_step(&mut history, t + m(2)), LossStep::RecoverSafe);
+        // one more loss closes until the first is five minutes old
+        assert_eq!(close_risk_until(&history), Some(t + LOSS_SPAN));
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::Close);
         // losses far apart each recover as the first
         let mut history = std::collections::VecDeque::new();

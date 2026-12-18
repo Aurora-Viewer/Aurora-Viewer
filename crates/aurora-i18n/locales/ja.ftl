@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 language-name = 日本語
 avatar-studio-title = アバタースタジオ
 avatar-studio-pose = ポーズ
@@ -1126,6 +1133,7 @@ import-animation-model-remove = 「{ $name }」を一覧から削除
 import-animation-model-kept = 前のプレビューを引き続き表示します。
 import-animation-model-help = ローカルのdae、gltf、glbモデルを一度追加すると、保存した一覧から選択できます。選択はキュー内のすべてのアニメーションに適用され、次回のインポートにも引き継がれます。Second Lifeのボーン（Bentoを含む）にウェイトを設定したモデルを使用してください。一覧から削除してもファイルは残ります。モデルはプレビューだけで使用され、アップロードされません。
 import-animation-model-rigged = Second Lifeのスケルトンにウェイトを設定したモデルを選択してください。
+import-animation-base = ベースポーズ
 import-animation-base-help = 選択したファイルと同時にプレビュー用マネキンで再生されるアニメーションです。この選択はインポートするファイルを変更しません。
 import-lod-preview-help = このレベルをプレビューに表示します。
 import-no-source-file = ファイルが選択されていません
@@ -2463,6 +2471,12 @@ ui-options-fsr-fg-needs = FSR Frame Generationには、「アンチエイリア�
 ui-options-metalfx-reactive = MetalFXのリアクティブマスク
 ui-options-metalfx-reactive-help = MetalFXが各フレームのガラス、パーティクル、水を描画されたとおりに使うため、それらの後ろに残像が残りません。実験的な機能で、既定ではオフです。フレームの数％の負荷がかかり、目に見える効果はまだ確認されていません。
 ui-options-metalfx-reactive-needs = MetalFXのリアクティブマスクには、macOS１４．４以降が必要です。
+ui-options-frame-generation = フレーム生成
+ui-options-metalfx-fg = MetalFXのフレーム補間
+ui-options-metalfx-fg-help = Apple MetalFXのフレーム補間です。ビューアーが描画する２つのフレームの間に１つ作り、画面に表示されるフレームが最大で約２倍になります。約半フレームの遅延が加わり、速い動きや新しいパーティクルに乱れが出ることがあります。ＶＲや写真では使われません。
+ui-options-metalfx-fg-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのフレーム補間に対応していません。macOS２６以降が必要です。
+ui-options-metalfx-fg-failed = このウィンドウサイズでは、MetalFXでフレームを補間できませんでした。理由はログにあります。
+ui-options-metalfx-fg-power-saving = 低電力モードまたはコンピュータの高温によりフレームレートが制限されている間は一時停止します。制限が終わると自動的に再開します。
 ui-options-specular-aa = 鏡面反射のアンチエイリアシング
 ui-options-specular-aa-help = カメラの移動時に小さく明るいハイライト（細かい凹凸、金属、光沢のある髪）がちらつくのを抑えます。表面の向きが1ピクセルで表せるより速く変わる部分のハイライトを広げます。負荷はほぼありません
 ui-options-transparency = 透明度
@@ -3895,9 +3909,13 @@ uninstall-kind-settings = 設定
 uninstall-kind-cache = キャッシュ
 uninstall-kind-chosen-cache = キャッシュ（選択したフォルダ）
 uninstall-kind-logs = ログ
+uninstall-kind-instances = 起動中のビューアの状態ファイル
 uninstall-kind-media-plugins = メディアプラグイン
+uninstall-kind-ffmpeg-pack = ディレクターの録画用にダウンロードしたffmpeg
 uninstall-kind-transcripts = 会話履歴（選択したフォルダ）
 uninstall-kind-blender-backups = アドオンのインストーラが作成したBlender設定のバックアップ
+uninstall-kind-blender-live = LiveMeshの接続キー（BlenderとMaya）
+uninstall-kind-dlss = ＮＶＩＤＩＡ ＤＬＳＳのファイル
 uninstall-kind-menu-entry = デスクトップメニューの項目
 uninstall-kind-viewer = ビューア本体
 uninstall-open-folder = フォルダを開く
@@ -5011,6 +5029,12 @@ ui-inventory-controls-keep-by-default = デフォルトで保持
 ui-login-stored-in-windows-credential-manager-as-the-hash-sent = ログイン時に送信するハッシュとしてWindows資格情報マネージャーに保存されます（平文ではありません）。このWindowsセッションを使用する人は誰でもログインできます。
 ui-login-stored-in-the-macos-keychain-as-the-hash-sent = ログイン時に送信するハッシュとしてmacOSキーチェーンに保存されます（平文ではありません）。このmacOSセッションを使用する人は誰でもログインできます。
 ui-login-stored-in-the-secret-service-as-the-hash-sent = ログイン時に送信するハッシュとしてデスクトップのウォレット（Secret Service：KWallet、GNOME Keyring、KeePassXCなど）に保存されます（平文ではありません）。ロック解除中のセッションを使用する人は誰でもログインできます。ウォレットがない場合、パスワードは記憶されません。
+ui-login-store-waiting = システムの資格情報ストアから記憶したパスワードを読み込んでいます。システムに求められたら、ロックを解除してください。
+ui-login-store-refused = システムの資格情報ストアから記憶したパスワードを取得できませんでした。ロックされているか、アクセスが拒否されたか、ストアが動作していません。ロックを解除して再試行するか、パスワードを入力してください。
+ui-login-store-retry = 再試行
+ui-login-store-waiting-mfa = システムの資格情報ストアから記憶した2FA認証を読み込んでいます。システムに求められたらロックを解除するか、認証アプリのコードを入力してください。
+ui-login-store-mfa-code = コードを使用
+ui-login-store-refused-mfa = システムの資格情報ストアから記憶した2FA認証を取得できませんでした。ロックされているか、アクセスが拒否されたか、ストアが動作していません。ロックを解除して再試行するか、求められたらコードを入力してください。
 ui-options-left-right-strafe-instead-of-turning-shift-reverses-this = 左右キーで旋回ではなく横移動（Shiftで逆になります）
 ui-context-freeze = 固定
 world-inventory-demo-demo-gesture = デモジェスチャー
@@ -6283,6 +6307,10 @@ ui-options-lod-test-bar-hint = 画面下部のバーで、各最適化をワン�
 ui-options-deluxe-rt-warning-title = デラックス (RT) をオンにしますか？
 ui-options-deluxe-rt-warning-text = デラックス (RT) は、影と間接光をグラフィックスカードのレイトレーシングで描く「高」です。ハードウェアレイトレーシング対応のカード（NVIDIA RTX、AMD Radeon RX 6000 以降、Intel Arc）と最新のドライバーが必要で、「高」よりはるかに負荷がかかります。ミドルクラスのカードでは、混雑した場所でフレームレートが大きく下がることがあります。レイトレーシングはまだテスト中です。画像がおかしい、またはビューアーが重くなった場合は「高」に戻してください。設定は「レイトレーシング」タブにあります。
 ui-options-deluxe-rt-warning-turn-on = オンにする
+ui-options-gpu-resets-warning-title = グラフィックの引き上げ
+ui-options-gpu-resets-warning-text = この数分間にグラフィックカードが２回リセットされたため、Auroraは安全なグラフィック（ポテトレベル）に切り替えました。この先数分以内にもう一度リセットされると、Auroraは終了します。グラフィックを上げる前に、数分待つか、Auroraを再起動してください。
+ui-options-gpu-resets-warning-keep = 安全なグラフィックを維持
+ui-options-gpu-resets-warning-raise = それでも上げる
 ui-options-ray-tracing-needs-shadows = 影が必要です
 ui-options-ray-tracing-needs-ssr = スクリーンスペース反射が必要です
 ui-perf-ambient-occlusion-reflections-water-mirrors-probes-screen-space-reflections = アンビエントオクルージョン、反射（水面、ミラー、プローブ）、スクリーンスペース反射
@@ -7962,6 +7990,7 @@ ui-options-page-was-reset = { $page }：デフォルト設定
 ui-options-all-were-reset = すべての設定がデフォルトに戻りました
 ui-options-modified-were-reset = 変更した設定がデフォルトに戻りました
 ui-options-changes-apply-immediately = 変更はすぐに適用されます
+ui-options-cache-folder-at-restart = キャッシュのフォルダはAuroraの再起動時に変わります
 ui-options-search-settings = 設定を検索…
 ui-options-search-title = 検索
 ui-options-search-found = 「{ $query }」に一致する設定{ $count ->
@@ -8201,6 +8230,10 @@ login-safe-graphics-use = 安全なグラフィックを使用
 login-safe-graphics-keep = 自分の設定を維持
 login-safe-graphics-active-title = 安全なグラフィックがオンです
 login-safe-graphics-active = グラフィックカードが応答しなくなったため、Auroraはポテトレベルで動作しています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、自分の設定に戻してください。
+login-safe-graphics-asked = --safeの指定により、Auroraは安全なグラフィック（ポテトレベル）で起動しました。自分の設定は別に保存されています。原因を解決したら（ドライバを更新、オーバーレイをオフ）、ここで元に戻してください。
+login-safe-graphics-older = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、現在の設定は別に保存できませんでした。「自分のグラフィック設定を復元」では、以前に別に保存された古い設定に戻ります。
+login-safe-graphics-unread = 別に保存された設定を読み込めなかったため、何も変更されていません。しばらくしてから「自分のグラフィック設定を復元」をもう一度お試しください（別のプログラムがファイルを使用している可能性があります）。破棄する場合は「安全なグラフィックを維持」を選んでください。
+login-safe-graphics-not-kept = Auroraは安全なグラフィック（ポテトレベル）で動作していますが、設定を別に保存できなかったため、戻せる設定はありません。原因を解決したら（ドライバを更新、オーバーレイをオフ）、初期設定 › グラフィックでレベルを選び直してください。
 login-safe-graphics-restore = 自分のグラフィック設定を復元
 login-safe-graphics-stay = 安全なグラフィックを維持
 login-photo-quality-off-title = 写真の品質をオフにしました
@@ -8215,7 +8248,6 @@ login-camera-limits-title = カメラの制限が再びオンになりました
 login-camera-limits = レガシービューアと同様に、カメラは再び描画距離の内側にとどまり、壁やオブジェクトの手前で止まります。再びオフにするには「初期設定 › カメラ › 動作」の「カメラの制限なし」と「カメラの衝突を無効にする」を使います。
 login-camera-limits-ok = OK
 login-camera-limits-preferences = カメラの初期設定
-ui-perf-downloaded = ダウンロード済み
 common-teleport-2 = テレポート
 common-teleport-accepted = テレポートが受け入れられました…
 world-mod-teleporting = テレポートしています…
@@ -8310,7 +8342,9 @@ common-empty-trash = ゴミ箱を空に
 ui-options-clear-cache = キャッシュクリア
 ui-options-cache-folder = 場所
 ui-options-cache-folder-help = キャッシュのフォルダです。新しいフォルダは次回の起動時に適用され、そのとき古いフォルダのキャッシュは削除され、必要に応じて再ダウンロードされます。
-ui-options-cache-folder-next-start = 次回の起動時：{ $path }（現在のキャッシュは削除されます）
+ui-options-cache-move-text = Auroraを再起動すると、キャッシュは{ $path }に移動されます。注意：キャッシュは消去され、必要に応じて再ダウンロードされます。
+ui-options-cache-move-title = キャッシュの移動
+ui-options-cache-folder-pending = Auroraを再起動すると、ここに移動します。それまではキャッシュは{ $path }にあります
 ui-options-change-folder = フォルダを変更
 ui-options-default-folder = デフォルトのフォルダ
 ui-profile-real-life = リアルライフ
@@ -8441,6 +8475,8 @@ common-blank = ブランク
 demo-purple = 紫
 ui-context-visit-link = リンクを開く
 ui-context-visit-anyway = それでも開く
+ui-context-open-in-your-web-browser = ウェブブラウザで開きますか？
+ui-context-a-web-page-wants-to-open-this-address-in-your = ウェブページがこのアドレスをウェブブラウザで開こうとしています。不明な提供元のウェブページを開くと、コンピューターが危険にさらされる可能性があります。
 ui-options-show-glow = グローを表示
 ui-options-show-shadow-cascades = シャドウカスケードを表示
 ui-options-shadow-cascade-each-pixel-reads-instead-of-the-image = 画像の代わりに各ピクセルが参照するシャドウカスケード（近い順に赤、緑、青）。影になっている部分は暗く表示
@@ -9188,6 +9224,21 @@ photo-saved = 保存しました：{ $name }
 photo-saved-title = 写真を保存しました
 photo-failed = 写真は保存されませんでした：{ $error }
 photo-draw-failed = 写真を描画できませんでした。
+photo-draw-why-memory =
+    { $failed }
+    ビデオメモリが不足しています。
+photo-draw-why-lost =
+    { $failed }
+    グラフィックカードがリセットされました。
+photo-draw-why-late =
+    { $failed }
+    時間内に準備できませんでした。
+photo-draw-why-nothing =
+    { $failed }
+    画像が返されませんでした。
+photo-draw-why-360 =
+    { $failed }
+    ３６０度画像の作成中でした。
 photo-open = 開く
 photo-exit-full-frame = Escでフルフレームを終了
 photo-guide-thirds = 三分割法
@@ -9578,7 +9629,6 @@ ui-bars-conversations-open = 会話を開く
 ui-bars-conversations-no-nearby-flash = 近くのチャットでは点滅しない
 ui-bars-unread = { $value0 }{ "（未読" }{ $unread }{ "）" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ "㎆のビデオメモリを検出しました" }
-ui-perf-active-queued = { $value0 }{ "件処理中・" }{ $value1 }{ "件待機中" }
 ui-environment-skies-waters-day-cycles = { "空" }{ $value0 }{ "・水面" }{ $value1 }{ "・デイサイクル" }{ $value2 }
 ui-land-access-entries-imported = { $value0 }{ "件のエントリをインポートしました。" }
 build-mod-object-s-sent-to-trash = { $value0 }{ "個のオブジェクトをゴミ箱に送りました" }
@@ -10007,7 +10057,7 @@ hud-move-locked = クイック移動をロック
 hud-local-scale-reset = １００％にリセット
 hud-local-scale-forget = 保存したサイズを消去
 hud-local-scale-help = ＨＵＤでキーを押したまま、左ドラッグで移動、ホイールでサイズ変更、Shiftでより細かく調整します。サイズは名前と制作者ごとに、このアカウント用としてこのＰＣに保存されます。ＨＵＤの編集中は、このキーを押さずにホイールを回すとすべてのＨＵＤの表示がズームします。
-cli-usage = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
+cli-usage-text = { "Auroraビューア\u000A\u000A使い方：aurora-viewer [--title <text>] [--fps-limit <fps>] [--vr] [--language <code>] [--grid <name>]\u000A                     [--login <first> <last>] [--safe] [--version] [--uninstall] [<slurl>]\u000A\u000A  --title <text>   このウィンドウ（\"Auroraビューア <version> - <text>\"）とログファイル\u000A                   （aurora-<text>.log、デモモードでは aurora-demo-<text>.log）に名前を付ける\u000A  --fps-limit <fps>  初期設定を保存せずに、このプロセスを1～500 ＦＰＳに制限する\u000A  --language <code>  このプロセスのＵＩ言語を上書きする（" }{ $languages }{ "）\u000A  --grid <name>    agni、aditi、保存されたグリッド名、またはログインＵＲＩで起動する（--loginuri <uri> も可）\u000A  --login <first> <last>  このアカウントに記憶されたパスワードですぐにログインする\u000A  <slurl>, --url <slurl>  この場所から開始する。以降の引数は読み込まれない。すでに\u000A                   起動しているビューアがあれば、そちらが受け取る\u000A  --vr             ワールドが表示されたらVRに入ります（ヘッドセット接続時）\u000A  --safe           安全なグラフィック（ポテトレベル）で起動する。自分の設定は別に保存され、\u000A                   ログイン画面で元に戻せる\u000A  -V, --version   起動せずにコンパイルされたビューアのバージョンを表示する\u000A  --uninstall      Auroraがフォルダの外に登録したもの（リンクハンドラ、資格情報ストア、\u000A                   Blenderアドオン）を削除し、その内容と残りのフォルダを表示して終了する\u000A  -h, --help       このヘルプを表示する\u000A\u000Aテスト用のスイッチは環境変数です（AURORA_DEMO=1、AURORA_CAPTURE=...）：\u000AREADME.md を参照してください。" }
 demo-media-page = { "data:text/html;charset=utf-8,<html><body style='margin:0;height:100vh;background:linear-gradient(135deg,%232a1f4a,%230f6d6d);color:white;font:56px sans-serif;text-align:center'><h1 style='margin:40px 0 10px'>Auroraメディア</h1><p id='t' style='font-size:90px;margin:10px'>--</p><button onclick=\"document.body.style.background='%237a3b9c';this.textContent='クリックされました！'\" style='font-size:48px;padding:10px 40px'>クリック</button><br><input placeholder='ここに記入' style='font-size:44px;margin-top:30px;width:70%'><script>setInterval(function(){document.getElementById('t').textContent=new Date().toLocaleTimeString()},250)</script></body></html>" }
 demo-nearby-media-page-cinema = { "data:text/html;charset=utf-8,<html><head><title>広場の映画館</title></head><body style='margin:0;height:100vh;background:%23402060;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>映画館</h1></body></html>" }
 demo-nearby-media-page-next-door = { "data:text/html;charset=utf-8,<html><head><title>隣の区画</title></head><body style='margin:0;height:100vh;background:%23205040;color:white;font:64px sans-serif;text-align:center'><h1 style='margin-top:180px'>隣の区画</h1></body></html>" }
@@ -10199,6 +10249,7 @@ monitor-fps-shown = { $fps }ＦＰＳ／{ $shown }
 fg-tag = FG
 fg-tag-tip = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＤＬＳＳが１つ作ります。
 fg-tag-tip-fsr = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、ＦＳＲが１つ作ります。
+fg-tag-tip-metalfx = フレーム生成で表示しているフレームです。ビューアーが描画する２つのフレームの間に、MetalFXが１つ作ります。
 monitor-unit-ms-frame = ㎳/フレーム
 monitor-tile-gpu-sub = 影{ $shadows }・オブジェクト{ $objects }
 monitor-peak = ピーク{ $value }
@@ -10405,6 +10456,10 @@ monitor-palettes-sent = 書き込まれたスケルトンパレット
 monitor-cull-sent = 書き込まれたカリングテーブル
 monitor-journal = 描画スレッドのジャーナル
 monitor-per-frame = １フレームあたり{ $value }
+monitor-network-circuits = ＵＤＰ回線 { $circuits } 本
+monitor-network-scope = 受信はシミュレーターのＵＤＰ通信と、リクエスト完了時に集計した計測対象のＨＴＴＰ応答本文です。送信はシミュレーターのＵＤＰ通信です。
+monitor-asset-queue = アセットのダウンロード待ち { $count } 件
+monitor-asset-downloads = アセットのダウンロード
 monitor-network-sub = { $circuits ->
     [one] １本のＵＤＰ回線
    *[other] { $circuits }本のＵＤＰ回線
@@ -17660,6 +17715,7 @@ import-lod-short-sloppy = 簡易
 import-lod-short-reliable = 確実
 import-lod-short-above = 上と同じ
 import-lod-same-as = { $level }と同じメッシュ
+import-lod-file-floor = { $file }のファイルは{ $has }ポリゴンで、{ $level }がすべてのマテリアルを保つのに必要な{ $needed }ポリゴンより少ないです。{ $level }には上のLODを使うか、{ $file }に別のファイルを読み込んでください。
 import-model-card = モデル
 import-tile-drag-help = 横にドラッグして変更、ダブルクリックでファイルの値に戻ります
 import-tile-textures-on = { $count ->
@@ -17781,7 +17837,8 @@ import-check-silence-start-detail = 最初の { $seconds } 秒が無音のため
 import-check-silence-end = 最後に無音があります
 import-check-silence-end-detail = { $seconds } 秒以降は無音です。
 import-check-silence-fix = 無音を切る
-import-check-silence-done = 無音を切りました
+import-check-silence-start-done = 最初の無音を切りました
+import-check-silence-end-done = 最後の無音を切りました
 import-check-silence-done-detail = ディスク上のファイルは変更されません。
 import-check-too-long = 1 つのサウンドには長すぎます
 import-check-too-long-detail = Second Life は 1 サウンドにつき最長 { $limit } 秒まで再生します。分割すると複数のサウンドとしてアップロードされます。

@@ -26,6 +26,7 @@
 //   newview/pipeline.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, Catznip texture toggle)
 //   newview/character/avatar_lad.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -7568,7 +7569,28 @@ impl Scene {
             // world is drawn again (Firestorm leaves an avatar it does not
             // draw, never ours, to a hidden update of its motions,
             // LLVOAvatar::updateCharacter).
+            let paused = self.pause_all_skeletons
+                || self.paused_skeletons.contains(&owner)
+                || (owner == world.agent_id && self.ik_edit.active)
+                || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
             if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
+                // a pause that starts or ends while it is not posed (an Inspect
+                // window closed after the camera left it) takes effect now, so
+                // that the time after the release is not counted as paused.
+                // Aurora's own choice: its avatars out of range run on with the
+                // clock, so a released one does too. Firestorm clears a pause
+                // only in a normal update (LLCharacter::updateMotions), so its
+                // avatar released while hidden goes on from the frozen pose
+                // once drawn again.
+                if let Some(motions) = self.motions.get_mut(&owner) {
+                    // with the rate and playback mode of now, as the posed path below
+                    motions.set_time_factor(
+                        anim::effective_animation_speed(self.animation_speed, self.slow_motion_animations, owner == world.agent_id),
+                        now,
+                    );
+                    motions.set_synchronized(self.synchronize_animations);
+                    motions.set_paused(paused, now);
+                }
                 continue;
             }
             // where it looks (LLHUDEffectLookAt::update / calcTargetPosition)
@@ -7630,13 +7652,7 @@ impl Scene {
             motions.set_synchronized(self.synchronize_animations);
             // The static layer freezes the displayed pose, while normal motion
             // clocks keep running so Stop restores the current animation phase.
-            motions.set_paused(
-                self.pause_all_skeletons
-                    || self.paused_skeletons.contains(&owner)
-                    || (owner == world.agent_id && self.ik_edit.active)
-                    || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active),
-                now,
-            );
+            motions.set_paused(paused, now);
             motions.ik.edit = if owner == world.agent_id {
                 self.ik_edit.clone()
             } else {

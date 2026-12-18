@@ -3,9 +3,11 @@
 //   [Firestorm] newview/llfloatermodelpreview.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, LOD suffix presets, My preset)
 //   [Firestorm] newview/llmodelpreview.cpp
 //     Copyright (C) 2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Beq Janus (FS:Beq, physics shape presets)
 //   [Firestorm] newview/skins/default/xui/en/floater_model_preview.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -171,7 +173,7 @@ pub(in crate::imports::ui) fn show(
     // 2026-12-06); for a mesh worn as rigged it starts folded and says why
     // it hardly matters (round 14 board 5, 2026-12-14): a worn item never
     // collides, its shape is only used once it is rezzed
-    let preset = !prefs.mesh_physics_preset.is_empty() && std::path::Path::new(&prefs.mesh_physics_preset).is_file();
+    let preset = preset_there(ui.ctx(), &prefs.mesh_physics_preset);
     let worn = draft.inspector.avatar.valid() && draft.options.skin;
     let (fold_id, note, open) = if worn {
         ("import_collision_open_worn", aurora_i18n::tr!("import-collision-note-worn"), false)
@@ -193,6 +195,80 @@ pub(in crate::imports::ui) fn show(
     if draft.finish_edit(&old, changed) || before_lod != draft.preview_lod {
         entry.invalidate_preview();
     }
+}
+
+/// The last answer to whether the file saved as My preset is there, and
+/// the check under way: one check at a time, so a slow one (a folder on a
+/// network share) is never replaced before it answers.
+#[derive(Clone)]
+struct PresetCheck {
+    path: String,
+    asked: f64,
+    /// Not answered yet, there, not there.
+    answer: Arc<std::sync::atomic::AtomicU8>,
+    pending: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl PresetCheck {
+    const MISSING: u8 = 2;
+    /// How long an answer stands before the file is asked about again.
+    const AGAIN: f64 = 5.0;
+    fn new(path: &str) -> Self {
+        Self {
+            path: path.to_owned(),
+            asked: f64::NEG_INFINITY,
+            answer: Arc::default(),
+            pending: Arc::default(),
+        }
+    }
+    /// Whether to ask again at `now`: the last answer is old and no check
+    /// is under way.
+    fn due(&self, now: f64) -> bool {
+        !self.pending.load(std::sync::atomic::Ordering::Relaxed) && now - self.asked > Self::AGAIN
+    }
+    /// Asks on a thread of its own; the last answer stands until it comes.
+    fn start(&mut self, now: f64, wake: Option<egui::Context>) {
+        use std::sync::atomic::Ordering;
+        self.asked = now;
+        self.pending.store(true, Ordering::Relaxed);
+        let (file, answer, pending) = (std::path::PathBuf::from(&self.path), self.answer.clone(), self.pending.clone());
+        let spawned = std::thread::Builder::new().name("import-preset-check".into()).spawn(move || {
+            answer.store(if file.is_file() { 1 } else { Self::MISSING }, Ordering::Relaxed);
+            pending.store(false, Ordering::Relaxed);
+            if let Some(wake) = wake {
+                wake.request_repaint();
+            }
+        });
+        if let Err(error) = spawned {
+            log::warn!("import: could not check the preset file: {error}");
+            self.pending.store(false, Ordering::Relaxed);
+        }
+    }
+    /// Until the first answer it counts as there.
+    fn there(&self) -> bool {
+        self.answer.load(std::sync::atomic::Ordering::Relaxed) != Self::MISSING
+    }
+}
+
+/// Whether the file saved as My preset is there, asked off the frame loop
+/// (a folder on a network share can take seconds to answer) and again every
+/// few seconds. Until the first answer it counts as there: loading it asks
+/// again on its worker, and a file gone loads nothing.
+fn preset_there(ctx: &egui::Context, path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    let key = egui::Id::unique("import_preset_there");
+    let now = ctx.input(|input| input.time);
+    let mut check = ctx
+        .data(|data| data.get_temp::<PresetCheck>(key))
+        .filter(|check| check.path == path)
+        .unwrap_or_else(|| PresetCheck::new(path));
+    if check.due(now) {
+        check.start(now, Some(ctx.clone()));
+        ctx.data_mut(|data| data.insert_temp(key, check.clone()));
+    }
+    check.there()
 }
 
 /// A level's line in the Levels card, and the height of the controls in it.
@@ -228,7 +304,13 @@ fn bar_error(x: f32) -> f32 {
 /// its error threshold in %.
 fn limit_text(lod: &mesh::Lod) -> String {
     if lod.error_mode {
-        aurora_i18n::number(f64::from(lod.error) * 100.0, 2)
+        // two decimals, more when the value needs them: a typed 0.004 %
+        // must not read back as 0.00
+        let mut text = format!("{:.6}", f64::from(lod.error) * 100.0);
+        while text.ends_with('0') && text.split('.').nth(1).is_some_and(|decimals| decimals.len() > 2) {
+            text.pop();
+        }
+        aurora_i18n::number_text(&text)
     } else {
         lod.triangles.to_string()
     }
@@ -327,7 +409,7 @@ fn levels(
             ui.painter().rect_stroke(
                 row,
                 radius,
-                egui::Stroke::new(1.0, p.violet.gamma_multiply(0.5)),
+                crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet.gamma_multiply(0.5))),
                 egui::StrokeKind::Inside,
             );
         } else {
@@ -411,8 +493,10 @@ fn levels(
                 actions.push(Action::MeshFile(id, level));
             } else {
                 draft.lods[level].source = source;
-                if !matches!(source, mesh::LodSource::File | mesh::LodSource::Above) {
-                    // a generated level starts under the one above it
+                if !matches!(source, mesh::LodSource::File | mesh::LodSource::Above) && !draft.lods[level].error_mode {
+                    // a level generated by triangles starts under the one
+                    // above it; one limited by error keeps its saved target
+                    // for when it is limited by triangles again
                     draft.set_lod_target(level, draft.lods[level].triangles);
                 }
                 // a level of its own file or of triangles is a ceiling for
@@ -571,7 +655,7 @@ fn levels(
                 ui.painter().rect_stroke(
                     count_rect,
                     small,
-                    egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.7)),
+                    crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.violet_light.gamma_multiply(0.7))),
                     egui::StrokeKind::Inside,
                 );
                 let output = in_rect(ui, count_rect, |ui| {
@@ -596,8 +680,11 @@ fn levels(
                     )));
                     state.store(ui.ctx(), field_id);
                 } else if output.response.lost_focus() {
-                    // Enter or a click elsewhere keeps the value, Escape leaves it
+                    // Enter or a click elsewhere keeps the value, Escape leaves
+                    // it, and so does leaving the field untouched (the saved
+                    // value stays as it is, not as shown)
                     if !ui.input(|input| input.key_pressed(egui::Key::Escape))
+                        && *text != limit_text(&draft.lods[level])
                         && let Some(value) = typed_limit(text, draft.lods[level].error_mode)
                     {
                         if draft.lods[level].error_mode {
@@ -619,7 +706,7 @@ fn levels(
                 ui.painter().rect_stroke(
                     count_rect,
                     small,
-                    egui::Stroke::new(1.0, p.muted.gamma_multiply(0.3)),
+                    crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.muted.gamma_multiply(0.3))),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -664,6 +751,44 @@ fn levels(
         }
         any_held |= held;
         if edited {
+            draft.preview_lod = level;
+            changed = true;
+        }
+    }
+    // a level file above holds fewer triangles than the levels under it
+    // need to keep every material: say so, and offer the level above
+    if let Some((level, file_level, file)) = draft.file_floor_conflict() {
+        let needed = mesh::minimum_lod_triangles(&draft.scene);
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            let (glyph, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+            super::super::studio::paint_icon(ui, "alert-triangle-filled", glyph, p.warn);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(aurora_i18n::tr!(
+                        "import-lod-file-floor",
+                        level = super::super::lod_label(level),
+                        file = super::super::lod_label(file_level),
+                        has = aurora_i18n::number(file as f64, 0),
+                        needed = aurora_i18n::number(needed as f64, 0)
+                    ))
+                    .size(12.0)
+                    .color(p.muted),
+                )
+                .wrap(),
+            );
+        });
+        if widgets::action_button(
+            ui,
+            p,
+            "arrow-up",
+            aurora_i18n::tr!("import-lod-use-above"),
+            widgets::ActionKind::Flat,
+            Vec2::new(0.0, CONTROL),
+        )
+        .clicked()
+        {
+            draft.lods[level].source = mesh::LodSource::Above;
             draft.preview_lod = level;
             changed = true;
         }
@@ -1026,7 +1151,13 @@ fn physics(
                 let track = ui
                     .add_enabled_ui(open, |ui| {
                         ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if widgets::segmented(ui, p, &mut picked, &labels) {
+                            let (changed, pressed) = widgets::segmented_pressed(ui, p, &mut picked, &labels);
+                            // Custom pressed again, by a click anywhere on it
+                            // or the keyboard, opens its settings again
+                            if !changed && pressed == Some(3) {
+                                open_custom = true;
+                            }
+                            if changed {
                                 custom = picked == 3;
                                 open_custom = custom;
                                 if let Some((fill, resolution, hulls, vertices, tolerance)) = QUALITIES.get(picked) {
@@ -1042,17 +1173,6 @@ fn physics(
                     })
                     .inner
                     .on_hover_text(notes[picked.min(3)]);
-                // a click on Custom again opens its settings again
-                let custom_part = track.rect.with_min_x(track.rect.right() - track.rect.width() * 0.25);
-                if open
-                    && picked == 3
-                    && ui.input(|input| input.pointer.primary_clicked())
-                    && ui
-                        .input(|input| input.pointer.interact_pos())
-                        .is_some_and(|pos| custom_part.contains(pos))
-                {
-                    open_custom = true;
-                }
                 menu::dropdown_held(&track, p, open_custom, Some((egui::RectAlign::BOTTOM_END, 4.0)), |ui| {
                     custom_settings(ui, p, id, draft)
                 });
@@ -1367,17 +1487,10 @@ fn toggle_chip(
         font,
         fade(p.ink),
     );
-    // the small switch at its right end
+    // the shared switch's face, small, at its right end
     let track = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), Vec2::new(24.0, 14.0));
     let t = ui.ctx().animate_bool_responsive(response.id, lit);
-    ui.painter().rect_filled(track, small, fade(if lit { p.violet } else { p.raised }));
-    let x = egui::lerp(track.left() + 7.0..=track.right() - 7.0, t);
-    let knob = egui::Rect::from_center_size(egui::pos2(x, track.center().y), Vec2::splat(10.0));
-    ui.painter().rect_filled(
-        knob,
-        widgets::inner_radius(ui.visuals()),
-        fade(if lit { p.on_accent } else { p.muted }),
-    );
+    widgets::switch_face(ui, p, track, 10.0, t, lit, enabled);
     if enabled && response.clicked() {
         *on = !*on;
         return true;
@@ -1921,6 +2034,58 @@ fn advanced(ui: &mut egui::Ui, p: &Palette, id: Uuid, draft: &mut mesh::Draft, p
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// My preset's file is asked about one check at a time: a check slower
+    /// than the five seconds between checks is waited for, never replaced
+    /// (its answer would be lost and the last one kept for good), and the
+    /// answers follow the file coming and going.
+    #[test]
+    fn a_slow_preset_check_is_waited_for_and_its_answer_kept() {
+        use std::sync::atomic::Ordering;
+        let file = std::env::temp_dir().join(format!("aurora-preset-check-{}.dae", uuid::Uuid::new_v4()));
+        std::fs::write(&file, b"preset").expect("write");
+        let mut check = PresetCheck::new(&file.to_string_lossy());
+        let settle = |check: &PresetCheck| {
+            for _ in 0..500 {
+                if !check.pending.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("the check never answered");
+        };
+        assert!(check.due(0.0) && check.there(), "asked at once, there until it answers");
+        check.start(0.0, None);
+        settle(&check);
+        assert!(check.there());
+        std::fs::remove_file(&file).expect("remove");
+        assert!(!check.due(4.0), "an answer stands five seconds");
+        // a check still under way long after: never a second one
+        check.pending.store(true, Ordering::Relaxed);
+        assert!(!check.due(60.0), "a slow check is waited for");
+        check.pending.store(false, Ordering::Relaxed);
+        assert!(check.due(60.0));
+        let answer = check.answer.clone();
+        check.start(60.0, None);
+        settle(&check);
+        assert!(!check.there(), "the file gone");
+        assert!(Arc::ptr_eq(&answer, &check.answer), "one answer, kept across checks");
+    }
+
+    /// An error limit reads back as typed: two decimals, more when the
+    /// value needs them, so 0.004 % is not shown as 0.00 and committed.
+    #[test]
+    fn an_error_limit_reads_back_with_the_decimals_it_needs() {
+        let mut lod = crate::imports::tests::mesh_fixture().lods[1].clone();
+        lod.error_mode = true;
+        for (error, shown) in [(0.00004_f32, "0.004"), (0.01, "1.00"), (0.0125, "1.25"), (0.000_001, "0.0001")] {
+            lod.error = error;
+            assert_eq!(limit_text(&lod), aurora_i18n::number_text(shown), "{error}");
+        }
+        lod.error_mode = false;
+        lod.triangles = 1234;
+        assert_eq!(limit_text(&lod), "1234");
+    }
 
     /// My preset chosen again once its file is gone: the preset loaded
     /// before is no longer counted as it.

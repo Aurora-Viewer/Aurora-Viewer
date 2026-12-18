@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ### British English overrides of en.ftl.
 ### Shared with Australian English through catalogue inheritance.
 
@@ -75,6 +82,10 @@ login-accounts-confirm-mfa = Forget the 30-day 2FA authorisation for { $name }? 
 
 login-accounts-confirm-remove = Remove { $name } from this viewer and forget its saved password and 2FA authorisation?
 
+ui-login-store-waiting-mfa = Reading your remembered 2FA authorisation from the system credential store. If your system asks, unlock it, or type a code from your authenticator app.
+
+ui-login-store-refused-mfa = The system credential store did not give your remembered 2FA authorisation: it is locked, refused access or is not running. Unlock it and try again, or type a code when asked.
+
 import-local-meters = Assume units are metres
 
 import-physics-resolution-help = Adjust the precision of the 3D grid used to analyse the collision shape ({ $voxels } voxels). Higher settings can preserve finer details, but take longer and use more memory.
@@ -108,6 +119,8 @@ bug-github-denied = GitHub denied authorisation or access. Use the browser optio
 bug-github-expired = The authorisation code expired. Connect again.
 
 bug-github-unauthorized = The GitHub authorisation expired or was revoked. Connect again.
+
+ui-options-metalfx-fg-help = Use Apple MetalFX frame interpolation to show up to twice as many frames on screen: it makes one between each two the viewer draws. It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
 
 ui-options-fsr-fg-help = Use AMD FidelityFX frame interpolation to show up to twice as many frames on screen (with vertical synchronisation, the drawn frames settle at half the refresh rate). It adds about half a frame of delay, and fast motion or new particles can leave artefacts. Not used in VR or for photos.
 

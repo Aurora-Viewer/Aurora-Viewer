@@ -3634,3 +3634,175 @@ fn the_chat_page_leads_to_the_conversations_style() {
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
 }
+
+/// #6169: "Raise anyway" before Deluxe (RT)'s first warning answers for the
+/// close risk it was given for; a GPU recovery while Deluxe (RT)'s warning
+/// is open renews the risk, and confirming it asks again.
+#[test]
+fn a_recovery_while_deluxe_waits_asks_before_raising_again() {
+    let t = std::time::Instant::now();
+    let later = t + std::time::Duration::from_secs(240);
+    // no risk: Deluxe applies at once
+    assert!(!resets_ask_before_deluxe(None, None));
+    assert!(!resets_ask_before_deluxe(None, Some(t)));
+    // the second loss came while Deluxe (RT)'s warning was open
+    assert!(resets_ask_before_deluxe(Some(t), None));
+    // answered for that risk: one question only
+    assert!(!resets_ask_before_deluxe(Some(t), Some(t)));
+    // another recovery since the answer: asked again
+    assert!(resets_ask_before_deluxe(Some(later), Some(t)));
+}
+
+/// #3239, #5166: Preferences are saved once each time they close, closed by
+/// their cross (within the frame) or by the toolbar button, the menu entry
+/// and Ctrl+P (`toggle_floater`, between two frames), and never while they
+/// stay open or closed.
+#[test]
+fn preferences_save_once_whatever_closes_them() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(&ctx, panel, false));
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "never opened: nothing to save");
+    // the toolbar button, the menu entry or Ctrl+P
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel);
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "open: no save every frame");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel, "closed between two frames");
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 1, "the toggle's closing saves once");
+    // opened again, then closed by the cross or Close within a frame
+    panel = true;
+    saves += frame(panel, &mut watch);
+    panel = false;
+    watch.note_close();
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 2, "the cross's closing saves once too");
+}
+
+/// #3239, #5166: a close followed by an opening before the next frame (the
+/// toolbar button or Ctrl+P pressed twice between two frames, the cross then
+/// a link) still saves once: the close is recorded where it happens, not
+/// read from the window's state, which is open at both frames.
+#[test]
+fn a_close_and_an_opening_between_two_frames_save_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!watch.closed(&ctx, panel, false));
+    // another window's toggles are not Preferences' closes
+    let mut other = false;
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    crate::ui::widgets::toggle_floater(&ctx, "perf", &mut other);
+    assert!(!watch.closed(&ctx, panel, false), "another window closed");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel, "open again before the frame");
+    assert!(watch.closed(&ctx, panel, false), "the toggle's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // the cross, then an opening before the app's look at the state
+    watch.note_close();
+    assert!(watch.closed(&ctx, panel, false), "the cross's closing saves");
+    assert!(!watch.closed(&ctx, panel, false), "once");
+    // two closes between two frames: one save holds every change
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(watch.closed(&ctx, panel, false));
+    assert!(!watch.closed(&ctx, panel, false));
+    // a close recorded nowhere (RLVa, a logout): found by the state
+    panel = true;
+    assert!(!watch.closed(&ctx, panel, false));
+    panel = false;
+    assert!(watch.closed(&ctx, panel, false), "found closed after being open");
+    assert!(!watch.closed(&ctx, panel, false));
+}
+
+/// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
+/// the interface hidden: `draw_options` is skipped, Ctrl+P still toggles)
+/// is seen by the app's per-frame check, once, even when they open again
+/// before they are drawn.
+#[test]
+fn a_close_while_preferences_are_not_drawn_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    // drawn and open
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    // not drawn from now on: Ctrl+P closes, the frames go on
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    for _ in 0..3 {
+        saves += usize::from(watch.closed(&ctx, panel, false));
+    }
+    assert_eq!(saves, 1, "closed while not drawn: saved once");
+    // opened and closed again, a frame apart, still not drawn
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(&ctx, panel, false));
+    assert_eq!(saves, 2);
+}
+
+/// #3239: the cross of Preferences' window outside the viewer's while their
+/// code does not run (Ctrl+Alt+F1 hides the interface: `outside::keep`)
+/// closes that window at once and saves then, once; when the interface
+/// comes back, their code runs the close it was told of without a second
+/// save. A close their code then drops leaves the next close saving.
+#[test]
+fn a_close_outside_while_the_interface_is_hidden_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut saves = 0;
+    let mut frame = |watch: &mut SaveOnClose, open: bool, outside: bool| saves += usize::from(watch.closed(&ctx, open, outside));
+    // open, outside the viewer's window, the interface hidden
+    frame(&mut watch, true, false);
+    frame(&mut watch, true, false);
+    // its cross: the window outside gone, their code not told yet
+    for _ in 0..3 {
+        frame(&mut watch, true, true);
+    }
+    // the interface back: their code runs the close (the frame after,
+    // the window is no longer listed as closed outside)
+    watch.note_close();
+    frame(&mut watch, false, true);
+    for _ in 0..3 {
+        frame(&mut watch, false, false);
+    }
+    drop(frame);
+    assert_eq!(saves, 1, "saved when the window outside closed, not again");
+    // opened again and closed by its cross inside: saved as usual
+    assert!(!watch.closed(&ctx, true, false));
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves");
+    // closed outside, then the close dropped by their code (still open)
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true), "saved at the close outside");
+    assert!(!watch.closed(&ctx, true, true));
+    assert!(!watch.closed(&ctx, true, false), "their code kept them open");
+    watch.note_close();
+    assert!(watch.closed(&ctx, false, false), "the next close saves again");
+    // Ctrl+P closes them before their code runs again: one save in all
+    assert!(!watch.closed(&ctx, true, false));
+    assert!(watch.closed(&ctx, true, true));
+    let mut panel = true;
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel);
+    assert!(!watch.closed(&ctx, panel, true), "saved already");
+    assert!(!watch.closed(&ctx, panel, false));
+}

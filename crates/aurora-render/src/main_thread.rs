@@ -106,6 +106,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can draw (Preferences › Graphics ›
     /// Anti-aliasing), on a Mac.
     pub metalfx: crate::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (Preferences ›
+    /// Graphics › Image), on a Mac.
+    pub metalfx_fg: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -967,6 +970,7 @@ impl Renderer {
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
+            metalfx_fg: crate::metalfx_fg::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed
@@ -996,7 +1000,7 @@ impl Renderer {
         let pool_size = crate::upload::PoolSize::choose(info.integrated, info.vram_mb, mappable_mb);
         let uploads = UploadQueue::sized(&device, pool_size);
         log::info!(
-            "staging pool: {} MB in {} MB chunks (mappable video memory: {})",
+            "staging pool: {} MB, largest chunk {} MB (mappable video memory: {})",
             uploads.pool().bytes() >> 20,
             uploads.pool().max_region_bytes() >> 20,
             mappable_mb.map_or_else(|| "none".to_owned(), |mb| format!("{mb} MB"))
@@ -1659,10 +1663,12 @@ impl Renderer {
         self.vsync = vsync;
     }
 
-    /// DLSS frame generation may run on the next frames: only while the
-    /// window is in front, or for a timed run. Behind another workspace it
-    /// stops, and the window presents in the vsync setting's mode until it
-    /// is in front again (`Renderer::fg_on` on the render thread).
+    /// Frame generation may run on the next frames: only while the
+    /// window is in front, or for a timed run, and not while power saving
+    /// holds the frame rate (the viewer's `frame_generation_allowed`).
+    /// Behind another workspace DLSS's stops, and the window presents in
+    /// the vsync setting's mode until it is in front again
+    /// (`Renderer::fg_on` on the render thread).
     pub fn set_frame_generation_allowed(&mut self, allowed: bool) {
         self.fg_allowed = allowed;
     }
@@ -1767,6 +1773,13 @@ impl Renderer {
 
     pub fn replace_texture(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
+    }
+
+    /// A streamed RGBA chain that could not be staged. On success the
+    /// frame takes the large buffers; levels up to keep_side stay readable.
+    pub fn replace_texture_streamed(&mut self, slot: u32, mips: &mut [(u32, u32, Vec<u8>)], keep_side: u32) -> bool {
+        self.textures
+            .replace_streamed(&self.device, &mut self.writes, slot, mips, keep_side)
     }
 
     /// At the viewer's exit only, before the renderer is dropped (winit's

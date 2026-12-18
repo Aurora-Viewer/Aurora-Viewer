@@ -143,7 +143,11 @@ What each part tells the one who fixes it:
   again M s before the end, after not answering for about N s": Windows
   may still end a window it took for hung after it answers again (exit
   code `0xCFFFFFFF`), and without it the report would say it answered
-  until the end. The end is when the watcher saw the viewer stop; with no
+  until the end. Such a report also gives the stacks of that freeze (the
+  main and render threads', as last read while it lasted: they are read
+  again every 15 s, "what held it"), kept when the window answered again;
+  the crash stays an unexpected shutdown. With a freeze or a GPU stall at
+  the end, even one whose stacks could not be read, they are left out. The end is when the watcher saw the viewer stop; with no
   watcher (Linux) it is the viewer's last note, written every 5 s, so M
   can read up to 5 s low (0 for a session ended within 5 s of the window
   answering again).
@@ -154,6 +158,16 @@ What each part tells the one who fixes it:
   frame shown yet. A start that showed no window for 90 s also has its
   main and render threads' stacks saved, read again every 15 s while it
   waits; the report gives the last ones under `### Stack`.
+- **Stack walk**: how the walk of the first stack ended. `finished`: down
+  to the thread's start, or as far as the system's own walk went (on
+  Linux, a frame in no module is not looked for there). `stopped early`: on purpose,
+  with the reason (the frame limit, a frame base or a frame outside the
+  stack, a stack that did not move, a frame in no module, which has no
+  unwind table to go on from, no return address, not unwound past the
+  caller), so frames below it may be missing. `cut short`: the crash handler stopped while
+  writing the stack (it crashed in turn, or the process was ended), so the
+  frames shown, if any, are only its first ones. No row: a viewer that did not say,
+  or a stack written without it (the Linux freeze sampler).
 - **GPU device lost**: the renderer's device-lost callback fired (driver
   reset, GPU removed).
 - **Risk factors** (GPU loss or stall only): what was stacked up, from
@@ -315,7 +329,13 @@ inlined functions included, to functions and source lines. It then:
   viewer at all (a thread of another program's DLL loaded in the process)
   is signed by that module's first three offsets and its debug or code ID.
   This groups the same DLL crashing at the same place across viewer builds.
-  If both IDs are missing, the report needs manual duplicate triage;
+  If both IDs are missing, the report needs manual duplicate triage. So
+  does a stack whose "Stack walk" row is not `finished` (cut short or
+  stopped early) and that leaves fewer than three frames to sign: its
+  signature would rest on part of a stack only, and a duplicate found by it
+  could be another crash. One with three frames or more is signed as
+  usual, since the frames below the first three are not read; a report
+  without the row is signed as before;
 - when an open issue already has the same signature, comments there with
   the new occurrence (version, system, GPU) and closes the new issue as its
   duplicate; otherwise renames the issue `Crash: <kind> in <function>` and

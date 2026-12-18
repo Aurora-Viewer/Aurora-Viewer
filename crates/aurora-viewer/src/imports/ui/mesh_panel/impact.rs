@@ -420,7 +420,12 @@ fn tiles(ui: &mut egui::Ui, p: &Palette, id: Uuid, weights: &Weights, stale: boo
         } else {
             painter.rect_filled(rect, radius, p.bar.gamma_multiply(0.6));
             if opens && open {
-                painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
+                painter.rect_stroke(
+                    rect,
+                    radius,
+                    crate::ui::widgets::border_stroke(p, egui::Stroke::new(1.0, p.raised)),
+                    egui::StrokeKind::Inside,
+                );
             }
         }
         if opens && response.hovered() {
@@ -567,9 +572,10 @@ fn metres(value: f64) -> String {
 }
 
 /// The fix the figures call for, if a setting can lighten what sets the
-/// land impact: a level that holds a quarter or more of the download weight
-/// (never High, which is the model itself), or a collision shape other than
-/// the Lowest level or the simple hull.
+/// land impact: the heaviest level that holds a quarter or more of the
+/// download weight and can still be lightened with a gain (never High,
+/// which is the model itself), or a collision shape other than the Lowest
+/// level or the simple hull.
 fn proposed(
     draft: &mesh::Draft,
     weights: &Weights,
@@ -582,21 +588,24 @@ fn proposed(
     match weights.sets() {
         Sets::Download => {
             let (bytes, shares) = (bytes?, shares?);
-            let level = (0..3)
-                .filter(|level| shares[*level].share >= 0.25)
-                .max_by(|a, b| shares[*a].share.total_cmp(&shares[*b].share))?;
-            let now = level_triangles(draft, level, triangles)?;
-            let target = ((now as f64 * LIGHTER).round() as usize).max(minimum);
-            if target >= now {
-                return None;
-            }
-            let download = land_impact::download_after(weights.download, bytes, radius, level, target as f64 / now as f64);
-            let after = download.max(weights.physics).max(weights.server);
-            let gain = weights.land_impact - after;
-            (gain >= 0.01).then_some(Fix::Level {
-                level,
-                triangles: target,
-                gain,
+            // the heaviest level first; one already at its material floor,
+            // or whose lightening saves too little, hands on to the next
+            let mut levels: Vec<usize> = (0..3).filter(|level| shares[*level].share >= 0.25).collect();
+            levels.sort_by(|a, b| shares[*b].share.total_cmp(&shares[*a].share));
+            levels.into_iter().find_map(|level| {
+                let now = level_triangles(draft, level, triangles)?;
+                let target = ((now as f64 * LIGHTER).round() as usize).max(minimum);
+                if target >= now {
+                    return None;
+                }
+                let download = land_impact::download_after(weights.download, bytes, radius, level, target as f64 / now as f64);
+                let after = download.max(weights.physics).max(weights.server);
+                let gain = weights.land_impact - after;
+                (gain >= 0.01).then_some(Fix::Level {
+                    level,
+                    triangles: target,
+                    gain,
+                })
             })
         }
         Sets::Physics => (!matches!(draft.options.physics_source, -1 | 0)).then_some(Fix::Physics),
@@ -722,23 +731,56 @@ fn fix_line(
     pressed
 }
 
-/// When a lighter level is also the one the collision shape is built from,
-/// says that the shape gets simpler with it: the press changes more than
-/// the download weight.
+/// When the collision shape is built from a level a fix changes, says that
+/// the shape gets simpler with it, naming that level: the level made
+/// lighter itself, one under it that comes down with it, or one that uses
+/// the level above. The press changes more than the download weight.
 fn collision_note(ui: &mut egui::Ui, p: &Palette, draft: &mesh::Draft, fix: Fix) {
-    if let Fix::Level { level, .. } = fix
-        && draft.options.physics_source == level as i32
-    {
+    let Ok(collision) = usize::try_from(draft.options.physics_source) else {
+        return;
+    };
+    if collision < 4 && fix_reaches(draft, fix)[collision] {
         ui.add_space(2.0);
         ui.add(
             egui::Label::new(
-                RichText::new(aurora_i18n::tr!("import-li-fix-level-collision", level = lod_label(level)))
+                RichText::new(aurora_i18n::tr!("import-li-fix-level-collision", level = lod_label(collision)))
                     .size(11.0)
                     .color(p.muted),
             )
             .wrap(),
         );
     }
+}
+
+/// The levels a fix would change, worked out as `apply` does it on a copy
+/// of the levels: the one it makes lighter, those under it its new target
+/// pulls down (`mesh::set_lod_target`), and those that use a changed level
+/// above them.
+fn fix_reaches(draft: &mesh::Draft, fix: Fix) -> [bool; 4] {
+    let mut reached = [false; 4];
+    let Fix::Level { level, triangles, .. } = fix else {
+        return reached;
+    };
+    let mut lods = draft.lods.clone();
+    if matches!(
+        lods[level].source,
+        mesh::LodSource::File | mesh::LodSource::Above | mesh::LodSource::Reliable
+    ) {
+        lods[level].source = mesh::LodSource::Legacy;
+    }
+    lods[level].error_mode = false;
+    let whole = draft.scene.models.iter().map(|model| model.triangles()).sum();
+    mesh::set_lod_target(&mut lods, level, triangles, whole, mesh::minimum_lod_triangles(&draft.scene));
+    reached[level] = true;
+    for lower in 0..level {
+        reached[lower] = lods[lower].triangles != draft.lods[lower].triangles;
+    }
+    for lower in (0..3).rev() {
+        if draft.lods[lower].source == mesh::LodSource::Above && reached[lower + 1] {
+            reached[lower] = true;
+        }
+    }
+    reached
 }
 
 /// Presses a fix and returns what it changed, for Undo.
@@ -873,6 +915,34 @@ fn undo(draft: &mut mesh::Draft, done: Applied) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A fix reaches the level it sets, a level under it pulled down below
+    /// its new target, and a level that uses one it reaches; not a level
+    /// under it already lighter. The collision note names those levels.
+    #[test]
+    fn a_fix_reaches_its_level_the_levels_it_pulls_and_those_using_them() {
+        let mut draft = crate::imports::tests::mesh_fixture();
+        let triangles = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
+        let minimum = mesh::minimum_lod_triangles(&draft.scene);
+        for lod in &mut draft.lods {
+            lod.source = mesh::LodSource::Legacy;
+            lod.error_mode = false;
+            lod.triangles = triangles;
+        }
+        let fix = Fix::Level {
+            level: 2,
+            triangles: minimum + 1,
+            gain: 0.0,
+        };
+        assert_eq!(fix_reaches(&draft, fix), [true, true, true, false], "both pulled down");
+        draft.lods[1].triangles = minimum;
+        draft.lods[0].triangles = minimum;
+        assert_eq!(fix_reaches(&draft, fix), [false, false, true, false], "already lighter");
+        draft.lods[0].source = mesh::LodSource::Above;
+        draft.lods[1].source = mesh::LodSource::Above;
+        assert_eq!(fix_reaches(&draft, fix), [true, true, true, false], "the same mesh as Medium");
+        assert_eq!(fix_reaches(&draft, Fix::Physics), [false; 4], "a collision fix sets no level");
+    }
 
     /// A change by hand to what a fix set ends its Undo; a change elsewhere
     /// keeps it.

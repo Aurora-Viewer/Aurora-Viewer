@@ -115,6 +115,18 @@
 //   newview/llworldmapmessage.h, newview/pipeline.cpp, newview/pipeline.h
 //     Copyright (C) 2001-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, incoming IMs announced,
+//     stream fading, mouselook menu and combat options, nearby chat flash,
+//     no turn to a selected object, letter keys to chat, group snooze
+//     length), Ayamo Nozaki (Exodus Viewer, mouselook combat), Kitty
+//     Barnett (Catznip viewer, group chat snooze), Cinder Roxley (FS:CR,
+//     legacy search on teleport, IM window on offline messages), Kadah Coba
+//     (FS:KC, static eyes), Liny Odell and Chaser Zaks (look-at distance
+//     limit), PanteraPolnocy (FS:PP, group notices in IM logs, camera reset
+//     on movement, no object return notices, open IMs restored, only the
+//     agent's region), Selo Jacobus (FIRE-2434, unnamed objects marked) and
+//     Zi Ree (FS:Zi, default Bento idle animation; FIRE-360, camera kept on
+//     a click on oneself)
 //   newview/llpresetsmanager.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -883,6 +895,7 @@ pub struct App {
     /// world focuses the camera, as with Alt (LLToolCamera).
     controls_ui: ui::controls::ControlsUi,
     controls_held: Vec<Action>,
+    controls_pad_yaw: f32,
     /// AURORA_DEMO_CONTROLS=compact… and movement-compact: the compact forms
     /// of the run, never saved; `None` until the window is drawn
     demo_compact: Option<controls::DemoCompact>,
@@ -1045,9 +1058,8 @@ pub struct App {
     suitcase_ask: Option<SuitcaseAsk>,
     /// The question was answered: the next teleport goes without it.
     suitcase_passed: bool,
-    /// External web link waiting for the warning's answer, with the state of
-    /// its "Do not warn me again" box and, for a dangerous link, the reason.
-    url_confirm: Option<(String, bool, Option<&'static str>, crate::link_trust::BrowserEntryPoint)>,
+    /// External web link waiting for the warning's answer.
+    url_confirm: Option<context_menu::UrlConfirm>,
     /// The open CouldNotTeleportReason popup: the reason as worded and its
     /// Hypergrid explanation, both settled when the failure arrived.
     tp_failure_popup: Option<(String, Option<&'static str>)>,
@@ -1297,6 +1309,8 @@ pub struct App {
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
+    /// Preferences saved once whenever they close, by any path (#3239, #5166).
+    options_close_save: ui::options::SaveOnClose,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
     /// The nearby media panel under the media button (app/nearby_media.rs).
@@ -1631,6 +1645,9 @@ pub struct App {
     legacy_lists: legacy_lists::LegacyLists,
     /// The settings backup being written or read (app/settings_backup.rs).
     settings_backup: settings_backup::Job,
+    /// The login card's Use waiting for the settings it replaces to be kept
+    /// aside (app/safe_graphics.rs).
+    safe_graphics: safe_graphics::Job,
     /// The stream list being exported or imported (app/stream_list.rs).
     stream_list: stream_list::Job,
     /// AURORA_CAPTURE: file, frames to capture (several: one file each,
@@ -2572,6 +2589,7 @@ impl App {
             always_run: false,
             controls_ui: Default::default(),
             controls_held: Vec::new(),
+            controls_pad_yaw: 0.0,
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
@@ -2795,6 +2813,7 @@ impl App {
             far_limits: None,
             far_regions_ui: Default::default(),
             options_ui: Default::default(),
+            options_close_save: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),
             nearby_media: Default::default(),
@@ -2998,6 +3017,7 @@ impl App {
             neighbours_refused: false,
             folders: Default::default(),
             settings_backup: Default::default(),
+            safe_graphics: Default::default(),
             stream_list: Default::default(),
             capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
                 let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
@@ -4217,6 +4237,17 @@ impl App {
             (Some(h), true) => h.clone(),
             _ => self.login_form.password.clone(),
         };
+        let mfa_hash = self
+            .login_form
+            .mfa_authorization
+            .as_ref()
+            // only this account's (one read for another may still be shown)
+            .filter(|_| {
+                self.login_form.mfa_for.as_ref() == Some(&(self.settings.login_uri(), self.settings.username.trim().to_lowercase()))
+            })
+            .filter(|authorization| self.login_form.remember_mfa && authorization.valid_at(crate::credentials::now()))
+            .map_or_else(String::new, |authorization| authorization.hash.clone());
+        self.login_form.mfa_sent = !mfa_hash.is_empty();
         let req = LoginRequest {
             login_uri: self.settings.login_uri(),
             username: self.settings.username.trim().to_owned(),
@@ -4225,12 +4256,7 @@ impl App {
             agree_to_tos: self.login_form.agree_tos,
             read_critical: self.login_form.read_critical,
             mfa_token: self.login_form.mfa_token.trim().to_owned(),
-            mfa_hash: self
-                .login_form
-                .mfa_authorization
-                .as_ref()
-                .filter(|authorization| self.login_form.remember_mfa && authorization.valid_at(crate::credentials::now()))
-                .map_or_else(String::new, |authorization| authorization.hash.clone()),
+            mfa_hash,
             mac,
             id0,
             last_exec: self.last_exec(),
@@ -5161,8 +5187,13 @@ impl App {
                 self.login_progress = None;
                 // wrong name / password: do not try the remembered one again
                 if bad_credentials && self.login_form.password.is_empty() && self.login_form.stored.take().is_some() {
-                    crate::credentials::forget(&self.settings.login_uri(), &self.settings.username);
                     let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    if self.login_form.may_forget_password(&key) {
+                        crate::credentials::forget(&self.settings.login_uri(), &self.settings.username);
+                    } else {
+                        log::info!("credential store: refused password not removed now, the store refused this account's read");
+                    }
+                    self.login_form.password_forgotten(&key);
                     if let Some(mut account) = self.login_form.accounts.iter().find(|account| account.key() == key).cloned() {
                         account.remember_password = false;
                         crate::login_accounts::save(&mut self.login_form.accounts, account);
@@ -5170,9 +5201,39 @@ impl App {
                 }
                 if mfa_required {
                     // A server challenge invalidates this account's authorization only.
-                    self.login_form.mfa_authorization = None;
-                    if !self.demo {
-                        crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
+                    let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                    // the old settings value, when it was the authorization
+                    // sent: never migrated now (`apply_remembered_mfa`)
+                    let legacy_sent = self.login_form.mfa_sent
+                        && self.settings.legacy_mfa_for(&key)
+                        && self
+                            .login_form
+                            .mfa_authorization
+                            .as_ref()
+                            .is_some_and(|authorization| authorization.hash == self.settings.mfa_hash);
+                    if legacy_sent {
+                        log::info!("credential store: the old settings' 2FA value was refused by the server, dropped");
+                        self.login_form.legacy_mfa_invalidated(&key);
+                        self.settings.clear_legacy_mfa();
+                        if !self.demo {
+                            self.settings.save();
+                        }
+                    }
+                    self.login_form.mfa_forgotten(key.clone());
+                    // only the authorization this login sent is stale: one
+                    // the store refused or had not given yet was not sent;
+                    // and none is removed while the account's read is
+                    // refused or waits (the removal would open the unlock
+                    // dialog again; a later challenge removes it)
+                    let sent = std::mem::take(&mut self.login_form.mfa_sent);
+                    if sent && !self.login_form.may_forget_password(&key) {
+                        log::info!("credential store: stale 2FA authorization not removed now, the store refused this account's read");
+                    } else if sent {
+                        if !self.demo {
+                            crate::credentials::forget_mfa(&self.settings.login_uri(), &self.settings.username);
+                        }
+                    } else {
+                        log::info!("credential store: 2FA challenge for a login that sent no remembered authorization, none removed");
                     }
                     self.login_form.show_mfa = true;
                     self.login_form.error = Some(aurora_i18n::tr!("app-enter-the-code-from-your-authenticator-app").into());
@@ -5387,24 +5448,24 @@ impl App {
                 let (uri, user) = (self.settings.login_uri(), self.settings.username.clone());
                 if self.settings.remember_password {
                     let typed = !self.login_form.password.is_empty();
-                    let refused = self.demo && std::env::var_os("AURORA_DEMO_REMEMBER_REFUSED").is_some();
-                    let kept = !refused
-                        && crate::credentials::stays_remembered(typed, || {
-                            crate::credentials::store(&uri, &user, &aurora_net::login::login_hash(&uri, &self.login_form.password))
-                        });
-                    if !kept {
-                        // Aurora's own: the Legacy Viewer's bin_conf.dat file has no store to miss.
-                        self.settings.remember_password = false;
-                        self.world.system_notice(
-                            aurora_i18n::tr!("app-password-not-remembered"),
-                            crate::world::notice_topics::Topic::Warning,
-                        );
-                        if !self.demo {
-                            self.settings.save();
+                    if self.demo {
+                        // the demo never reaches the system store
+                        if std::env::var_os("AURORA_DEMO_REMEMBER_REFUSED").is_some() {
+                            self.password_not_remembered();
                         }
+                    } else if typed {
+                        // the store answers on its own thread (`poll_credentials`)
+                        let hash = aurora_net::login::login_hash(&uri, &self.login_form.password);
+                        let id = crate::credentials::store(&uri, &user, &hash);
+                        let key = (uri.clone(), user.trim().to_lowercase());
+                        // a newer save of the account supersedes the answer of an older one
+                        self.login_form.store_saves.retain(|(_, saved)| *saved != key);
+                        self.login_form.store_saves.push((id, key));
                     }
-                } else {
+                } else if self.login_form.may_forget_password(&(uri.clone(), user.trim().to_lowercase())) {
                     crate::credentials::forget(&uri, &user);
+                } else {
+                    log::info!("credential store: password removal left for the next login, the store refused this account's read");
                 }
                 if !self.demo && self.settings.remember_username {
                     crate::login_accounts::save(
@@ -5412,6 +5473,11 @@ impl App {
                         crate::login_accounts::Account::from_settings(&self.settings, self.login_form.remember_mfa, Some(l.agent_id)),
                     );
                 }
+                // whether this login removes the remembered 2FA authorization
+                // (its store copy, and the old settings value below), taken
+                // before the read's state is cleared
+                let forgets_mfa =
+                    !self.login_form.remember_mfa && self.login_form.may_forget_mfa(&(uri.clone(), user.trim().to_lowercase()));
                 if !self.demo {
                     // An explicit MFA opt-in is independent of remembering the login name/password.
                     let previous = self
@@ -5419,18 +5485,33 @@ impl App {
                         .mfa_authorization
                         .as_ref()
                         .filter(|_| self.login_form.mfa_token.is_empty());
-                    self.login_form.mfa_authorization =
-                        crate::credentials::complete_mfa(&uri, &user, self.login_form.remember_mfa, l.mfa_hash.as_deref(), previous);
+                    self.login_form.mfa_authorization = if self.login_form.remember_mfa || forgets_mfa {
+                        crate::credentials::complete_mfa(&uri, &user, self.login_form.remember_mfa, l.mfa_hash.as_deref(), previous)
+                    } else {
+                        log::info!(
+                            "credential store: 2FA authorization not removed: the store did not answer its read and Remember 2FA was left as it was"
+                        );
+                        None
+                    };
                 }
                 // the typed password is not kept in memory
                 self.login_form.password.clear();
                 self.login_form.stored = None;
                 self.login_form.stored_for = None;
+                // a read still waiting predates this login's save: the
+                // login screen reads again, after it
+                self.login_form.store_read = None;
                 self.login_form.password.clear();
                 self.login_form.mfa_token.clear();
                 self.login_form.agree_tos = false;
                 self.login_form.read_critical = false;
-                self.settings.mfa_hash.clear();
+                // the old settings' 2FA value, when it is this account's and
+                // this login removes the store's copy too
+                // (`legacy_mfa_done_at_login`)
+                let account = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+                if self.settings.legacy_mfa_for(&account) && self.login_form.legacy_mfa_done_at_login(&account, forgets_mfa) {
+                    self.settings.clear_legacy_mfa();
+                }
                 if let Some(path) = self.name_cache_path() {
                     self.world.social.avatar_names.load(&path);
                 }
@@ -8497,6 +8578,22 @@ impl App {
         if let Some(path) = self.name_cache_path() {
             self.world.social.avatar_names.save(&path);
         }
+        // the store's last answers before the settings and the accounts are
+        // written: a password save it refused after the last frame turns
+        // Remember password off, and so does one still unanswered (a store
+        // waiting on its unlock dialog): it is not claimed as kept
+        crate::credentials::finish_for_exit(Duration::from_secs(2));
+        self.poll_credentials();
+        for (_, key) in std::mem::take(&mut self.login_form.store_saves) {
+            self.password_save_refused(key);
+        }
+        // the saves' wait at exit (below): a disk that does not answer
+        // keeps the viewer 5 s at most (#3466), the answer of a safe
+        // graphics Use or Restore chosen just before included, so that the
+        // settings saved are the ones it gives (its steps written here when
+        // the system gives no save thread, as the saves' wait does)
+        let saves_wait = Duration::from_secs(5);
+        let spent = self.settle_safe_graphics_before_exit(saves_wait);
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
@@ -8513,11 +8610,13 @@ impl App {
         // and the files handed to the save threads theirs (the settings, the
         // layout, the inventory cache…), before a restarted viewer reads
         // them; a disk that does not answer keeps the viewer 5 s at most
-        // (#3466: a minute in the inventory cache's write)
-        crate::saves::wait(Duration::from_secs(5));
-        // an edit of the account list or a dictionary word whose write was
-        // refused, tried once more: after the save threads, whose last
+        // (#3466: a minute in the inventory cache's write), the safe
+        // graphics' wait above included
+        crate::saves::wait(saves_wait.saturating_sub(spent));
+        // the settings, an edit of the account list or a dictionary word
+        // whose write was refused, tried once more: after the save threads, whose last
         // writes may have been refused and kept owed (save_retry.rs)
+        crate::settings::save_before_exit();
         crate::login_accounts::save_before_exit();
         crate::spelling::dictionaries::save_before_exit();
         crate::world::flying_at_exit::save_before_exit();
@@ -10921,13 +11020,12 @@ impl App {
         let held = |a: Action| self.controls_held.contains(&a);
         i.forward |= held(Action::Forward);
         i.back |= held(Action::Back);
-        if self.shift != self.settings.arrows_strafe {
-            i.strafe_left |= held(Action::Left);
-            i.strafe_right |= held(Action::Right);
-        } else {
-            i.turn_left |= held(Action::Left);
-            i.turn_right |= held(Action::Right);
-        }
+        // The pad's Turn Left / Turn Right always turn, whatever "Arrows:
+        // strafe" says, as Firestorm's movement floater turns with them
+        // (LLFloaterMove::turnLeft / turnRight, indra/newview/llmoveview.cpp).
+        // The keyboard's arrow keys above still follow the setting.
+        i.turn_left |= held(Action::Left);
+        i.turn_right |= held(Action::Right);
         i.strafe_left |= held(Action::StrafeLeft);
         i.strafe_right |= held(Action::StrafeRight);
         i.up |= held(Action::Up);
@@ -10947,6 +11045,14 @@ impl App {
                 0.0
             }
         };
+        // The pad's gradual turn acts like the turn keys. The flycam paths
+        // below return before the avatar uses it, so they get it as the
+        // turn key in that direction.
+        i.pad_yaw = self.controls_pad_yaw;
+        if self.game_control.flycam || self.joystick.active {
+            i.turn_left |= self.controls_pad_yaw > 0.0;
+            i.turn_right |= self.controls_pad_yaw < 0.0;
+        }
         if self.game_control.flycam {
             self.game_control_flycam_step(&i, dt);
             return;
@@ -10965,7 +11071,8 @@ impl App {
         }
         let joystick_up =
             self.camera.free().is_none() && (self.joystick.motion.axes[2] > 0.0 || self.joystick.motion.jump || self.joystick.motion.rise);
-        let player_movement_input = i.forward
+        let player_movement_input = self.controls_pad_yaw != 0.0
+            || i.forward
             || i.back
             || i.strafe_left
             || i.strafe_right
@@ -12379,6 +12486,7 @@ impl App {
             return;
         }
         self.update_notice();
+        self.poll_credentials();
         self.update_render_info();
         // Aurora's media plugins: downloaded once, when none are found (the
         // web pages of the profiles need them even with media disabled), and
@@ -12394,6 +12502,9 @@ impl App {
         }
         self.options_ui.media_pack = self.plugin_pack.state();
         ui::web_view::set_plugins_status(&self.egui_ctx, self.plugin_pack.state());
+        // the new windows of the built-in browsers' pages: in the world only,
+        // where their warnings and windows are drawn (not the sign-up window's)
+        ui::web_view::set_new_windows_open(&self.egui_ctx, matches!(self.screen, Screen::World));
         // the media filter's list in the preferences: the account's while
         // logged in, and the changes made there
         for edit in std::mem::take(&mut self.options_ui.media_filter_edits) {
@@ -13310,7 +13421,12 @@ impl App {
         if let Some(mode) = crate::demo::aa_switch::due(&mut self.aa_switch_demo, self.frame_count) {
             if mode >= 8 {
                 log::info!("demo: frame generation {} at frame {}", mode == 9, self.frame_count);
-                self.settings.fsr_fg = mode == 9;
+                // (the switch Preferences shows: MetalFX's on a Mac)
+                if cfg!(target_os = "macos") {
+                    self.settings.metalfx_fg = mode == 9;
+                } else {
+                    self.settings.fsr_fg = mode == 9;
+                }
             } else {
                 log::info!("demo: anti-aliasing {mode} at frame {}", self.frame_count);
                 self.settings.antialiasing = mode;
@@ -13516,8 +13632,17 @@ impl App {
                     _ => {}
                 }
             }
-            // what carries an edited attachment stands still (pauseAssociatedAvatars)
+            // what carries an edited attachment stands still (pauseAssociatedAvatars),
+            // someone else's included while its right-click menu holds it selected
             self.scene.paused_skeletons = crate::build::anim_pause::paused_skeletons(&self.world, &self.build.selection);
+            // and what an open Inspect window holds (LLFloaterInspect keeps the
+            // selection); not "Inspect avatar", Aurora's own window on all that
+            // is worn, which has no counterpart there and leaves the avatar moving
+            if self.inspect_ui.open && self.inspect_ui.subject == ui::inspect::Subject::Objects {
+                self.scene
+                    .paused_skeletons
+                    .extend(crate::build::anim_pause::held_skeletons(&self.world, &self.inspect_ui.roots));
+            }
             // the avatar whose part the poser shows, drawn from its meshes
             // (the joints go with the frame's parameters), or whose part
             // under the cursor it asks (part_pick.rs): its faces listed
@@ -14470,6 +14595,13 @@ impl App {
         ) {
             self.options_ui.metalfx = aurora_render::metalfx_support();
         }
+        // and its frame interpolation: no frame is generated meanwhile
+        if matches!(
+            self.options_ui.metalfx_fg,
+            aurora_render::MetalFxSupport::Ready | aurora_render::MetalFxSupport::Failed
+        ) {
+            self.options_ui.metalfx_fg = aurora_render::metalfx_fg_support();
+        }
         if in_world {
             // what the sky source is: region, day cycle, altitude track, preset
             let key = {
@@ -15353,6 +15485,22 @@ impl App {
             ui::inventory::aurora_demo(&ctx, self.frame_count);
             ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
+            // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
+            // cache's at frame 600, as the folder dialog would (#3239): the
+            // notice, and the row showing the move waiting for the restart.
+            // The settings file keeps the location it had at the launch
+            // (`cache_location::ScriptedHold`); its OK is pressed at frame
+            // 1200, for the capture of the row.
+            if matches!(self.frame_count, 600 | 1200)
+                && let Some(folder) = crate::cache_location::scripted_folder()
+            {
+                if self.frame_count == 600 {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                    self.set_cache_folder(folder, false);
+                } else {
+                    self.options_ui.cache_move_notice = None;
+                }
+            }
             // AURORA_DEMO_INVENTORY=recent-date-cleared: the search field's
             // clear button, pressed (#5494)
             if self.frame_count == 900
@@ -15482,6 +15630,12 @@ impl App {
         let mut library_drop = None;
         let t_pass = Instant::now();
         let mut windows_ms = 0.0;
+        // The Controls window's pad holds nothing unless it is drawn this
+        // frame: cleared before the interface, so every path that does not
+        // draw it (login, Loading, a disconnect mid-drag, the interface off,
+        // Director and Photo) lets go of it.
+        self.controls_held.clear();
+        self.controls_pad_yaw = 0.0;
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
             // before any field reads its keys: Ctrl+W is the frontmost window's
@@ -15847,6 +16001,16 @@ impl App {
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
         self.demo_gains_tick(Instant::now());
+        // Preferences saved once per closing, whatever closed them (their
+        // cross or Close in `draw_options`, or the toolbar button, the menu
+        // entry and Ctrl+P through toggle_floater, each recorded as it
+        // happens), followed here on every frame, whether they are drawn or
+        // not (Loading, interface hidden), and the cross of their window
+        // outside while their code does not run (`outside::keep`)
+        let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
+        if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+            self.settings.save();
+        }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
             // a new language: its Preferences link table built ahead
@@ -16152,8 +16316,6 @@ impl App {
         self.screen_rate.poll(&gfx.window, Instant::now());
         let monitor_hz = self.screen_rate.hz();
         let timed = self.capture.is_some() || self.frame_profile.enabled();
-        gfx.renderer
-            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed));
         let cap = frame_cap(
             &self.settings,
             self.in_front(),
@@ -16174,6 +16336,7 @@ impl App {
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
+        crate::window_show::tell_cover(&gfx.window);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the mode the window presents in, not the setting: Windows' DLSS
         // frame generation presents in the vsync-off mode whatever it says
@@ -16182,6 +16345,9 @@ impl App {
         // so that it knows the rate it lowers (app/power_saving.rs)
         let shown = shown_rate(cap, vsync, monitor_hz);
         let cap = self.power_saving_cap(cap, shown, timed, gfx.renderer.vr_engaged());
+        // (after it: frame generation rests while it holds the rate)
+        gfx.renderer
+            .set_frame_generation_allowed(frame_generation_allowed(self.in_front(), timed, self.power_saving.lowers()));
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
         let per_drawn = shown_per_drawn(ui::perf::fg_shown_per_drawn());
@@ -18675,6 +18841,9 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        // a Use whose backup is written takes effect, and the forced safe
+        // graphics' answers settle the card, before the next choice
+        self.poll_safe_graphics();
         match a.login {
             LoginAction::Login if !self.updater.blocks_login() && aurora_updater::test_environment().is_none() => self.start_login(),
             LoginAction::CheckUpdates => self.updater.check(self.net.runtime(), true),
@@ -19881,7 +20050,7 @@ impl App {
 
     /// LLMediaCtrl::handleKeyHere / handleUnicodeCharHere: the clicked page
     /// receives keys before chat, gestures or viewer commands.
-    fn focused_web(&mut self) -> Option<&mut aurora_media::MediaPlugin> {
+    fn focused_web(&mut self) -> Option<&mut ui::web_view::WebView> {
         self.signup_ui
             .focused_web()
             .or_else(|| self.profile_ui.focused_web())
@@ -20219,8 +20388,10 @@ impl App {
     /// switched off.
     fn sync_remembered_password(&mut self) {
         ui::login::manager::disk_answer(&self.egui_ctx, &mut self.settings, &mut self.login_form);
-        let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        let mut key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
         if !self.login_form.accounts_loaded && !self.demo {
+            // the removals the last session's store could not finish
+            crate::credentials::resume_removals();
             self.login_form.accounts = crate::login_accounts::load();
             if !crate::settings::config_dir().join("login_accounts.json").exists()
                 && self.settings.remember_username
@@ -20277,6 +20448,15 @@ impl App {
                 }
             });
         }
+        // the card the login screen selects at first, before its store is
+        // asked: the account the fields name is not read in its place
+        if !self.demo
+            && !self.external.login_pending()
+            && self.login_form.accounts_loaded
+            && ui::login::first_selection(&mut self.settings, &mut self.login_form)
+        {
+            key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        }
         if let Some(rx) = &self.login_form.portrait_rx {
             for (agent, image) in rx.try_iter() {
                 self.login_form.portraits.insert(
@@ -20286,7 +20466,6 @@ impl App {
                 );
             }
         }
-        self.sync_remembered_mfa(&key);
         // Derez snapshots retain texture IDs until the transition completes.
         if self.login_form.transition.is_none() {
             self.login_form.places.poll(&self.egui_ctx, &mut self.login_form.accounts);
@@ -20303,67 +20482,152 @@ impl App {
             }
             return;
         }
-        let was_checked = self.login_form.remember_checked;
-        let changed = self.login_form.stored_for.as_ref() != Some(&key);
-        if changed {
-            if self.login_form.stored_for.is_some() {
-                self.login_form.password.clear();
-                self.login_form.mfa_token.clear();
-                self.settings.mfa_hash.clear();
-            }
-            self.login_form.stored = None;
-            if !self.login_form.editing
-                && let Some(account) = self.login_form.accounts.iter().find(|a| a.key() == key)
-            {
-                self.settings.remember_password = account.remember_password;
-            }
-            self.login_form.stored_for = Some(key.clone());
-        }
-        self.login_form.remember_checked = self.settings.remember_password;
-        if !self.settings.remember_password {
-            if self.login_form.stored.take().is_some() {
-                crate::credentials::forget(&key.0, &key.1);
-                if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
-                    account.remember_password = false;
-                    crate::login_accounts::save(&mut self.login_form.accounts, account);
-                }
-            }
+        // a --login about to apply chooses the account: none is shown or
+        // read before it, the store's unlock dialog would open for nothing
+        if self.external.login_pending() {
             return;
         }
-        if changed || !was_checked {
-            self.login_form.stored = crate::credentials::load(&key.0, &key.1);
-            self.login_form.stored_for = Some(key);
+        let step = self.login_form.store_step(&key, &mut self.settings.remember_password);
+        if step.forget_password {
+            crate::credentials::forget(&key.0, &key.1);
+            if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+                account.remember_password = false;
+                crate::login_accounts::save(&mut self.login_form.accounts, account);
+            }
+        }
+        self.request_store_read(&key, step.password, step.keep_code, step.fresh, step.why);
+        if self.login_form.store_read.is_some() {
+            // the answer comes from another thread: look again soon
+            self.egui_ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
     }
 
-    fn sync_remembered_mfa(&mut self, key: &(String, String)) {
-        if self.demo || self.login_form.mfa_for.as_ref() == Some(key) {
-            return;
-        }
-        self.login_form.mfa_authorization = crate::credentials::load_mfa(&key.0, &key.1);
-        // Migrate the old global value only for the user/grid it was saved with.
-        if !self.settings.mfa_hash.is_empty() && !key.1.is_empty() {
-            if self.login_form.mfa_authorization.is_none() {
-                let authorization = crate::credentials::MfaAuthorization::renewed(
-                    std::mem::take(&mut self.settings.mfa_hash),
-                    None,
-                    crate::credentials::now(),
-                );
-                crate::credentials::store_mfa(&key.0, &key.1, &authorization);
-                self.login_form.mfa_authorization = Some(authorization);
-            }
-            self.settings.mfa_hash.clear();
+    /// Asks the credential store's thread for what the shown account still
+    /// lacks: its remembered password (`password`) and its second-factor
+    /// authorization (until `mfa_for` names it). A read already waiting for
+    /// this account and covering both is left to finish; otherwise a new one
+    /// takes its place, and the old answer is dropped (`apply_store_read`).
+    fn request_store_read(&mut self, key: &(String, String), password: bool, keep_code: bool, fresh: bool, why: &str) {
+        self.login_form.ask_store(key, password, keep_code, |password, mfa| {
+            log::info!("credential store: read asked for the shown account ({why}; password {password}, 2FA authorization {mfa})");
+            crate::credentials::request_read(&key.0, &key.1, password, mfa, fresh)
+        });
+    }
+
+    /// The store did not keep the password typed for the login: Remember
+    /// password goes off, and the nearby chat says so. Aurora's own: the
+    /// Legacy Viewer's bin_conf.dat file has no store to miss.
+    fn password_not_remembered(&mut self) {
+        self.settings.remember_password = false;
+        // not the user switching it off: nothing to remove, the store kept
+        // nothing (`LoginForm::store_step` removes on a switch it sees)
+        self.login_form.remember_checked = false;
+        self.world.system_notice(
+            aurora_i18n::tr!("app-password-not-remembered"),
+            crate::world::notice_topics::Topic::Warning,
+        );
+        if !self.demo {
             self.settings.save();
         }
-        self.login_form.mfa_token.clear();
-        self.login_form.remember_mfa = self.login_form.mfa_authorization.is_some()
-            || self
+    }
+
+    /// The credential store's answers: a read for the login screen (dropped
+    /// when the account or the request changed since), and the save of the
+    /// password typed for the last login.
+    fn poll_credentials(&mut self) {
+        for done in crate::credentials::poll() {
+            match done {
+                crate::credentials::Done::Read(read) => self.apply_store_read(read),
+                // the worker keeps the removals and writes for itself: the
+                // app only notes how a removal ended
+                crate::credentials::Done::Removed { id, removed } => {
+                    if removed {
+                        log::debug!("credential store: removal {id} done");
+                    } else {
+                        log::debug!("credential store: removal {id} refused, kept for the exit");
+                    }
+                }
+                // the old settings' 2FA value goes once the store has it
+                crate::credentials::Done::Written { id, settled } => {
+                    if self.login_form.legacy_mfa_written(id, settled) {
+                        self.settings.clear_legacy_mfa();
+                        if !self.demo {
+                            self.settings.save();
+                        }
+                    }
+                }
+                crate::credentials::Done::Stored { id, kept } => {
+                    let Some(index) = self.login_form.store_saves.iter().position(|(save, _)| *save == id) else {
+                        continue;
+                    };
+                    let (_, key) = self.login_form.store_saves.remove(index);
+                    if !kept {
+                        self.password_save_refused(key);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The store did not keep the password typed for the login of `key`:
+    /// the account was saved with the login, and no longer claims it; the
+    /// settings only when it is still the one shown.
+    fn password_save_refused(&mut self, key: (String, String)) {
+        if key == (self.settings.login_uri(), self.settings.username.trim().to_lowercase()) {
+            self.password_not_remembered();
+        } else {
+            self.world.system_notice(
+                aurora_i18n::tr!("app-password-not-remembered"),
+                crate::world::notice_topics::Topic::Warning,
+            );
+        }
+        if let Some(mut account) = self.login_form.accounts.iter().find(|a| a.key() == key).cloned() {
+            account.remember_password = false;
+            crate::login_accounts::save(&mut self.login_form.accounts, account);
+        }
+    }
+
+    fn apply_store_read(&mut self, read: crate::credentials::LoginRead) {
+        let key = (self.settings.login_uri(), self.settings.username.trim().to_lowercase());
+        let id = read.id;
+        let waiting = self.login_form.store_read.as_ref().map(|read| read.id);
+        match self.login_form.store_answered(read, &key, self.settings.remember_password) {
+            Some((authorization, answered)) => self.apply_remembered_mfa(&key, authorization, answered),
+            None if waiting != Some(id) => {
+                log::debug!("credential store: answer {id} dropped, a newer read or another account replaced it");
+            }
+            None => {}
+        }
+    }
+
+    /// The account's second-factor authorization as the store gave it (none
+    /// when the store did not answer: `answered` false, and the old global
+    /// value waits for a store that answers).
+    fn apply_remembered_mfa(
+        &mut self,
+        key: &(String, String),
+        authorization: Option<crate::credentials::MfaAuthorization>,
+        answered: bool,
+    ) {
+        self.login_form.mfa_authorization = authorization;
+        // Migrate the old global value only for the user/grid it was saved
+        // with (`Settings::mfa_hash_for`, kept through account switches);
+        // the settings file keeps it until the store has it
+        // (`poll_credentials`): an exit while the store waits loses nothing.
+        if answered && self.settings.legacy_mfa_for(key) && !key.1.is_empty() {
+            let legacy = self.settings.mfa_hash.clone();
+            if self
                 .login_form
-                .accounts
-                .iter()
-                .find(|account| account.key() == *key)
-                .is_some_and(|account| account.remember_mfa);
-        self.login_form.mfa_for = Some(key.clone());
+                .migrate_legacy_mfa(key, &legacy, crate::credentials::now(), |authorization| {
+                    crate::credentials::store_mfa(&key.0, &key.1, authorization)
+                })
+            {
+                self.settings.clear_legacy_mfa();
+                self.settings.save();
+            }
+        }
+        // a choice the user made while the store was read stays
+        self.login_form.mfa_read(key, answered);
     }
 
     /// Logged in (or about to) on Second Life rather than an OpenSim grid
@@ -20697,7 +20961,7 @@ impl App {
         }
         self.uninstall_window(ctx, p);
         if self.panels.settings && !open {
-            self.settings.save();
+            self.options_close_save.note_close();
         }
         self.panels.settings = open;
     }
@@ -23493,13 +23757,20 @@ impl App {
                 if closed {
                     self.tp_failure_popup = None;
                 }
-                if let Some((url, dont_warn, danger, entry)) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, url, dont_warn, *danger)
+                if let Some(ask) = self.url_confirm.as_mut()
+                    && let Some(yes) = ui::context::external_link_confirm(&ctx, &p, &ask.url, &mut ask.dont_warn, ask.danger, ask.launch)
+                    && let Some(ask) = self.url_confirm.take()
                 {
-                    let (url, dont_warn, entry) = (url.clone(), *dont_warn, *entry);
-                    self.url_confirm = None;
+                    let context_menu::UrlConfirm {
+                        url,
+                        dont_warn,
+                        entry,
+                        launch,
+                        ..
+                    } = ask;
                     if yes {
-                        if dont_warn {
+                        // (the system browser's question has no such box)
+                        if dont_warn && !launch {
                             self.settings.warn_external_links = false;
                             self.settings.save();
                         }
@@ -24901,6 +25172,10 @@ impl ApplicationHandler for App {
         // Build dense offline shirts while the graphics device starts.
         if std::env::var_os("AURORA_DEMO").is_some() {
             self.demo_shirts = crate::scene::animesh::DemoShirts::start(&self.scene);
+        }
+        // `--safe`: the safe graphics before the renderer opens (#2637)
+        if crate::cli::get().safe {
+            self.safe_graphics_from_command_line();
         }
         let created = self.open_renderer(&window);
         let renderer = match created {
@@ -28415,6 +28690,10 @@ impl ApplicationHandler for App {
     /// the browsers' private profiles were cleaned up).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
         self.hide_windows_for_exit();
+        // a password the user asked to forget leaves the store before the
+        // process ends (a store waiting on its unlock dialog is not waited
+        // for); `shutdown` waited already, except for an exit that skips it
+        crate::credentials::finish_for_exit(Duration::from_secs(2));
         #[cfg(windows)]
         crate::slurl_handoff::release();
         // The background jobs end before the process does: a texture decode
@@ -28619,10 +28898,10 @@ impl ApplicationHandler for App {
         };
         // Tab navigates the focused browser's fields. Giving the press to
         // egui as well would focus a viewer widget and steal the next key.
+        // A dialog over the page keeps Tab, for its buttons (`keyboard_taken`).
         let web_tab = bound_key == Some(KeyCode::Tab)
             && self.web_has_focus()
-            && !self.egui_ctx.egui_wants_keyboard_input()
-            && !egui::Popup::is_any_open(&self.egui_ctx)
+            && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
         let lens_shortcut = matches!(bound_key, Some(code)
@@ -28771,25 +29050,33 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Occluded(hidden) => {
                 self.occluded = *hidden;
+                // (at once, the loop's own reading coming a frame later:
+                // window_show.rs `tell_cover`)
+                #[cfg(target_os = "macos")]
+                aurora_render::present::set_main_covered(*hidden);
             }
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();
+                // the window's first focus, at its start, is not a return
+                let returned = !self.focused;
                 self.focused = true;
                 self.apply_window_modifiers(self.own_modifiers);
                 self.gaming_mode_focused();
                 if let Some(watch) = self.gfx.as_mut().and_then(|g| g.layout_watch.as_mut()) {
                     watch.focused();
                 }
-                if !self.demo
+                if returned
+                    && !self.demo
                     && matches!(self.screen, Screen::Login)
                     && !self.login_form.editing
                     && !self.login_form.busy
                     && self.login_form.transition.is_none()
                 {
-                    self.login_form.accounts_loaded = false;
-                    self.login_form.mfa_for = None;
-                    self.login_form.stored = None;
-                    self.login_form.stored_for = None;
+                    if self.login_form.focus_returned() {
+                        log::debug!("login screen focused: the shown account is read again");
+                    } else {
+                        log::debug!("login screen focused: not read again (the store is answering or refused)");
+                    }
                 }
             }
             WindowEvent::Focused(false) => {
@@ -29035,7 +29322,7 @@ impl ApplicationHandler for App {
                         let _ = self.settings.keybinds.update_held_input(&mut self.down, &input, pressed, mods);
                     }
                     // Releases always go through so keys never get stuck.
-                    let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
+                    let typing = ui::web_view::keyboard_taken(&self.egui_ctx);
                     use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
                     let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
                     if !pressed && let Some(key) = gesture_key {
@@ -29079,13 +29366,19 @@ impl ApplicationHandler for App {
                     let letter = crate::media::keys::layout_letter(&ke.logical_key);
                     let web = self.focused_web();
                     let web_focused = web.is_some();
-                    if !typing && let Some(p) = web {
+                    // (a press sent to the page counts as a click on it for
+                    // the new windows it may open, `WebView::key_sent`)
+                    if let Some(w) = web
+                        && let Some(p) = w.key_target(typing, code, pressed)
+                    {
                         use winit::platform::scancode::PhysicalKeyExtScancode;
                         let scancode = ke.physical_key.to_scancode().unwrap_or(0);
-                        if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
-                            || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
-                            || pressed
-                        {
+                        let edit = crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods);
+                        let sent = edit.unwrap_or_else(|| {
+                            crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
+                        });
+                        w.key_sent(code, pressed, ke.repeat, sent);
+                        if edit.is_some() || sent || pressed {
                             return;
                         }
                     }
@@ -29425,8 +29718,19 @@ fn frame_cap(
 /// another workspace, under Fifo, the window's first images once it was in
 /// front again waited up to 1 s each: the window froze for up to 11 s on
 /// 4 of 10 returns, against 0 of 13 with it stopped behind.
-fn frame_generation_allowed(in_front: bool, timed: bool) -> bool {
-    in_front || timed
+///
+/// Nor while power saving holds the frame rate (`power_held`: Low Power
+/// Mode or a hot computer lowers it, app/power_saving.rs), a timed run that
+/// asks for the hold included. The cap counts the frames shown
+/// (`drawn_cap`), so under it a generator halves the frames drawn and
+/// invents every other one from that slow base, where it smears most and
+/// answers the hand a drawn frame later; and it keeps the GPU busier than
+/// the real frames it replaces (an M5 Pro in the demo's plaza under Low
+/// Power Mode's 30: 34 % busy with 30 drawn, 52 % with 15 drawn and 15
+/// from MetalFX). The setting is not touched: the generator is back at the
+/// frame the hold ends.
+fn frame_generation_allowed(in_front: bool, timed: bool, power_held: bool) -> bool {
+    (in_front || timed) && !power_held
 }
 
 /// Frames shown per frame drawn: 1 without frame generation, 2 with one
@@ -30565,9 +30869,27 @@ mod tests {
 
     #[test]
     fn frame_generation_waits_for_the_window_in_front() {
-        assert!(frame_generation_allowed(true, false));
-        assert!(!frame_generation_allowed(false, false), "behind: stopped");
-        assert!(frame_generation_allowed(false, true), "a timed run behind keeps it");
+        assert!(frame_generation_allowed(true, false, false));
+        assert!(!frame_generation_allowed(false, false, false), "behind: stopped");
+        assert!(frame_generation_allowed(false, true, false), "a timed run behind keeps it");
+    }
+
+    /// Power saving holds the frame rate (Low Power Mode, a hot computer):
+    /// no frame is generated, in front or in a timed run, and it comes back
+    /// when the hold ends. With the window behind as well, it waits for
+    /// both to end.
+    #[test]
+    fn frame_generation_rests_while_power_saving_holds_the_frame_rate() {
+        assert!(!frame_generation_allowed(true, false, true), "held: rests");
+        assert!(
+            !frame_generation_allowed(false, true, true),
+            "a timed run that asks for the hold rests too"
+        );
+        assert!(frame_generation_allowed(true, false, false), "the hold over: back");
+        // behind and held: back only once neither stands
+        assert!(!frame_generation_allowed(false, false, true));
+        assert!(!frame_generation_allowed(true, false, true), "in front again, still held");
+        assert!(!frame_generation_allowed(false, false, false), "the hold over, still behind");
     }
 
     #[test]

@@ -975,7 +975,7 @@ fn material_map_file_results_survive_image_limit_changes_and_prepare_at_the_curr
         assert_ne!(imports.entries[0].preview_generation, 0);
         imports
             .tx
-            .send(Worker::Map(id, request, 0, Ok(Some(map.clone()))))
+            .send(Worker::Map(id, request, 0, Ok(Some(map.clone())), Vec::new()))
             .expect("file decoded");
         assert!(imports.poll(&ctx, &jobs, &world, &Default::default()).is_empty());
         let entry = &imports.entries[0];
@@ -1012,18 +1012,21 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         ..Default::default()
     };
     for result in [Ok(Some(map.clone())), Ok(None), Err("Obsolete failure".into())] {
-        imports.tx.send(Worker::Map(id, first, 0, result)).expect("obsolete reply");
+        imports
+            .tx
+            .send(Worker::Map(id, first, 0, result, Vec::new()))
+            .expect("obsolete reply");
     }
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(imports.entries[0].material_map_requests[0], Some(latest));
     assert!(imports.message.is_empty());
     imports
         .tx
-        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone())), Vec::new()))
         .expect("normal map");
     imports
         .tx
-        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone())), Vec::new()))
         .expect("base map");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     let Some(Source::Material { images, .. }) = &imports.entries[0].source else {
@@ -1037,7 +1040,10 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     for replacement in [Uuid::new_v4(), Uuid::nil()] {
         let old = imports.entries[0].begin_map_file_request(0).expect("pending file");
         imports.select_map(id, 0, replacement);
-        imports.tx.send(Worker::Map(id, old, 0, Ok(Some(map.clone())))).expect("late file");
+        imports
+            .tx
+            .send(Worker::Map(id, old, 0, Ok(Some(map.clone())), Vec::new()))
+            .expect("late file");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         let Some(Source::Material { value, images }) = &imports.entries[0].source else {
             panic!("material")
@@ -1060,7 +1066,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         .expect("reload with the same map contents");
     imports
         .tx
-        .send(Worker::Map(id, old, 0, Ok(Some(map))))
+        .send(Worker::Map(id, old, 0, Ok(Some(map)), Vec::new()))
         .expect("file from before reload");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests.iter().all(Option::is_none));
@@ -1072,7 +1078,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     let current = imports.entries[0].begin_map_file_request(0).expect("cancelled dialog");
     imports
         .tx
-        .send(Worker::Map(id, current, 0, Ok(None)))
+        .send(Worker::Map(id, current, 0, Ok(None), Vec::new()))
         .expect("cancel current selection");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests[0].is_none());
@@ -1809,7 +1815,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
         center: glam::Vec3::ONE,
         radius: 9.0,
     });
-    imports.tx.send(Worker::Model(id, 0, obsolete, None)).expect("obsolete result");
+    imports.tx.send(Worker::Model(id, 0, obsolete, None, 0.0)).expect("obsolete result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(
         imports.entries[0].model.as_ref().expect("previous model retained"),
@@ -1817,7 +1823,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
     ));
     imports
         .tx
-        .send(Worker::Model(id, 1, replacement.clone(), None))
+        .send(Worker::Model(id, 1, replacement.clone(), None, 0.0))
         .expect("current result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(imports.entries[0].model.as_ref().expect("replacement"), &replacement));
@@ -2452,14 +2458,28 @@ fn a_sound_preview_that_cannot_be_made_frees_play() {
 }
 
 /// Refresh automatically turned off while a check of the file runs: its
-/// answer reloads nothing.
+/// answer reloads nothing. The jobs run inline, so a reload started by
+/// mistake would read the new version within the same poll: the source
+/// and the stamp left as they were show none started.
 #[test]
 fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
     let ctx = egui::Context::default();
     let (jobs, _results) = crate::scene::jobs::Jobs::new();
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    let mut entry = Entry::new("wood.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
-    let mut watch = local::Watch::new(vec![entry.path.clone()]);
+    let dir = std::env::temp_dir().join(format!("aurora-late-watch-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let path = dir.join("wood.png");
+    let mut bytes = Vec::new();
+    image::RgbaImage::new(8, 8)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    // the file on disk is another version than the row's 4 × 4 pixels
+    std::fs::write(&path, bytes).expect("the new version");
+    let source = image(4, 4);
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(source.clone())), Default::default());
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let mut watch = local::Watch::new(vec![path.clone()], &vec![(path.clone(), Some((read_at, 3)))]);
     watch.pending = true;
     entry.watch = Some(watch);
     entry.local_live = false;
@@ -2468,12 +2488,140 @@ fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
         entries: vec![entry],
         ..Default::default()
     };
-    let changed = vec![(PathBuf::from("wood.png"), Some((std::time::SystemTime::now(), 9)))];
-    imports.tx.send(Worker::Watch(id, changed)).expect("answer");
+    imports
+        .tx
+        .send(Worker::Watch(id, local::stamp(std::slice::from_ref(&path))))
+        .expect("answer");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     let entry = &imports.entries[0];
     assert!(!entry.reloading, "nothing reloads");
-    assert!(entry.watch.as_ref().is_some_and(|watch| !watch.pending));
+    assert!(
+        matches!(&entry.source, Some(Source::Texture(kept)) if Arc::ptr_eq(kept, &source)),
+        "the row's pixels"
+    );
+    let watch = entry.watch.as_ref().expect("watched");
+    assert!(!watch.pending);
+    assert_eq!(watch.stamp, vec![(path.clone(), Some((read_at, 3)))], "its stamp untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A collision file reply for a shape no longer chosen is left, its failure
+/// too: switching to Hull while My preset loads keeps the footer clear. A
+/// failure of the shape still chosen is said.
+#[test]
+fn a_collision_file_failure_for_a_shape_left_is_not_reported() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let shape = |imports: &mut Imports, source: i32| {
+        if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+            draft.options.physics_source = source;
+        }
+    };
+    // Hull chosen while the preset loaded
+    shape(&mut imports, -1);
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, 1, Err("unreadable preset".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(imports.message.is_empty(), "about a shape no longer used: {}", imports.message);
+    // My preset still chosen: its failure is said
+    shape(&mut imports, 8);
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, 2, Err("unreadable preset".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(imports.message, "unreadable preset");
+}
+
+/// My preset's file gone when its load ran: nothing loads, no error line,
+/// and the file kept from before is not My preset's (not priced as it).
+/// A reply to an older request changes nothing.
+#[test]
+fn a_preset_file_gone_loads_nothing_and_retires_the_one_kept() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_preset = true;
+    draft.file_asked[mesh::Draft::file_slot(8)] = 2;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let preset = |imports: &Imports| matches!(&imports.entries[0].source, Some(Source::Mesh(draft)) if draft.physics_preset);
+    imports.tx.send(Worker::PresetMissing(id, 1)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(preset(&imports), "an older request's reply changes nothing");
+    imports.tx.send(Worker::PresetMissing(id, 2)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(!preset(&imports), "the file kept is not My preset's");
+    assert!(imports.message.is_empty(), "no error line");
+}
+
+/// Loading My preset retires the preset loaded before at once, before its
+/// file is even looked for: a load that finds nothing never leaves the old
+/// one priced as the new one.
+#[test]
+fn loading_a_preset_retires_the_one_loaded_before_at_once() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_preset = true;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.mesh_file_path(id, PathBuf::from("/nowhere/preset.dae"), &jobs, &ctx);
+    assert!(
+        matches!(&imports.entries[0].source, Some(Source::Mesh(draft)) if !draft.physics_preset),
+        "retired as the load is asked"
+    );
+}
+
+/// A staged local preview whose row is gone (uploaded) watches what it
+/// shows from the stamps of its read: the version saved after it was given
+/// its source is a change at the next check.
+#[test]
+fn a_staged_preview_left_by_its_row_watches_from_its_read() {
+    let mut row = Entry::new("wood.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    row.read_stamp = vec![(row.path.clone(), Some((read_at, 3)))];
+    let id = row.id;
+    let mut imports = Imports {
+        entries: vec![row],
+        ..Default::default()
+    };
+    let twin = imports.ensure_twin(id).expect("twin");
+    if let Some(twin) = imports.entries.iter_mut().find(|entry| entry.id == twin) {
+        twin.staged = true;
+    }
+    imports.entries.retain(|entry| entry.id != id);
+    assert!(imports.sync_twins().is_empty(), "kept as a preview of its own");
+    let twin = imports.entries.iter().find(|entry| entry.id == twin).expect("kept");
+    let watch = twin.watch.as_ref().expect("watched");
+    assert_eq!(
+        watch.stamp,
+        vec![(PathBuf::from("wood.png"), Some((read_at, 3)))],
+        "the stamp of its read"
+    );
+    assert!(!twin.local_live, "Refresh off until turned on");
 }
 
 /// A manual Reload keeps the stamp of the files as it read them: a save
@@ -2497,7 +2645,7 @@ fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
     };
     std::fs::write(&path, png(4)).expect("B");
     let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
-    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
     entry.local_live = true;
     let id = entry.id;
     let mut imports = Imports {
@@ -2516,6 +2664,40 @@ fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
     assert_eq!(entry.watch.as_ref().map(|watch| &watch.stamp), Some(&read), "C is still a change");
     assert_ne!(read, local::stamp(std::slice::from_ref(&path)));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A level file above that holds fewer triangles than the levels under it
+/// need for their materials is found, from the level that meets it; a file
+/// with enough, or a level under it limited by error or using the one
+/// above, is not a conflict.
+#[test]
+fn a_level_file_too_small_for_the_levels_under_it_is_found() {
+    let mut draft = mesh_fixture();
+    let file: usize = draft.scene.models.iter().map(aurora_assets::import_mesh::Model::triangles).sum();
+    for lod in &mut draft.lods {
+        lod.source = mesh::LodSource::Legacy;
+        lod.error_mode = false;
+    }
+    draft.lods[2].source = mesh::LodSource::File;
+    draft.lods[2].file = Some(draft.scene.clone());
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((1, 2, file)),
+        "Low meets the Medium file"
+    );
+    assert_eq!(mesh::file_floor_conflict(&draft.lods, file), None, "the file has enough");
+    draft.lods[1].source = mesh::LodSource::Above;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((0, 2, file)),
+        "Low uses Medium: Lowest meets the file through it"
+    );
+    draft.lods[0].error_mode = true;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        None,
+        "limited by error: no number to compare"
+    );
 }
 
 fn created(local_id: u32, scale: glam::Vec3, position: glam::Vec3) -> local::Created {
@@ -2848,7 +3030,7 @@ fn refresh_stays_on_after_an_ordinary_row_reloads() {
     let path = root.join("texture-demo.png");
     let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
     assert!(!entry.local && entry.watch.is_none(), "an ordinary row");
-    entry.watch = Some(local::Watch::new(vec![path.clone()]));
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
     entry.local_live = true;
     let id = entry.id;
     let mut imports = Imports {
@@ -3011,7 +3193,7 @@ fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
     entry.dependencies = vec!["look.gltf".into(), "A.png".into()];
-    entry.watch = Some(local::Watch::new(files::watch_paths(&entry)));
+    entry.watch = Some(local::Watch::stamped(files::watch_paths(&entry)));
     entry.local_live = true;
     let kept = (PathBuf::from("look.gltf"), Some((std::time::SystemTime::UNIX_EPOCH, 7)));
     if let Some(watch) = &mut entry.watch {
