@@ -34,6 +34,7 @@ pub mod maps;
 pub mod mesh;
 pub mod permissions;
 pub mod persistence;
+mod pinned;
 pub mod preview;
 pub mod quick;
 pub mod sound;
@@ -880,6 +881,10 @@ pub struct Imports {
     pub pick_local: bool,
     /// The objects LiveMesh streams and the levels asked of Blender.
     pub live: live::Follow,
+    /// The file pick whose entries go to one inventory folder (`pinned`).
+    pin_request: Option<(Uuid, Uuid)>,
+    /// Entry id → the folder it uploads to, whatever the routing says.
+    pinned: HashMap<Uuid, Uuid>,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -957,6 +962,8 @@ impl Default for Imports {
             try_context: Default::default(),
             pick_local: false,
             live: Default::default(),
+            pin_request: None,
+            pinned: HashMap::new(),
         }
     }
 }
@@ -1368,7 +1375,7 @@ impl Imports {
                             key,
                             entry: None,
                             kind: Kind::Texture,
-                            folder: if self.folders.active() || !permission_prefs.use_default_folders {
+                            folder: if self.folders.active() || !permission_prefs.use_default_folders || self.is_pinned(entry) {
                                 entry.folder
                             } else {
                                 Self::default_folder(world, prefs, Kind::Texture)
@@ -1673,6 +1680,7 @@ impl Imports {
                             };
                         }
                     }
+                    self.pin_loaded(request, &mut entries);
                     if let Some(entry) = entries.iter().find(|e| e.from_live && self.choice.accepts(e)) {
                         self.active = Some(entry.id);
                     }

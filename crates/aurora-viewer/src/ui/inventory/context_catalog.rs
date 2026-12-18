@@ -1008,6 +1008,16 @@ fn build_mode(
         }
         if folder.is_some() || all {
             c.divider("uploads", &organize);
+            if prefs.upload_here_enabled {
+                c.invoke(
+                    "upload-assets-here",
+                    &organize,
+                    "file-upload-filled",
+                    aurora_i18n::tr!("inventory-upload-assets-here"),
+                    ready && single && can_create,
+                    InvAction::UploadAssets(id),
+                );
+            }
             let upload = c.group(
                 "upload-folder",
                 &organize,
