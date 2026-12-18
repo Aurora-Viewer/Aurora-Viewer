@@ -25,6 +25,9 @@
 //   newview/llvoavatar.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, protected folders), Zi
+//     Ree (FS:Zi, no-copy items not restored) and Hecklezz (FS:TJ, folder
+//     from selection on recent tabs)
 //   newview/daeexport.cpp
 //     Copyright (C) 2013 Latif Khalifa
 //     Authors: Latif Khalifa, Cinder Biscuits

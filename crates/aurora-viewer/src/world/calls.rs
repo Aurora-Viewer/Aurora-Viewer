@@ -15,6 +15,9 @@
 //   newview/llvoicewebrtc.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, complete invitee names),
+//     PanteraPolnocy (FS:PP, voice calls declined) and Kitty Barnett
+//     (RLVa:KB, @startim checks)
 //   [Second Life viewer] newview/llfloaterimsession.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

@@ -6,6 +6,7 @@
 //   newview/llpanelgrouproles.cpp, newview/roles_constants.h
 //     Copyright (C) 2010-2019, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Zi Ree (FS:Zi, ban list filter)
 //   [Firestorm] newview/skins/default/xui/en/panel_group_roles.xml
 //     no copyright line in its header: the sources' authors
 //     originally the sources' LICENSE (LGPL 2.1)

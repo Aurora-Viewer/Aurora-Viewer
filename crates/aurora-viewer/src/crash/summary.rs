@@ -38,6 +38,27 @@ const RESTART_WINDOW: u64 = 180;
 /// log line, so at least that long before the end.
 const LATE_FREEZE: u64 = 60;
 
+/// The Startup step row, from the watchdog's note of how far the start
+/// went (`start_step`, `start_pipelines`, `watchdog::start_lines`): fixed
+/// words only, a value of another shape tells nothing.
+fn start_step(step: Option<&str>, pipelines: Option<&str>) -> Option<String> {
+    let made = pipelines.and_then(|pipelines| {
+        let (made, expected) = pipelines.split_once('/')?;
+        Some((made.parse::<u32>().ok()?, expected.parse::<u32>().ok()?))
+    });
+    Some(match step? {
+        "starting" => "before the renderer".to_owned(),
+        "gpu-device" => "opening the graphics card".to_owned(),
+        "pipelines" => match made {
+            // the count expected is the last start's on this card
+            Some((made, expected)) => format!("making the render pipelines ({made} of about {expected})"),
+            None => "making the render pipelines".to_owned(),
+        },
+        "ready" => "renderer ready, no frame shown yet".to_owned(),
+        _ => return None,
+    })
+}
+
 /// A state row's value as the report shows it.
 fn shown(key: &str, value: String) -> String {
     if key == "loss_cause" && value == "other" {
@@ -52,7 +73,16 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     let (native_text, panic, freeze_text) = (text("native.txt"), text("panic.txt"), text("freeze.txt"));
     let native = (!native_text.trim().is_empty()).then(|| Stack::parse(&native_text));
     let freeze = threads(&freeze_text);
-    let stall = threads(&text("gpu-stall.txt"));
+    // the last freeze the window came out of, shown only when Windows ended
+    // the window soon after (the Window row) and only for the freeze that
+    // row tells (its number in the session), with no later one begun
+    let answered_text = text(super::watchdog::FREEZE_ANSWERED);
+    let answered_freeze = threads(&answered_text);
+    let stall_text = text("gpu-stall.txt");
+    let stall = threads(&stall_text);
+    // a start that showed no window, given only when the window was never
+    // shown (the Window row)
+    let start = threads(&text(super::watchdog::START_STACKS));
     let location = panic.lines().next().and_then(panic_location);
     let os_error = panic_os_error(&panic);
     let alive = super::watchdog::read_alive(dir);
@@ -186,6 +216,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     // the end (the clock stepped back) tells nothing.
     // The wording starts with "answering" so crash triage keeps such a
     // report in its "window answering" group.
+    // with its stacks: they show what held the window (#5718)
+    let mut answered_late = false;
+    let mut never_shown = false;
     if let (Some(end), Some(_)) = (end, tick) {
         let answered = number("answered_at").zip(number("answered_after_s"));
         let window = match number("responsive") {
@@ -194,15 +227,23 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
                 end.saturating_sub(at) + super::watchdog::HUNG_AFTER
             ),
             Some(_) => match answered {
-                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => format!(
-                    "answering again {} s before the end, after not answering for about {after_s} s",
-                    end - at
-                ),
+                Some((at, after_s)) if end.checked_sub(at).is_some_and(|ago| ago <= LATE_FREEZE) => {
+                    answered_late = true;
+                    format!(
+                        "answering again {} s before the end, after not answering for about {after_s} s",
+                        end - at
+                    )
+                }
                 _ => "answering until the end".to_owned(),
             },
             None => "never shown".to_owned(),
         };
+        never_shown = window == "never shown";
         rows.push(("Window", window));
+        // where a start that never showed its window stood (#3351, #5923)
+        if never_shown && let Some(step) = start_step(value("start_step"), value("start_pipelines")) {
+            rows.push(("Startup step", step));
+        }
     }
     if !record.os.is_empty() {
         rows.push(("System", label(&record.os, 120)));
@@ -285,7 +326,6 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         let at = rows.iter().position(|(field, _)| *field == "Crash").map_or(rows.len(), |i| i + 1);
         rows.insert(at, ("Risk factors", risk));
     }
-    let stall_text = text("gpu-stall.txt");
     if let Some(seconds) = stall_text.lines().next().and_then(|line| {
         line.strip_prefix("GPU stall: no frame for ")?
             .strip_suffix(" s")?
@@ -378,21 +418,60 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     // The panic's own stack when there is one, else the exception's, else
     // the render thread's held in the GPU, else the frozen threads' (the
-    // main thread's first: the one the triage reads).
+    // main thread's first: the one the triage reads), else those of a
+    // start that never showed its window, else those of the freeze the
+    // window came out of just before Windows ended it.
     let panic = (!panic.trim().is_empty()).then(|| Stack::parse(&panic));
     let oom = oom.map(|(_, stack)| stack);
+    let mut from_answered = false;
+    let mut from_start = false;
     let stacks: Vec<(Option<&str>, Stack)> = match panic.or(oom).or(native).filter(|stack| !stack.frames.is_empty()) {
         Some(stack) => vec![(None, stack)],
-        None => if stall.is_empty() { freeze } else { stall }
-            .into_iter()
-            .enumerate()
-            .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
-            .collect(),
+        None => {
+            let threads = if !stall.is_empty() {
+                stall
+            // (no freeze at the end, even one whose stacks could not be read)
+            } else if freeze_text.trim().is_empty() && never_shown {
+                // the start's, which ends where the window never showed
+                from_start = !start.is_empty();
+                start
+            // only with no live freeze nor stall, even one whose stacks
+            // could not be read (its file holds its header then), and
+            // for the freeze the Window row tells, by its number, while no
+            // later one began: an earlier one's, left by a viewer ended
+            // between the two files or by a file that could not be
+            // replaced or removed, never shows as a later one's
+            } else if freeze_text.trim().is_empty()
+                && stall_text.trim().is_empty()
+                && answered_late
+                && number("answered_freeze").is_some_and(|id| {
+                    super::watchdog::freezes_begun(dir) == Some(id) && super::watchdog::freeze_number(&answered_text) == Some(id)
+                })
+            {
+                from_answered = !answered_freeze.is_empty();
+                answered_freeze
+            } else {
+                freeze
+            };
+            threads
+                .into_iter()
+                .enumerate()
+                .map(|(i, (name, stack))| ((i > 0).then_some(name), stack))
+                .collect()
+        }
     };
     let mut modules: Vec<&String> = Vec::new();
     for (name, stack) in &stacks {
         match name {
             Some(name) => body.push_str(&format!("\n### Stack ({name} thread)\n\n```text\n")),
+            // the crash stays an unexpected shutdown: the stacks are what
+            // held the window, not where the process ended
+            None if from_answered => {
+                body.push_str("\n### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n")
+            }
+            None if from_start => {
+                body.push_str("\n### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n")
+            }
             None => body.push_str("\n### Stack\n\n```text\n"),
         }
         for (index, frame) in stack.trimmed().iter().enumerate() {
@@ -2537,7 +2616,228 @@ mod tests {
         );
         // The watchdog's keys are no rows of their own.
         assert!(!body.contains("answered_at") && !body.contains("answered_after_s"), "{body}");
+        // no stacks were kept: no stack section
+        assert!(!body.contains("### Stack"), "{body}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_window_ended_just_after_answering_again_shows_what_held_it() {
+        // #5718's shape, with the freeze's stacks kept when the window
+        // answered again
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        let kept = |id: u64| format!("Freeze number: {id}\n{FREEZE}");
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        let alive = |begun: u64, id: u64, answered_at: u64| {
+            format!("tick=1099\nresponsive=1099\nfreezes={begun}\nanswered_freeze={id}\nanswered_at={answered_at}\nanswered_after_s=12\n")
+        };
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown, grouped as one by the triage
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(body.contains("| Crash | Unexpected shutdown |"), "{body}");
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(
+            body.contains("### Stack\n\nAt the freeze the window came out of before the end (Window row): what held it.\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the freeze numbers are no rows of their own
+        assert!(!body.contains("freezes") && !body.contains("answered_freeze"), "{body}");
+        // stacks of another freeze than the one the Window row tells (an
+        // earlier one left in place, or a later one `alive.txt` could not
+        // tell yet), or with no number (an earlier version's time): not
+        // shown
+        for other in [kept(1), kept(3), FREEZE.to_owned(), format!("Answered at: 1083\n{FREEZE}")] {
+            std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), other).unwrap();
+            let body = build_at(&record, &dir, None).body;
+            assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+            assert!(!body.contains("### Stack"), "{body}");
+        }
+        // a later freeze began (and saved no stacks of its own): the stacks
+        // of the one the Window row tells are not shown as its
+        std::fs::write(dir.join(super::super::watchdog::FREEZE_ANSWERED), kept(2)).unwrap();
+        std::fs::write(dir.join("alive.txt"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // `alive.txt` could not be replaced when the later freeze began (a
+        // viewer ended before the rename, or the rename refused), and the
+        // stacks could not be removed: its pending copy tells that freeze
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1083)).unwrap();
+        std::fs::write(dir.join("alive.pending"), alive(3, 2, 1083)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // an older pending copy left by an earlier refused rename tells
+        // nothing new: the stacks show
+        std::fs::write(dir.join("alive.pending"), alive(1, 1, 1050)).unwrap();
+        assert!(build_at(&record, &dir, None).body.contains("At the freeze the window came out of"));
+        std::fs::remove_file(dir.join("alive.pending")).unwrap();
+        // an older viewer's `alive.txt`, with no numbers: none shown
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nanswered_at=1083\nanswered_after_s=12\n",
+        )
+        .unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("### Stack"));
+        // a freeze the window came out of long before the end is past
+        // history: its stacks are not shown
+        std::fs::write(dir.join("alive.txt"), alive(2, 2, 1030)).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering until the end |"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// CodeRabbit on #6627: two freezes the window came out of in the same
+    /// second (the clock stepped back between them) share their
+    /// `answered_at`; the numbers still tell their stacks apart.
+    #[test]
+    fn two_freezes_answered_in_the_same_second_are_told_apart() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0xCFFFFFFF").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        // freeze 1's stacks left in place (their removal failed), freeze 2
+        // answered in the same second with none of its own
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 1\n{FREEZE}"),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nfreezes=2\nanswered_freeze=2\nanswered_at=1083\nanswered_after_s=6\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again 17 s before the end"), "{body}");
+        assert!(!body.contains("### Stack"), "{body}");
+        // freeze 2's own stacks, same second: shown
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!("Freeze number: 2\n{FREEZE}"),
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("At the freeze the window came out of before the end"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_freeze_at_the_end_shows_its_own_stacks_not_an_older_answered_ones() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("freeze.txt"), FREEZE).unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!(
+                "Freeze number: 1\n{}",
+                FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1094\nresponsive=1090\nfreezes=2\nanswered_freeze=1\nanswered_at=1080\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        assert_eq!(summary.title, "Crash: freeze (0.7.1+3.gabcdef)");
+        assert!(!summary.body.contains("came out of"), "{}", summary.body);
+        assert!(summary.body.contains("aurora_viewer+0x5000"), "{}", summary.body);
+        assert!(!summary.body.contains("0x9999"), "{}", summary.body);
+        // a freeze at the end whose stacks could not be read: its header
+        // alone, and still no older freeze's stacks
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
+        // nor under a GPU stall with no stack, even when their number is the
+        // Window row's
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::FREEZE_ANSWERED),
+            format!(
+                "Freeze number: 1\n{}",
+                FREEZE.replace("aurora_viewer+0x5000", "aurora_viewer+0x9999")
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("gpu-stall.txt"), "GPU stall: no frame for 8 s\n").unwrap();
+        std::fs::write(
+            dir.join("alive.txt"),
+            "tick=1099\nresponsive=1099\nfreezes=1\nanswered_freeze=1\nanswered_at=1090\nanswered_after_s=7\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(body.contains("| Window | answering again"), "{body}");
+        assert!(!body.contains("came out of") && !body.contains("0x9999"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_start_that_never_showed_its_window_says_where_it_stood() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("exit-code.txt"), "0x00000001").unwrap();
+        std::fs::write(dir.join("stopped-unix.txt"), "1100").unwrap();
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nstart_step=pipelines\nstart_pipelines=37/140\n").unwrap();
+        std::fs::write(
+            dir.join(super::super::watchdog::START_STACKS),
+            FREEZE.replace("Freeze: no answer for 20 s", "Start: no window after 95 s"),
+        )
+        .unwrap();
+        let summary = build_at(&record, &dir, None);
+        let body = summary.body;
+        // still an unexpected shutdown with its window never shown, as the
+        // triage groups it
+        assert_eq!(summary.title, "Crash: unexpected shutdown (0.7.1+3.gabcdef)");
+        assert!(
+            body.contains("| Window | never shown |\n| Startup step | making the render pipelines (37 of about 140) |"),
+            "{body}"
+        );
+        assert!(
+            body.contains("### Stack\n\nWhere the start stood, the window never shown (Startup step row).\n\n```text\n00 "),
+            "{body}"
+        );
+        assert!(body.contains("### Stack (aurora-render thread)"), "{body}");
+        // the watchdog's keys are no rows of their own
+        assert!(!body.contains("start_step") && !body.contains("start_pipelines"), "{body}");
+        // a window shown and frozen from its first frame: its freeze's
+        // stacks, even with none read, never the start's
+        std::fs::write(dir.join("freeze.txt"), "Freeze: no answer for 9 s\nThread: main\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Where the start stood"), "{body}");
+        std::fs::remove_file(dir.join("freeze.txt")).unwrap();
+        // a window that was shown: no step and no start stacks, whatever
+        // file a stopped removal left
+        std::fs::write(dir.join("alive.txt"), "tick=1099\nresponsive=1099\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(!body.contains("Startup step") && !body.contains("### Stack"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_startup_step_takes_only_the_watchdogs_words() {
+        assert_eq!(start_step(Some("starting"), Some("0/140")).as_deref(), Some("before the renderer"));
+        assert_eq!(start_step(Some("gpu-device"), None).as_deref(), Some("opening the graphics card"));
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/150")).as_deref(),
+            Some("making the render pipelines (12 of about 150)")
+        );
+        assert_eq!(
+            start_step(Some("pipelines"), Some("12/x")).as_deref(),
+            Some("making the render pipelines")
+        );
+        assert_eq!(
+            start_step(Some("ready"), Some("141/141")).as_deref(),
+            Some("renderer ready, no frame shown yet")
+        );
+        // a version without the note, or a value of another shape
+        assert_eq!(start_step(None, Some("1/2")), None);
+        assert_eq!(start_step(Some("C:\\Users\\someone"), None), None);
     }
 
     #[test]

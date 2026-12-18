@@ -1256,6 +1256,11 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The settings' refused writes in the tests, kept apart from the
+    /// viewer's own (`Settings::save_then`).
+    static SETTINGS_OWED: crate::save_retry::OwedFiles =
+        crate::save_retry::OwedFiles::new("aurora-test-safe-graphics-settings", "settings");
+
     fn read_backup(path: &std::path::Path) -> Option<Backup> {
         load_kept(path).ok().map(|kept| kept.backup)
     }
@@ -1649,7 +1654,9 @@ mod tests {
         });
         started_rx.recv_timeout(Duration::from_secs(10)).expect("under way");
         let removed = path.clone();
-        settings.clone().write_in_turn(queue.clone(), move || remove_now(&removed));
+        settings
+            .clone()
+            .write_in_turn(&SETTINGS_OWED, queue.clone(), move || remove_now(&removed));
         // a newer save of the settings asked meanwhile does not drop it
         crate::saves::replace(queue.clone(), || {});
         assert!(path.exists(), "kept while the settings are not saved");
@@ -1661,9 +1668,14 @@ mod tests {
         write_backup(&path, &Backup::read(&settings)).expect("written");
         let blocked = path.join("settings.json");
         let removed = path.clone();
-        settings.write_in_turn(blocked.clone(), move || remove_now(&removed));
+        // (its own owed writes: one refused stays owed, and would refuse
+        // the others' too)
+        static BLOCKED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-safe-graphics-blocked", "settings");
+        settings.write_in_turn(&BLOCKED, blocked.clone(), move || remove_now(&removed));
         assert!(crate::saves::wait_for(&blocked, Duration::from_secs(10)));
         assert!(read_backup(&path).is_some(), "kept for the next start");
+        // its retry ends before the folder goes
+        BLOCKED.finish_within(Duration::from_secs(10));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -2127,7 +2139,7 @@ mod tests {
         let (removed, restored) = (path.clone(), high_kept.clone());
         settings
             .clone()
-            .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
+            .write_in_turn(&SETTINGS_OWED, queue.clone(), move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert!(!path.exists());
         // another viewer of the user kept its own settings aside after the
@@ -2138,7 +2150,7 @@ mod tests {
         let (removed, restored) = (path.clone(), high_kept.clone());
         settings
             .clone()
-            .write_in_turn(queue.clone(), move || remove_restored(&removed, &restored));
+            .write_in_turn(&SETTINGS_OWED, queue.clone(), move || remove_restored(&removed, &restored));
         assert!(crate::saves::wait_for(&queue, Duration::from_secs(10)));
         assert_eq!(read_backup(&path), Some(Backup::read(&other)), "not the one restored: kept");
         std::fs::remove_file(&path).unwrap();
