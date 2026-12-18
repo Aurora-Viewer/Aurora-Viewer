@@ -6592,6 +6592,8 @@ impl App {
                 let window = self.ik_editor.window_id();
                 ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
             }
+            Action::PoserMirror => self.ik_editor.poser_mirror_shortcut(),
+            Action::PoserMarkers => self.ik_editor.poser_markers_shortcut(),
             Action::Gestures => ui::widgets::toggle_floater(&self.egui_ctx, "gestures", &mut self.panels.gestures),
             Action::Minimap => self.panels.minimap = !self.panels.minimap,
             Action::WorldMap => ui::widgets::toggle_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map),
@@ -9495,6 +9497,16 @@ impl App {
                     crate::world::notifications::Kind::Info,
                     aurora_i18n::tr!("common-inventory").to_owned(),
                     aurora_i18n::tr!("keybinds-inventory-refused", keys = b.label()),
+                    crate::world::notifications::Data::None,
+                );
+                return;
+            }
+            // the Poser's turn keys: a key alone (`poser_accepts`)
+            if crate::keybinds::is_poser(action) && !crate::keybinds::poser_accepts(&b) {
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Info,
+                    aurora_i18n::tr!("poser-title").to_owned(),
+                    aurora_i18n::tr!("keybinds-poser-refused", keys = b.label()),
                     crate::world::notifications::Data::None,
                 );
                 return;
@@ -15638,6 +15650,9 @@ impl App {
         self.controls_pad_yaw = 0.0;
         let mut full = ctx.run_ui(raw, |ui| {
             self.sound_cues.pass_start(ui.ctx());
+            // first of all: the Poser's turn keys, under the hold that kept
+            // them from walking, so that Ctrl+W is its slow step
+            self.ik_editor.take_turn_presses(ui.ctx(), &self.settings.keybinds);
             // before any field reads its keys: Ctrl+W is the frontmost window's
             ui::close_key::begin(ui.ctx());
             // before any window scrolls: a web page holding the pointer keeps
@@ -15646,6 +15661,10 @@ impl App {
             // the chat fields' shortcuts, as Preferences › Shortcuts set them
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
+            crate::ik_edit::poser::publish_turn_keys(ui.ctx(), &self.settings.keybinds);
+            // the Poser holds its turn keys again only if it is drawn (not
+            // closed, nor the interface hidden)
+            self.ik_editor.release_turn_keys();
             let t = Instant::now();
             let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
             // A discarded pass (`request_discard`) is followed by one that
@@ -28904,7 +28923,11 @@ impl ApplicationHandler for App {
             && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
             && !self.exit_prompt.open;
-        let lens_shortcut = matches!(bound_key, Some(code)
+        // a turn key the Poser holds goes to it through egui, a lens
+        // shortcut's chord included (a turn rebound to 8, then Ctrl+8)
+        let poser_key = matches!(bound_key, Some(code) if self.ik_editor.poser_takes_key(&self.settings.keybinds, code, key_mods));
+        let lens_shortcut = !poser_key
+            && matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
                 && (!(self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx))
@@ -28936,6 +28959,9 @@ impl ApplicationHandler for App {
                     && !self.exit_prompt.open
                     && self.options_ui.capture.is_none()
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
+                    // the Poser reads its turn keys from egui: Ctrl+S is its
+                    // slow step there, not the shortcut of the same chord
+                    && !poser_key
                     && matches!(bound_key, Some(code)
                         if shortcut_claims_focus(
                             &self.egui_ctx,
@@ -29246,7 +29272,10 @@ impl ApplicationHandler for App {
                     // Command+Shift+W). Both keys are mods.ctrl. Reserve
                     // the physical key before gestures or movement can
                     // keep it held.
-                    if pressed && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
+                    // Not a turn key the Poser holds (Ctrl+W, its slow
+                    // step): that one is handed over below.
+                    let poser_key = pressed && self.ik_editor.poser_takes_key(&self.settings.keybinds, code, mods);
+                    if pressed && !poser_key && ui::close_key::take_native_key(&ke.logical_key, code, mods, &mut self.down) {
                         self.check_temp_run();
                         return;
                     }
@@ -29269,11 +29298,19 @@ impl ApplicationHandler for App {
                         self.down.remove(&Input::key(code));
                         return;
                     }
-                    // the photo viewfinder's keys (the shutter, its menu…)
+                    // the photo viewfinder's keys (the shutter, its menu…): not
+                    // a key the Poser holds, which would also set the lens
                     if behind.is_none()
+                        && !poser_key
                         && !self.egui_ctx.egui_wants_keyboard_input()
                         && self.viewfinder_key(code, &ke.logical_key, pressed, ke.repeat)
                     {
+                        self.down.remove(&Input::key(code));
+                        return;
+                    }
+                    // the Poser's Q / E, A / D, W / S turn its joint while the
+                    // pointer is over its window, and do not walk
+                    if poser_key {
                         self.down.remove(&Input::key(code));
                         return;
                     }

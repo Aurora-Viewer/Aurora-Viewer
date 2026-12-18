@@ -240,6 +240,10 @@ impl Editor {
     /// already selected moves to the chosen side.
     pub(super) fn set_pose_side(&mut self, side: Side, rig: &Rig, frame: &Frame) {
         self.mirrors.initialize(rig);
+        // the side Mirror takes the place of, for its shortcut to give back
+        if side == Side::Mirror && self.poser.side != Side::Mirror {
+            self.poser.side_kept = self.poser.side;
+        }
         self.poser.side = side;
         self.symmetry = side == Side::Mirror;
         if let Some(bone) = self.selected

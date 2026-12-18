@@ -40,10 +40,12 @@ mod storage;
 mod subjects;
 mod together;
 mod trackball;
+mod turn_keys;
 mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(crate) use turn_keys::publish as publish_turn_keys;
 #[cfg(test)]
 mod tests;
 
@@ -186,6 +188,21 @@ pub(super) struct State {
     /// AURORA_DEMO_POSER=bvh: Also .bvh counts as ticked for this launch,
     /// without touching the setting, which is saved for every viewer.
     demo_bvh: bool,
+    /// Q / E, A / D, W / S turn the selected joint: the pointer was over the
+    /// window last frame (`turn_keys`), and the app leaves them alone.
+    turn_keys: bool,
+    /// The key whose press turned the joint last, while it is held with the
+    /// pointer over the window: its repeats go into that undo step
+    /// (`turn_keys::joins`).
+    turned: Option<egui::Key>,
+    /// The turn key presses taken from this frame's events
+    /// (`take_turn_presses`), for `turn_keys` to apply.
+    presses: Vec<turn_keys::Press>,
+    /// The Mirror shortcut was pressed (`poser_mirror_shortcut`): the side
+    /// switches at the next frame, and `side_kept` is the one Mirror took
+    /// the place of.
+    mirror_asked: bool,
+    side_kept: Side,
     name: String,
     priority: i32,
     pub(super) group: usize,
