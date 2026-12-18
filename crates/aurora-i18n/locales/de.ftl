@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ## German localization based on the contribution by DDynamic-Evolution in Aurora-Viewer/Aurora-Viewer#3587.
 
 language-name = Deutsch
@@ -7570,7 +7577,6 @@ login-camera-limits-title = Die Kameralimits sind wieder aktiviert
 login-camera-limits = Wie beim Legacy Viewer bleibt die Kamera wieder innerhalb der Sichtweite und stoppt vor Wänden und Objekten. Um dies wieder auszuschalten: Einstellungen › Kamera › Verhalten, „Uneingeschränkte Kamera“ und „Kamerakollisionen deaktivieren“.
 login-camera-limits-ok = OK
 login-camera-limits-preferences = Kameraeinstellungen
-ui-perf-downloaded = Heruntergeladen
 common-teleport-2 = Teleportieren
 common-teleport-accepted = Teleport akzeptiert…
 world-mod-teleporting = Teleport läuft…
@@ -7663,7 +7669,6 @@ common-empty-trash = Papierkorb leeren
 ui-options-clear-cache = Cache leeren
 ui-options-cache-folder = Speicherort
 ui-options-cache-folder-help = Der Ordner des Caches. Ein neuer Ordner gilt ab dem nächsten Start; der Cache im alten wird dann entfernt und bei Bedarf erneut heruntergeladen.
-ui-options-cache-folder-next-start = Beim nächsten Start: { $path } (der aktuelle Cache wird entfernt)
 ui-options-change-folder = Ordner wechseln
 ui-options-default-folder = Standardordner
 ui-profile-real-life = Echtes Leben
@@ -8859,7 +8864,6 @@ ui-bars-conversations-open = Offene Unterhaltungen
 ui-bars-conversations-no-nearby-flash = Für den Chat in der Nähe nicht blinken
 ui-bars-unread = { $value0 }{ " (" }{ $unread }{ " ungelesen)" }
 ui-options-mb-of-video-memory-detected = { $value0 }{ " MB Videospeicher erkannt" }
-ui-perf-active-queued = { $value0 }{ " aktiv · " }{ $value1 }{ " in der Warteschlange" }
 ui-environment-skies-waters-day-cycles = { $value0 }{ " Himmel · " }{ $value1 }{ " Gewässer · " }{ $value2 }{ " Tageszyklen" }
 ui-land-access-entries-imported = { $value0 }{ " Einträge importiert." }
 build-mod-object-s-sent-to-trash = { $value0 }{ " Objekte wurden in den Papierkorb verschoben" }

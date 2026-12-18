@@ -204,6 +204,8 @@ pub struct PlainTree {
     keep: OpenKeep,
     revision: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
+    /// The rows' last rebuild (`view::rebuild_stamp`).
+    stamp: u64,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
     pub tiles: usize,
@@ -334,6 +336,7 @@ impl PlainTree {
         if self.key == Some(key) {
             return false;
         }
+        self.stamp = super::view::rebuild_stamp();
         self.rows.clear();
         self.order.clear();
         self.listed_open.clear();
@@ -533,6 +536,11 @@ impl PlainTree {
         }
     }
 
+    /// The last rebuild of the rows (`view::rebuild_stamp`).
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The row of a folder or an item (not of a placeholder).
     pub fn position(&self, id: Uuid) -> Option<usize> {
         self.rows
@@ -656,14 +664,18 @@ pub(super) fn scroll(
     // Back from a search: where the list was; else the place `list` gives it
     // (a revealed row below wins).
     let restore = st.scroll_restore.take();
+    // only the place an update holds, which the copied folder's pin outranks
+    let mut held = st.plain_scroll_restore.is_none() && super::held_place(restore, st.scroll_hold);
     let mut offset = st.plain_scroll_restore.take().or(restore);
     if collapsed {
         offset = Some(top_after_collapse(st));
+        held = false;
     }
     // The root opens the first time it is shown, scrolled to the top.
     if show_root && st.roots_seen.insert(root) {
         st.plain.set_open(root, true);
         offset = Some(0.0);
+        held = false;
     }
     // The ancestors of a revealed row open until it is shown.
     st.plain.open_all(st.reveal_path.iter().copied());
@@ -680,6 +692,10 @@ pub(super) fn scroll(
         }
     }
     let navigated = keyboard::navigate(ui, inv, st, false);
+    // the keys chose a row, or changed the selection without choosing one
+    // (Esc, Invert selection): a copied folder still waiting gives up its
+    // reveal before it would override the keys' scroll or scroll to it
+    st.drop_stale_pending();
     let now = std::time::Instant::now();
     for id in &st.plain.listed_open {
         inv.request_shown(*id, now);
@@ -694,10 +710,24 @@ pub(super) fn scroll(
     }
     if navigated && let Some(index) = listed(st, st.selected) {
         offset = Some(keyboard::scroll_offset(st, index, height_of_row, pitch, height));
+        held = false;
     }
+    let room = super::list_room(st, height);
+    let end = super::list_end(start..st.plain.rows.len(), pitch, ui.spacing().item_spacing.y, room);
     if let Some(index) = listed(st, st.reveal) {
         // Bring it in sight; the row centres itself once drawn.
-        offset = Some((index as f32 * pitch - height / 2.0).max(0.0));
+        offset = Some((index as f32 * pitch - room / 2.0).clamp(0.0, end));
+        held = false;
+    }
+    // "Copy to inventory"'s folder moved by its items keeps its place on
+    // screen, when nothing above set the offset but a held place
+    let stamp = st.plain.stamp();
+    let pinned = super::pin_copied_folder(st, stamp, |st, id| listed(st, Some(id)), (pitch, height_of_row));
+    if (offset.is_none() || held)
+        && let Some(pinned) = pinned
+    {
+        st.scroll_hold = None;
+        offset = Some(pinned.min(end));
     }
     let mut area = list_scroll(ui, height);
     if let Some(offset) = offset {

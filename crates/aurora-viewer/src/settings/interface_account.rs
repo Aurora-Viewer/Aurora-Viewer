@@ -120,8 +120,8 @@ impl Binding {
             }
             let Some(account) = Account::current(s) else { return };
             *written = Some(account.clone());
-            // (released before the save is queued: with no thread to give
-            // it to, the queue writes it here, and a refusal takes the lock)
+            // (released before the save is queued: the save takes the lock
+            // on a refusal, wherever it runs, saves.rs)
             account
         };
         let (path, written) = (self.path.clone(), Arc::clone(&self.written));

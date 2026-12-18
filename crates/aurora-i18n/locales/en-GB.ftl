@@ -1,3 +1,10 @@
+### Messages that follow the Second Life viewer's and Firestorm's interface take
+### their text, in English and in its translations, from those viewers'
+### indra/newview/skins/default/xui/<lang>/ files (Copyright (C) Linden
+### Research, Inc. and The Phoenix Firestorm Project, Inc.; no notice in those
+### files: originally the sources' LICENSE, LGPL 2.1), distributed here under
+### GPL-3.0-or-later. See NOTICE.md.
+
 ### British English overrides of en.ftl.
 ### Shared with Australian English through catalogue inheritance.
 
@@ -74,6 +81,10 @@ director-title-color-tip = Change the title’s colour.
 login-accounts-confirm-mfa = Forget the 30-day 2FA authorisation for { $name }? A new code will be requested at the next login.
 
 login-accounts-confirm-remove = Remove { $name } from this viewer and forget its saved password and 2FA authorisation?
+
+ui-login-store-waiting-mfa = Reading your remembered 2FA authorisation from the system credential store. If your system asks, unlock it, or type a code from your authenticator app.
+
+ui-login-store-refused-mfa = The system credential store did not give your remembered 2FA authorisation: it is locked, refused access or is not running. Unlock it and try again, or type a code when asked.
 
 import-local-meters = Assume units are metres
 
