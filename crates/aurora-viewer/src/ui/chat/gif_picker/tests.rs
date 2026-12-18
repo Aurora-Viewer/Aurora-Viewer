@@ -65,13 +65,51 @@ fn the_search_leaves_once_the_typing_pauses() {
 
 #[test]
 fn the_rating_and_the_tab_ask_again() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT};
     let mut picker = demo_picker();
+    // the demo account is adult: the settings' choice reaches the request
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
     picker.begin(picker.wanted(0.0).expect("trending"));
     picker.settings.rating = Rating::Strict;
     assert_eq!(picker.wanted(0.0).map(|r| r.rating), Some(Rating::Strict));
     picker.begin(picker.wanted(0.0).expect("strict"));
     picker.tab = Some(Provider::Klipy);
     assert_eq!(picker.wanted(0.0).map(|r| r.provider), Some(Provider::Klipy));
+}
+
+#[test]
+fn a_request_never_asks_above_the_account_s_content_access() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE, SIM_ACCESS_PG};
+    let mut picker = demo_picker();
+    picker.settings.rating = Rating::Relaxed;
+    // the choice kept is untouched; what leaves the viewer is capped, and a
+    // change of the account asks again
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_PG,
+        preferred: SIM_ACCESS_PG,
+    };
+    let general = picker.wanted(0.0).expect("trending on opening");
+    assert_eq!(general.rating, Rating::Strict, "a General account asks for Strict only");
+    picker.begin(general);
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_MATURE,
+        preferred: SIM_ACCESS_MATURE,
+    };
+    assert_eq!(picker.wanted(0.0).map(|r| r.rating), Some(Rating::Moderate), "Moderate at most");
+    picker.begin(picker.wanted(0.0).expect("moderate"));
+    picker.access = AgentAccess {
+        max: SIM_ACCESS_ADULT,
+        preferred: SIM_ACCESS_ADULT,
+    };
+    assert_eq!(
+        picker.wanted(0.0).map(|r| r.rating),
+        Some(Rating::Relaxed),
+        "an Adult account gets the choice back"
+    );
+    assert_eq!(picker.settings.rating, Rating::Relaxed, "the setting was never changed");
 }
 
 #[test]

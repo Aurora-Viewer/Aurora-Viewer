@@ -61,6 +61,50 @@ fn giphy_search_text_is_cut_at_fifty_characters_and_offsets_stop_at_its_end() {
 }
 
 #[test]
+fn the_account_s_content_access_caps_the_filter() {
+    use aurora_net::search::{AgentAccess, SIM_ACCESS_ADULT, SIM_ACCESS_MATURE, SIM_ACCESS_PG};
+    let access = |max, preferred| AgentAccess { max, preferred };
+    // General content (an account of 16 or 17, or that preference): Strict
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_PG, SIM_ACCESS_PG)), Rating::Strict);
+    // Moderate: at most Moderate
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_MATURE, SIM_ACCESS_MATURE)), Rating::Moderate);
+    // Adult: whatever the user chose
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_ADULT, SIM_ACCESS_ADULT)), Rating::Relaxed);
+    // the lower of the ceiling and the preference decides
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_ADULT, SIM_ACCESS_PG)), Rating::Strict);
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_ADULT, SIM_ACCESS_MATURE)), Rating::Moderate);
+    assert_eq!(Rating::for_access(access(SIM_ACCESS_MATURE, SIM_ACCESS_ADULT)), Rating::Moderate);
+    // an unknown rating is General
+    assert_eq!(Rating::for_access(access(0, 0)), Rating::Strict);
+    // a choice above the cap never reaches the services
+    for (account, asked, kept, giphy, klipy) in [
+        (access(SIM_ACCESS_PG, SIM_ACCESS_PG), Rating::Relaxed, Rating::Strict, "g", "high"),
+        (
+            access(SIM_ACCESS_MATURE, SIM_ACCESS_MATURE),
+            Rating::Relaxed,
+            Rating::Moderate,
+            "pg-13",
+            "medium",
+        ),
+        (
+            access(SIM_ACCESS_ADULT, SIM_ACCESS_ADULT),
+            Rating::Relaxed,
+            Rating::Relaxed,
+            "r",
+            "low",
+        ),
+    ] {
+        let rating = asked.at_most(Rating::for_access(account));
+        assert_eq!(rating, kept);
+        let url = page_url(Provider::Giphy, "k", &Query::Trending, 0, rating, "en", "");
+        assert_eq!(get(&query_of(&url), "rating").as_deref(), Some(giphy));
+        let url = page_url(Provider::Klipy, "k", &Query::Trending, 1, rating, "en", "");
+        assert_eq!(get(&query_of(&url), "content_filter").as_deref(), Some(klipy));
+    }
+    assert_eq!(Rating::Strict, Rating::ALL[0], "strictest first");
+}
+
+#[test]
 fn favourites_are_asked_by_id() {
     let ids = Query::Favorites(vec!["AbC".into(), "DeF".into()]);
     let giphy = page_url(Provider::Giphy, "k", &ids, 0, Rating::Moderate, "en", "");

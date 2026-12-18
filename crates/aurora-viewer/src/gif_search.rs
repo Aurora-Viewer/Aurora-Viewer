@@ -60,8 +60,9 @@ impl Provider {
 }
 
 /// How strict the content filter is (GIPHY's `rating`, KLIPY's
-/// `content_filter`).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+/// `content_filter`). Ordered from the strictest to the most open, so that
+/// `min` is the stricter of two.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Rating {
     /// GIPHY "g", KLIPY "high".
     Strict,
@@ -73,6 +74,9 @@ pub enum Rating {
 }
 
 impl Rating {
+    /// The three filters, strictest first.
+    pub const ALL: [Rating; 3] = [Rating::Strict, Rating::Moderate, Rating::Relaxed];
+
     fn giphy(self) -> &'static str {
         match self {
             Rating::Strict => "g",
@@ -87,6 +91,30 @@ impl Rating {
             Rating::Moderate => "medium",
             Rating::Relaxed => "low",
         }
+    }
+
+    /// The strictest filter an account may ask for (issue #5835): the lower
+    /// of its content ceiling and the maturity preference it holds, which
+    /// `AgentAccess` already keeps within `max`. A General account stays at
+    /// `Strict`: the Second Life Terms of Service (2.1, 2.2) restrict an
+    /// account of 16 or 17 to General content. No choice at all, or an
+    /// unknown one, is General too.
+    pub fn for_access(access: aurora_net::search::AgentAccess) -> Rating {
+        use aurora_net::search::{SIM_ACCESS_ADULT, SIM_ACCESS_MATURE};
+        let seen = access.preferred.min(access.max);
+        if seen >= SIM_ACCESS_ADULT {
+            Rating::Relaxed
+        } else if seen >= SIM_ACCESS_MATURE {
+            Rating::Moderate
+        } else {
+            Rating::Strict
+        }
+    }
+
+    /// `self`, held at most at `cap`: what a request asks for, whatever the
+    /// settings kept.
+    pub fn at_most(self, cap: Rating) -> Rating {
+        self.min(cap)
     }
 }
 
@@ -115,6 +143,9 @@ pub struct Settings {
     pub hidden_by_user: bool,
     /// The service of the picker's tab, the last one used.
     pub provider: Provider,
+    /// How strict the service's filter is. The user's choice is kept as it
+    /// is; a request never asks for more than the account's content access
+    /// allows (`Rating::for_access`, issue #5835).
     pub rating: Rating,
     /// The user's own keys, kept in the settings file in plain text.
     pub giphy_key: String,
