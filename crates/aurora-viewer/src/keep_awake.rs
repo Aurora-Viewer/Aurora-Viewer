@@ -38,16 +38,23 @@
 //! session with no ScreenSaver service on the bus (SDL resets the X screen
 //! saver there) is not covered either. Both are left to the testers.
 
+use std::time::{Duration, Instant};
+
 /// A system's way of keeping the display awake.
 pub(crate) trait Hold {
-    /// Keep the display awake (`true`), or let it sleep again.
+    /// Ask to keep the display awake (`true`), or let it sleep again.
     fn set(&mut self, awake: bool);
+    /// The system holds the display awake now: its refusal, or a service
+    /// that answers later (the Linux bus), leaves it `false`.
+    fn holding(&self) -> bool;
 }
 
-/// Follows whether a viewer window is in front, and asks the system only
-/// when that changes.
+/// Follows whether a viewer window is in front, and asks the system when
+/// that changes, and again, spaced out, while a refused hold is wanted.
 pub(crate) struct KeepAwake<H: Hold = imp::System> {
-    held: bool,
+    /// The display was asked to stay awake, and not let go of since.
+    asked: bool,
+    retry: Retry,
     hold: H,
 }
 
@@ -59,23 +66,67 @@ impl Default for KeepAwake {
 
 impl<H: Hold> KeepAwake<H> {
     fn with(hold: H) -> Self {
-        Self { held: false, hold }
+        Self {
+            asked: false,
+            retry: Retry::default(),
+            hold,
+        }
     }
 
     /// Called between frames: `in_front` is a viewer window (the main one or
     /// one taken out of it) having the focus.
-    pub(crate) fn update(&mut self, in_front: bool) {
-        if let Some(awake) = change(self.held, in_front) {
-            self.held = awake;
-            self.hold.set(awake);
+    pub(crate) fn update(&mut self, in_front: bool, now: Instant) {
+        let Some(awake) = ask(in_front, self.asked, self.hold.holding(), self.retry.due(now)) else {
+            return;
+        };
+        self.asked = awake;
+        if awake {
+            self.retry.tried(now);
+        } else {
+            self.retry = Retry::default();
         }
+        self.hold.set(awake);
     }
 }
 
 /// What to ask the system: `Some(true)` to keep the display awake,
-/// `Some(false)` to let it sleep, `None` when it already does what is wanted.
-fn change(held: bool, in_front: bool) -> Option<bool> {
-    (held != in_front).then_some(in_front)
+/// `Some(false)` to let it sleep, `None` when nothing is to ask. A hold
+/// asked for but not held (`holding` false) is asked again once its retry
+/// is `due`; going behind lets go of it, which ends the retries.
+fn ask(in_front: bool, asked: bool, holding: bool, due: bool) -> Option<bool> {
+    match (in_front, asked) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
+        (true, true) if !holding && due => Some(true),
+        _ => None,
+    }
+}
+
+/// The spacing of the asks while the system refuses: 5 s, doubled at each
+/// refusal, up to 5 minutes.
+#[derive(Default)]
+struct Retry {
+    next: Option<Instant>,
+    tries: u32,
+}
+
+impl Retry {
+    const FIRST: Duration = Duration::from_secs(5);
+    const MOST: Duration = Duration::from_secs(300);
+
+    fn due(&self, now: Instant) -> bool {
+        self.next.is_none_or(|next| now >= next)
+    }
+
+    fn tried(&mut self, now: Instant) {
+        self.next = Some(now + retry_delay(self.tries));
+        self.tries = self.tries.saturating_add(1);
+    }
+}
+
+/// The wait before the ask after `tries` asks.
+fn retry_delay(tries: u32) -> Duration {
+    Retry::FIRST.saturating_mul(1 << tries.min(16)).min(Retry::MOST)
 }
 
 #[cfg(windows)]
@@ -84,10 +135,12 @@ mod imp {
 
     /// The execution state belongs to the thread that sets it: the event
     /// loop's, which every update comes from.
-    pub(crate) struct System;
+    pub(crate) struct System {
+        held: bool,
+    }
 
     pub(crate) fn system() -> System {
-        System
+        System { held: false }
     }
 
     impl super::Hold for System {
@@ -99,9 +152,15 @@ mod imp {
             };
             // SAFETY: SetThreadExecutionState takes flags only and changes
             // the calling thread's execution state, nothing in our memory.
-            if unsafe { SetThreadExecutionState(state) } == 0 {
+            let accepted = unsafe { SetThreadExecutionState(state) } != 0;
+            if !accepted {
                 log::warn!("keep awake: SetThreadExecutionState({state:#x}) refused");
             }
+            self.held = awake && accepted;
+        }
+
+        fn holding(&self) -> bool {
+            self.held
         }
     }
 }
@@ -150,11 +209,17 @@ mod imp {
                 log::warn!("keep awake: IOPMAssertionCreateWithName refused ({result:#x})");
             }
         }
+
+        fn holding(&self) -> bool {
+            self.id.is_some()
+        }
     }
 }
 
 #[cfg(target_os = "linux")]
 mod imp {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{Receiver, Sender, channel};
 
     const DEST: &str = "org.freedesktop.ScreenSaver";
@@ -162,19 +227,27 @@ mod imp {
 
     /// The inhibit goes through the session bus on a thread of its own: a
     /// slow bus never holds a frame. The service ends an inhibit when the
-    /// connection that asked closes, so the thread keeps it.
+    /// connection that asked closes, so the thread keeps it, and tells
+    /// whether it holds one (`held`), which the asks spaced out after a
+    /// refusal read.
     pub(crate) struct System {
         tx: Option<Sender<bool>>,
+        held: Arc<AtomicBool>,
     }
 
     pub(crate) fn system() -> System {
         let (tx, rx) = channel();
-        let spawned = std::thread::Builder::new().name("keep-awake".into()).spawn(move || run(rx));
+        let held = Arc::new(AtomicBool::new(false));
+        let thread_held = held.clone();
+        let spawned = std::thread::Builder::new()
+            .name("keep-awake".into())
+            .spawn(move || run(rx, &thread_held));
         if let Err(e) = &spawned {
             log::warn!("keep awake: no thread ({e})");
         }
         System {
             tx: spawned.is_ok().then_some(tx),
+            held,
         }
     }
 
@@ -184,32 +257,44 @@ mod imp {
                 let _ = tx.send(awake);
             }
         }
+
+        fn holding(&self) -> bool {
+            self.held.load(Ordering::Relaxed)
+        }
     }
 
-    fn run(rx: Receiver<bool>) {
+    /// One ask after another; a bus or a service that is not there is
+    /// looked for again at the next ask.
+    fn run(rx: Receiver<bool>, held: &AtomicBool) {
         let mut bus: Option<zbus::blocking::Proxy<'static>> = None;
         let mut cookie: Option<u32> = None;
         for awake in rx {
+            if let Some(proxy) = &bus
+                && let Some(c) = cookie.take()
+                && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
+            {
+                log::warn!("keep awake: UnInhibit failed ({e})");
+            }
+            held.store(false, Ordering::Relaxed);
+            if !awake {
+                continue;
+            }
             if bus.is_none() {
                 match zbus::blocking::Connection::session().and_then(|c| zbus::blocking::Proxy::new_owned(c, DEST, PATH, DEST)) {
                     Ok(p) => bus = Some(p),
                     Err(e) => {
                         log::warn!("keep awake: no session bus ({e})");
-                        return;
+                        continue;
                     }
                 }
             }
-            let Some(proxy) = &bus else { return };
-            if let Some(c) = cookie.take()
-                && let Err(e) = proxy.call::<_, _, ()>("UnInhibit", &(c,))
-            {
-                log::warn!("keep awake: UnInhibit failed ({e})");
-            }
-            if awake {
-                match proxy.call::<_, _, u32>("Inhibit", &("Aurora Viewer", aurora_i18n::tr!("keep-awake-reason"))) {
-                    Ok(c) => cookie = Some(c),
-                    Err(e) => log::warn!("keep awake: no screen saver service to inhibit ({e})"),
+            let Some(proxy) = &bus else { continue };
+            match proxy.call::<_, _, u32>("Inhibit", &("Aurora Viewer", aurora_i18n::tr!("keep-awake-reason"))) {
+                Ok(c) => {
+                    cookie = Some(c);
+                    held.store(true, Ordering::Relaxed);
                 }
+                Err(e) => log::warn!("keep awake: no screen saver service to inhibit ({e})"),
             }
         }
     }
@@ -225,6 +310,10 @@ mod imp {
 
     impl super::Hold for System {
         fn set(&mut self, _awake: bool) {}
+
+        fn holding(&self) -> bool {
+            false
+        }
     }
 }
 
@@ -232,37 +321,111 @@ mod imp {
 mod tests {
     use super::*;
 
-    #[derive(Default)]
-    struct Calls(Vec<bool>);
+    /// The asks made, and whether the system takes the next ones.
+    struct Calls {
+        asks: Vec<bool>,
+        accepts: bool,
+        held: bool,
+    }
+    impl Default for Calls {
+        fn default() -> Self {
+            Self {
+                asks: Vec::new(),
+                accepts: true,
+                held: false,
+            }
+        }
+    }
     impl Hold for Calls {
         fn set(&mut self, awake: bool) {
-            self.0.push(awake);
+            self.asks.push(awake);
+            self.held = awake && self.accepts;
         }
+        fn holding(&self) -> bool {
+            self.held
+        }
+    }
+
+    fn secs(start: Instant, s: u64) -> Instant {
+        start + Duration::from_secs(s)
     }
 
     #[test]
     fn the_system_is_asked_only_when_the_front_changes() {
         let mut k = KeepAwake::with(Calls::default());
-        for in_front in [false, true, true, true, false, false, true] {
-            k.update(in_front);
+        let t = Instant::now();
+        for (i, in_front) in [false, true, true, true, false, false, true].into_iter().enumerate() {
+            k.update(in_front, secs(t, 60 * i as u64));
         }
-        assert_eq!(k.hold.0, [true, false, true], "once per change, nothing while it stays");
-        assert!(k.held);
+        assert_eq!(k.hold.asks, [true, false, true], "once per change, nothing while it stays");
+        assert!(k.asked && k.hold.held);
     }
 
     #[test]
     fn a_window_never_in_front_never_holds_the_display() {
         let mut k = KeepAwake::with(Calls::default());
-        k.update(false);
-        k.update(false);
-        assert!(k.hold.0.is_empty() && !k.held);
+        let t = Instant::now();
+        k.update(false, t);
+        k.update(false, secs(t, 600));
+        assert!(k.hold.asks.is_empty() && !k.asked);
     }
 
     #[test]
-    fn change_is_the_wanted_state_when_it_differs() {
-        assert_eq!(change(false, true), Some(true));
-        assert_eq!(change(true, false), Some(false));
-        assert_eq!(change(true, true), None);
-        assert_eq!(change(false, false), None);
+    fn a_refused_hold_is_asked_again_spaced_out_while_in_front() {
+        let mut k = KeepAwake::with(Calls {
+            accepts: false,
+            ..Calls::default()
+        });
+        let t = Instant::now();
+        k.update(true, t);
+        k.update(true, secs(t, 4));
+        assert_eq!(k.hold.asks, [true], "not before 5 s");
+        k.update(true, secs(t, 5));
+        k.update(true, secs(t, 14));
+        assert_eq!(k.hold.asks, [true, true], "then 10 s later");
+        k.hold.accepts = true;
+        k.update(true, secs(t, 15));
+        assert_eq!(k.hold.asks, [true, true, true]);
+        assert!(k.hold.held);
+        k.update(true, secs(t, 3600));
+        assert_eq!(k.hold.asks.len(), 3, "held: no more asks");
+    }
+
+    #[test]
+    fn going_behind_stops_the_retries_and_starts_them_over() {
+        let mut k = KeepAwake::with(Calls {
+            accepts: false,
+            ..Calls::default()
+        });
+        let t = Instant::now();
+        k.update(true, t);
+        k.update(true, secs(t, 5));
+        k.update(false, secs(t, 6));
+        for s in [20, 100, 1000] {
+            k.update(false, secs(t, s));
+        }
+        assert_eq!(k.hold.asks, [true, true, false], "behind: let go once, no more asks");
+        k.update(true, secs(t, 1001));
+        k.update(true, secs(t, 1006));
+        assert_eq!(k.hold.asks, [true, true, false, true, true], "back in front: 5 s again");
+    }
+
+    #[test]
+    fn the_retry_waits_double_up_to_five_minutes() {
+        let waits: Vec<u64> = (0..9).map(|n| retry_delay(n).as_secs()).collect();
+        assert_eq!(waits, [5, 10, 20, 40, 80, 160, 300, 300, 300]);
+        assert_eq!(retry_delay(u32::MAX), Retry::MOST);
+    }
+
+    #[test]
+    fn ask_wants_the_front_and_retries_only_an_unheld_due_hold() {
+        // (in_front, asked, holding, due)
+        assert_eq!(ask(true, false, false, false), Some(true));
+        assert_eq!(ask(false, true, false, false), Some(false));
+        assert_eq!(ask(false, true, true, true), Some(false));
+        assert_eq!(ask(true, true, false, true), Some(true));
+        assert_eq!(ask(true, true, false, false), None);
+        assert_eq!(ask(true, true, true, true), None);
+        assert_eq!(ask(false, false, false, true), None);
     }
 }

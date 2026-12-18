@@ -29669,7 +29669,7 @@ impl ApplicationHandler for App {
         }
         self.record_window_geometry(event_loop);
         self.attention_window();
-        self.keep_awake.update(self.in_front());
+        self.keep_awake.update(self.in_front(), Instant::now());
         self.external_links();
         self.game_control_dispatch(event_loop);
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {
