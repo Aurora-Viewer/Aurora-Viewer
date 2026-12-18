@@ -664,10 +664,24 @@ impl RestartFailure {
 /// A start of the new renderer that failed (app/gpu_recovery.rs): one line
 /// each in `gpu-restart-failed.txt`, `<unix> <word> again|end`, which the
 /// session's report names. `gave_up`: no other start follows (`end`), the
-/// viewer closes; else the renderer is started once more (`again`). Without
-/// the line a report says a loss and no recovery, never that one was tried
-/// nor how it failed.
+/// viewer closes; else the renderer is to be started once more (`again`),
+/// and `gpu_restart_retried` says when that start began. Without the line a
+/// report says a loss and no recovery, never that one was tried nor how it
+/// failed.
 pub fn gpu_restart_failed(why: RestartFailure, gave_up: bool) {
+    restart_line(format_args!("{} {}", why.word(), if gave_up { "end" } else { "again" }));
+}
+
+/// The start that follows a failed one begins (app/gpu_recovery.rs, after
+/// its wait): a `<unix> retry` line in `gpu-restart-failed.txt`. Without it
+/// the report of a session that ended during the wait would say the
+/// renderer was started again.
+pub fn gpu_restart_retried() {
+    restart_line(format_args!("retry"));
+}
+
+/// One line of `gpu-restart-failed.txt`, after the time.
+fn restart_line(rest: std::fmt::Arguments) {
     use std::io::Write;
     let Some(session) = SESSION.get() else {
         return;
@@ -680,7 +694,7 @@ pub fn gpu_restart_failed(why: RestartFailure, gave_up: bool) {
         .append(true)
         .open(session.dir.join("gpu-restart-failed.txt"));
     if let Ok(mut file) = file {
-        let _ = writeln!(file, "{unix} {} {}", why.word(), if gave_up { "end" } else { "again" });
+        let _ = writeln!(file, "{unix} {rest}");
     }
 }
 

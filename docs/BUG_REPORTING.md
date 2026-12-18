@@ -222,8 +222,9 @@ What each part tells the one who fixes it:
 - **Renderer restarts that failed**: the starts of a new renderer that
   failed, after a graphics card reset or when the viewer reopens without
   the VR runtime: how many, how many of them gave up (the viewer then
-  closes), and for the first five when in the session, why, and whether the
-  renderer was started again or the viewer gave up
+  closes), and for the first five when in the session, why, and how it
+  went on: the renderer was started again, the viewer gave up, or the
+  session ended in the wait before the next start
   (`2 (1 gave up): at 310 s, the new device was lost while the renderer
   started, started again; at 312 s, the renderer's start panicked on the
   new device, gave up`). The reasons are fixed words: the new device was

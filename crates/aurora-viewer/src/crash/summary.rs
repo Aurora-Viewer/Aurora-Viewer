@@ -772,37 +772,60 @@ fn gpu_recoveries(text: &str, started_unix: u64) -> Option<String> {
 
 /// The starts of a new renderer that failed, after a GPU device loss or
 /// without the VR runtime (`gpu-restart-failed.txt`: `<unix> <word>
-/// again|end` a line, `RestartFailure`), as numbers and fixed words: how
-/// many, how many of them ended the recovery (the viewer closes), and for
-/// the first ones when in the session, why, and whether the renderer was
-/// started again. A line of any other shape is left out. None without any.
+/// again|end` a line, `RestartFailure`; `<unix> retry` when the start after
+/// an `again` began), as numbers and fixed words: how many, how many of them
+/// ended the recovery (the viewer closes), and for the first ones when in
+/// the session, why, and how it went on: the viewer gave up, the renderer
+/// was started again, or the session ended in the wait before that start.
+/// A line of any other shape is left out. None without any.
 fn gpu_restart_failures(text: &str, started_unix: u64) -> Option<String> {
-    let failures: Vec<(u64, &'static str, bool)> = text
-        .lines()
-        .filter_map(|line| {
-            let mut parts = line.split(' ');
-            let unix: u64 = parts.next()?.parse().ok()?;
-            let word = parts.next()?;
-            let gave_up = match parts.next()? {
-                "end" => true,
-                "again" => false,
-                _ => return None,
-            };
-            if parts.next().is_some() {
-                return None;
+    /// How a failed start went on.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Next {
+        GaveUp,
+        /// `again`, and no `retry` line after it yet.
+        Planned,
+        Retried,
+    }
+    let mut failures: Vec<(u64, &'static str, Next)> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split(' ');
+        let (Some(Ok(unix)), Some(word), then, None) = (parts.next().map(str::parse::<u64>), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let next = match (word, then) {
+            // the start after the last failure began
+            ("retry", None) => {
+                if let Some(last) = failures.last_mut().filter(|last| last.2 == Next::Planned) {
+                    last.2 = Next::Retried;
+                }
+                continue;
             }
-            let why = super::RestartFailure::ALL.into_iter().find(|why| why.word() == word)?;
-            Some((unix.saturating_sub(started_unix), why.text(), gave_up))
-        })
-        .collect();
+            (_, Some("end")) => Next::GaveUp,
+            (_, Some("again")) => Next::Planned,
+            _ => continue,
+        };
+        let Some(why) = super::RestartFailure::ALL.into_iter().find(|why| why.word() == word) else {
+            continue;
+        };
+        failures.push((unix.saturating_sub(started_unix), why.text(), next));
+    }
     if failures.is_empty() {
         return None;
     }
-    let ended = failures.iter().filter(|failure| failure.2).count();
+    let ended = failures.iter().filter(|failure| failure.2 == Next::GaveUp).count();
     let shown: Vec<String> = failures
         .iter()
         .take(5)
-        .map(|(at, why, gave_up)| format!("at {at} s, {why}, {}", if *gave_up { "gave up" } else { "started again" }))
+        .map(|(at, why, next)| {
+            let next = match next {
+                Next::GaveUp => "gave up",
+                Next::Retried => "started again",
+                Next::Planned => "the session ended before the next start",
+            };
+            format!("at {at} s, {why}, {next}")
+        })
         .collect();
     let more = if failures.len() > shown.len() { ", …" } else { "" };
     Some(format!("{} ({ended} gave up): {}{more}", failures.len(), shown.join("; ")))
@@ -2756,12 +2779,24 @@ mod tests {
         assert_eq!(gpu_restart_failures("", 1000), None);
         // a first start that failed and a second that worked: nothing gave up
         assert_eq!(
-            gpu_restart_failures("1310 panicked again\n", 1000).as_deref(),
+            gpu_restart_failures("1310 panicked again\n1312 retry\n", 1000).as_deref(),
             Some("1 (0 gave up): at 310 s, the renderer's start panicked on the new device, started again")
+        );
+        // the session ended in the wait before the second start: the report
+        // does not say that start was made
+        assert_eq!(
+            gpu_restart_failures("1310 panicked again\n", 1000).as_deref(),
+            Some("1 (0 gave up): at 310 s, the renderer's start panicked on the new device, the session ended before the next start")
+        );
+        // a retry line marks the failure before it only, and none alone
+        assert_eq!(gpu_restart_failures("1312 retry\n", 1000), None);
+        assert_eq!(
+            gpu_restart_failures("1310 window end\n1312 retry\n1320 retry now\n", 1000).as_deref(),
+            Some("1 (1 gave up): at 310 s, no new window, gave up")
         );
         // both starts failed: the recovery gave up
         assert_eq!(
-            gpu_restart_failures("1310 device-lost again\n1312 panicked end\n", 1000).as_deref(),
+            gpu_restart_failures("1310 device-lost again\n1312 retry\n1312 panicked end\n", 1000).as_deref(),
             Some(
                 "2 (1 gave up): at 310 s, the new device was lost while the renderer started, started again; at 312 s, the renderer's start panicked on the new device, gave up"
             )
@@ -2795,7 +2830,7 @@ mod tests {
         std::fs::write(
             dir.join("gpu-restart-failed.txt"),
             format!(
-                "{0} panicked again\n{1} panicked end\n",
+                "{0} panicked again\n{1} retry\n{1} panicked end\n",
                 record.started_unix + 40,
                 record.started_unix + 42
             ),

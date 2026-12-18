@@ -436,6 +436,9 @@ impl App {
             crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
+                // the next start begins: until this line the report says
+                // the session ended before it
+                crate::crash::gpu_restart_retried();
             }
         }
         None
