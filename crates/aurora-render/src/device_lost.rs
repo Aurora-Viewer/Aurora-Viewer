@@ -1598,8 +1598,12 @@ mod tests {
         from.destroy();
         let lost = DeviceLost::default();
         let errors = GPU_ERRORS.load(Ordering::Relaxed);
+        let own = gpu_errors();
         submit_tracked(&lost, &queue, 1, [copy]);
         assert!(GPU_ERRORS.load(Ordering::Relaxed) > errors, "the submit was not rejected");
+        // wgpu tells the handler on the thread that submitted: what a photo
+        // frame's `rejected` rests on
+        assert!(gpu_errors() > own, "the rejection was not counted on the submitting thread");
         assert_eq!(lost.work.lock().map(|w| w.checked).ok(), Some(None));
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         submit_tracked(&lost, &queue, 2, [empty]);
