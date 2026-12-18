@@ -18,7 +18,9 @@
 //! (Family, Clubbing and Shop, a nickname and a non-friend, a row under the
 //! pointer), `recent` (four residents met lately) and `blocked` (a resident
 //! blocked in full, one for voice and text, an object for its sounds;
-//! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer).
+//! `blocked-empty`: nobody blocked, the server's "emptymutelist" answer;
+//! with AURORA_BLOCK_NOTES=1 their notes and dates, and `blocked-why` the
+//! "Why?" dialog of a block just made).
 
 use super::{DEMO_LOUP, HANDLE, IDLE_ANIM, floor_at, prim, shape, te};
 use crate::world::radar::{ANIM_AGENT_SIT_GROUND, ANIM_AGENT_TYPE};
@@ -61,7 +63,7 @@ pub fn mode() -> Option<Mode> {
             "groups" | "groupes" | "groups-hover" | "groups-hover-active" => Some(Mode::Groups),
             "sets" | "sets-import" | "cercles" | "visuals" | "visuals-stack" | "visuals-legacy" => Some(Mode::Sets),
             "recent" | "récent" | "recent-save" | "recent-restore" => Some(Mode::Recent),
-            "blocked" | "bloqué" | "blocked-empty" => Some(Mode::Blocked),
+            "blocked" | "bloqué" | "blocked-empty" | "blocked-why" => Some(Mode::Blocked),
             name if name.starts_with("sets-") => Some(Mode::Sets),
             _ => Some(Mode::Rows),
         }
@@ -355,6 +357,9 @@ pub fn seed(world: &mut crate::world::World) {
         }
     }
     world.contact_sets = sets;
+    if mode() == Some(Mode::Blocked) {
+        seed_block_notes(world);
+    }
     world.groups.favorites.insert(super::DEMO_GROUP1);
     // "2 notices" on the first group
     world.group_data.set_read(super::DEMO_GROUP1, super::group::read_but_two());
@@ -374,6 +379,33 @@ pub fn seed(world: &mut crate::world::World) {
     ] {
         let when = now - std::time::Duration::from_secs(minutes * 60);
         world.recent.add(world.agent_id, who, false, region, when);
+    }
+}
+
+/// The block notes of the Blocked tab, for the run (never written): Zed
+/// blocked with a note, Kael found already blocked, the seller blocked
+/// without a note; `blocked-why` asks why Zed was blocked.
+fn seed_block_notes(world: &mut crate::world::World) {
+    use crate::world::block_notes::{Key, Note, Prompt};
+    let note = |date, first_seen, text: &str| Note {
+        date,
+        first_seen,
+        text: text.to_owned(),
+    };
+    world.block_notes.seed(
+        world.agent_id,
+        vec![
+            (Key::Id(ZED), note(1_795_878_000, false, aurora_i18n::tr!("demo-block-note-zed"))),
+            (Key::Id(KAEL), note(1_791_126_000, true, "")),
+            (Key::Id(NOISY_SELLER), note(1_796_828_400, false, "")),
+        ],
+    );
+    let why = std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| v.split(':').next().is_some_and(|m| m.trim() == "blocked-why"));
+    if why {
+        world.block_notes.prompt = Some(Prompt {
+            key: Key::Id(ZED),
+            name: format!("Zed {}", aurora_i18n::tr!("demo-spammer")),
+        });
     }
 }
 

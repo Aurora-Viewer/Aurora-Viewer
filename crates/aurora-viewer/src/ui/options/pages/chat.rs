@@ -529,6 +529,12 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 tr!("ui-options-announce-additions-to-and-removals-from-the-block-list"),
                 &field!(report_blocks),
             );
+            // Aurora addition (#6782): no reference viewer has block notes
+            cx.toggle(
+                tr!("ui-options-block-notes"),
+                tr!("ui-options-block-notes-hint"),
+                &field!(block_notes),
+            );
             // Legacy Viewer › Privacy (FSShowJoinedGroupInvitations)
             cx.toggle(
                 tr!("ui-options-joined-group-invitations"),

@@ -1602,6 +1602,10 @@ pub struct Settings {
     pub group_snooze_ask: bool,
     /// FSReportBlockToNearbyChat: say in nearby chat when the block list changes.
     pub report_blocks: bool,
+    /// Aurora's block notes (#6782): a "Why?" dialog after each block, the
+    /// date and note of each entry in People › Blocked, kept on this PC
+    /// only (off).
+    pub block_notes: bool,
     /// Show the invitations to a group we are already in (the Legacy
     /// Viewer's FSShowJoinedGroupInvitations, off: they are dropped).
     pub show_joined_group_invitations: bool,
@@ -3254,6 +3258,7 @@ impl Default for Settings {
             former_group_snooze_seconds: None,
             group_snooze_ask: false,
             report_blocks: false,
+            block_notes: false,
             show_joined_group_invitations: false,
             script_count_alert: false,
             script_count_threshold: 100,

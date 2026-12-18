@@ -776,6 +776,8 @@ pub struct App {
     monitor_feed: monitor::MonitorFeed,
     /// The interface hidden (Alt+Shift+U) and the bars in mouselook.
     interface: ui::interface::Interface,
+    /// The block notes' "Why?" / "Edit note…" dialog (#6782).
+    block_note: Option<ui::block_note::Dialog>,
     /// AURORA_PROFILE: frame laps and the summary line in the log.
     frame_profile: FrameProfile,
     /// What the network did each second: Performance window, and the
@@ -2081,6 +2083,10 @@ fn apply_test_overrides(settings: &mut Settings) {
         settings.render_scale_auto = false;
         settings.render_scale_percent = v.clamp(50, 100);
     }
+    // AURORA_BLOCK_NOTES=1: the block notes on (0: off) for this launch
+    if let Ok(v) = std::env::var("AURORA_BLOCK_NOTES") {
+        settings.block_notes = v.trim() == "1";
+    }
     if let Some(v) = std::env::var("AURORA_TEXTURE_BUDGET_MB").ok().and_then(|v| v.parse::<u32>().ok()) {
         settings.texture_budget_auto = false;
         settings.texture_budget_mb = v.clamp(256, 32768);
@@ -2536,6 +2542,7 @@ impl App {
             monitor: ui::monitor::Monitor::default(),
             monitor_feed: monitor::MonitorFeed::default(),
             interface: Default::default(),
+            block_note: None,
             frame_profile: FrameProfile::default(),
             net_profile: crate::net_profile::NetProfile::default(),
             deep_profile: crate::deep_profile::DeepProfile::default(),
@@ -12868,6 +12875,7 @@ impl App {
             self.world.groups.mute_all_groups = self.settings.mute_all_groups;
             self.world.groups.mute_when_notices_off = self.settings.mute_groups_without_notices;
             self.world.groups.report_blocks = self.settings.report_blocks;
+            self.world.block_notes.enabled = self.settings.block_notes;
             self.world.groups.show_joined_invitations = self.settings.show_joined_group_invitations;
             self.world.groups.notices_in_chat = crate::world::groups::NoticesInChat {
                 on: self.settings.group_notices_in_chat,
@@ -22819,6 +22827,20 @@ impl App {
                     ui::interface::hint(&ctx, &p, binding.as_ref());
                     ctx.request_repaint_after_secs(left as f32);
                 }
+                // the block notes' dialog: asked after a block, or "Edit note…"
+                if self.block_note.is_none()
+                    && let Some(prompt) = self.world.block_notes.prompt.take()
+                {
+                    self.block_note = Some(ui::block_note::Dialog::ask(prompt));
+                }
+                if let Some(dialog) = &mut self.block_note
+                    && let Some(outcome) = dialog.show(&ctx, &p)
+                {
+                    if let ui::block_note::Outcome::Save(key, text) = outcome {
+                        self.world.block_notes.set_text(key, &text, crate::world::block_notes::now());
+                    }
+                    self.block_note = None;
+                }
                 if self.interface.confirm {
                     let keys = self.interface_keys();
                     if let Some(hide) = ui::interface::confirm(&ctx, &p, &keys, &mut self.interface.confirm_again) {
@@ -23443,6 +23465,10 @@ impl App {
                             ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
                         }
                         ui::people::PeopleAction::Unblock(id, name) => self.world.unblock(id, &name, 0),
+                        ui::people::PeopleAction::EditBlockNote { key, name } => {
+                            let text = self.world.block_notes.get(&key).map(|n| n.text.clone()).unwrap_or_default();
+                            self.block_note = Some(ui::block_note::Dialog::edit(key, name, text));
+                        }
                         ui::people::PeopleAction::BlockByName(name) => {
                             if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
                                 self.world.system_message(e);
