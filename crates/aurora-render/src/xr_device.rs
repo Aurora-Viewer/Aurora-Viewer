@@ -124,12 +124,21 @@ impl Graphics {
                 enabled.push(name);
             }
         }
-        let create_instance = |names: &[&std::ffi::CStr]| -> Result<_> {
+        // the validation layer when AURORA_GPU_VALIDATION asks for it, as
+        // wgpu-hal adds it to its own instances (gpu_validation.rs)
+        let validation = crate::gpu_validation::Validation::wanted(&vk_entry, flags);
+        let create_instance = |names: &[&std::ffi::CStr], validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
             let pointers: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
+            let layers = validation.map_or_else(Vec::new, crate::gpu_validation::Validation::layers);
+            let mut features = validation.and_then(crate::gpu_validation::Validation::features);
             let app = vk::ApplicationInfo::default().api_version(api);
-            let create = vk::InstanceCreateInfo::default()
+            let mut create = vk::InstanceCreateInfo::default()
                 .application_info(&app)
+                .enabled_layer_names(&layers)
                 .enabled_extension_names(&pointers);
+            if let Some(features) = features.as_mut() {
+                create = create.push_next(features);
+            }
             // SAFETY: Proc address types have the same Vulkan ABI. Create-info and its pointees
             // remain valid during the synchronous OpenXR call. OpenXR adds its required extensions.
             let raw = unsafe {
@@ -146,13 +155,30 @@ impl Graphics {
         };
         // a runtime that refuses the DLSS extensions still gets its headset:
         // the instance is made as before and DLSS is not offered in VR
-        let (raw, with_dlss) = match create_instance(&enabled) {
-            Ok(raw) => (raw, with_dlss),
-            Err(e) if with_dlss => {
-                log::error!("DLSS: the VR runtime refused the instance with the DLSS extensions ({e}): made without them, FSR draws");
-                (create_instance(&instance_extensions)?, false)
+        let open = |validation: Option<&crate::gpu_validation::Validation>| -> Result<_> {
+            match create_instance(&enabled, validation) {
+                Ok(raw) => Ok((raw, with_dlss)),
+                Err(e) if with_dlss => {
+                    log::error!("DLSS: the VR runtime refused the instance with the DLSS extensions ({e}): made without them, FSR draws");
+                    Ok((create_instance(&instance_extensions, validation)?, false))
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => return Err(e),
+        };
+        // a runtime that refuses the layer still gets its headset, unchecked
+        let (raw, with_dlss, validation) = match validation {
+            Some(validation) => match open(Some(&validation)) {
+                Ok((raw, with_dlss)) => (raw, with_dlss, Some(validation)),
+                Err(e) => {
+                    log::warn!("AURORA_GPU_VALIDATION: the VR runtime refused the instance with the validation layer ({e})");
+                    let (raw, with_dlss) = open(None)?;
+                    (raw, with_dlss, None)
+                }
+            },
+            None => {
+                let (raw, with_dlss) = open(None)?;
+                (raw, with_dlss, None)
+            }
         };
         // SAFETY: The runtime returned a valid instance from this loader.
         let raw_instance = unsafe { ash::Instance::load(vk_entry.static_fn(), vk::Instance::from_raw(raw as _)) };
@@ -160,8 +186,14 @@ impl Graphics {
             // SAFETY: Querying the runtime-selected device for the live instance.
             xr.vulkan_graphics_device(system, raw_instance.handle().as_raw() as _)? as _
         });
+        let checked = validation.is_some();
+        // SAFETY: the instance was made from `vk_entry` with this
+        // validation and wgpu's desired extensions, which have
+        // VK_EXT_debug_utils under validation
+        let messenger = validation.and_then(|validation| unsafe { validation.messenger(&vk_entry, &raw_instance, &instance_extensions) });
         // SAFETY: The created instance enables wgpu's desired extensions. Ownership moves
-        // into HAL, then wgpu; the ash clone is only borrowed for OpenXR bootstrap.
+        // into HAL, then wgpu (or into the messenger's drop callback, which destroys it
+        // after the messenger); the ash clone is only borrowed for OpenXR bootstrap.
         let hi = unsafe {
             hal::vulkan::Instance::from_raw(
                 vk_entry.clone(),
@@ -173,11 +205,13 @@ impl Graphics {
                 flags,
                 Default::default(),
                 false,
-                None,
+                messenger.map(|messenger| messenger.drop_callback(raw_instance.clone())),
             )?
         };
         let instance = unsafe { wgpu::Instance::from_hal::<hal::api::Vulkan>(hi) };
-        if let Some(text) = crate::main_thread::validation_unreached(flags, "the VR runtime's Vulkan instance", "start without VR") {
+        if !checked
+            && let Some(text) = crate::main_thread::validation_unreached(flags, "the VR runtime's Vulkan instance", "start without VR")
+        {
             log::warn!("{text}");
         }
         Ok(Self {
