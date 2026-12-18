@@ -2745,7 +2745,7 @@ mod tests {
                 .rect
         };
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-        world.social.friends = vec![
+        *world.social.friends = vec![
             Friend {
                 id: id(1),
                 online: true,
