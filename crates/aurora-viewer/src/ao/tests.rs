@@ -1188,6 +1188,45 @@ fn a_turn_ends_with_the_regions_stock_turn_even_without_a_new_stand() {
 }
 
 #[test]
+fn a_turn_goes_back_to_the_stopped_stand_after_a_pending_echo_or_a_walk() {
+    // The AO keeps the stand it stopped while the region still lists it
+    // before the stop's echo, and through ground movement before the turn,
+    // so a turn that ends without STAND still goes back to the AO stand.
+    let (_, set) = fixture();
+    let ao_stand = |pose: &[PlayingAnimation]| {
+        pose.iter().any(|animation| {
+            set.states[&State::Standing]
+                .steps
+                .iter()
+                .any(|step| step.members.iter().any(|member| member.asset == animation.id))
+        })
+    };
+    let now = Instant::now();
+    let at = |ms| now + Duration::from_millis(ms);
+    let stand = signal(State::Standing, now);
+    let walk = signal(State::Walking, at(100));
+    let turn = signal(State::TurningLeft, at(200));
+    let pending_echo: &[&[PlayingAnimation]] = &[&[stand], &[stand, turn], &[turn]];
+    let walk_first: &[&[PlayingAnimation]] = &[&[stand], &[], &[walk], &[turn]];
+    for (case, lists) in [("pending echo", pending_echo), ("walk first", walk_first)] {
+        let mut runtime = Runtime::default();
+        let mut sent = Vec::new();
+        for (index, raw) in lists.iter().enumerate() {
+            let (_, commands) = runtime.update(Some(&set), frame(raw), at(100 * index as u64), |_| true, |_| 0);
+            sent.extend(commands);
+        }
+        let (pose, commands) = runtime.update(Some(&set), frame(&[]), at(700), |_| true, |_| 0);
+        sent.extend(commands);
+        assert_eq!(runtime.current, Some(State::Standing), "{case}");
+        assert!(ao_stand(&pose), "{case}");
+        assert!(
+            !sent.contains(&(State::Standing.motion(), true)),
+            "{case}: the stock stand stays stopped"
+        );
+    }
+}
+
+#[test]
 fn ordinary_ground_run_with_the_run_hold_leaves_the_stock_run_on_the_region() {
     // A normal run on supported ground: the movement enhancer's run hold and
     // the native running hand-off are both set for the whole run.

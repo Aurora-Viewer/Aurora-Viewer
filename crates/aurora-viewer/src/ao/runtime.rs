@@ -1024,12 +1024,16 @@ impl Runtime {
                 suppressed.insert(signal.id, *signal);
             }
         }
-        // Remember the stand the AO stopped through a turn, for the turn's
-        // end above, while the region does not list it again.
-        if self
-            .raw_hold
-            .is_some_and(|(state, _)| matches!(state, State::TurningLeft | State::TurningRight))
-            && let Some(stand) = self.stopped_stand().filter(|stand| !frame.raw.iter().any(|a| a.id == stand.id))
+        // Remember the stand the AO stopped through the ground movement the
+        // region keeps playing (a walk can come before the turn), for the
+        // turn's end above. Also while the region still lists that stand
+        // before our stop's echo: the turn leaves it out of the loop above.
+        if self.raw_hold.is_some_and(|(state, _)| {
+            matches!(
+                state,
+                State::Walking | State::Running | State::Crouching | State::CrouchWalk | State::TurningLeft | State::TurningRight
+            )
+        }) && let Some(stand) = self.stopped_stand()
         {
             suppressed.entry(stand.id).or_insert(stand);
         }
