@@ -4471,9 +4471,10 @@ impl Scene {
                         s.moved();
                     }
                     self.apply_move(renderer, world, idx, m);
-                    self.parts.add(Part::SyncMoves, started.elapsed().as_secs_f32() * 1000.0);
+                    let took = started.elapsed().as_secs_f32() * 1000.0;
+                    self.parts.add(Part::SyncMoves, took);
                     if crate::frame_profile::objects_active() {
-                        self.note_slow_object(world, idx, started);
+                        self.note_slow_object_ms(world, idx, started, took);
                     }
                 }
                 Plan::Full { xf, interim } => {
@@ -4506,18 +4507,21 @@ impl Scene {
                             budget.spend(started.elapsed());
                         }
                         // (after the charge: profiler bookkeeping does
-                        // not spend the sync budget)
+                        // not spend the sync budget; the sample ranks
+                        // by `took`, measured at the sync's end, not
+                        // re-read after the charge)
                         if crate::frame_profile::objects_active() {
-                            self.note_slow_object(world, idx, started);
+                            self.note_slow_object_ms(world, idx, started, took);
                         }
                     } else {
                         note(sync_check::Outcome::Waiting);
                         if let Some(m) = interim {
                             let started = Instant::now();
                             self.apply_move(renderer, world, idx, m);
-                            self.parts.add(Part::SyncMoves, started.elapsed().as_secs_f32() * 1000.0);
+                            let took = started.elapsed().as_secs_f32() * 1000.0;
+                            self.parts.add(Part::SyncMoves, took);
                             if crate::frame_profile::objects_active() {
-                                self.note_slow_object(world, idx, started);
+                                self.note_slow_object_ms(world, idx, started, took);
                             }
                         }
                         let distance = xf.map_or(0.0, |(pos, _, _)| pos.distance(view.eye));
@@ -4552,10 +4556,11 @@ impl Scene {
             if let Some(s) = &mut slow {
                 s.full(sync_slow::Full::Backlog, idx, started);
             }
-            self.parts.add(Part::SyncBacklog, started.elapsed().as_secs_f32() * 1000.0);
+            let took = started.elapsed().as_secs_f32() * 1000.0;
+            self.parts.add(Part::SyncBacklog, took);
             budget.spend(started.elapsed());
             if crate::frame_profile::objects_active() {
-                self.note_slow_object(world, idx, started);
+                self.note_slow_object_ms(world, idx, started, took);
             }
         }
         step(&mut slow, "backlog");
@@ -5149,9 +5154,12 @@ impl Scene {
         crate::frame_profile::note_slow(&mut self.slow_syncs, format!("sync_obj {local}"), started);
     }
 
-    /// [`Self::note_slow_object_ms`] with the cost already measured:
-    /// the arrivals rank their samples only after the batch has
-    /// been charged to the budget (see `sync_arrivals`).
+    /// Note one synced object for the trace's slow-object samples,
+    /// ranked by the duration its own branch measured at the
+    /// sync's end (`ms`): re-reading the clock after the label is
+    /// prepared (and, for listed and backlog syncs, after the
+    /// budget charge) would rank the bookkeeping delay, not the
+    /// sync, against the arrivals.
     fn note_slow_object_ms(&mut self, world: &World, idx: usize, started: Instant, ms: f32) {
         let local = world.objects.get(idx).map_or(0, |o| o.key.local_id);
         crate::frame_profile::note_slow_ms(&mut self.slow_syncs, format!("sync_obj {local}"), started, ms);
@@ -7814,6 +7822,12 @@ impl Scene {
         }
 
         let t_stage = self.parts.lap(Part::ListsMerge, t_stage);
+        // the lists `build_lists` fills on the CPU path all count:
+        // the land overlays and the reflection and probe lists
+        // built beside `reflection` are draws the frame emits too
+        // (impostor draws ride `plan.captures`, not a list, and
+        // stay out, as do the HUD, debug and selection lists,
+        // built elsewhere)
         self.stats.list_draws = self.lists.opaque.len()
             + self.lists.opaque_two_sided.len()
             + self.lists.mask.len()
@@ -7825,9 +7839,14 @@ impl Scene {
             + self.lists.shadow_casters.len()
             + self.lists.shelter_casters.len()
             + self.lists.reflection.len()
+            + self.lists.reflection_blend.len()
+            + self.lists.reflection_terrain.len()
+            + self.lists.reflection_terrain_pbr.len()
+            + self.lists.probe.len()
             + self.lists.terrain.len()
             + self.lists.terrain_pbr.len()
             + self.lists.terrain_mask.len()
+            + self.lists.land_overlay.len()
             + self.lists.water.len();
 
         // texture usage: a thirtieth of the objects each frame, wants

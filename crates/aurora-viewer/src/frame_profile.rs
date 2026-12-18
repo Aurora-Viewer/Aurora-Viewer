@@ -78,15 +78,11 @@ pub(crate) fn avatars_active() -> bool {
     extra().avatars && RECORDING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Note a timed item in a top-3-by-cost list: (when it started, its
-/// name, ms it took). The cheapest kept entry is replaced only by a
+/// Note a timed item, with the cost already measured by its own
+/// branch (or a pose worker, whose result is gathered after the
+/// fact), in a top-3-by-cost list: (when it started, its name, ms
+/// it took). The cheapest kept entry is replaced only by a
 /// costlier one, so the list stays at three however many were timed.
-pub(crate) fn note_slow(list: &mut Vec<(Instant, String, f32)>, name: String, started: Instant) {
-    note_slow_ms(list, name, started, started.elapsed().as_secs_f32() * 1000.0);
-}
-
-/// [`note_slow`] with the cost already measured (by a pose worker,
-/// whose result is gathered after the fact).
 pub(crate) fn note_slow_ms(list: &mut Vec<(Instant, String, f32)>, name: String, started: Instant, ms: f32) {
     if ms <= 0.0 {
         return;
@@ -965,12 +961,24 @@ impl Part {
 
     /// Main-thread time measured as accumulated totals over a loop
     /// whose iterations interleave (the sync plan loop's moves and
-    /// full syncs, per object): the totals are real lap time, so
-    /// they still consume the lap, but no running order exists to
-    /// lay them as sequential slices. The trace puts them on the
-    /// aggregated lane as totals.
+    /// full syncs per object, the network pump's per-event drain,
+    /// apply and inventory times, the results queue's fetched,
+    /// geometry and decoded batches): the totals are real lap
+    /// time, so they still consume the lap, but no running order
+    /// exists to lay them as sequential slices. The trace puts
+    /// them on the aggregated lane as totals.
     pub(crate) fn interleaved(self) -> bool {
-        matches!(self, Part::SyncMoves | Part::SyncFulls)
+        matches!(
+            self,
+            Part::SyncMoves
+                | Part::SyncFulls
+                | Part::EventsDrain
+                | Part::EventsApply
+                | Part::EventsInventory
+                | Part::Fetched
+                | Part::Geometry
+                | Part::Decoded
+        )
     }
 
     /// The part whose slice this one is spent inside, if any: its

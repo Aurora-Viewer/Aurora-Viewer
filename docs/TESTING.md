@@ -20944,7 +20944,14 @@ is never deleted — one deliberately placed inside the profiles
 folder is not protected). An env path is exact (with `1`, the fixed
 plain-JSON `aurora-trace.json`) and never reveals or prunes; an env
 path ending in `.gz` is gzipped, any other name stays plain JSON. The exit dump only
-logs the path (a default-path one still prunes). Recording turns
+logs the path (a default-path one still prunes). One shutdown exception: if an
+earlier dump's writer is still running past its wait when the viewer goes out, a
+newer active recording is not written over that writer's explicit path — it goes
+to the default timestamped name in the `profiles` folder instead (and prunes
+that folder like any default dump), so neither dump replaces the other; the
+`profile trace: wrote <n> frames to <path>` line names where it went. An older
+kept capture waiting on the same explicit path is then not retried at all (the
+log says so). Recording turns
 measuring on without
 the log lines. Open the file in Perfetto (ui.perfetto.dev,
 "Open trace file" or drag and drop): one lane per thread — `main` (a

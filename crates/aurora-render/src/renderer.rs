@@ -2128,6 +2128,12 @@ struct GpuTimer {
     last_frame: u64,
     /// The spans `last_elements` sums, for the profile timeline.
     last_spans: Option<crate::types::GpuSpans>,
+    /// Harvested samples not yet handed to a stats snapshot, oldest
+    /// first: a harvest that readies two slots would otherwise keep
+    /// only the second in `last_spans` and lose the first packet's
+    /// GPU lane. Bounded at 64 (a snapshot every frame drains it):
+    /// past that the oldest go, as they could no longer be joined.
+    pending_spans: std::collections::VecDeque<(u64, crate::types::GpuSpans)>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
     /// [`GPU_SHADOW_PARTS`] order.
     last_shadow_parts: Option<[f32; 5]>,
@@ -2631,6 +2637,7 @@ impl GpuTimer {
             slot_frame: Default::default(),
             last_frame: 0,
             last_spans: None,
+            pending_spans: Default::default(),
             last_shadow_parts: None,
             last_depth: None,
             last_ssao: None,
@@ -2739,6 +2746,10 @@ impl GpuTimer {
                                     }
                                 }
                             }
+                            if self.pending_spans.len() >= 64 {
+                                self.pending_spans.pop_front();
+                            }
+                            self.pending_spans.push_back((self.last_frame, spans));
                             self.last_spans = Some(spans);
                             let sum = |ranges: &[(u32, u32)]| ranges.iter().map(|&(a, b)| ms(a, b)).sum::<f32>();
                             self.last_shadow_parts = Some(GPU_SHADOW_PARTS.map(sum));
@@ -24113,6 +24124,17 @@ impl Backend {
         stats.render_started = Some(t_acquire);
         stats.gpu_frame_index = self.timer.as_ref().and_then(|t| t.last_elements.map(|_| t.last_frame));
         stats.gpu_spans = self.timer.as_ref().and_then(|t| t.last_spans);
+        if let Some(t) = self.timer.as_mut() {
+            let mut n = 0u8;
+            for slot in stats.gpu_samples.iter_mut() {
+                let Some(sample) = t.pending_spans.pop_front() else {
+                    break;
+                };
+                *slot = sample;
+                n += 1;
+            }
+            stats.gpu_samples_len = n;
+        }
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);

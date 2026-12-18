@@ -16884,8 +16884,12 @@ impl App {
             if let Some((recommended, allocated)) = gfx.renderer.info.metal_working_set {
                 self.frame_profile
                     .set_trace_context("metal_recommended_mb", &(recommended >> 20).to_string());
+                // sampled at renderer construction, not per frame:
+                // the key says so, or a capture started after a
+                // scene loaded would read it as the capture-time
+                // memory baseline
                 self.frame_profile
-                    .set_trace_context("metal_allocated_mb", &(allocated >> 20).to_string());
+                    .set_trace_context("metal_allocated_at_renderer_start_mb", &(allocated >> 20).to_string());
             }
         }
         if self.demo

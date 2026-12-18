@@ -3218,6 +3218,15 @@ pub struct RenderStats {
     /// timestamp and duration, both ms). For the profile timeline; only
     /// made with the timestamps (the frame timer runs).
     pub gpu_spans: Option<GpuSpans>,
+    /// Every harvested GPU sample not yet reported, oldest first
+    /// (packet index, spans): one harvest can ready two readback
+    /// slots at once, and reporting only the latest (`gpu_spans`)
+    /// would lose the earlier packet's GPU lane for good. At most
+    /// three ride one snapshot (one harvest's slots); in threaded
+    /// mode the rest wait in the main thread's pending queue.
+    pub gpu_samples: [(u64, GpuSpans); 3],
+    /// How many of `gpu_samples` are valid.
+    pub gpu_samples_len: u8,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
