@@ -2154,9 +2154,10 @@ when unfocused") is ignored during a screenshot.
   leaves from between the eyes (capture at frame 420).
   **`AURORA_DEMO_LOOKAT=ahead`**: from frame 300 the camera in front of our
   face and our eyes on a point far to our left (a focus), then from frame
-  500 Privacy › "Send no target at all, not even to me" on (in memory): head
-  and eyes come back straight ahead (captures at frames 480 and 640),
-  instead of the eyes staying on the last point.
+  500 Privacy › "Send no target at all, not even to me" on (in memory): the
+  head stops following (the pose shows again, as in Firestorm where
+  HEAD_ROT stops) and the eyes come back straight ahead (captures at
+  frames 480 and 640), instead of the eyes staying on the last point.
   **`AURORA_DEMO_LOOKAT=focus`**: from frame 100 the camera in front of our
   face, then from frame 450 focused on a point of our own face (the Alt-focus
   / Camera tool path): our head and eyes stare 1 m directly in front, not at
@@ -8154,6 +8155,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_COLORBLIND=protan\|deutan\|tritan\|mono[:strength]` | Colour blindness of this run (Preferences › Accessibility), never saved |
 | `AURORA_DEMO_CONTRAST=1\|0` | High contrast palette on or off for this run (Preferences › Accessibility), never saved |
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
+| `AURORA_DEMO_SCROLL_BARS=<choices>` | Scroll bar choices for this run (Preferences › Accessibility › Scrolling), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
@@ -8195,7 +8197,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GPU_SETUP=<frame>[:<seconds>]` | The render thread holds a frame in setup, as DLSS's first start after a driver update does: no "not responding" box |
 | `AURORA_DEMO_GPU_LOST=<frame>` | The GPU device is taken as lost at that frame, as after a driver reset |
 | `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>` | The GPU device is lost right before that frame's interface upload, after the frame's own checks |
-| `AURORA_DEMO_GPU_RESTART_FAIL=1` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts |
+| `AURORA_DEMO_GPU_RESTART_FAIL=1\|all` | After a GPU loss, the first start of the new renderer fails as on a card lost again while it starts; `all`: every start |
 | `AURORA_DEMO_GPU_DROP_FAIL=1` | After a GPU loss, dropping the lost renderer meets wgpu's queue panic on its last wait |
 | `AURORA_DEMO_GPU_HANG=<frame>` | A real GPU hang at that frame: the driver resets the GPU (affects other GPU programs) |
 | `AURORA_DEMO_JOB_HOLD=<frame>[:<seconds>]` | A thread counted with the background jobs holds the staging memory past the quit's 5 s wait for them |
@@ -10321,6 +10323,18 @@ Viewer's upload window.
   colours, the world sharp behind them; combine with
   `AURORA_DEMO_OPTIONS=14` (the Accessibility page). High contrast already
   skips the glass by making surfaces opaque.
+- **`AURORA_DEMO_SCROLL_BARS=<choices>`**: the scroll bar choices of
+  Preferences › Accessibility › Scrolling for this run, comma-separated
+  over the saved ones, without touching the saved settings: `standard`,
+  `wide` or `extra` (the width: 6, 14 or 24 points), `visible` (the
+  high-visibility look), `arrows` (arrow buttons), `jump` (a press on the
+  track jumps the handle there instead of paging), `nofine` (no Shift fine
+  control) and `autoscroll` (middle-click auto-scroll); an unknown word is
+  ignored. What to look for: with `wide,visible`, a recessed track and a
+  light handle inset at rest that fills the bar on hover, three grip lines
+  in it; with `AURORA_DEMO_CONTRAST=1`, a white handle with a violet outline
+  while dragged; combine with `AURORA_DEMO_OPTIONS=14` (the Accessibility
+  page, whose side list scrolls).
 - **`AURORA_DEMO_OPACITY=active:1,inactive:0.3,bars:0.5`**: the opacity
   sliders for this run, any of them, as Preferences › Appearance › Skin ›
   Opacity does, without touching the saved settings. What to look for: the
@@ -11326,7 +11340,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `GPU recovery: the new device failed while the renderer started (attempt
   1)`, the viewer waits 2 s, starts the renderer again, and the session
   goes on with the "The graphics card was reset" notice. No crash report and no
-  "Rust panic". Without it, that panic ended the process.
+  "Rust panic". Without it, that panic ended the process. A crash report of
+  that session made later has the row "Renderer restarts that failed":
+  `1 (0 gave up): at … s, the renderer's start panicked on the new device,
+  started again`. With **`all`**, every start fails: the log has the line
+  for attempt 1 and attempt 2, the recovery gives up and the viewer
+  closes, and the report offered at the next start has the row
+  `2 (1 gave up): …, started again; …, gave up`.
 - **`AURORA_DEMO_GPU_DROP_FAIL=1`**, with `AURORA_DEMO=1` and
   `AURORA_DEMO_GPU_LOST` (#3915): when the recovery drops the lost
   renderer, its drop panics as wgpu's queue does when its last wait fails
@@ -19988,7 +20008,8 @@ after an engaged dive switches to the cannonball. The early gesture window is
 450 ms from the observed jump signal; a later press remains a cannonball.
 `cannonball` presses the resolved descend control once in midair;
 `cannonball-flight` starts in flight above deep water, with no jump or predicted
-dive, then taps descent to release flight and tuck. `water-walk` and `water-run`
+dive, leaves flight, then taps descent while falling to tuck. A descent tap
+while still flying only flies down and never starts a cannonball (#4476). `water-walk` and `water-run`
 hold the synthetic root with its feet at the native waterline, choose an
 ordinary AO gait and highlight the bottom-toolbar walking toggle. Raw falling
 signals deliberately exercise local/observer suppression. These paths are

@@ -2878,7 +2878,7 @@ fn sidebar(
     ui.add_space(6.0);
     let searching = !st.query.trim().is_empty();
     let list_h = (side.bottom() - ui.cursor().top() - 4.0).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("preferences-pages")
         .auto_shrink([false, false])
         .max_height(list_h)
@@ -3179,7 +3179,7 @@ fn page_area(
     // that (a row of fixed buttons, a long translation) scrolls into view
     // sideways instead of being cut off under the scrollbar in a narrow
     // window (#4935).
-    egui::ScrollArea::both()
+    crate::ui::scroll_area::ScrollArea::both()
         .id_salt(scroll_id)
         .auto_shrink([false, false])
         .max_height(rows_h)
