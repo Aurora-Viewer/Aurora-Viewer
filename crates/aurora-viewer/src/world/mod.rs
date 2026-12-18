@@ -7094,7 +7094,7 @@ impl World {
             // Firestorm plays it for a blocked resident too, whose
             // toast and system notice it already skips (#4955). Justified
             // difference: a resident the user blocked should not make a sound
-            // (noted in TASKS.md)
+            // (noted in the AV plan)
             if !muted && !blocked {
                 self.ui_sounds
                     .push(if online { UiSound::FriendOnline } else { UiSound::FriendOffline });
