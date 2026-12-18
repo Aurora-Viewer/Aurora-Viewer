@@ -89,6 +89,18 @@ impl Recorder {
         })
     }
 
+    /// Vulkan itself has lost the device, asked through whichever fence
+    /// the recorder holds (both are this device's). Once a loss: the pass
+    /// row and the driver's report go by the same word, and the driver's
+    /// report waits for no second probe.
+    fn vulkan_lost(&self) -> bool {
+        match (&self.native, &self.markers) {
+            (Some(native), _) => native.vulkan_lost(),
+            (None, Some(markers)) => markers.device_lost(),
+            (None, None) => false,
+        }
+    }
+
     /// The device writes the pass markers.
     pub(crate) fn has_markers(&self) -> bool {
         self.markers.is_some()
@@ -203,14 +215,15 @@ fn reader() -> Option<&'static std::sync::mpsc::SyncSender<Job>> {
 
 fn read(job: Job) {
     let mut report = job.report;
+    // wgpu calls a device lost for errors of its own too, the GPU still
+    // running then: Vulkan's word settles it, asked once for both rows
+    let lost = job.confirmed && job.recorder.vulkan_lost();
     // the markers first, and saved before the driver's report is asked
     // for: a driver stuck in that call leaves only its own row pending
     if job.confirmed
         && let Some(markers) = &job.recorder.markers
     {
-        // wgpu calls a device lost for errors of its own too, the GPU still
-        // writing markers then
-        if markers.device_lost() {
+        if lost {
             (report.markers, report.pass) = pass_at_loss(&markers.words(), job.recorder.sent.load(Ordering::Relaxed));
         } else {
             report.markers = MarkerStatus::Unconfirmed;
@@ -226,7 +239,7 @@ fn read(job: Job) {
     if job.confirmed
         && let Some(native) = &job.recorder.native
     {
-        native.collect(&mut report, &mut private);
+        native.collect(lost, &mut report, &mut private);
     }
     log::info!("Driver fault report after the loss: {}", report.text());
     publish(&report, &private);

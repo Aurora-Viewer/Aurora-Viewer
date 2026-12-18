@@ -325,7 +325,7 @@ impl Native {
     }
 
     /// Vulkan itself has lost the device ([`vulkan_lost`]).
-    fn vulkan_lost(&self) -> bool {
+    pub(super) fn vulkan_lost(&self) -> bool {
         // SAFETY: a live fence of this device, never submitted.
         unsafe { vulkan_lost(&self.raw, self.loss_probe) }
     }
@@ -333,11 +333,12 @@ impl Native {
     /// Reads the driver's fault report into `report`, its addresses and
     /// texts into `private`. Once, after the first loss, on the reader
     /// thread (recorder.rs): nothing waits for it, so a driver stuck in
-    /// the call only leaves the report pending.
-    pub(super) fn collect(&self, report: &mut Report, private: &mut Vec<u8>) {
+    /// the call only leaves the report pending. `lost` is Vulkan's word on
+    /// the loss, asked once for the pass row and this report alike.
+    pub(super) fn collect(&self, lost: bool, report: &mut Report, private: &mut Vec<u8>) {
         // wgpu also calls a device lost for errors of its own; the query
         // is for a device Vulkan lost
-        if !self.vulkan_lost() {
+        if !lost {
             report.fault = FaultStatus::Unconfirmed;
             return;
         }
