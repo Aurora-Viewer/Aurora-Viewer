@@ -1282,7 +1282,7 @@ pub(super) fn settings(
             common::typography(ui);
             ui.set_width((width - 24.0).max(1.0));
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("construction-settings-scroll")
                 .max_height((bottom - work.top() - 24.0).max(80.0))
                 .auto_shrink([false, true])

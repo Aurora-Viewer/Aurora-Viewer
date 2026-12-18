@@ -316,7 +316,7 @@ impl PlaceDetailsUi {
                 window_buttons(ui, p, world, place, aurora, &mut actions);
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt(("place-window", place.serial))
                         .auto_shrink([false, false])
                         .show(ui, |ui| profile_body(ui, c, place));
@@ -580,7 +580,7 @@ fn description(ui: &mut egui::Ui, c: &mut Ctx, place: &Place, data: &Shown, heig
         .inner_margin(egui::Margin::symmetric(5, 3))
         .show(ui, |ui| {
             ui.set_width(width - 10.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("place-desc", place.serial))
                 .min_scrolled_height(height - 6.0)
                 .max_height(height - 6.0)

@@ -3691,6 +3691,15 @@ mod imp {
             Ok((raw, rr)) => {
                 INSTANCE.store(true, Ordering::Relaxed);
                 RR_INSTANCE.store(rr, Ordering::Relaxed);
+                // Linux's is wgpu-hal's own, with the layer when asked
+                #[cfg(windows)]
+                if let Some(text) = crate::main_thread::validation_unreached(
+                    desc.flags,
+                    "the Vulkan instance made through Streamline for DLSS",
+                    "start with AURORA_DLSS=0",
+                ) {
+                    log::warn!("{text}");
+                }
                 // SAFETY: `raw` is a live Vulkan instance made with wgpu's
                 // own instance flags and extensions, handed over whole
                 Some(unsafe { wgpu::Instance::from_hal::<Vulkan>(raw) })

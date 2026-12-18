@@ -164,7 +164,7 @@ impl Picker {
                     ui.label(egui::RichText::new(aurora_i18n::tr!("build-layout-no-notecards")).color(p.muted));
                 }
                 let selected_row = self.tree.rows.iter().position(|row| !row.folder && Some(row.id) == *selected);
-                widgets::search_scroll_to_row(ui, egui::ScrollArea::vertical(), selected_row, 22.0)
+                widgets::search_scroll_to_row(ui, crate::ui::scroll_area::ScrollArea::vertical(), selected_row, 22.0)
                     .id_salt("menu_note_tree")
                     .auto_shrink([false, false])
                     .max_height(ui.available_height())
