@@ -34,6 +34,7 @@ use aurora_prim::ExtraParams;
 use aurora_prim::params::*;
 use glam::{Quat, Vec3};
 use rayon::prelude::*;
+use std::sync::OnceLock;
 use uuid::Uuid;
 
 /// The pink strip and the cyan tube.
@@ -338,6 +339,36 @@ fn pebble_height(x: f32, y: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// The pebbles' normal map (RGBA), made once: a quarter of a million
+/// texels, nine pebbles looked at for each of a texel's four heights, 53 ms
+/// on one thread and 4 with the rows in parallel. `objects` starts it on a
+/// worker when the scene is built, so that the frame that first shows the
+/// map finds it made (and would wait for the worker's end if it did not).
+fn pebble_map() -> &'static [u8] {
+    static MAP: OnceLock<Vec<u8>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let e = |v: f32| ((v * 0.5 + 0.5) * 255.0) as u8;
+        let row = |y: u32| {
+            let mut px = Vec::with_capacity((PEBBLE * 4) as usize);
+            for x in 0..PEBBLE {
+                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let slope = PEBBLE_CELL as f32 * 0.12;
+                // (+Y up the image, rows run down, as SL normal maps:
+                // demo.rs, the bumps' map)
+                let n = Vec3::new(
+                    (pebble_height(fx - 0.5, fy) - pebble_height(fx + 0.5, fy)) * slope,
+                    (pebble_height(fx, fy + 0.5) - pebble_height(fx, fy - 0.5)) * slope,
+                    1.0,
+                )
+                .normalize();
+                px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
+            }
+            px
+        };
+        (0..PEBBLE).into_par_iter().flat_map_iter(row).collect()
+    })
+}
+
 /// The panels' normal maps (RGBA, width, height). The grain: each texel's
 /// normal tilted its own way, up to 40° as a glitter finish's flakes, or
 /// under 10° (`gentle`). The pebbles: flat tops that slope down to the
@@ -364,29 +395,7 @@ pub fn texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     if *id != TEX_PEBBLE {
         return None;
     }
-    // (a quarter of a million texels, nine pebbles looked at for each of a
-    // texel's four heights, and the map is asked for from the frame that
-    // first shows it: the rows are made in parallel, 4 ms where one thread
-    // took 53)
-    let row = |y: u32| {
-        let mut px = Vec::with_capacity((PEBBLE * 4) as usize);
-        for x in 0..PEBBLE {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let slope = PEBBLE_CELL as f32 * 0.12;
-            // (+Y up the image, rows run down, as SL normal maps: demo.rs,
-            // the bumps' map)
-            let n = Vec3::new(
-                (pebble_height(fx - 0.5, fy) - pebble_height(fx + 0.5, fy)) * slope,
-                (pebble_height(fx, fy + 0.5) - pebble_height(fx, fy - 0.5)) * slope,
-                1.0,
-            )
-            .normalize();
-            px.extend_from_slice(&[e(n.x), e(n.y), e(n.z), 255]);
-        }
-        px
-    };
-    let px: Vec<u8> = (0..PEBBLE).into_par_iter().flat_map_iter(row).collect();
-    Some((px, PEBBLE, PEBBLE))
+    Some((pebble_map().to_vec(), PEBBLE, PEBBLE))
 }
 
 /// The room, the porch and what stands in them, from local id `first`.
@@ -394,6 +403,11 @@ pub fn objects(first: u32) -> Vec<ObjectUpdate> {
     let mut objects = objects_of(first, variant().unwrap_or(Variant::Open));
     if glitter() {
         objects.extend(glitter_objects(first + COUNT));
+    }
+    if matches!(glitter_variant(), Some(Glitter::Pebble | Glitter::Large)) {
+        rayon::spawn(|| {
+            pebble_map();
+        });
     }
     objects
 }
