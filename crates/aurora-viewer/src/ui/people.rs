@@ -1301,7 +1301,12 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                         line.push_str(" · ");
                         line.push_str(&crate::ui::block_note::one_line(&note.text));
                     }
-                    let r = ui.add(egui::Label::new(RichText::new(line).size(11.5).color(p.muted)).truncate());
+                    // a note has its own tooltip below: no second copy from egui
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(line).size(11.5).color(p.muted))
+                            .truncate()
+                            .show_tooltip_when_elided(note.text.is_empty()),
+                    );
                     if !note.text.is_empty() {
                         r.on_hover_text(note.text.as_str());
                     }
