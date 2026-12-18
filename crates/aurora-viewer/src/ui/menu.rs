@@ -586,7 +586,14 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
 }
 
 /// `popup_at`, one copy for every body (`widgets::dyn_body`).
-fn popup_at_dyn(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p: &Palette, body: &mut dyn FnMut(&mut Ui)) -> Option<usize> {
+fn popup_at_dyn(
+    ctx: &egui::Context,
+    id: Id,
+    pos: egui::Pos2,
+    open: &mut bool,
+    p: &Palette,
+    body: &mut dyn FnMut(&mut Ui),
+) -> Option<usize> {
     if dismiss_on_window_change(ctx) {
         *open = false;
         return None;

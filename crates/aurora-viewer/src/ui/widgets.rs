@@ -2247,200 +2247,198 @@ impl<'a> Floater<'a> {
                 ui.set_max_width(own);
                 ui.set_clip_rect(ui.clip_rect().intersect(egui::Rect::from_min_size(whole.min, size)));
             }
-            egui::Frame::new()
-                .inner_margin(margin)
-                .show(ui, |ui| {
-                    if !content_sized {
-                        ui.set_min_size(ui.available_size());
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                if !content_sized {
+                    ui.set_min_size(ui.available_size());
+                }
+                // An inspector's header (`framed_header`) has a row of
+                // states under its title inside. Outside the title is
+                // the system's: its buttons end the row of the states,
+                // where a row of their own is a dark band that holds
+                // nothing else.
+                let on_states_row = framed
+                    && (!self.header_status.is_empty() || self.header_status_action.is_some())
+                    && self.title_state.is_none()
+                    && self.title_rename.is_none()
+                    && self.title_note.is_none();
+                // (from the right, in a row laid out that way)
+                let kind = title_buttons::window_kind(self.id);
+                let shows = |key: &str| title_buttons::shown_in(kind, key);
+                let mut buttons = |ui: &mut egui::Ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if shows(title_buttons::INSIDE)
+                        && title_button(ui, p, INSIDE_ICON)
+                            .on_hover_text(aurora_i18n::tr!("common-window-inside"))
+                            .clicked()
+                    {
+                        back = true;
                     }
-                    // An inspector's header (`framed_header`) has a row of
-                    // states under its title inside. Outside the title is
-                    // the system's: its buttons end the row of the states,
-                    // where a row of their own is a dark band that holds
-                    // nothing else.
-                    let on_states_row = framed
-                        && (!self.header_status.is_empty() || self.header_status_action.is_some())
-                        && self.title_state.is_none()
-                        && self.title_rename.is_none()
-                        && self.title_note.is_none();
-                    // (from the right, in a row laid out that way)
-                    let kind = title_buttons::window_kind(self.id);
-                    let shows = |key: &str| title_buttons::shown_in(kind, key);
-                    let mut buttons = |ui: &mut egui::Ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        if shows(title_buttons::INSIDE)
-                            && title_button(ui, p, INSIDE_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-inside"))
-                                .clicked()
-                        {
-                            back = true;
-                        }
-                        if self.compact_minimized.is_some()
-                            && shows(if compact.is_some() {
-                                title_buttons::EXPAND
-                            } else {
-                                title_buttons::COLLAPSE
-                            })
-                        {
-                            let tip = if compact.is_some() {
-                                aurora_i18n::tr!("common-full-view")
-                            } else {
-                                aurora_i18n::tr!("common-compact-view")
-                            };
-                            if title_button(ui, p, minimize_title_icon(true, compact.is_some()))
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                toggle_compact = true;
-                            }
-                        }
-                        for (icon, tip, clicked) in &mut self.actions {
-                            if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
-                                **clicked = true;
-                            }
-                        }
-                        if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
-                            title_button(ui, p, "help-circle-filled").on_hover_text(h);
-                        }
-                        // as inside (#4756): back inside the viewer's
-                        // window, at its default place and size
-                        if shows(title_buttons::RESET)
-                            && title_button(ui, p, RESET_ICON)
-                                .on_hover_text(aurora_i18n::tr!("common-window-reset"))
-                                .clicked()
-                        {
-                            reset_one = true;
-                        }
-                        if let Some((label, on)) = &mut self.title_switch {
-                            ui.add_space(4.0);
-                            switch(ui, p, on).on_hover_text(*label);
-                            ui.label(RichText::new(*label).size(12.0).color(p.ink));
-                        }
-                        if let Some((dot, text)) = &self.title_state {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(text).size(12.0).color(p.muted));
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            status_dot(ui, *dot);
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                        }
-                        if self.title_rename.is_none() && self.title_note.is_none() {
-                            return;
-                        }
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            if let Some((name, allowed)) = &self.title_rename {
-                                let rect = floater_title_name(
-                                    ui,
-                                    RichText::new(name).size(TITLE_SIZE).strong().color(p.ink),
-                                    name,
-                                    true,
-                                    &mut title_draft,
-                                    &mut title_finished,
-                                    title_field_id,
-                                );
-                                if *allowed
-                                    && title_draft.is_none()
-                                    && ui
-                                        .interact(rect, window_id.with("title_double_click"), Sense::click())
-                                        // (the title bar above holds the name too, and is the system's)
-                                        .on_hover_text(aurora_i18n::tr!("common-window-rename-name"))
-                                        .double_clicked()
-                                {
-                                    title_draft = Some(FloaterTitleDraft {
-                                        text: name.clone(),
-                                        focus: true,
-                                    });
-                                    ui.ctx().request_repaint();
-                                }
-                            }
-                            if let Some(note) = &self.title_note {
-                                ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
-                            }
-                        });
-                    };
-                    let mut header = |ui: &mut egui::Ui| {
-                        // under the row of buttons, given first so that they
-                        // keep their clicks: the right-click menu's place
-                        // (the title above is the system's)
-                        let row = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), TITLE_ROW_MIN));
-                        title_bg = Some(ui.interact(row, window_id.with("title_menu"), Sense::click()));
-                        if !on_states_row {
-                            ui.horizontal(|ui| {
-                                ui.set_min_height(if framed { 20.0 } else { TITLE_ROW_MIN });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut buttons);
-                            });
-                        }
-                        header_rows(
-                            ui,
-                            p,
-                            &self.header_status,
-                            &mut self.header_status_action,
-                            self.header_summary.as_ref(),
-                            &mut self.header_summary_action,
-                            &mut self.header_summary_icon,
-                            on_states_row.then_some(&mut buttons as &mut dyn FnMut(&mut egui::Ui)),
-                        );
-                    };
-                    if framed {
-                        // an inspector's dark bar, from edge to edge as inside
-                        let bar = egui::Frame::new()
-                            .fill(p.bar)
-                            .inner_margin(egui::Margin {
-                                left: 12,
-                                right: 12,
-                                top: 10,
-                                bottom: 10,
-                            })
-                            .show(ui, header)
-                            .response;
-                        ui.painter().hline(bar.rect.x_range(), bar.rect.bottom(), divider_stroke(p));
-                    } else if flush {
-                        // the row keeps the margins the body gives up
-                        egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, header);
-                        ui.add_space(5.0);
-                    } else {
-                        header(ui);
-                        divider(ui, p);
-                        ui.add_space(UNDER_DIVIDER);
-                    }
-                    // in this window's own pass: its pointer, and the menu
-                    // drawn in it rather than in the viewer's window
-                    if let Some(bg) = &title_bg {
-                        crate::ui::menu::context_menu(bg, p, |ui| {
-                            outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
-                        });
-                    }
-                    if let Some(ratio) = ratio {
-                        // the system sizes the window as the user likes,
-                        // to the whole screen too, and no system holds a
-                        // window to a ratio the same way: the picture
-                        // keeps its shape in the room it has, as in any
-                        // player, where the edges held it inside
-                        let room = ui.available_rect_before_wrap();
-                        shape = Some((room.top(), ui.ctx().content_rect().width()));
-                        ui.allocate_rect(room, Sense::hover());
-                        let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(picture), &mut *body);
-                        return;
-                    }
-                    if !content_sized {
-                        body(ui);
-                        return;
-                    }
-                    // its window takes the size of what it shows, and it
-                    // scrolls where the screen is too small for that
-                    // (`outside::fitting`), as inside a small viewer
-                    let above = ui.cursor().top();
-                    let shown = sized_body(ui, &mut *body);
-                    let sides = f32::from(margin.left) + f32::from(margin.right);
-                    content = Some(Vec2::new(
-                        if auto_height {
-                            width
+                    if self.compact_minimized.is_some()
+                        && shows(if compact.is_some() {
+                            title_buttons::EXPAND
                         } else {
-                            width.max(shown.content_size.x + sides)
-                        },
-                        above + shown.content_size.y + f32::from(margin.bottom),
-                    ));
-                });
+                            title_buttons::COLLAPSE
+                        })
+                    {
+                        let tip = if compact.is_some() {
+                            aurora_i18n::tr!("common-full-view")
+                        } else {
+                            aurora_i18n::tr!("common-compact-view")
+                        };
+                        if title_button(ui, p, minimize_title_icon(true, compact.is_some()))
+                            .on_hover_text(tip)
+                            .clicked()
+                        {
+                            toggle_compact = true;
+                        }
+                    }
+                    for (icon, tip, clicked) in &mut self.actions {
+                        if title_button(ui, p, icon).on_hover_text(*tip).clicked() {
+                            **clicked = true;
+                        }
+                    }
+                    if let Some(h) = self.help.filter(|_| shows(title_buttons::HELP)) {
+                        title_button(ui, p, "help-circle-filled").on_hover_text(h);
+                    }
+                    // as inside (#4756): back inside the viewer's
+                    // window, at its default place and size
+                    if shows(title_buttons::RESET)
+                        && title_button(ui, p, RESET_ICON)
+                            .on_hover_text(aurora_i18n::tr!("common-window-reset"))
+                            .clicked()
+                    {
+                        reset_one = true;
+                    }
+                    if let Some((label, on)) = &mut self.title_switch {
+                        ui.add_space(4.0);
+                        switch(ui, p, on).on_hover_text(*label);
+                        ui.label(RichText::new(*label).size(12.0).color(p.ink));
+                    }
+                    if let Some((dot, text)) = &self.title_state {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(text).size(12.0).color(p.muted));
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        status_dot(ui, *dot);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                    }
+                    if self.title_rename.is_none() && self.title_note.is_none() {
+                        return;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        if let Some((name, allowed)) = &self.title_rename {
+                            let rect = floater_title_name(
+                                ui,
+                                RichText::new(name).size(TITLE_SIZE).strong().color(p.ink),
+                                name,
+                                true,
+                                &mut title_draft,
+                                &mut title_finished,
+                                title_field_id,
+                            );
+                            if *allowed
+                                && title_draft.is_none()
+                                && ui
+                                    .interact(rect, window_id.with("title_double_click"), Sense::click())
+                                    // (the title bar above holds the name too, and is the system's)
+                                    .on_hover_text(aurora_i18n::tr!("common-window-rename-name"))
+                                    .double_clicked()
+                            {
+                                title_draft = Some(FloaterTitleDraft {
+                                    text: name.clone(),
+                                    focus: true,
+                                });
+                                ui.ctx().request_repaint();
+                            }
+                        }
+                        if let Some(note) = &self.title_note {
+                            ui.add(egui::Label::new(RichText::new(note).size(12.0).color(p.muted)).truncate());
+                        }
+                    });
+                };
+                let mut header = |ui: &mut egui::Ui| {
+                    // under the row of buttons, given first so that they
+                    // keep their clicks: the right-click menu's place
+                    // (the title above is the system's)
+                    let row = egui::Rect::from_min_size(ui.max_rect().min, Vec2::new(ui.available_width(), TITLE_ROW_MIN));
+                    title_bg = Some(ui.interact(row, window_id.with("title_menu"), Sense::click()));
+                    if !on_states_row {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(if framed { 20.0 } else { TITLE_ROW_MIN });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), &mut buttons);
+                        });
+                    }
+                    header_rows(
+                        ui,
+                        p,
+                        &self.header_status,
+                        &mut self.header_status_action,
+                        self.header_summary.as_ref(),
+                        &mut self.header_summary_action,
+                        &mut self.header_summary_icon,
+                        on_states_row.then_some(&mut buttons as &mut dyn FnMut(&mut egui::Ui)),
+                    );
+                };
+                if framed {
+                    // an inspector's dark bar, from edge to edge as inside
+                    let bar = egui::Frame::new()
+                        .fill(p.bar)
+                        .inner_margin(egui::Margin {
+                            left: 12,
+                            right: 12,
+                            top: 10,
+                            bottom: 10,
+                        })
+                        .show(ui, header)
+                        .response;
+                    ui.painter().hline(bar.rect.x_range(), bar.rect.bottom(), divider_stroke(p));
+                } else if flush {
+                    // the row keeps the margins the body gives up
+                    egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 0)).show(ui, header);
+                    ui.add_space(5.0);
+                } else {
+                    header(ui);
+                    divider(ui, p);
+                    ui.add_space(UNDER_DIVIDER);
+                }
+                // in this window's own pass: its pointer, and the menu
+                // drawn in it rather than in the viewer's window
+                if let Some(bg) = &title_bg {
+                    crate::ui::menu::context_menu(bg, p, |ui| {
+                        outside_pick = title_buttons::menu(ui, p, &self.menu_window(false, compact.is_some(), true));
+                    });
+                }
+                if let Some(ratio) = ratio {
+                    // the system sizes the window as the user likes,
+                    // to the whole screen too, and no system holds a
+                    // window to a ratio the same way: the picture
+                    // keeps its shape in the room it has, as in any
+                    // player, where the edges held it inside
+                    let room = ui.available_rect_before_wrap();
+                    shape = Some((room.top(), ui.ctx().content_rect().width()));
+                    ui.allocate_rect(room, Sense::hover());
+                    let picture = egui::Rect::from_center_size(room.center(), letterboxed(room.size(), ratio));
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(picture), &mut *body);
+                    return;
+                }
+                if !content_sized {
+                    body(ui);
+                    return;
+                }
+                // its window takes the size of what it shows, and it
+                // scrolls where the screen is too small for that
+                // (`outside::fitting`), as inside a small viewer
+                let above = ui.cursor().top();
+                let shown = sized_body(ui, &mut *body);
+                let sides = f32::from(margin.left) + f32::from(margin.right);
+                content = Some(Vec2::new(
+                    if auto_height {
+                        width
+                    } else {
+                        width.max(shown.content_size.x + sides)
+                    },
+                    above + shown.content_size.y + f32::from(margin.bottom),
+                ));
+            });
         });
         {
             match outside_pick {

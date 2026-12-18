@@ -832,7 +832,9 @@ impl<'a> Cx<'a> {
         body: impl FnOnce(&mut egui::Ui, &mut Settings, &mut OptionsUi, &mut OptionsResult) -> bool,
     ) -> bool {
         let mut body = Some(body);
-        self.row_dyn(label, hint, t, &mut |ui, s, st, r| body.take().is_some_and(|body| body(ui, s, st, r)))
+        self.row_dyn(label, hint, t, &mut |ui, s, st, r| {
+            body.take().is_some_and(|body| body(ui, s, st, r))
+        })
     }
 
     /// `row_with` for every row of Preferences: one copy, not one per

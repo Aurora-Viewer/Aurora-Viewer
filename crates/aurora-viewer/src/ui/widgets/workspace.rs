@@ -504,7 +504,15 @@ pub fn collapsing_forced<R>(
     body: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Collapsing<R> {
     let mut out = None;
-    let header = section_dyn(ui, p, egui::IdSalt::new(id_salt), title.into(), default_open, open, &mut super::dyn_body(body, &mut out));
+    let header = section_dyn(
+        ui,
+        p,
+        egui::IdSalt::new(id_salt),
+        title.into(),
+        default_open,
+        open,
+        &mut super::dyn_body(body, &mut out),
+    );
     Collapsing { header, body: out }
 }
 
