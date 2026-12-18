@@ -397,6 +397,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         voice: None,
         loading: None,
         picture: Picture::None,
+        bubble: None,
     };
     let icons = crate::ui::icons::Icons::default();
     let env = paint::Env::new(ui.painter(), p, &icons, ui.input(|i| i.time));
@@ -863,6 +864,9 @@ pub struct Tag<'a> {
     /// Still loading: progress 0..1.
     pub loading: Option<f32>,
     pub picture: Picture<'a>,
+    /// The size of the chat bubble hanging under the plate, which moves with
+    /// it.
+    pub bubble: Option<Vec2>,
 }
 
 /// What a plate keeps of its avatar between two frames.
@@ -886,7 +890,7 @@ struct Entry {
     seen: f64,
     /// How far it is lifted off its avatar to keep clear of the plates
     /// around it (eased; negative: lowered), and where it would stand
-    /// without that, for `declutter`.
+    /// without that, relative to its anchor, for `declutter`.
     lift: f32,
     natural: Option<Rect>,
     /// Its geometry, kept while its state does not change.
@@ -930,7 +934,7 @@ pub struct Plates {
     waiting: Vec<Uuid>,
     /// Where each plate would stand on its avatar, nearest first, and how far
     /// `declutter` lifts it.
-    natural: Vec<Option<Rect>>,
+    natural: Vec<Option<declutter::Card>>,
     lifts: Vec<f32>,
     /// Preferences › Aurora › "Full plates for friends only".
     pub friends_only_full: bool,
@@ -1035,13 +1039,21 @@ impl Plates {
         // plates on top of each other slide apart (Firestorm: LLHUDNameTag::updateAll)
         let mut natural = std::mem::take(&mut self.natural);
         natural.clear();
-        natural.extend(tags.iter().rev().map(|t| self.entries.get(&t.id).and_then(|e| e.natural)));
+        // from the plates' sizes of the last frame, put on the anchors of this
+        // one: an avatar that moved is judged where it stands now
+        natural.extend(tags.iter().rev().map(|t| {
+            let rect = self.entries.get(&t.id).and_then(|e| e.natural)?;
+            Some(declutter::Card {
+                rect: rect.translate(t.anchor.to_vec2()),
+                bubble: t.bubble,
+            })
+        }));
         let pinned = hover.and_then(|id| {
             let nearest_first = tags.iter().rev().position(|t| t.id == id)?;
             Some((nearest_first, self.entries.get(&id)?.lift))
         });
         let mut lifts = std::mem::take(&mut self.lifts);
-        declutter::separate(&natural, pinned, &mut lifts);
+        declutter::separate(&natural, pinned, painter.clip_rect(), &mut lifts);
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.clear();
         for (i, ((tag, glass), level)) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()).enumerate() {
@@ -1142,11 +1154,12 @@ impl Plates {
             };
             aurora_render::world_label_at(painter.ctx(), Some(tag.at));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
-            // where it stands on its avatar, from the anchor and not from the
-            // pixel-rounded rectangle: that one would drift a fraction of a
-            // point each frame, and with it the way `declutter` pushes
+            // where it stands on its avatar, relative to the anchor and not
+            // from the pixel-rounded rectangle: that one would drift a
+            // fraction of a point each frame, and with it the way
+            // `declutter` pushes
             entry.natural = Some(Rect::from_min_size(
-                Pos2::new(rect.min.x, tag.anchor.y - rect.height()),
+                Pos2::new(rect.min.x - tag.anchor.x, -rect.height()),
                 rect.size(),
             ));
             placed(tag.id, rect, tag.at, slot);
