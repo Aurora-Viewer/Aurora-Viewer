@@ -8,9 +8,11 @@
 //   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h,
 //   llui/llscrollcontainer.cpp, llui/llscrollcontainer.h, llui/llslider.cpp,
 //   llui/llslider.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
-//   llui/lltabcontainer.cpp, llui/lltabcontainer.h
+//   llui/lltabcontainer.cpp, llui/lltabcontainer.h, llwindow/llwindowsdl.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (FS:KC, spinner key steps) and minerjr
+//     (FS:minerjr, FIRE-36603, full tab label as tooltip)
 //   [Second Life viewer] llui/llfolderviewitem.cpp
 //   [Firestorm] llui/llfolderviewitem.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
@@ -92,8 +94,8 @@ pub use pills::{
 };
 pub use text_field::text_field;
 pub use tracks::{
-    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, labelled_choice, paint_tile_button, track_button,
-    wide_button_track,
+    TRACK_INSET, TrackFace, TrackLit, button_track, help_tag, icon_track, icon_track_inline, labelled_choice, paint_tile_button,
+    track_button, wide_button_track,
 };
 pub use unread::{CountSize, UnreadCount, unread_count};
 pub use volume::{VolumeScale, perceptual_override, set_perceptual_volume, volume_slider, volume_slider_with};
@@ -121,8 +123,8 @@ pub(crate) fn pointer_over_ui(ctx: &egui::Context, pos: egui::Pos2) -> bool {
 /// the floor, a body taller than the room took the height egui's window
 /// had last frame, so a window squeezed once (the viewer's window made tiny,
 /// a tester's report of 2026-11-17) kept its small height for good.
-pub(crate) fn auto_height_body(room: f32) -> egui::ScrollArea {
-    egui::ScrollArea::vertical()
+pub(crate) fn auto_height_body(room: f32) -> crate::ui::scroll_area::ScrollArea {
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .auto_shrink([false, true])
@@ -466,7 +468,8 @@ impl WheelSteps {
 /// LLSpinCtrl::handleScrollWheel (indra/llui/llspinctrl.cpp) calls onDownBtn
 /// for a positive click count and onUpBtn for a negative one, and returns
 /// true so the panel does not also scroll. The Legacy Viewer negates the
-/// platform wheel (llwindowsdl2.cpp), so rolling it up raises the value.
+/// platform wheel (llwindowsdl.cpp, llwindowsdl2.cpp before Firestorm's SDL
+/// rename), so rolling it up raises the value.
 /// winit reports that roll as a positive delta.y. Each whole notch is scaled
 /// like onUpBtn. While the pointer stays on an enabled field the smoothed
 /// scroll is eaten, including the frames after the notch, so the build panel
@@ -1953,7 +1956,7 @@ impl<'a> Floater<'a> {
                     let room = (work.height() - above - BODY_CHROME).max(MIN_SCROLLED_BODY);
                     // exactly the room tall while it scrolls, not the
                     // smaller room a squeeze left (`auto_height_body`)
-                    let shown = egui::ScrollArea::vertical()
+                    let shown = crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("floater_body")
                         .max_height(room)
                         .min_scrolled_height(room)
@@ -2520,7 +2523,7 @@ const OUTSIDE_SLACK: f32 = 1.0;
 fn sized_body<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> egui::scroll_area::ScrollAreaOutput<R> {
     // (more room below, what is above staying where it is)
     ui.expand_to_include_y(ui.max_rect().bottom() + OUTSIDE_SLACK);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("floater_body")
         .auto_shrink([false, true])
         .show(ui, body)
@@ -3392,8 +3395,20 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
     *open = !*open;
     if !*open {
         forget_keyboard(ctx, id);
+        // the close itself, for a window whose closing does something
+        // (`take_toggled_closed`): a toggle opening it again before its
+        // next frame leaves no trace in its open flag
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(id).with(TOGGLED_CLOSED), true));
     }
     unminimize_quietly(ctx, id);
+}
+
+/// `toggle_floater` closed the floater `id` since the last call: true once,
+/// even when a later toggle opened it again (the toolbar button, the menu
+/// entry or a shortcut pressed twice between two frames).
+pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(TOGGLED_CLOSED)))
+        .unwrap_or(false)
 }
 
 /// The toolbar button of a floater the app opens itself (its opening loads
@@ -3569,6 +3584,10 @@ pub(crate) const EXPAND: &str = "expand";
 
 /// Temporary frame of a floater asked to close (`close_floater`).
 const CLOSE: &str = "close";
+
+/// Temporary flag of a floater closed by `toggle_floater`
+/// (`take_toggled_closed`).
+const TOGGLED_CLOSED: &str = "toggled_closed";
 
 /// Temporary flag of a floater shown by a button or a link (`show_floater`).
 const SHOWN: &str = "shown";
@@ -3747,17 +3766,11 @@ fn paint_title_button(ui: &egui::Ui, p: &Palette, icon: &str, resp: &egui::Respo
 /// at rest. The content stops where the drag that scrolls it leaves it, at
 /// the edge of the list (egui 0.37 lets it coast on and spring back past the
 /// edge). `ui/theme_guard.rs` keeps windows from setting another style.
+/// The width is Preferences › Accessibility › Scrolling's
+/// (`crate::scroll_bars`); Aurora's bar paints over the strip
+/// (`ui::scroll_area`).
 pub fn reserved_scroll_style() -> egui::style::ScrollStyle {
-    egui::style::ScrollStyle {
-        dormant_background_opacity: 0.2,
-        dormant_handle_opacity: 0.6,
-        kinetic: egui::style::KineticScrollStyle {
-            decay_time: 0.0,
-            rubber_band: false,
-            ..Default::default()
-        },
-        ..egui::style::ScrollStyle::solid()
-    }
+    crate::scroll_bars::style(&crate::scroll_bars::current())
 }
 
 /// The width left to the rows of a vertical scroll area opened next in `ui`
@@ -3884,15 +3897,23 @@ pub fn switch(ui: &mut egui::Ui, p: &Palette, on: &mut bool) -> egui::Response {
         resp.mark_changed();
     }
     let t = ui.ctx().animate_bool_responsive(resp.id, *on);
-    let track = if *on { p.violet } else { p.raised };
+    switch_face(ui, p, rect, KNOB, t, *on, true);
+    resp
+}
+
+/// The face of a `switch` in `rect`, its knob `knob` points wide at `t`
+/// (0 off, 1 on, animated by the caller), greyed out when not `enabled`:
+/// a compact switch inside a larger click target (the import window's
+/// Textures) draws the same track and knob.
+pub fn switch_face(ui: &egui::Ui, p: &Palette, rect: egui::Rect, knob: f32, t: f32, on: bool, enabled: bool) {
+    let fade = |colour: Color32| if enabled { colour } else { colour.gamma_multiply(0.4) };
     let radius = ui.visuals().window_corner_radius;
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, track);
+    painter.rect_filled(rect, radius, fade(if on { p.violet } else { p.raised }));
     let half = rect.height() / 2.0;
     let x = egui::lerp(rect.left() + half..=rect.right() - half, t);
-    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(KNOB));
-    painter.rect_filled(knob, inner_radius(ui.visuals()), if *on { p.on_accent } else { p.muted });
-    resp
+    let knob = egui::Rect::from_center_size(egui::pos2(x, rect.center().y), Vec2::splat(knob));
+    painter.rect_filled(knob, inner_radius(ui.visuals()), fade(if on { p.on_accent } else { p.muted }));
 }
 
 pub const TEXT_BUTTON_HEIGHT: f32 = 18.0;
@@ -4302,6 +4323,25 @@ fn segmented_track(
     disabled: &[Option<&str>],
     height: f32,
 ) -> bool {
+    segmented_pressed_track(ui, p, selected, options, disabled, height).0
+}
+
+/// `segmented` that also says which segment was activated this frame (by
+/// a click or the keyboard), the one already chosen included: a segment
+/// whose second press reopens its settings (the import window's Custom
+/// collision quality). Returns (selection changed, segment activated).
+pub fn segmented_pressed(ui: &mut egui::Ui, p: &Palette, selected: &mut usize, options: &[(&str, bool)]) -> (bool, Option<usize>) {
+    segmented_pressed_track(ui, p, selected, options, &[], SEGMENT_H)
+}
+
+fn segmented_pressed_track(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    selected: &mut usize,
+    options: &[(&str, bool)],
+    disabled: &[Option<&str>],
+    height: f32,
+) -> (bool, Option<usize>) {
     let galleys = segment_galleys(ui, options);
     let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + SEGMENT_PAD_X).collect();
     let size = Vec2::new(segmented_size(ui, options).x, height);
@@ -4335,6 +4375,7 @@ fn segmented_track(
         ui.painter().rect_filled(lit, inner_radius(ui.visuals()), face);
     }
     let mut changed = false;
+    let mut pressed = None;
     for (i, ((label, accent), galley)) in options.iter().zip(galleys).enumerate() {
         let rect = rects[i];
         let off = off(i);
@@ -4360,12 +4401,15 @@ fn segmented_track(
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, off.is_none(), sel, *label));
         if let Some(tip) = off {
             resp.on_hover_text(tip);
-        } else if resp.clicked() && !sel {
-            *selected = i;
-            changed = true;
+        } else if resp.clicked() {
+            pressed = Some(i);
+            if !sel {
+                *selected = i;
+                changed = true;
+            }
         }
     }
-    changed
+    (changed, pressed)
 }
 
 /// Where to paint a one-line galley so that its letters, from the baseline
@@ -4807,6 +4851,16 @@ pub enum ActionKind {
     /// A wash of the danger color with its text in it, full when hovered:
     /// a destructive action that stays in view among flat ones (Leave).
     SoftDanger,
+    /// A wash of the accent with its text in pale violet: an action that
+    /// leads its own area of a window whose one solid violet button is
+    /// elsewhere (the import window's Preview beside Calculate price).
+    SoftAccent,
+    /// A wash of the caution color with its text in it, lit when hovered:
+    /// the fix of a tip on its faint amber face (the import window's checks).
+    SoftCaution,
+    /// A wash of the live color (teal) with its icon in it, lit when
+    /// hovered: an action on a live preview's tile (Remove Preview).
+    SoftTeal,
 }
 
 /// Filled button with a Tabler icon before its label: every kind is a plain
@@ -5028,6 +5082,9 @@ fn action_button_inner(
         ActionKind::FlatDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger if hot => (p.danger.gamma_multiply(0.88), p.navy),
         ActionKind::SoftDanger => (p.danger.gamma_multiply(0.14), p.danger),
+        ActionKind::SoftAccent => (p.violet.gamma_multiply(if hot { 0.34 } else { 0.22 }), p.violet_pale),
+        ActionKind::SoftCaution => (p.amber.gamma_multiply(if hot { 0.30 } else { 0.18 }), p.amber),
+        ActionKind::SoftTeal => (p.teal.gamma_multiply(if hot { 0.24 } else { 0.10 }), p.teal),
         ActionKind::Flat | ActionKind::FlatDanger => (if hot { p.raised.lerp_to_gamma(p.ink, 0.16) } else { p.raised }, p.ink),
     };
     let fade = if enabled { 1.0 } else { 0.45 };
@@ -5035,7 +5092,17 @@ fn action_button_inner(
     ui.painter().rect_filled(rect, radius, fill.gamma_multiply(fade));
     // high contrast: the dark faces get the buttons' light border, white
     // when hovered (the accent's and the states' faces stand out already)
-    if p.high_contrast && matches!(kind, ActionKind::Flat | ActionKind::FlatDanger | ActionKind::SoftDanger) {
+    if p.high_contrast
+        && matches!(
+            kind,
+            ActionKind::Flat
+                | ActionKind::FlatDanger
+                | ActionKind::SoftDanger
+                | ActionKind::SoftAccent
+                | ActionKind::SoftCaution
+                | ActionKind::SoftTeal
+        )
+    {
         let edge = if hot { p.ink } else { p.muted_dim };
         ui.painter()
             .rect_stroke(rect, radius, Stroke::new(1.0, edge.gamma_multiply(fade)), egui::StrokeKind::Inside);

@@ -134,6 +134,11 @@ pub struct Prepared {
     pub installed: Vec<Uuid>,
     /// One of them was refused by the renderer.
     pub refused: bool,
+    /// A mesh's faces' two looks (by material index, then a plain white one
+    /// for a face without a material): `UPLOAD_LOOK`, what its upload gives
+    /// them (the diffuse colour, and the diffuse texture with "Include
+    /// textures"), and `FULL_LOOK`, the file's whole PBR material.
+    pub mesh_materials: Vec<Option<[(Uuid, PbrMaterial); 2]>>,
 }
 pub struct Mesh {
     pub id: Uuid,
@@ -164,9 +169,426 @@ impl Target {
         }
     }
 }
+/// A preview anchor sent whose placement was dropped (cancelled, its row
+/// gone, another placement armed): its prim still comes back, and must not
+/// complete a later placement.
+pub struct Unclaimed {
+    pub at: std::time::Instant,
+    pub scale: glam::Vec3,
+    /// Where it was placed (the world frame of `Created::position`).
+    pub point: glam::Vec3,
+    pub known: HashSet<Uuid>,
+}
+
+/// A prim flagged created-selected for us: its id, its local id (the
+/// region counts them up as it makes prims), its size and its place in the
+/// world frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Created {
+    pub id: Uuid,
+    pub local_id: u32,
+    pub scale: glam::Vec3,
+    pub position: glam::Vec3,
+}
+
+/// Whether a created prim can be the anchor cube sent with `scale` at
+/// `point` (`crate::build::created_fits`): a prim another Create click made
+/// elsewhere, or of another size, is not it.
+fn fits(prim: &Created, scale: glam::Vec3, point: Option<glam::Vec3>) -> bool {
+    crate::build::created_fits(prim.scale, prim.position, scale, point)
+}
+
+/// The anchor's prim, as `poll_local_rez` chooses it: `Rez::anchor_prim`,
+/// except a prim that an earlier request also fits, one the build tools
+/// stopped waiting for (`late`, `BuildTool::take_late`: the same size and
+/// place). The region answers in the order asked, so that prim is the
+/// earlier request's: it is claimed, so nothing takes it, and the anchor
+/// waits for its own (or gives up after its 15 s).
+pub fn anchor_target(rez: &Rez, claimed: &mut HashSet<Uuid>, created: &[Created], mut late: impl FnMut(&Created) -> bool) -> Option<Uuid> {
+    loop {
+        let id = rez.anchor_prim(claimed, created)?;
+        let prim = created.iter().find(|prim| prim.id == id)?;
+        if !late(prim) {
+            return Some(id);
+        }
+        log::info!("import: created prim {id} answers an earlier request, not the preview anchor");
+        claimed.insert(id);
+    }
+}
+
+/// The prims that answer dropped anchors, the oldest anchor first (the
+/// region answers in the order asked): each takes the first created prim of
+/// its size it did not know, in the order the region made them (its local
+/// ids count up; the object list's slots are reused in any order), into
+/// `claimed`; an anchor unanswered for 15 s (the build tools' wait) is
+/// forgotten. Returns how many prims were claimed. (No anchor is sent
+/// while an earlier prim is on its way, `BuildTool::creating`.)
+pub fn claim(unclaimed: &mut Vec<Unclaimed>, claimed: &mut HashSet<Uuid>, created: &[Created], now: std::time::Instant) -> usize {
+    unclaimed.retain(|anchor| now.saturating_duration_since(anchor.at).as_secs() < 15);
+    let mut created = created.to_vec();
+    created.sort_by_key(|prim| prim.local_id);
+    let before = unclaimed.len();
+    unclaimed.retain(|anchor| {
+        let found = created
+            .iter()
+            .find(|prim| !anchor.known.contains(&prim.id) && !claimed.contains(&prim.id) && fits(prim, anchor.scale, Some(anchor.point)));
+        match found {
+            Some(prim) => {
+                claimed.insert(prim.id);
+                false
+            }
+            None => true,
+        }
+    });
+    before - unclaimed.len()
+}
+
+impl Rez {
+    /// The anchor cube was sent now, of `scale`, to `point`: the prims
+    /// flagged created-selected until now (`known`) are not its own, those
+    /// that came while the pointer looked for its place included.
+    pub fn sent(&mut self, now: std::time::Instant, scale: glam::Vec3, point: glam::Vec3, known: HashSet<Uuid>) {
+        self.anchor = Some(Anchor::Sent(now));
+        self.scale = Some(scale);
+        self.point = Some(point);
+        self.known = known;
+    }
+
+    /// The anchor cube's prim among the created ones: a prim it did not
+    /// know, not claimed by a dropped anchor, of its size and where it was
+    /// placed; the first the region made.
+    pub fn anchor_prim(&self, claimed: &HashSet<Uuid>, created: &[Created]) -> Option<Uuid> {
+        let scale = self.scale?;
+        created
+            .iter()
+            .filter(|prim| !self.known.contains(&prim.id) && !claimed.contains(&prim.id) && fits(prim, scale, self.point))
+            .min_by_key(|prim| prim.local_id)
+            .map(|prim| prim.id)
+    }
+}
 pub struct Rez {
     pub entry: Uuid,
     pub known: HashSet<Uuid>,
+    /// A preview anchor (the dock's Preview): the next world
+    /// click places a plain cube, as a Create tool click, without the build
+    /// tools; the prim is then found by its create-selected flag.
+    pub anchor: Option<Anchor>,
+    /// The anchor cube's size as sent: the region's reply names no
+    /// request, so a prim another Create click made, arriving first with
+    /// the same flag, is told apart by its size and its place (`point`).
+    pub scale: Option<glam::Vec3>,
+    /// Where the anchor cube was placed, in the world frame.
+    pub point: Option<glam::Vec3>,
+}
+
+/// The root prims flagged created-selected for us now, where they stand in
+/// the world frame. FLAGS_CREATE_SELECTED is addressed to the creating
+/// client only (LLViewerObjectList::processObjectUpdate).
+pub fn created_prims(world: &crate::world::World) -> Vec<Created> {
+    world
+        .objects
+        .iter()
+        .map(|(_, object)| object)
+        .filter(|object| {
+            object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                && object.parent_id == 0
+                && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+        })
+        .map(|object| Created {
+            id: object.full_id,
+            local_id: object.key.local_id,
+            scale: object.scale,
+            position: world.region_offset(object.key.region).unwrap_or_default() + object.position,
+        })
+        .collect()
+}
+
+/// The prims flagged created-selected for us now: a new one is ours.
+pub fn created_known(world: &crate::world::World) -> HashSet<Uuid> {
+    world
+        .objects
+        .iter()
+        .filter(|(_, object)| object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0)
+        .map(|(_, object)| object.full_id)
+        .collect()
+}
+
+impl Imports {
+    /// The placement given up; an anchor already sent is remembered until
+    /// its prim answers, so that prim never completes a later placement.
+    pub fn drop_local_rez(&mut self) {
+        if let Some(rez) = self.local_rez.take()
+            && let (Some(Anchor::Sent(at)), Some(scale)) = (rez.anchor, rez.scale)
+        {
+            self.anchors_dropped.push(Unclaimed {
+                at,
+                scale,
+                point: rez.point.unwrap_or(glam::Vec3::NAN),
+                known: rez.known,
+            });
+        }
+    }
+
+    /// The size of the mesh an armed preview anchor will carry, as it is
+    /// uploaded (the model's size times the window's scale; the whole
+    /// scene's for a scene preview): the anchor's cube takes it, so the
+    /// mesh, which fills its prim, keeps its proportions (human report,
+    /// 2026-12-04: a cube stretched it). A scene's size is the one its
+    /// current preparation gave: a size kept from before a reload with
+    /// other bounds is not used, and the click waits (`send_anchor`).
+    pub fn anchor_size(&self) -> Option<glam::Vec3> {
+        let rez = self.local_rez.as_ref()?;
+        rez.anchor?;
+        let entry = self.entries.iter().find(|entry| entry.id == rez.entry)?;
+        if entry.local_scene {
+            return entry
+                .local_scene_size
+                .filter(|_| entry.local_published && entry.local_generation == entry.preview_generation);
+        }
+        let Some(Source::Mesh(draft)) = &entry.source else { return None };
+        // `local_model` is the instance chosen in the list, not its model
+        draft
+            .scene
+            .instances
+            .get(entry.local_model)
+            .map(|i| i.transform.to_scale_rotation_translation().0.abs() * draft.options.scale)
+    }
+
+    /// The local mesh an armed preview anchor will carry: what the
+    /// placement hologram draws in place of the cube.
+    pub fn anchor_mesh(&self) -> Option<Uuid> {
+        if !self.anchor_armed() {
+            return None;
+        }
+        let rez = self.local_rez.as_ref()?;
+        let entry = self.entries.iter().find(|entry| entry.id == rez.entry)?;
+        let target = Target {
+            entry: entry.id,
+            model: instance_model(entry),
+            use_scale: entry.local_use_scale,
+            scene: entry.local_scene,
+        };
+        target.mesh(entry).map(|(asset, _)| asset)
+    }
+
+    /// Whether the next world click places a preview anchor: only while the
+    /// import window is open. Closed by a shortcut before its close is run
+    /// (Ctrl+U), the click is the world's again; an anchor already sent is
+    /// still followed (`poll_rez`).
+    pub fn anchor_armed(&self) -> bool {
+        self.open && self.local_rez.as_ref().is_some_and(|rez| rez.anchor == Some(Anchor::Armed))
+    }
+
+    /// The armed preview anchor's click on `point` of the Create tool's
+    /// surface (`App::place_preview_anchor`): a plain cube of `size`, sent
+    /// as a Create tool click. Not while a prim asked before is on its way
+    /// (`BuildTool::creating`), nor where a request the region may still
+    /// answer could make a prim of its size (`BuildTool::late_near`): the
+    /// region names no request, so that prim could be taken for the
+    /// anchor's. The rez then waits for its prim, with the prims known at
+    /// the send. True when the ObjectAdd went out (to flush).
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_anchor(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        size: Option<glam::Vec3>,
+        point: glam::Vec3,
+        target: Option<usize>,
+        cursor: (f32, f32),
+        now: Instant,
+    ) -> bool {
+        // the mesh's own size, once its preparation has given it: a cube of
+        // another size would be sent, and the mesh fitted down into it
+        let Some(size) = size else {
+            self.message = aurora_i18n::tr!("import-try-anchor-preparing").into();
+            return false;
+        };
+        let size = Some(size);
+        // the size the ObjectAdd carries (BuildTool::place)
+        let settings = crate::build::BuildTool::anchor_settings(s, size);
+        let scale = world.prim_limits().clamp3(glam::Vec3::from_array(settings.new_prim_size));
+        let waiting = aurora_i18n::tr!("import-try-anchor-wait");
+        if build.creating(now) || build.late_near(scale, point, now) {
+            self.message = waiting.into();
+            return false;
+        }
+        // a prim asked here long ago could still come: placed only once the
+        // person clicks there again (`BuildTool::late_unsure_near`)
+        let unsure = aurora_i18n::tr!("import-try-anchor-unsure");
+        if build.late_unsure_near(scale, point, now) {
+            let confirmed = self.anchor_confirm.is_some_and(|(at, place)| {
+                now.saturating_duration_since(at) < ANCHOR_CONFIRM && place.distance(point) <= scale.length() + 1.0
+            });
+            if !confirmed {
+                self.anchor_confirm = Some((now, point));
+                self.message = unsure.into();
+                return false;
+            }
+        }
+        let confirmed = self.anchor_confirm.take().is_some();
+        if self.message == waiting || self.message == unsure || self.message == aurora_i18n::tr!("import-try-anchor-preparing") {
+            self.message.clear();
+        }
+        log::info!("import: preview anchor placed at {point:?}");
+        if !build.place_anchor(world, s, size, Some(point), target, cursor) {
+            return false;
+        }
+        // the person said to place it over the late requests there: they no
+        // longer hold this place (only once the anchor really went out)
+        if confirmed {
+            build.forget_late_near(scale, point);
+        }
+        let known = created_known(world);
+        if let Some(rez) = self.local_rez.as_mut() {
+            rez.sent(now, scale, point, known);
+        }
+        true
+    }
+
+    /// What the app runs each frame (`App::poll_local_rez`): `poll_rez`,
+    /// then the prim found takes the row's preview. The row is returned,
+    /// for the app to publish it.
+    pub fn place_rez(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        escape: bool,
+        now: std::time::Instant,
+    ) -> Option<Uuid> {
+        let (pending, target) = self.poll_rez(build, world, s, escape, now)?;
+        self.target_local(pending.entry, target, &[], true);
+        Some(pending.entry)
+    }
+
+    /// The rez on its way, each frame (`App::poll_local_rez`), after the
+    /// build tools' update: the prims of dropped anchors are claimed first
+    /// (`BuildTool::claim_dropped`), then the rez's own prim is looked for:
+    /// a preview anchor's by its size and place (`BuildTool::anchor_target`;
+    /// with the tools closed it is not selected), else the selected prim a
+    /// Create tool click made. Returns the rez and its prim once found; an
+    /// anchor's prim takes the new objects' look. An armed pointer is put
+    /// back by Escape (`escape`) or by opening the build tools; an anchor
+    /// with no prim after 15 s was refused by the region, as the build tools
+    /// stop waiting then.
+    pub fn poll_rez(
+        &mut self,
+        build: &mut crate::build::BuildTool,
+        world: &mut crate::world::World,
+        s: &crate::build::BuildSettings,
+        escape: bool,
+        now: Instant,
+    ) -> Option<(Rez, Uuid)> {
+        // the anchors' places follow the world frame across a teleport or a
+        // crossing; a logout ends their wait
+        match crate::build::follow_origin(&mut self.anchor_frame, world.main_origin()) {
+            crate::build::FrameMove::Same => {}
+            crate::build::FrameMove::Moved(shift) => {
+                for dropped in &mut self.anchors_dropped {
+                    dropped.point += shift;
+                }
+                if let Some(point) = self.local_rez.as_mut().and_then(|rez| rez.point.as_mut()) {
+                    *point += shift;
+                }
+                if let Some((_, point)) = self.anchor_confirm.as_mut() {
+                    *point += shift;
+                }
+            }
+            crate::build::FrameMove::Gone => {
+                self.anchors_dropped.clear();
+                self.anchor_confirm = None;
+                if self
+                    .local_rez
+                    .as_ref()
+                    .is_some_and(|rez| matches!(rez.anchor, Some(Anchor::Sent(_))))
+                {
+                    self.local_rez = None;
+                }
+            }
+        }
+        // a copy or a rez asked while the anchor was on its way: given up,
+        // nothing tells its prim from theirs (`BuildTool::expect_copies`)
+        if build.take_anchor_abandoned() {
+            self.anchors_dropped.clear();
+            if self
+                .local_rez
+                .as_ref()
+                .is_some_and(|rez| matches!(rez.anchor, Some(Anchor::Sent(_))))
+            {
+                self.local_rez = None;
+                self.message = aurora_i18n::tr!("import-try-anchor-overlap").into();
+            }
+        }
+        if !self.anchors_dropped.is_empty() {
+            let created = created_prims(world);
+            build.claim_dropped(&mut self.anchors_dropped, &mut self.anchors_claimed, &created, now);
+        }
+        let pending = self.local_rez.as_ref()?;
+        if self.entries.iter().all(|e| e.id != pending.entry) {
+            self.drop_local_rez();
+            return None;
+        }
+        if pending.anchor == Some(Anchor::Armed) {
+            if build.open || escape {
+                self.local_rez = None;
+            }
+            return None;
+        }
+        let target = if pending.anchor.is_some() {
+            let created = created_prims(world);
+            build.anchor_target(pending, &mut self.anchors_claimed, &created, now)
+        } else {
+            build
+                .selection
+                .iter()
+                .filter_map(|key| world.objects.index_of(key))
+                .filter_map(|index| world.objects.get(index))
+                .find(|object| {
+                    object.pcode == aurora_prim::params::LL_PCODE_VOLUME
+                        && object.owner_id == world.agent_id
+                        && object.parent_id == 0
+                        && object.update_flags & crate::build::FLAGS_CREATE_SELECTED != 0
+                        && !pending.known.contains(&object.full_id)
+                        && !self.anchors_claimed.contains(&object.full_id)
+                })
+                .map(|object| object.full_id)
+        };
+        let Some(target) = target else {
+            match pending.anchor {
+                Some(Anchor::Sent(at)) if now.saturating_duration_since(at).as_secs() >= 15 => {
+                    self.local_rez = None;
+                    self.message = aurora_i18n::tr!("import-try-anchor-failed").into();
+                }
+                Some(_) => {}
+                None if !build.open || build.tool != crate::build::Tool::Create => {
+                    self.local_rez = None;
+                    self.message.clear();
+                }
+                None => {}
+            }
+            return None;
+        };
+        let pending = self.local_rez.take()?;
+        if pending.anchor.is_some()
+            && let Some(index) = world.objects.index_of_uuid(&target)
+        {
+            let at = world.objects.get(index).map(|object| object.position);
+            log::info!("import: preview anchor {target} created at {at:?}");
+            build.apply_anchor_defaults(world, index, s);
+        }
+        Some((pending, target))
+    }
+}
+
+/// Where a preview anchor stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Anchor {
+    /// The pointer is ready: the next click in the world places it.
+    Armed,
+    /// Placed: the region's prim is awaited since then.
+    Sent(std::time::Instant),
 }
 
 #[derive(Default)]
@@ -231,6 +653,14 @@ impl Imports {
         self.save_local_registry(true);
     }
 }
+/// The model of the instance a row's preview shows (`Entry::local_model`
+/// is the instance chosen in the list, several of which can share a model).
+pub fn instance_model(entry: &Entry) -> usize {
+    match &entry.source {
+        Some(Source::Mesh(draft)) => draft.scene.instances.get(entry.local_model).map_or(0, |instance| instance.model),
+        _ => 0,
+    }
+}
 pub type Stamp = Vec<(PathBuf, Option<(SystemTime, u64)>)>;
 pub fn stamp(paths: &[PathBuf]) -> Stamp {
     paths
@@ -244,6 +674,38 @@ pub fn stamp(paths: &[PathBuf]) -> Stamp {
             )
         })
         .collect()
+}
+/// How long before a read a file must have been saved for its stamp taken
+/// after the read to stand for the version read: file times can be coarse
+/// (two seconds on FAT), and a save can still be landing.
+const SETTLED: Duration = Duration::from_secs(2);
+/// Stamps taken after a read that began at `started`, of files that had no
+/// stamp before it (found while reading: a mesh's textures, a glTF's
+/// buffers, a document's maps). A file last saved well before the read is
+/// the version read; one saved since may have changed during the read, so
+/// it has no stamp and is loaded again at the next check.
+pub fn stamp_since(paths: &[PathBuf], started: SystemTime) -> Stamp {
+    stamp(paths)
+        .into_iter()
+        .map(|(path, value)| {
+            let settled = value.filter(|(modified, _)| modified.checked_add(SETTLED).is_some_and(|settled| settled <= started));
+            (path, settled)
+        })
+        .collect()
+}
+/// The stamps of two sets of reads together: a file both read with
+/// different stamps is held in an older version by one of them, so it has
+/// no stamp and is loaded again at the next check.
+pub fn merge(first: &Stamp, second: &Stamp) -> Stamp {
+    let mut merged = first.clone();
+    for (path, value) in second {
+        match merged.iter_mut().find(|(seen, _)| seen == path) {
+            Some((_, kept)) if kept != value => *kept = None,
+            Some(_) => {}
+            None => merged.push((path.clone(), *value)),
+        }
+    }
+    merged
 }
 /// Reloads of a changed file that may fail in a row before the watch gives
 /// up until the file changes again (LL_LOCAL_UPDATE_RETRIES,
@@ -266,11 +728,31 @@ pub struct Watch {
     pub auto: bool,
 }
 impl Watch {
-    pub fn new(mut paths: Vec<PathBuf>) -> Self {
+    /// Moved to another entry (Add to the upload, and back): a check
+    /// running for the old one is answered to it, so the new owner checks
+    /// again now, from the same stamp.
+    pub fn moved(mut self) -> Self {
+        self.pending = false;
+        self.next = Instant::now();
+        self
+    }
+    /// A watch over `paths` whose stamps are those `known` has for them
+    /// (the stamps of their read): a file with none gets none, so the first
+    /// check loads it again. Asks nothing of the disk, so it is built on the
+    /// frame loop too: a folder on a network share can take seconds to
+    /// answer.
+    pub fn new(mut paths: Vec<PathBuf>, known: &Stamp) -> Self {
         paths.sort();
         paths.dedup();
+        let stamp = paths
+            .iter()
+            .map(|path| {
+                let seen = known.iter().find(|(seen, _)| seen == path).and_then(|(_, value)| *value);
+                (path.clone(), seen)
+            })
+            .collect();
         Self {
-            stamp: stamp(&paths),
+            stamp,
             paths,
             next: Instant::now() + Duration::from_secs(3),
             pending: false,
@@ -278,17 +760,36 @@ impl Watch {
             auto: false,
         }
     }
-    /// After a successful reload: the stamp seen when the change was noticed
-    /// (`seen`) replaces the one taken after the files were read, path by
-    /// path, so a write that landed during the read is reloaded at the next
-    /// check instead of being taken as already loaded.
-    pub fn reloaded(&mut self, seen: &Stamp) {
+    /// For a watch rebuilt over the files a row reads now: a stamp describes
+    /// a read, never a later save. A file keeps its stamp in `kept` (the
+    /// one the watch noticed, or one taken before its read); a file with no
+    /// such stamp gets none, so the next check loads it again. Its stamp now
+    /// could be of a save the read never saw, even one with an older time.
+    /// The read succeeded: its retries start over.
+    pub fn baseline(&mut self, kept: &Stamp) {
         for (path, value) in &mut self.stamp {
-            if let Some((_, before)) = seen.iter().find(|(seen, _)| seen == path) {
-                *value = *before;
-            }
+            *value = kept.iter().find(|(seen, _)| seen == path).and_then(|(_, before)| *before);
         }
         self.failures = 0;
+    }
+    /// A watch stamped from the disk now, as a test sets the scene up.
+    #[cfg(test)]
+    pub fn stamped(paths: Vec<PathBuf>) -> Self {
+        let now = stamp(&paths);
+        Self::new(paths, &now)
+    }
+    /// A local preview's watch over one more file (a map set from a file),
+    /// read with `read` (its stamp from before its read, or the one its
+    /// own row holds): a file the watch already has with another stamp is
+    /// held in two versions and is loaded again (`merge`); the entry's
+    /// `read_stamp` takes the new one. Nothing is asked of the disk.
+    /// `watch` and `read_stamp` are the entry's.
+    pub fn add(watch: &mut Option<Self>, read_stamp: &mut Stamp, path: PathBuf, read: &Stamp) {
+        let (mut paths, known) = watch.take().map_or_else(Default::default, |watch| (watch.paths, watch.stamp));
+        paths.push(path);
+        read_stamp.retain(|(seen, _)| !read.iter().any(|(new, _)| new == seen));
+        read_stamp.extend(read.iter().cloned());
+        *watch = Some(Self::new(paths, &merge(&known, read)));
     }
     /// After a failed reload: true while the next check should try again.
     /// The last stamp tried is forgotten so that the unchanged file still
@@ -319,6 +820,7 @@ fn prepare(
         scene_size: None,
         installed: Vec::new(),
         refused: false,
+        mesh_materials: Vec::new(),
     };
     let mut textures = Vec::new();
     match source {
@@ -335,8 +837,9 @@ fn prepare(
                 if let Some(image) = image
                     && image.asset.is_none()
                 {
-                    ids[slot] = Some(image.key);
-                    textures.push((image.key, image.pixels.clone()));
+                    let texture = image.local_key(options);
+                    ids[slot] = Some(texture);
+                    textures.push((texture, image.pixels.clone()));
                 }
             }
             value.base_color_texture = ids[0];
@@ -389,6 +892,76 @@ fn prepare(
                     skin,
                 });
             }
+            // the faces' looks (human request, 2026-12-04: the preview showed
+            // the prim's plywood, and asked for a switch between the two):
+            // what `mesh::upload_body` sends, LLModel's diffuse colour and its
+            // diffuse texture with "Include textures"
+            // (LLModelPreview::mFMP->childGetValue("upload_textures")); and
+            // the file's whole material, as once its materials are uploaded
+            // and applied too. A plain white face last, for a face whose
+            // material is missing ("diffuse_color" [1, 1, 1, 1] without
+            // "image")
+            let used = draft.scene.used_materials();
+            let plain = aurora_assets::import_mesh::Material {
+                name: String::new(),
+                value: PbrMaterial::default(),
+                images: [None; 4],
+            };
+            for (index, material) in draft.scene.materials.iter().chain(std::iter::once(&plain)).enumerate() {
+                if index < draft.scene.materials.len() && !used.contains(&index) {
+                    prepared.mesh_materials.push(None);
+                    continue;
+                }
+                // a file's own image needs the GPU staging pool: without it
+                // (no graphics yet) the face keeps its colour alone
+                let mut image = |slot: usize| {
+                    let image = material.images[slot]
+                        .and_then(|i| draft.images.get(&i))
+                        .filter(|image| image.asset.is_some() || pool.is_some())?;
+                    let texture = image.local_key(options);
+                    if image.asset.is_none() {
+                        textures.push((texture, image.pixels.clone()));
+                    }
+                    Some(image.asset.unwrap_or(texture))
+                };
+                let upload = PbrMaterial {
+                    base_color_factor: material.value.base_color_factor,
+                    base_color_texture: if draft.options.textures { image(0) } else { None },
+                    // an uploaded face is a plain diffuse one: not the glTF
+                    // default's full metal
+                    metallic_factor: 0.0,
+                    ..PbrMaterial::default()
+                };
+                // the parsers' "Default" for a face without a material (and
+                // our plain face) is glTF's full metal: a plain face instead
+                let metallic_factor = if material.value == PbrMaterial::default() {
+                    0.0
+                } else {
+                    material.value.metallic_factor
+                };
+                let full = PbrMaterial {
+                    metallic_factor,
+                    base_color_texture: image(0).or(material.value.base_color_texture),
+                    normal_texture: image(1).or(material.value.normal_texture),
+                    metallic_roughness_texture: image(2).or(material.value.metallic_roughness_texture),
+                    emissive_texture: image(3).or(material.value.emissive_texture),
+                    ..material.value.clone()
+                };
+                let look = |kind: &[u8], value: PbrMaterial| {
+                    let mut hash = Sha256::new();
+                    hash.update(id.as_bytes());
+                    hash.update(generation.to_le_bytes());
+                    hash.update(kind);
+                    hash.update(index.to_le_bytes());
+                    let digest = hash.finalize();
+                    let mut bytes = [0u8; 16];
+                    bytes.copy_from_slice(&digest[..16]);
+                    (Uuid::from_bytes(bytes), value)
+                };
+                prepared
+                    .mesh_materials
+                    .push(Some([look(b"local-material", upload), look(b"local-material-full", full)]));
+            }
             if scene::supported(draft) {
                 let (lods, size) = scene::assemble(draft, &models).map_err(|e| e.to_string())?;
                 let data = encode::local_asset(&lods).map_err(|e| e.to_string())?;
@@ -438,6 +1011,70 @@ fn prepare(
     }
     Ok(prepared)
 }
+/// How long a click placing the preview where an earlier prim could still
+/// come waits for the click that confirms it (`Imports::send_anchor`).
+pub const ANCHOR_CONFIRM: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The faces' looks of a local mesh (`Prepared::mesh_materials`): what its
+/// upload gives them, and the file's whole material.
+pub const UPLOAD_LOOK: usize = 0;
+pub const FULL_LOOK: usize = 1;
+
+impl Entry {
+    /// A new revision's face looks (`Prepared::mesh_materials`) in place of
+    /// the last one's.
+    pub fn install_mesh_materials(
+        &mut self,
+        looks: Vec<Option<[(Uuid, PbrMaterial); 2]>>,
+        materials: &mut crate::scene::meshes::MaterialStreamer,
+    ) {
+        for id in self.local_mesh_materials.drain(..).flatten().flatten() {
+            materials.remove_local(&id);
+        }
+        for look in looks {
+            self.local_mesh_materials.push(look.map(|pair| {
+                pair.map(|(id, value)| {
+                    materials.insert(id, value);
+                    id
+                })
+            }));
+        }
+    }
+}
+
+/// Each face's look on a prim that shows a local mesh, the one the row
+/// chose (`Entry::full_look`) of `Entry::local_mesh_materials`: the faces of
+/// one model, or of every instance in turn for a scene assembly
+/// (`scene::assemble`'s order).
+pub fn face_looks(entry: &Entry, model: Option<usize>) -> Option<Arc<[Option<Uuid>]>> {
+    let Some(Source::Mesh(draft)) = &entry.source else { return None };
+    if entry.local_mesh_materials.is_empty() {
+        return None;
+    }
+    let instances: Vec<_> = match model {
+        Some(model) => draft.scene.instances.iter().find(|i| i.model == model).into_iter().collect(),
+        None => draft.scene.instances.iter().collect(),
+    };
+    let looks: Arc<[Option<Uuid>]> = instances
+        .into_iter()
+        .filter_map(|instance| Some((instance, draft.scene.models.get(instance.model)?)))
+        .flat_map(|(instance, model)| {
+            model.faces.iter().enumerate().map(|(slot, face)| {
+                let index = *instance.materials.get(slot).unwrap_or(&face.material);
+                // past the scene's materials: the plain face, last
+                let look = if entry.full_look { FULL_LOOK } else { UPLOAD_LOOK };
+                entry
+                    .local_mesh_materials
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| entry.local_mesh_materials.last().copied().flatten())
+                    .map(|pair| pair[look])
+            })
+        })
+        .collect();
+    (!looks.is_empty()).then_some(looks)
+}
 impl Imports {
     pub fn target_local(&mut self, entry_id: Uuid, object: Uuid, faces: &[u8], use_scale: bool) {
         use crate::world::objects::LocalAppearance;
@@ -450,7 +1087,7 @@ impl Imports {
                     object,
                     Target {
                         entry: entry_id,
-                        model: draft.scene.instances.get(entry.local_model).map_or(0, |instance| instance.model),
+                        model: instance_model(entry),
                         use_scale,
                         scene: entry.local_scene && scene::supported(draft),
                     },
@@ -596,7 +1233,12 @@ impl Imports {
     }
     /// Mesh assets are CPU data, so installing them must not depend on the
     /// graphics handle temporarily owned by App::frame during UI callbacks.
-    pub fn install_local_meshes(&mut self, meshes: &mut crate::scene::meshes::MeshStreamer, jobs: &crate::scene::jobs::Jobs) -> bool {
+    pub fn install_local_meshes(
+        &mut self,
+        meshes: &mut crate::scene::meshes::MeshStreamer,
+        materials: &mut crate::scene::meshes::MaterialStreamer,
+        jobs: &crate::scene::jobs::Jobs,
+    ) -> bool {
         if self.local_uploads.is_empty() {
             return false;
         }
@@ -620,6 +1262,7 @@ impl Imports {
                 meshes.remove_local(&id);
             }
             entry.local_scene_size = prepared.scene_size;
+            entry.install_mesh_materials(prepared.mesh_materials, materials);
             for mesh in prepared.meshes {
                 entry.local_mesh_ids.push(mesh.id);
                 meshes.insert_local(mesh.id, mesh.data, mesh.header, mesh.skin);
@@ -721,6 +1364,230 @@ mod tests {
         assert_eq!(data.len(), *width as usize * *height as usize * 4);
         assert!(texture.texels.ready());
         assert!(prepared.images.contains_key(&id));
+    }
+
+    /// One file's map in two rows: prepared alike, they share one texture;
+    /// limited otherwise, each has its own, so a second row never draws
+    /// over the first one's preview.
+    #[test]
+    fn a_map_limited_otherwise_has_its_own_local_texture() {
+        let map = LocalImage {
+            path: None,
+            key: Uuid::new_v4(),
+            name: "diffuse".into(),
+            pixels: crate::imports::tests::image(64, 64),
+            asset: None,
+            empty_alpha: false,
+            from_group: false,
+        };
+        let material = |max: u32| {
+            let source = Source::Material {
+                value: PbrMaterial::default(),
+                images: Box::new([Some(map.clone()), None, None, None]),
+            };
+            let options = import_texture::Options {
+                max_width: max,
+                max_height: max,
+                ..Default::default()
+            };
+            let prepared = prepare(Uuid::new_v4(), 1, &source, options, None).expect("prepared");
+            let id = prepared.material.and_then(|m| m.base_color_texture).expect("the map");
+            assert_eq!(prepared.textures.iter().map(|t| t.id).collect::<Vec<_>>(), vec![id]);
+            id
+        };
+        assert_ne!(material(32), material(64), "32 px and 64 px are two textures");
+        assert_eq!(material(64), material(128), "both keep 64 px: one texture");
+    }
+
+    #[test]
+    fn a_local_mesh_carries_the_colours_and_textures_its_upload_gives_its_faces() {
+        let mut draft = super::super::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        let used = scene.used_materials();
+        let first = *used.first().expect("a used material");
+        scene.materials[first].value.base_color_factor = [0.8, 0.2, 0.1, 1.0];
+        let asset = Uuid::new_v4();
+        scene.materials[first].images[0] = Some(7);
+        draft.images.insert(
+            7,
+            LocalImage {
+                path: None,
+                key: Uuid::new_v4(),
+                name: "diffuse".into(),
+                pixels: super::super::tests::image(4, 4),
+                // an inventory texture: nothing to stage, so no pool needed
+                asset: Some(asset),
+                empty_alpha: false,
+                from_group: false,
+            },
+        );
+        let id = Uuid::new_v4();
+        let look = |draft: &super::super::mesh::Draft| {
+            let prepared = prepare(id, 1, &Source::Mesh(Box::new(draft.clone())), Default::default(), None).expect("prepared");
+            prepared.mesh_materials[first].clone().expect("a used material has a look")[UPLOAD_LOOK]
+                .1
+                .clone()
+        };
+        draft.options.textures = true;
+        let material = look(&draft);
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0], "the diffuse colour");
+        assert_eq!(
+            material.base_color_texture,
+            Some(asset),
+            "the diffuse texture with Include textures"
+        );
+        draft.options.textures = false;
+        let material = look(&draft);
+        assert_eq!(
+            material.base_color_texture, None,
+            "no texture without Include textures, as the upload"
+        );
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0]);
+        // the file's own image, with no staging pool (no graphics): the
+        // colour alone, and the mesh is still shown
+        draft.options.textures = true;
+        if let Some(image) = draft.images.get_mut(&7) {
+            image.asset = None;
+        }
+        let material = look(&draft);
+        assert_eq!(material.base_color_texture, None);
+        assert_eq!(material.base_color_factor, [0.8, 0.2, 0.1, 1.0]);
+    }
+
+    #[test]
+    fn the_full_look_carries_every_map_of_the_file_whatever_include_textures_says() {
+        let mut draft = super::super::tests::mesh_fixture();
+        let scene = Arc::make_mut(&mut draft.scene);
+        let first = *scene.used_materials().first().expect("a used material");
+        let material = &mut scene.materials[first];
+        material.value.metallic_factor = 0.3;
+        material.value.roughness_factor = 0.6;
+        material.value.emissive_factor = [0.1, 0.2, 0.3];
+        material.value.double_sided = true;
+        let assets: Vec<Uuid> = (0..4).map(|_| Uuid::new_v4()).collect();
+        for (slot, asset) in assets.iter().enumerate() {
+            material.images[slot] = Some(10 + slot);
+            draft.images.insert(
+                10 + slot,
+                LocalImage {
+                    path: None,
+                    key: Uuid::new_v4(),
+                    name: format!("map {slot}"),
+                    pixels: super::super::tests::image(4, 4),
+                    asset: Some(*asset),
+                    empty_alpha: false,
+                    from_group: false,
+                },
+            );
+        }
+        draft.options.textures = false;
+        let prepared = prepare(Uuid::new_v4(), 1, &Source::Mesh(Box::new(draft)), Default::default(), None).expect("prepared");
+        let [(upload_id, upload), (full_id, full)] = prepared.mesh_materials[first].clone().expect("both looks");
+        assert_ne!(upload_id, full_id);
+        assert_eq!(upload.base_color_texture, None, "the upload's look follows Include textures");
+        assert_eq!(upload.normal_texture, None, "and keeps the diffuse alone");
+        assert_eq!(
+            [
+                full.base_color_texture,
+                full.normal_texture,
+                full.metallic_roughness_texture,
+                full.emissive_texture
+            ],
+            [Some(assets[0]), Some(assets[1]), Some(assets[2]), Some(assets[3])]
+        );
+        assert_eq!((full.metallic_factor, full.roughness_factor), (0.3, 0.6));
+        assert_eq!(full.emissive_factor, [0.1, 0.2, 0.3]);
+        assert!(full.double_sided);
+    }
+
+    #[test]
+    fn a_face_takes_its_instance_material_on_one_model_and_on_a_scene() {
+        let draft = super::super::tests::mesh_fixture();
+        let faces: usize = draft.scene.instances.iter().map(|i| draft.scene.models[i.model].faces.len()).sum();
+        let looks: Vec<_> = (0..draft.scene.materials.len())
+            .map(|_| Some([Uuid::new_v4(), Uuid::new_v4()]))
+            .collect();
+        let instance = &draft.scene.instances[0];
+        let first = draft.scene.models[instance.model].faces[0].material;
+        let pair = looks[*instance.materials.first().unwrap_or(&first)].expect("a look");
+        let expected = Some(pair[FULL_LOOK]);
+        let mut entry = Entry::new(
+            PathBuf::from("box.dae"),
+            Ok(Source::Mesh(Box::new(draft.clone()))),
+            Default::default(),
+        );
+        assert_eq!(
+            face_looks(&entry, Some(instance.model)),
+            None,
+            "not published yet: the prim's own look"
+        );
+        entry.local_mesh_materials = looks;
+        let one = face_looks(&entry, Some(instance.model)).expect("one model");
+        assert_eq!(one.len(), draft.scene.models[instance.model].faces.len());
+        assert_eq!(one[0], expected);
+        let scene = face_looks(&entry, None).expect("a scene");
+        assert_eq!(scene.len(), faces, "every instance's faces, in turn");
+        assert_eq!(scene[0], expected);
+        entry.full_look = false;
+        let upload = face_looks(&entry, None).expect("a scene");
+        assert_eq!(upload[0], Some(pair[UPLOAD_LOOK]), "the switch picks the upload's look");
+        // a file without materials: every face is the plain one
+        let mut bare = draft.clone();
+        let scene = Arc::make_mut(&mut bare.scene);
+        scene.materials.clear();
+        for instance in &mut scene.instances {
+            instance.materials.clear();
+        }
+        let id = Uuid::new_v4();
+        let prepared = prepare(id, 1, &Source::Mesh(Box::new(bare.clone())), Default::default(), None).expect("prepared");
+        let plain = prepared.mesh_materials.last().cloned().flatten().expect("the plain face");
+        assert_eq!(prepared.mesh_materials.len(), 1);
+        for (_, value) in &plain {
+            assert_eq!(
+                (value.base_color_factor, value.base_color_texture, value.metallic_factor),
+                ([1.0; 4], None, 0.0),
+                "white, untextured, not metal, in both looks"
+            );
+        }
+        let mut entry = Entry::new(PathBuf::from("bare.dae"), Ok(Source::Mesh(Box::new(bare))), Default::default());
+        let full = plain[FULL_LOOK].0;
+        entry.local_mesh_materials = vec![Some(plain.map(|(id, _)| id))];
+        let looks = face_looks(&entry, None).expect("a scene");
+        assert!(looks.iter().all(|look| *look == Some(full)), "not the prim's plywood");
+    }
+
+    #[test]
+    fn a_local_mesh_face_shows_its_own_look_under_what_is_dropped_on_the_prim() {
+        let cube = &crate::build::shapes::shapes()[0];
+        let update = crate::demo::build_rez(&aurora_net::build::NewPrim {
+            handle: 1,
+            group_id: Uuid::nil(),
+            pcode: aurora_prim::params::LL_PCODE_VOLUME,
+            material: 3,
+            add_flags: 0,
+            shape: cube.raw(),
+            ray_start: glam::Vec3::ZERO,
+            ray_end: glam::Vec3::X,
+            ray_target: Uuid::nil(),
+            ray_end_is_intersection: false,
+            bypass_raycast: true,
+            scale: glam::Vec3::splat(0.5),
+            rotation: cube.rotation(),
+            state: 0,
+        });
+        let mut object = crate::world::objects::Object::from_update(1, update);
+        let look = Uuid::new_v4();
+        object.render.local_mesh_materials = Some(vec![Some(look), None].into());
+        assert_eq!(object.visual_material(0), None, "no local mesh shown: the prim's own");
+        object.render.local_volume = Some(Box::new(object.volume));
+        assert_eq!(object.visual_material(0), Some(look));
+        assert_eq!(object.visual_material(1), None, "a face without a look keeps the prim's");
+        let dropped = Uuid::new_v4();
+        object
+            .render
+            .local_appearance
+            .insert(Some(0), crate::world::objects::LocalAppearance::Material(dropped));
+        assert_eq!(object.visual_material(0), Some(dropped), "a material dropped on the face wins");
     }
 
     #[test]
@@ -1007,6 +1874,8 @@ mod tests {
         };
         let mut streamer =
             crate::scene::meshes::MeshStreamer::new(std::env::temp_dir().join(format!("aurora-local-mesh-{}", Uuid::new_v4())));
+        let mut looks =
+            crate::scene::meshes::MaterialStreamer::new(std::env::temp_dir().join(format!("aurora-local-look-{}", Uuid::new_v4())));
         let receive = |imports: &mut Imports| {
             let Worker::Local(received, generation, result) =
                 imports.rx.recv_timeout(Duration::from_secs(10)).expect("local worker finishes")
@@ -1026,9 +1895,18 @@ mod tests {
         imports.publish_local(id, &jobs, &ctx, None);
         assert!(imports.entries[0].local_pending);
         receive(&mut imports);
-        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let original = imports.entries[0].local_mesh_ids[0];
         let original_ids = imports.entries[0].local_mesh_ids.clone();
+        // the faces' looks come with the mesh (a plain white face at least)
+        let original_looks: Vec<_> = imports.entries[0]
+            .local_mesh_materials
+            .iter()
+            .flatten()
+            .flatten()
+            .copied()
+            .collect();
+        assert!(!original_looks.is_empty() && original_looks.iter().all(|id| looks.peek(id).is_some()));
         assert!(streamer.meta(&original).is_some());
         assert!(imports.entries[0].local_published);
         assert!(!imports.entries[0].local_pending);
@@ -1037,7 +1915,7 @@ mod tests {
         receive(&mut imports);
         imports.entries[0].invalidate_preview();
         assert!(
-            !imports.install_local_meshes(&mut streamer, &jobs),
+            !imports.install_local_meshes(&mut streamer, &mut looks, &jobs),
             "an obsolete result cannot replace the active mesh"
         );
         assert_eq!(imports.entries[0].local_mesh_ids, original_ids);
@@ -1048,7 +1926,7 @@ mod tests {
 
         imports.publish_local(id, &jobs, &ctx, None);
         receive(&mut imports);
-        assert!(imports.install_local_meshes(&mut streamer, &jobs));
+        assert!(imports.install_local_meshes(&mut streamer, &mut looks, &jobs));
         let replacement = imports.entries[0].local_mesh_ids[0];
         assert_ne!(replacement, original);
         assert!(streamer.meta(&replacement).is_some());
@@ -1056,6 +1934,15 @@ mod tests {
         assert!(
             original_ids.iter().all(|id| streamer.meta(id).is_none()),
             "retire the complete old assembly too"
+        );
+        assert!(original_looks.iter().all(|id| looks.peek(id).is_none()), "and its looks");
+        assert!(
+            imports.entries[0]
+                .local_mesh_materials
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|id| looks.peek(id).is_some())
         );
         assert_eq!(imports.entries[0].local_generation, imports.entries[0].preview_generation);
         assert!(imports.local_uploads.is_empty());

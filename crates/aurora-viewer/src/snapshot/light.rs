@@ -12,6 +12,9 @@
 //   newview/skins/default/xui/en/floater_phototools.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by paperwork (FIRE-6004, the Phototools design), Ansariel
+//     Hiller (Pause Clouds, quick environment lists) and William Weaver
+//     (FS:William_W, Phototools 2.0 exposure)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
