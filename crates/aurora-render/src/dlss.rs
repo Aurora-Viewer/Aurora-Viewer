@@ -3943,8 +3943,10 @@ mod imp {
             // wgpu's own `request_device` passes them; the callback asks
             // the library with this adapter's live instance and physical
             // device, and only adds extensions, queues and features the
-            // device supports, the feature structure outliving the call
-            let opened = unsafe {
+            // device supports, the feature structure outliving the call;
+            // a refusal is wgpu-hal's panic, taken as the error while the
+            // fault report is asked for (gpu_diagnostics::refusal_as_error)
+            let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
                 raw_adapter.open_with_callback(
                     desc.required_features,
                     &limits,
@@ -3978,7 +3980,7 @@ mod imp {
                         });
                     })),
                 )
-            };
+            });
             (opened, added, rr, fg)
         };
         // (an instance without Ray Reconstruction's extensions opens its

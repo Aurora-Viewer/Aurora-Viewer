@@ -99,20 +99,22 @@ pub(crate) fn open(
         return pollster::block_on(adapter.request_device(descriptor)).map_err(|e| e.to_string());
     }
     let mut feature = plan.feature();
+    // SAFETY: the hal adapter is used while `adapter` lives.
+    let hal = unsafe { adapter.as_hal::<Vulkan>() }.ok_or("not a Vulkan adapter")?;
+    // a refusal is wgpu-hal's panic, taken as the error (super::refusal_as_error)
     // SAFETY: features, limits and hints are the descriptor's, as wgpu's
     // own `request_device` passes them; the callback only adds an
     // extension and a feature the adapter offers, the feature outliving
     // the call.
-    let opened = unsafe {
-        let hal = adapter.as_hal::<Vulkan>().ok_or("not a Vulkan adapter")?;
+    let opened = super::refusal_as_error(true, || unsafe {
         hal.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,
             &descriptor.memory_hints,
             Some(Box::new(|args| plan.add(args.extensions, args.create_info, &mut feature))),
         )
-        .map_err(|e| e.to_string())?
-    };
+    })?;
+    drop(hal);
     // SAFETY: opened from this adapter with the descriptor's features.
     unsafe { adapter.create_device_from_hal::<Vulkan>(opened, descriptor) }.map_err(|e| e.to_string())
 }

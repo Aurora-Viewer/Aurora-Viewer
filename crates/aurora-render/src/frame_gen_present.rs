@@ -154,8 +154,9 @@ pub(crate) fn open_with_present_queue(
     // SAFETY: the callback only raises the first family's queue count to
     // two, which the family offers, and adds the driver's fault report
     // where it is offered (its feature outliving the call); it removes
-    // nothing.
-    let opened = unsafe {
+    // nothing. A refusal is wgpu-hal's panic, taken as the error while the
+    // fault report is asked for (gpu_diagnostics::refusal_as_error).
+    let opened = crate::gpu_diagnostics::refusal_as_error(fault.enabled, || unsafe {
         hal_adapter.open_with_callback(
             descriptor.required_features,
             &descriptor.required_limits,
@@ -166,11 +167,11 @@ pub(crate) fn open_with_present_queue(
                 fault.add(args.extensions, args.create_info, &mut fault_feature);
             })),
         )
-    };
+    });
     drop(hal_adapter);
     let opened = match opened {
         Ok(opened) => opened,
-        Err(e) => return Some(Err(format!("{e}"))),
+        Err(e) => return Some(Err(e)),
     };
     // SAFETY: the device was opened from this adapter with its features.
     let device = unsafe { adapter.create_device_from_hal::<hal::api::Vulkan>(opened, descriptor) }.map_err(|e| e.to_string());
