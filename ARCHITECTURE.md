@@ -5295,8 +5295,11 @@ Five seconds is the deadline to start restoring the ordinary mode.
 New compressed updates trigger an earlier return. The simulator may
 confirm it later or never. While the circuit is alive the worker retries
 an unconfirmed automatic return with exponential backoff up to one minute.
-An ordinary holder takes priority. This is a heuristic. The simulator does not give
-the viewer a count of all objects that should have arrived.
+The worker follows capability changes. An ordinary holder takes priority
+and assumes responsibility for the release once its mode is confirmed.
+The viewer cannot verify the order in which the simulator applies an
+interrupted POST and its replacement. This is a heuristic. The simulator
+does not give the viewer a count of all objects that should have arrived.
 
 Once a second, `app/worn_complete.rs` compares nearby avatars on every side with their simulator lists. Missing attachments can temporarily widen the interest list of the affected regions (`NetCommand::SetInterestListRegions`, with the same eased frames). "Reload avatar" makes the same request. A stalled first appearance in view can advance the request after arrival. This only happens when every affected region has a visible stalled outfit. The loading screen counts towards observation after arrival, but no request goes out until it lifts. With `AURORA_WORN_TRACE=1`, `aurora-net/src/worn_trace.rs` records what the regions sent of the worn objects and `app/worn_trace.rs` logs where the missing ones were lost.
 

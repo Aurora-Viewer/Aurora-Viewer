@@ -7229,14 +7229,20 @@ both open states and the selection count. Capture at frame 620.
   drawing and the log holds no `wgpu error` line. Without the variable, a
   buffer the driver could not make used to be installed anyway, invalid,
   and every write into it was an error, every frame.
-  When a page cannot be allocated or bound, the texture keeps its last
-  image (grey while loading). The log says once `textures: uploads wait
-  for video memory or page bindings`. The streamer retries the upload.
-  With `AURORA_GPU_OOM=1,20,3` and `AURORA_DEMO_TEXTURES=3000`,
-  the cubes still loading at 3 s stay grey until the pages are tried
-  again after the 20 s, then fill in, with `textures: all uploads waiting
-  for pages succeeded`. Before, they stayed grey for the rest
-  of the session. (The demo's stress textures hold no data to decode
+  With `AURORA_GPU_OOM=1,20,3`, `AURORA_DEMO_TEXTURES=3000` and
+  `AURORA_PROFILE=1`, watch the cubes still loading at 3 s. Those waiting
+  for a page stay grey during the 20 s shortage and should fill in once
+  allocations resume. Check which path handled the shortage.
+  - If the page worker fails, look for `texture page … not made`. The
+    upload stays queued with its pixels. Check that `upload_wait` falls
+    in subsequent 10 s `asset summary` reports as the cubes fill in.
+  - If the renderer refuses an upload for lack of memory or bindings,
+    the streamer logs `textures: uploads wait for video memory or page
+    bindings` once and retries. When the last waiting upload succeeds it
+    logs `textures: all uploads waiting for pages succeeded`. Neither
+    streamer message is required for the page worker path.
+
+  (The demo's stress textures hold no data to decode
   again: their texels come again, as a download would bring them. Its
   own procedural textures, the plaza's, refused while full show the
   placeholder and are made again after a wait of their own, 2 s doubling

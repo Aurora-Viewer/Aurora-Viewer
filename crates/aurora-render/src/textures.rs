@@ -1620,6 +1620,16 @@ impl PageStore {
     }
 }
 
+/// A deferred copy belongs to the texels at the time of the request.
+/// A same-size replacement or slot reuse gets a new revision, while
+/// a failed replacement and a move during compaction keep the old one.
+struct PendingShrink {
+    slot: u32,
+    levels: u32,
+    revision: u64,
+    target: PageKey,
+}
+
 pub struct TextureTable {
     pub layout: wgpu::BindGroupLayout,
     /// its entries (the stochastic transparency's sample mask shader is
@@ -1648,9 +1658,8 @@ pub struct TextureTable {
     /// Pages the streamed uploads wait for.
     requests: PageRequests,
     last_destroy: Instant,
-    /// Reductions asked this frame (slot, levels to drop, its size when
-    /// asked), done in `maintain`.
-    shrinks: Vec<(u32, u32, PageKey)>,
+    /// Reductions waiting for a page, done in `maintain`.
+    shrinks: Vec<PendingShrink>,
     /// The last eager compaction emptied a page: more may follow.
     compacting: bool,
 }
@@ -2169,25 +2178,31 @@ impl TextureTable {
     /// `PageStore::shrink`. Done when the frame is handed to the render
     /// thread, not here: the layer it leaves is free for others from then
     /// on, and a texture written to it through the journal later in this
-    /// frame would land before the copy reads it. Returns the levels that
-    /// will be dropped: down to its last level at most, none for a slot
-    /// without texels of its own or already asked this frame.
+    /// frame would land before the copy reads it. Returns the number of
+    /// levels scheduled to be dropped from this revision, zero if already
+    /// scheduled. Another upload supersedes the request.
     pub fn shrink(&mut self, slot: u32, levels: u32) -> u32 {
-        let Some(key) = self
+        let Some(source) = self
             .store
             .slots
             .get(slot as usize)
             .and_then(Option::as_ref)
             .filter(|s| slot >= RESERVED && !s.shared)
-            .map(|s| s.key)
         else {
             return 0;
         };
-        let levels = levels.min(key.mips - 1);
-        if shrunk_key(key, levels).is_none() || self.shrinks.iter().any(|s| s.0 == slot) {
+        let levels = levels.min(source.key.mips - 1);
+        let Some(target) = shrunk_key(source.key, levels) else { return 0 };
+        let revision = source.revision.load(Ordering::Relaxed);
+        if self.shrinks.iter().any(|s| s.slot == slot && s.revision == revision) {
             return 0;
         }
-        self.shrinks.push((slot, levels, key));
+        self.shrinks.push(PendingShrink {
+            slot,
+            levels,
+            revision,
+            target,
+        });
         levels
     }
 
@@ -2225,18 +2240,18 @@ impl TextureTable {
         // reduction waits for it (on the grid, thousands of textures
         // lowered at once, their pages created here, made frames of 10 to
         // 14 ms instead of 6)
-        for (slot, levels, key) in std::mem::take(&mut self.shrinks) {
-            // (a slot freed or given texels of another size since is left
-            // as it is)
-            let Some(small) = shrunk_key(key, levels).filter(|_| self.store.holds(slot, key)) else {
-                continue;
-            };
-            let room = self.store.free_layers(small) + self.store.spare_layers(small) > 0;
-            if !room && self.store.has_page_room() && self.ask_for_page(small) {
-                self.shrinks.push((slot, levels, key));
+        for request in std::mem::take(&mut self.shrinks) {
+            // Validate here instead of scanning the queue on every upload.
+            if self.revision_of(request.slot) != Some(request.revision) {
                 continue;
             }
-            self.store.shrink(device, uploads, slot, levels);
+            let small = request.target;
+            let room = self.store.free_layers(small) + self.store.spare_layers(small) > 0;
+            if !room && self.store.has_page_room() && self.ask_for_page(small) {
+                self.shrinks.push(request);
+                continue;
+            }
+            self.store.shrink(device, uploads, request.slot, request.levels);
         }
         let eager = self.store.eager;
         if self.last_compact.elapsed() >= if eager { COMPACT_EAGER_INTERVAL } else { COMPACT_INTERVAL } {
@@ -4399,6 +4414,66 @@ mod tests {
         assert!(!table.prepare_page(extra, (TexelFormat::Rgba8, 32, 32, 6), 0));
     }
 
+    fn page_table_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return None;
+        };
+        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
+            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
+            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+        Some(
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+                required_features: features,
+                required_limits: adapter.limits(),
+                ..Default::default()
+            }))
+            .expect("GPU device"),
+        )
+    }
+
+    #[test]
+    fn deferred_shrinks_follow_the_original_texels_across_uploads_and_slot_reuse() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = page_table_device() else { return };
+        let mut writes = GpuWrites::default();
+        let mut uploads = UploadQueue::new(&device, true);
+        let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
+        let chain = build_mips(64, 64, texels(0, 64, 64, 0), 7);
+        let mips = mip_levels(&chain);
+        let [direct, staged, reused, refused] = std::array::from_fn(|_| {
+            let slot = table.create(&device, &mut writes, &mips).expect("slot");
+            assert_eq!(table.shrink(slot, 2), 2);
+            assert_eq!(table.shrink(slot, 2), 0);
+            slot
+        });
+        // Hold the 16×16 page back for one frame.
+        let small = PageKey::of_chain(TexelFormat::Rgba8, 16, 16, 5);
+        table.requests.asked.insert(small, (Instant::now(), false));
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert_eq!(table.shrinks.len(), 4);
+
+        assert!(table.replace(&device, &mut writes, direct, &mips));
+        let upload = StagedTexture::with_format(uploads.pool(), TexelFormat::Rgba8, &chain).unwrap();
+        uploads.prepare();
+        assert!(table.replace_staged(&device, &mut uploads, staged, &upload));
+        table.free(reused);
+        assert_eq!(table.create(&device, &mut writes, &mips), Some(reused));
+        assert!(!table.replace(&device, &mut writes, refused, &[]));
+
+        // Once the target page has room, only the failed replacement
+        // should still have its original texels reduced.
+        table.requests.done(small);
+        table.create(&device, &mut writes, &mips[2..]).expect("small page");
+        table.maintain(&device, &mut writes, &mut uploads, false);
+        assert!(table.shrinks.is_empty());
+        for slot in [direct, staged, reused] {
+            assert_eq!(table.size_of(slot), Some((64, 64)));
+        }
+        assert_eq!(table.size_of(refused), Some((16, 16)));
+    }
+
     /// #4612, #4683: a page the page thread is late with (the driver slow
     /// to allocate it, video memory full) is waited for, never made by the
     /// main thread, which froze the window on the same allocation; after a
@@ -4409,20 +4484,7 @@ mod tests {
     #[test]
     fn a_late_or_failed_page_is_never_made_by_the_main_thread() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: features,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .expect("GPU device");
+        let Some((device, _queue)) = page_table_device() else { return };
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let (inline, pages) = (table.pages_made().inline, table.pages());
@@ -4515,20 +4577,7 @@ mod tests {
     #[test]
     fn a_late_page_is_made_by_the_caller_once_the_page_thread_is_gone() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
-        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skipped");
-            return;
-        };
-        let features = wgpu::Features::TEXTURE_BINDING_ARRAY
-            | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
-        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: features,
-            required_limits: adapter.limits(),
-            ..Default::default()
-        }))
-        .expect("GPU device");
+        let Some((device, _queue)) = page_table_device() else { return };
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let (inline, pages) = (table.pages_made().inline, table.pages());

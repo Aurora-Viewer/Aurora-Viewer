@@ -290,9 +290,8 @@ struct Sim {
     /// The interest list mode this region was last told
     /// (LLViewerRegion::mInterestListMode): the same one is not posted again.
     interest_list: InterestListMode,
-    /// The queue of this region's InterestList posts: one task sends them
-    /// in order, so a slow `360` can never land after the `default` that
-    /// followed it.
+    /// One worker orders ordinary posts and reconciles automatic requests.
+    /// A locally cancelled POST may have reached the simulator.
     interest_tx: Option<mpsc::UnboundedSender<InterestPost>>,
     /// Armed only on login or teleport. Dropping it ends any temporary request.
     scenery: Option<Box<scenery_refresh::Watch>>,
@@ -348,6 +347,23 @@ impl Sim {
             destination: self.bake_destination,
             caps: self.caps.clone(),
         }
+    }
+
+    /// Retarget a running worker even when the standing mode is unchanged.
+    /// A missing capability suspends reconciliation until a new seed arrives.
+    fn replace_caps(&mut self, caps: Arc<HashMap<String, String>>, mode: InterestListMode) {
+        let url = caps.get("InterestList");
+        if self.caps.get("InterestList") != url
+            && let Some(tx) = &self.interest_tx
+        {
+            self.interest_list = mode;
+            let _ = tx.send(InterestPost {
+                url: url.cloned(),
+                mode,
+                pulse: None,
+            });
+        }
+        self.caps = caps;
     }
 }
 
@@ -1183,7 +1199,10 @@ impl Session<'_> {
         if changed {
             sim.seed = Some(seed);
             sim.caps_requested = false;
-            sim.caps = Arc::default();
+            sim.replace_caps(
+                Arc::default(),
+                interest_mode(self.interest_list, &self.interest_regions, sim.handle),
+            );
             if let Some(old) = sim.caps_again_task.take() {
                 old.abort();
             }
@@ -1392,7 +1411,7 @@ impl Session<'_> {
                     ]
                     .iter()
                     .any(|name| sim.caps.get(*name) != caps.get(*name));
-                    sim.caps = caps.clone();
+                    sim.replace_caps(caps.clone(), interest_mode(self.interest_list, &self.interest_regions, sim.handle));
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
@@ -1465,7 +1484,7 @@ impl Session<'_> {
             )));
         }
         let caps = Arc::new(caps);
-        sim.caps = caps.clone();
+        sim.replace_caps(caps.clone(), interest_mode(self.interest_list, &self.interest_regions, sim.handle));
         let handle = sim.handle;
         let features = caps.get("SimulatorFeatures").cloned().map(|u| (handle, u));
         let terrain_handle = sim.handshake_seen.then_some(handle);
@@ -4360,7 +4379,11 @@ impl Session<'_> {
             }));
             tx
         });
-        let _ = tx.send(InterestPost { url, mode, pulse });
+        let _ = tx.send(InterestPost {
+            url: Some(url),
+            mode,
+            pulse,
+        });
     }
 
     /// Only the current simulator may receive this round's bakes. The
@@ -6916,15 +6939,14 @@ fn interest_mode(all: InterestListMode, regions: &[RegionHandle], handle: Region
 const INTEREST_LIST_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct InterestPost {
-    url: String,
+    url: Option<String>,
     mode: InterestListMode,
     pulse: Option<scenery_refresh::Pulse>,
 }
 
-/// One region's InterestList posts, in the order asked and one at a time
-/// (the Legacy Viewer's posts are independent coroutines; a slow reply
-/// must not reorder the modes here). Modes queued while one is being
-/// posted are folded into the last, which is the one the region must end on.
+/// Ordinary posts are serialized. While one is in flight, queued modes
+/// fold into the latest request. Automatic posts are interruptible. The
+/// simulator's application order after a timeout is not observable here.
 /// A temporary 360 request carries its own deadline and its return mode.
 /// A queued holder supersedes that return, including during a retry.
 async fn interest_list_worker<F, Fut>(mut rx: mpsc::UnboundedReceiver<InterestPost>, timeout: Duration, post: F)
@@ -6940,6 +6962,12 @@ where
         'latest: loop {
             while let Ok(next) = rx.try_recv() {
                 latest = next;
+            }
+            let Some(url) = latest.url.as_ref() else { break };
+            // A capability update alone has nothing to restore on an idle
+            // circuit. It must still wake a worker with an uncertain return.
+            if latest.pulse.is_none() && latest.mode == InterestListMode::Default && !restore_due {
+                break;
             }
             if let Some(pulse) = &mut latest.pulse
                 && (Instant::now() >= pulse.until
@@ -6960,8 +6988,12 @@ where
                 // the simulator already applied the mode.
                 let confirmed = tokio::select! {
                     biased;
+                    Some(next) = rx.recv() => {
+                        latest = next;
+                        continue 'latest;
+                    }
                     _ = &mut pulse.stop => false,
-                    sent = tokio::time::timeout_at(until, post(latest.url.clone(), InterestListMode::Capture360)) => matches!(sent, Ok(true)),
+                    sent = tokio::time::timeout_at(until, post(url.clone(), InterestListMode::Capture360)) => matches!(sent, Ok(true)),
                 };
                 if confirmed {
                     log::info!(target: scenery_refresh::LOG, "scenery refresh: 360 confirmed");
@@ -6995,10 +7027,17 @@ where
                     latest = next;
                     continue 'latest;
                 }
-                if latest.mode == InterestListMode::Capture360 {
-                    pulse_due = false;
-                }
-                let result = tokio::time::timeout(timeout, post(latest.url.clone(), latest.mode)).await;
+                let restoring = pulse_due && latest.mode == InterestListMode::Default;
+                let result = tokio::select! {
+                    biased;
+                    Some(next) = rx.recv(), if restoring => {
+                        // Keep the obligation until either the new holder
+                        // or the return is confirmed, even across a reseed.
+                        latest = next;
+                        continue 'latest;
+                    }
+                    result = tokio::time::timeout(timeout, post(url.clone(), latest.mode)) => result,
+                };
                 if matches!(result, Ok(true)) {
                     if restore_due && latest.mode == InterestListMode::Default {
                         log::info!(target: scenery_refresh::LOG, "interest list: default confirmed");
@@ -7009,7 +7048,7 @@ where
                     break;
                 }
                 restore_due |= latest.mode == InterestListMode::Capture360;
-                if !pulse_due {
+                if !restoring {
                     log::warn!("InterestList mode {} not confirmed", latest.mode.as_str());
                     break;
                 }
@@ -10506,7 +10545,7 @@ mod interest_list_tests {
 
     fn request(mode: InterestListMode) -> InterestPost {
         InterestPost {
-            url: "u".into(),
+            url: Some("u".into()),
             mode,
             pulse: None,
         }
@@ -10573,6 +10612,72 @@ mod interest_list_tests {
         assert_eq!(seen.recv().await, Some(Capture360));
         assert!(start.elapsed() < Duration::from_secs(1));
         drop(tx);
+        worker.await.expect("worker");
+        assert_eq!(seen.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_interrupts_recovery_and_an_unconfirmed_handoff_keeps_the_return_due() {
+        use InterestListMode::{Capture360, Default};
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (report, mut seen) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
+            let (answer, reply) = tokio::sync::oneshot::channel();
+            report.send((mode, answer)).expect("report");
+            async move { reply.await.unwrap_or(false) }
+        }));
+        let (temporary, stop) = pulse();
+        tx.send(temporary).expect("pulse");
+        let (mode, answer) = seen.recv().await.expect("pulse");
+        assert_eq!(mode, Capture360);
+        answer.send(true).expect("confirm");
+        tokio::task::yield_now().await;
+        drop(stop);
+        let (mode, pending) = seen.recv().await.expect("restore");
+        assert_eq!(mode, Default);
+        let before = tokio::time::Instant::now();
+        tx.send(request(Capture360)).expect("holder");
+        let (mode, answer) = seen.recv().await.expect("holder");
+        assert_eq!(mode, Capture360);
+        assert!(pending.is_closed());
+        assert!(before.elapsed() < Duration::from_secs(1));
+        answer.send(false).expect("handoff failed");
+        tx.send(request(Default)).expect("release");
+        for confirmed in [false, true] {
+            let (mode, answer) = seen.recv().await.expect("return");
+            assert_eq!(mode, Default);
+            answer.send(confirmed).expect("answer");
+        }
+        drop(tx);
+        worker.await.expect("worker");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn recovery_waits_for_a_replacement_capability_and_does_not_post_to_a_retired_url() {
+        use InterestListMode::{Capture360, Default};
+        let mut sim = Sim::new("127.0.0.1:9000".parse().unwrap(), 1);
+        let caps = |url: &str| Arc::new(HashMap::from([("InterestList".to_owned(), url.to_owned())]));
+        sim.replace_caps(caps("u"), Default);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (temporary, stop) = pulse();
+        tx.send(temporary).expect("pulse");
+        sim.interest_tx = Some(tx);
+        let (report, mut seen) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |url, mode| {
+            let success = mode == Capture360 || url == "new";
+            report.send((url, mode)).expect("report");
+            std::future::ready(success)
+        }));
+        assert_eq!(seen.recv().await, Some(("u".into(), Capture360)));
+        drop(stop);
+        assert_eq!(seen.recv().await, Some(("u".into(), Default)));
+        sim.replace_caps(Arc::default(), Default);
+        tokio::time::sleep(Duration::from_secs(65)).await;
+        assert!(seen.try_recv().is_err());
+        sim.replace_caps(caps("new"), Default);
+        assert_eq!(seen.recv().await, Some(("new".into(), Default)));
+        sim.replace_caps(caps("idle"), Default);
+        drop(sim);
         worker.await.expect("worker");
         assert_eq!(seen.recv().await, None);
     }

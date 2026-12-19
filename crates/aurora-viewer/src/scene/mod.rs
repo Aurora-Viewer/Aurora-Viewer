@@ -7821,11 +7821,18 @@ impl Scene {
         s
     }
 
+    /// Shared by the pose pass and the next frame's first-pose budget.
+    fn can_pose_remote(&self, owner: &Uuid, idx: usize, eye: Vec3) -> bool {
+        (!self.drawing_paused && self.gpu.get(idx).is_none_or(|g| g.center.distance(eye) < self.draw_distance + 32.0))
+            || self.watched.contains(owner)
+    }
+
     /// Evaluate skeleton poses of every palette owner near the camera; the
     /// sync of the same frame uploads their joint palettes
     /// (`update_anchors`). Only our avatar reports timed animation stops
     /// to the simulator (LLVOAvatarSelf::requestStopMotion).
     pub fn update_poses(&mut self, world: &mut World, eye: Vec3, now: Instant) -> Vec<Uuid> {
+        self.loading.pose_eye = eye;
         let mut completed = Vec::new();
         // free palettes of owners that disappeared
         if self.last_palette_gc.elapsed().as_secs_f32() > 2.0 {
@@ -7891,11 +7898,6 @@ impl Scene {
             // controller. This includes animated meshes worn by the avatar.
             let deferred =
                 !self.loading.deferred.is_empty() && Self::wearer_avatar(world, idx).is_some_and(|(id, a)| self.loading.skips_pose(&id, a));
-            let near = self
-                .gpu
-                .get(idx)
-                .map(|g| g.center.distance(eye) < self.draw_distance + 32.0)
-                .unwrap_or(true);
             // Our animation stops drive simulator state even when the camera
             // is looking elsewhere (in particular the pre-jump -> jump).
             // While the drawing is paused, the others wait as the far ones
@@ -7908,7 +7910,7 @@ impl Scene {
                 || self.paused_skeletons.contains(&owner)
                 || (owner == world.agent_id && self.ik_edit.active)
                 || self.ik_edit_others.get(&owner).is_some_and(|edit| edit.active);
-            if deferred || ((!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner)) {
+            if deferred || (owner != world.agent_id && !self.can_pose_remote(&owner, idx, eye)) {
                 // a pause that starts or ends while it is not posed (an Inspect
                 // window closed after the camera left it) takes effect now, so
                 // that the time after the release is not counted as paused.

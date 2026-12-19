@@ -465,17 +465,18 @@ impl State {
         // Check the assets again on every queued frame. A late attachment
         // can take a resident out of the queue without costing anyone a slot.
         let ready = !still && (settled || limit);
-        let needs_slot = ready && self.wait_for_assets && !self.shown_once && !self.pose_reserved;
+        // A reservation covers exactly one frame. A skipped pose competes
+        // for the next batch, even if the previous frame had room.
+        let needs_slot = ready && self.wait_for_assets && !self.shown_once && !(self.pose_reserved && posed);
         let queued = needs_slot && *slots == 0;
         self.queued_frames = if queued { self.queued_frames.saturating_add(1) } else { 0 };
-        let waiting_for_pose = self.pose_reserved && self.wait_for_assets && !posed;
-        if needs_slot && !queued {
+        self.pose_reserved = needs_slot && !queued;
+        if self.pose_reserved {
             *slots -= 1;
         }
-        self.pose_reserved = (needs_slot && !queued) || (ready && waiting_for_pose);
         // A reservation permits animation on the next frame. That frame's
         // sync and strict walk can still find a newly arrived attachment.
-        let loaded = ready && !needs_slot && !waiting_for_pose;
+        let loaded = ready && !needs_slot;
         let first_show = loaded && !self.shown_once;
         if loaded {
             self.shown_once = true;
@@ -500,6 +501,8 @@ pub struct Loading {
     /// KillObject retains the GPU records of the preceding frame until
     /// sync collects them. Their slots may already have new occupants.
     previously_deferred: super::FastSet<usize>,
+    /// Camera used by this frame's pose pass, before the loading survey.
+    pub(super) pose_eye: glam::Vec3,
     pub(super) mode: u8,
     states: HashMap<Uuid, State>,
     /// Avatars not fully loaded yet, with their progress (0..1).
@@ -817,6 +820,9 @@ impl Scene {
             }
             // silhouettes are not clouded (LL: no cloud for too complex avatars)
             if self.too_complex.contains(&idx) {
+                if let Some(s) = loading.states.get_mut(&o.full_id) {
+                    s.pose_reserved = false;
+                }
                 seen.push(o.full_id);
                 continue;
             }
@@ -926,16 +932,17 @@ impl Scene {
             }
             s.wait_for_assets = loading.deferred.contains(&idx);
             let body_ready = !s.wait_for_assets || self.gpu.get(idx).is_some_and(|g| g.is_avatar && !g.morph_pending);
-            // A paused or distant skeleton can skip the reserved frame.
-            // Wait for its pose without spending another slot every frame.
-            let posed = s.pose_reserved && self.posed_now.contains(&idx);
+            // Leave all slots for skeletons that can actually run. A
+            // change of camera or pause on the next frame is harmless.
+            let eligible = !s.wait_for_assets || self.can_pose_remote(&id, idx, loading.pose_eye);
+            let mut no_slots = 0;
             let t = s.tick_with_slots(
                 now,
                 (worn, announced),
                 missing.is_empty() && body_ready,
                 tex == tex_total,
-                posed,
-                &mut slots,
+                s.pose_reserved && self.posed_now.contains(&idx),
+                if eligible { &mut slots } else { &mut no_slots },
             );
             if t.first_show && s.wait_for_assets {
                 loading.deferred.remove(&idx);
@@ -1007,9 +1014,13 @@ impl Scene {
         // (and an avatar the world hides on purpose, derendered or not a
         // friend: put back, it is the same avatar, already shown once, not
         // a first appearance with its 3 s of cloud and grid)
-        loading
-            .states
-            .retain(|id, _| seen.contains(id) || *id == world.agent_id || world.derender.hides_resident(id));
+        loading.states.retain(|id, s| {
+            if seen.contains(id) {
+                return true;
+            }
+            s.pose_reserved = false;
+            *id == world.agent_id || world.derender.hides_resident(id)
+        });
         if waiting.deferred != 0 {
             waiting.log();
             loading.last_sample = Some(now);
@@ -1254,19 +1265,21 @@ mod tests {
         assert!(!late.tick_with_slots(next, (2, 2), true, true, false, &mut slots).first_show);
         assert!(late.pose_reserved);
         assert_eq!(slots, 1);
+        // Even a nearby resident can miss its pose (e.g. no palette).
+        assert!(!late.tick_with_slots(next, (2, 2), true, true, false, &mut slots).loaded);
+        assert_eq!(slots, 0);
+        assert!(!late.tick_with_slots(next, (2, 2), true, true, false, &mut slots).loaded);
+        assert!(!late.pose_reserved && !late.shown_once);
     }
 
-    #[test]
-    fn a_crowd_resumes_in_batches_and_newcomers_cannot_starve_the_queue() {
+    fn ready_crowd(count: usize) -> (World, Scene, Vec<usize>) {
         let (mut world, mut scene, _, other) = cloud_self();
         let handle = world.main_region.expect("demo region");
         let aurora_net::NetEvent::Appearance(mut look) = crate::demo::classic_events(&world.avatar_lib.shape_params).remove(1) else {
             panic!("demo resident");
         };
-        let batch = first_pose_slots(false);
-        assert!(batch > first_pose_slots(true));
         let mut crowd = Vec::new();
-        for k in 0..(2 * batch + 1) as u32 {
+        for k in 0..count as u32 {
             let mut obj = crate::build::replace::demo_update(world.objects.get(other).expect("demo resident"));
             obj.local_id = 100_000 + k;
             obj.full_id = crate::demo::crowd_avatar(k);
@@ -1284,6 +1297,56 @@ mod tests {
             world.objects.settle(idx);
             scene.gpu[idx].is_avatar = true;
         }
+        (world, scene, crowd)
+    }
+
+    #[test]
+    fn skipped_poses_do_not_accumulate_or_block_nearby_residents() {
+        let batch = first_pose_slots(false);
+        let (mut world, mut scene, crowd) = ready_crowd(2 * batch + 1);
+        let now = Instant::now();
+        let reserved = |scene: &Scene| scene.loading.states.values().filter(|s| s.pose_reserved).count();
+        let frame = |scene: &mut Scene, world: &mut World, t| {
+            scene.prepare_avatar_loading(world, 1);
+            scene.update_poses(world, glam::Vec3::ZERO, t);
+            scene.update_loading(world, t);
+        };
+        frame(&mut scene, &mut world, now);
+        frame(&mut scene, &mut world, now + secs(61.0));
+        assert_eq!(reserved(&scene), batch);
+        scene.drawing_paused = true;
+        for i in 1..=4 {
+            frame(&mut scene, &mut world, now + secs(61.0 + i as f32 * 0.1));
+            assert_eq!(reserved(&scene), 0);
+            assert!(crowd.iter().all(|&idx| scene.defers_avatar(idx)));
+        }
+        scene.drawing_paused = false;
+        let (near, far) = crowd.split_last().expect("crowd");
+        for &idx in far {
+            scene.gpu[idx].center = glam::Vec3::X * (scene.draw_distance + 64.0);
+        }
+        frame(&mut scene, &mut world, now + secs(62.0));
+        assert_eq!(reserved(&scene), 1);
+        assert!(scene.defers_avatar(*near));
+        frame(&mut scene, &mut world, now + secs(62.1));
+        assert!(scene.posed_now.contains(near) && !scene.defers_avatar(*near));
+        for &idx in far {
+            scene.gpu[idx].center = glam::Vec3::ZERO;
+        }
+        frame(&mut scene, &mut world, now + secs(62.2));
+        assert_eq!(reserved(&scene), batch);
+        frame(&mut scene, &mut world, now + secs(62.3));
+        assert_eq!(far.iter().filter(|&&idx| !scene.defers_avatar(idx)).count(), batch);
+        assert!(scene.posed_now.contains(near), "the budget only limits first poses");
+        frame(&mut scene, &mut world, now + secs(62.4));
+        assert!(crowd.iter().all(|&idx| !scene.defers_avatar(idx)));
+    }
+
+    #[test]
+    fn a_crowd_resumes_in_batches_and_newcomers_cannot_starve_the_queue() {
+        let batch = first_pose_slots(false);
+        assert!(batch > first_pose_slots(true));
+        let (mut world, mut scene, crowd) = ready_crowd(2 * batch + 1);
         // Those in the earliest slots will only be ready on the next frame.
         for &idx in &crowd[..batch] {
             scene.gpu[idx].morph_pending = true;
