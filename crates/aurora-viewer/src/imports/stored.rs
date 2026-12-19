@@ -17,18 +17,20 @@ const KEPT_BYTES: usize = 1024 * 1024 * 1024;
 
 /// What an image whose pixels were let go of is made from again.
 enum Recipe {
-    /// An image file of its own.
-    File(PathBuf),
+    /// An image file of its own; `hash` is the one of its pixels.
+    File { path: PathBuf, hash: u64 },
     /// One map of a loose material (`files::loose_material`), packed or
-    /// converted from the files of its group; `key` is the hash of its
-    /// pixels.
+    /// converted from some of the files of its group; `key` is the hash of
+    /// its pixels.
     Group { maps: Vec<PathBuf>, slot: usize, key: Uuid },
 }
 
 /// An image decoded again from its files each time its pixels are needed.
 pub struct Stored {
     recipe: Recipe,
-    /// The files as they were when the row read them, all of them known.
+    /// The files it is made from, as they were when the row read them, all of
+    /// them known. The group's other files are not asked about: the slots
+    /// they were for may have another map by now.
     stamp: local::Stamp,
     /// Its size and channels, without the pixels.
     header: Arc<DecodedImage>,
@@ -39,9 +41,12 @@ impl Stored {
     /// then kept, since another version could not be told from it.
     fn new(recipe: Recipe, read: &local::Stamp, image: &DecodedImage) -> Option<Arc<Self>> {
         let files = match &recipe {
-            Recipe::File(path) => std::slice::from_ref(path),
-            Recipe::Group { maps, .. } => maps.as_slice(),
+            Recipe::File { path, .. } => vec![path.clone()],
+            Recipe::Group { maps, slot, .. } => files::loose_material_files(maps, *slot),
         };
+        if files.is_empty() {
+            return None;
+        }
         let stamp = files
             .iter()
             .map(|file| read.iter().find(|(path, stamp)| path == file && stamp.is_some()).cloned())
@@ -61,24 +66,30 @@ impl Stored {
 
     /// Decodes the image again, on a worker. A file changed since the row
     /// read it is an error: the row would otherwise go up as something its
-    /// preview never showed.
+    /// preview never showed. Its pixels are compared too: a save can keep a
+    /// file's time and length.
     pub(super) fn read(&self) -> Result<Arc<DecodedImage>, String> {
         self.unchanged()?;
         let pixels = match &self.recipe {
-            Recipe::File(path) => files::read(path)
-                .and_then(|bytes| import_texture::decode(&bytes))
-                .map(Arc::new)
-                .map_err(files::load_error)?,
+            Recipe::File { path, hash } => {
+                let pixels = files::read(path)
+                    .and_then(|bytes| import_texture::decode(&bytes))
+                    .map_err(files::load_error)?;
+                if pixels_hash(&pixels) != *hash {
+                    return Err(changed(path));
+                }
+                Arc::new(pixels)
+            }
             Recipe::Group { maps, slot, key } => {
                 let entry = files::loose_material_slots(maps, Default::default(), std::array::from_fn(|wanted| wanted == *slot))?;
                 let Some(Source::Material { mut images, .. }) = entry.source else {
-                    return Err(changed(&maps[0]));
+                    return Err(changed(&self.stamp[0].0));
                 };
                 images[*slot]
                     .take()
                     .filter(|image| image.key == *key)
                     .map(|image| image.pixels)
-                    .ok_or_else(|| changed(&maps[0]))?
+                    .ok_or_else(|| changed(&self.stamp[0].0))?
             }
         };
         // saved while it was being read
@@ -98,6 +109,23 @@ impl Stored {
             None => Ok(()),
         }
     }
+}
+
+/// Tells two versions of an image apart, within this run only.
+fn pixels_hash(image: &DecodedImage) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut hasher = foldhash::quality::FixedState::with_seed(0).build_hasher();
+    hasher.write(&image.data);
+    hasher.finish()
+}
+
+/// The hash of a texture's pixels, taken by the worker that read them: the
+/// row may let go of them later, on the frame loop. It holds for those very
+/// pixels alone, never for what the row reads next.
+#[derive(Clone)]
+pub struct Fingerprint {
+    pixels: std::sync::Weak<DecodedImage>,
+    hash: u64,
 }
 
 fn changed(path: &std::path::Path) -> String {
@@ -134,6 +162,17 @@ impl Source {
 }
 
 impl Entry {
+    /// Takes the hash of its pixels if it is a texture (on a worker).
+    pub(super) fn take_fingerprint(&mut self) {
+        self.fingerprint = match &self.source {
+            Some(Source::Texture(image)) => Some(Fingerprint {
+                pixels: Arc::downgrade(image),
+                hash: pixels_hash(image),
+            }),
+            _ => None,
+        };
+    }
+
     /// Lets go of the pixels that can be made again from the row's files, and
     /// returns the source that held them, for the caller to free. None, and
     /// nothing changed, when there are none: local previews, whose pixels are
@@ -144,7 +183,15 @@ impl Entry {
         }
         let stored = match self.source.as_ref()? {
             Source::Texture(image) => {
-                let stored = Stored::new(Recipe::File(self.path.clone()), &self.read_stamp, image)?;
+                let known = self
+                    .fingerprint
+                    .as_ref()
+                    .filter(|known| std::ptr::eq(known.pixels.as_ptr(), Arc::as_ptr(image)))?;
+                let recipe = Recipe::File {
+                    path: self.path.clone(),
+                    hash: known.hash,
+                };
+                let stored = Stored::new(recipe, &self.read_stamp, image)?;
                 Source::Stored(stored.header.clone(), stored)
             }
             Source::Material { value, images } if !self.loose_maps.is_empty() => {

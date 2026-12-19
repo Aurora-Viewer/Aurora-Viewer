@@ -720,11 +720,11 @@ impl Imports {
         jobs.execute(move || {
             // The loupe keeps native detail when it already fits. Larger maps
             // show the actual upload reduction instead of a 2K-only preview.
-            let pixels = image
-                .loaded()
-                .inspect_err(|error| log::warn!("import: no large map preview: {error}"))
-                .ok();
-            let pixels = pixels.and_then(|pixels| {
+            let pixels = image.loaded().map_err(|error| {
+                log::warn!("import: no large map preview: {error}");
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            });
+            let pixels = pixels.ok().and_then(|pixels| {
                 if pixels.width <= options.max_width && pixels.height <= options.max_height {
                     Some(pixels)
                 } else {
@@ -780,25 +780,23 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
-        if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
-            && error == self.message
-        {
-            self.message.clear();
-        }
+        self.clear_preview_message(id);
         jobs.execute(move || {
+            if let Err(error) = source.load_pixels() {
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+                wake.request_repaint();
+                return;
+            }
             let result = (|| {
-                source.load_pixels()?;
                 let prepared = if let Source::Mesh(draft) = &mut source {
                     if draft.prepared.is_none() {
-                        draft.prepared = Some(Arc::new(super::mesh::prepare(draft).map_err(|error| error.to_string())?));
+                        draft.prepared = Some(Arc::new(super::mesh::prepare(draft)?));
                     }
                     draft.prepared.clone()
                 } else {
                     None
                 };
-                build(&source, target, shape, options, &avatars)
-                    .map(|model| (model, prepared))
-                    .map_err(|error| error.to_string())
+                build(&source, target, shape, options, &avatars).map(|model| (model, prepared))
             })();
             match result {
                 Ok((model, prepared)) => {
@@ -810,7 +808,7 @@ impl Imports {
                     let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared, floor));
                 }
                 Err(error) => {
-                    let _ = tx.send(Worker::PreviewFailed(id, generation, error));
+                    let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
                 }
             }
             wake.request_repaint();

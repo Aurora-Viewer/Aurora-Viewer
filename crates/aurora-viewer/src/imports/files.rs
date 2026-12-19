@@ -206,6 +206,14 @@ pub(super) fn loose_material_slots(paths: &[PathBuf], options: import_texture::O
     loose_material::build_slots(&group, options, wanted).map_err(load_error)
 }
 
+/// The files the map of one slot is made from, among a group's `paths`.
+pub(super) fn loose_material_files(paths: &[PathBuf], slot: usize) -> Vec<PathBuf> {
+    loose_material::group(paths)
+        .first()
+        .map(|group| group.slot_paths(slot))
+        .unwrap_or_default()
+}
+
 pub(super) fn load_error(error: AssetError) -> String {
     match error {
         AssetError::GltfResourceSize { bytes, limit } => aurora_i18n::tr!("import-gltf-resource-limit", bytes = bytes, limit = limit),
@@ -406,7 +414,7 @@ pub(super) fn load(
 /// Sets `entry.read_stamp` over the files it reads now: the ones `before`
 /// has as stamped before their read (`recording`), the others (read
 /// elsewhere) as `local::stamp_since` the read `started` (off the frame
-/// loop), and
+/// loop), takes the hash of a texture's pixels with them, and
 /// rebuilds its watch, if it has one, from them.
 pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp, started: std::time::SystemTime) {
     let mut paths = watch_paths(entry);
@@ -421,6 +429,7 @@ pub(super) fn stamp_read(entry: &mut Entry, before: &local::Stamp, started: std:
         .cloned()
         .collect();
     entry.read_stamp = before.iter().cloned().chain(local::stamp_since(&later, started)).collect();
+    entry.take_fingerprint();
     if let Some(watch) = entry.watch.take() {
         let mut fresh = local::Watch::new(watch.paths, &entry.read_stamp);
         fresh.failures = watch.failures;

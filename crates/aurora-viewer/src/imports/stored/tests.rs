@@ -318,3 +318,153 @@ fn a_texture_that_let_go_of_its_pixels_fills_a_material_map() {
     assert!(!chosen.1.is_empty());
     assert_eq!(chosen.1, pixels.data, "the map is the image, decoded again");
 }
+
+/// Answers of the workers taken until `done`.
+fn settle(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, done: impl Fn(&Imports) -> bool) {
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let ctx = egui::Context::default();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !done(imports) {
+        assert!(std::time::Instant::now() < deadline, "worker completed");
+        imports.poll(&ctx, jobs, &world, &Default::default());
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+fn file_changed(name: &str) -> String {
+    aurora_i18n::tr!("import-file-changed", file = name)
+}
+
+#[test]
+fn a_save_that_keeps_the_time_and_the_length_is_told_by_its_pixels() {
+    let folder = Folder::new();
+    let paths = vec![folder.image("0.bmp", 1), folder.image("1.bmp", 2)];
+    let entries = load(paths.clone(), false, IMAGE);
+    assert!(stored(&entries[1]));
+    assert!(encoded(&entries[1]).is_ok());
+    let before = std::fs::metadata(&paths[1]).expect("file");
+    folder.image("1.bmp", 3);
+    let file = std::fs::File::options().write(true).open(&paths[1]).expect("file");
+    file.set_modified(before.modified().expect("date")).expect("date");
+    assert_eq!(local::stamp(&paths[1..]), entries[1].read_stamp, "the stamp cannot tell");
+    assert_eq!(before.len(), file.metadata().expect("file").len());
+    assert_eq!(encoded(&entries[1]).expect_err("changed"), file_changed("1.bmp"));
+}
+
+#[test]
+fn pixels_whose_hash_was_not_taken_are_kept() {
+    let folder = Folder::new();
+    let mut entries = load(folder.images(2), false, KEPT_BYTES);
+    let other = entries[0].fingerprint.clone();
+    entries[1].fingerprint = other;
+    assert!(entries[1].store_pixels().is_none(), "the hash of another image");
+    entries[0].fingerprint = None;
+    assert!(entries[0].store_pixels().is_none());
+}
+
+#[test]
+fn a_map_asks_only_about_the_files_it_is_made_from() {
+    let folder = Folder::new();
+    let mut paths = folder.material("Crate", 10);
+    paths.extend(folder.material("Rock", 60));
+    paths.push(folder.map("Rock_AO.png", 70));
+    let mut entry = load(paths.clone(), false, 1).remove(1);
+    let expected = maps(&entry);
+    // the normal map taken off and its file deleted
+    let Some(Source::Material { images, .. }) = &mut entry.source else {
+        panic!("material")
+    };
+    images[1] = None;
+    std::fs::remove_file(&paths[6]).expect("remove");
+    let now = maps(&entry);
+    for slot in [0, 2, 3] {
+        assert!(now[slot].is_some() && now[slot] == expected[slot], "map {slot}");
+    }
+    // every file of a packed map counts
+    let stored = |slot: usize| match &entry.source {
+        Some(Source::Material { images, .. }) => images[slot].clone().and_then(|image| image.stored).expect("stored"),
+        _ => panic!("material"),
+    };
+    std::fs::remove_file(&paths[10]).expect("remove");
+    assert_eq!(stored(2).read().expect_err("changed"), file_changed("Rock_AO.png"));
+    assert!(stored(0).read().is_ok());
+}
+
+#[test]
+fn a_packed_map_is_made_from_its_own_file_and_the_occlusion() {
+    let folder = Folder::new();
+    let paths = vec![
+        folder.map("Crate_BaseColor.png", 1),
+        folder.map("Crate_ORM.png", 2),
+        folder.map("Crate_AO.png", 3),
+    ];
+    assert_eq!(files::loose_material_files(&paths, 0), paths[..1]);
+    assert!(files::loose_material_files(&paths, 1).is_empty());
+    assert_eq!(files::loose_material_files(&paths, 2), paths[1..]);
+    assert!(files::loose_material_files(&paths, 3).is_empty());
+}
+
+#[test]
+fn a_changed_file_found_by_the_preview_holds_the_price_until_it_is_loaded_again() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let paths = folder.images(3);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let prices = Prices {
+        texture: Some(10),
+        ..Default::default()
+    };
+    assert_eq!(imports.total(&prices), Some(30));
+    let id = imports.entries[2].id;
+    let saved = std::fs::read(&paths[2]).expect("file");
+    std::fs::remove_file(&paths[2]).expect("remove");
+
+    imports.request_preview(id, &jobs, &ctx);
+    settle(&mut imports, &jobs, |imports| !imports.entries[2].preview_pending);
+    let error = file_changed("2.png");
+    assert!(matches!(&imports.entries[2].status, Status::Error(reason) if *reason == error));
+    assert!(imports.entries[2].selected, "a file to fix stays in the batch");
+    assert_eq!(imports.message, error);
+    assert_eq!(imports.total(&prices), None, "nothing is paid for meanwhile");
+    imports.entries[2].selected = false;
+    assert_eq!(imports.total(&prices), Some(20), "unless the row is left out");
+    imports.entries[2].selected = true;
+
+    std::fs::write(&paths[2], saved).expect("write");
+    assert!(imports.reload(id, &jobs, &ctx));
+    settle(&mut imports, &jobs, |imports| !imports.entries[2].reloading);
+    assert!(matches!(imports.entries[2].status, Status::Ready));
+    assert!(imports.message.is_empty(), "the footer lets go of the error: {}", imports.message);
+    assert_eq!(imports.total(&prices), Some(30));
+}
+
+#[test]
+fn an_enlarged_map_whose_file_is_gone_is_asked_for_once() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let mut paths = folder.material("Crate", 10);
+    paths.extend(folder.material("Rock", 60));
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, 1),
+        ..Default::default()
+    };
+    imports.open_type_window(&ctx, Choice::Material);
+    let id = imports.entries[1].id;
+    std::fs::remove_file(&paths[5]).expect("remove");
+    imports.preview_zoom = Some((id, 0));
+    assert!(ui::loupe_asks(&ctx, &mut imports));
+    imports.request_large_map(id, 0, &jobs, &ctx);
+    settle(&mut imports, &jobs, |imports| !imports.entries[1].material_large_pending[0]);
+    assert!(matches!(&imports.entries[1].status, Status::Error(reason) if *reason == file_changed("Rock_BaseColor.png")));
+    assert!(!ui::loupe_asks(&ctx, &mut imports), "not at every frame");
+    imports.preview_zoom = None;
+    ui::loupe_asks(&ctx, &mut imports);
+    imports.preview_zoom = Some((id, 0));
+    assert!(ui::loupe_asks(&ctx, &mut imports), "opened again, it tries again");
+}

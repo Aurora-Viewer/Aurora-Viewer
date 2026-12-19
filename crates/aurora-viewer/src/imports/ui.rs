@@ -60,6 +60,8 @@ mod tests;
 #[cfg(test)]
 mod unified_tests;
 mod zoom;
+#[cfg(test)]
+pub(super) use zoom::loupe_asks;
 
 // egui's menu style and button strokes can change the padding between states.
 // Keep popup row geometry fixed while still using native keyboard interaction.

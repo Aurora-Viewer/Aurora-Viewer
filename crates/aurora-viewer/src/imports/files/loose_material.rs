@@ -151,6 +151,19 @@ impl Group {
             })
             .map(|(_, path)| path)
     }
+    /// The files `build_slots` reads for one slot.
+    pub fn slot_paths(&self, slot: usize) -> Vec<PathBuf> {
+        let of = |roles: &[Role]| roles.iter().filter_map(|role| self.map(*role)).cloned().collect();
+        match slot {
+            0 => of(&[Role::Base]),
+            1 => self.normal().map(|(path, _)| path.clone()).into_iter().collect(),
+            2 => match self.packed() {
+                Some((_, role)) => of(&[role, Role::Occlusion]),
+                None => of(&[Role::Occlusion, Role::Roughness, Role::Metallic]),
+            },
+            _ => of(&[Role::Emissive]),
+        }
+    }
 }
 
 const IMAGES: [&str; 5] = ["png", "jpg", "jpeg", "tga", "bmp"];

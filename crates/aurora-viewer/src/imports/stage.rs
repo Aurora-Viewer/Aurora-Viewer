@@ -120,6 +120,7 @@ impl Imports {
             // what it was read from and first loaded with: Refresh and Reset
             // settings on the row it becomes
             copy.read_stamp.clone_from(&original.read_stamp);
+            copy.fingerprint.clone_from(&original.fingerprint);
             copy.loaded_with.clone_from(&original.loaded_with);
             copy.folder = if prefs.use_default_folders {
                 Self::default_folder(world, inventory, kind)

@@ -458,6 +458,10 @@ pub struct Entry {
     pub material_previews: [Option<(Uuid, egui::TextureHandle)>; 4],
     pub material_large_previews: [Option<(Uuid, u64, egui::TextureHandle)>; 4],
     pub material_large_pending: [bool; 4],
+    /// The enlarged maps that could not be made, by the map and the preview
+    /// generation asked for: not asked for again until one of them changes or
+    /// the loupe is opened again.
+    pub material_large_failed: [Option<(Uuid, u64)>; 4],
     material_map_requests: [Option<Uuid>; 4],
     pub texture_target: usize,
     pub player: animation::Player,
@@ -489,6 +493,8 @@ pub struct Entry {
     /// the frame loop starts from, so a save made since is still noticed
     /// and no file is asked about there (`local::Watch::new`).
     pub read_stamp: local::Stamp,
+    /// The hash of a texture's pixels as the worker read them (`stored`).
+    fingerprint: Option<stored::Fingerprint>,
     /// The load preferences a mesh of the queue was first loaded with
     /// (level file endings, model limit, weights, Reliable): what Reset
     /// settings loads it with again, whatever they are now.
@@ -632,6 +638,7 @@ impl Entry {
             material_previews: std::array::from_fn(|_| None),
             material_large_previews: std::array::from_fn(|_| None),
             material_large_pending: [false; 4],
+            material_large_failed: [None; 4],
             material_map_requests: [None; 4],
             texture_target: 0,
             player: Default::default(),
@@ -652,6 +659,7 @@ impl Entry {
             local_scene_size: None,
             watch: None,
             read_stamp: Vec::new(),
+            fingerprint: None,
             loaded_with: None,
             resetting: false,
             dependencies: Vec::new(),
@@ -685,6 +693,9 @@ pub(super) enum Worker {
     MaterialPreviews(Uuid, u64, [Option<(Uuid, egui::ColorImage)>; 4]),
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
+    /// The files of a row that let go of its pixels changed or are gone
+    /// (`stored`): found by the preview of this generation.
+    Unreadable(Uuid, u64, String),
     MeshPrepared(
         Uuid,
         Uuid,
@@ -1465,6 +1476,15 @@ impl Imports {
         // An in-flight paid upload runs to its confirmed result. Cancelling a
         // future step never discards the current server acknowledgement.
     }
+    /// Takes back what the row's last failed preview said in the footer, if
+    /// it still says it.
+    fn clear_preview_message(&mut self, id: Uuid) {
+        if let Some((_, error)) = self.message_preview.take_if(|(from, _)| *from == id)
+            && error == self.message
+        {
+            self.message.clear();
+        }
+    }
     pub fn restore_draft(&mut self, id: Uuid) {
         if self.busy() {
             return;
@@ -1482,6 +1502,7 @@ impl Imports {
             entry.preview_error = None;
             entry.preview_pending = false;
             entry.preview_generation += 1;
+            self.clear_preview_message(id);
         }
         // Keep the outcome/verification warning visible. Restoring editing
         // never sends a request; a new paid upload requires confirmation.
@@ -1819,6 +1840,7 @@ impl Imports {
                                 // what it was made from, stamped on the
                                 // worker before the read
                                 entry.read_stamp = std::mem::take(&mut updated.read_stamp);
+                                entry.fingerprint = updated.fingerprint.take();
                                 let old = entry.watch.take();
                                 // A watched reload keeps the stamp it noticed,
                                 // a manual one the stamp taken before its
@@ -1861,6 +1883,12 @@ impl Imports {
                             Err(error) => entry.status = Status::Error(error),
                         }
                     }
+                    if matches!(
+                        self.entries.iter().find(|entry| entry.id == id),
+                        Some(Entry { status: Status::Ready, .. })
+                    ) {
+                        self.clear_preview_message(id);
+                    }
                     self.release_pixels(jobs);
                     for reply in replay {
                         let _ = self.tx.send(reply);
@@ -1900,6 +1928,9 @@ impl Imports {
                 Worker::MaterialLargePreview(id, generation, slot, key, pixels) => {
                     if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id) {
                         entry.material_large_pending[slot] = false;
+                        if pixels.is_none() {
+                            entry.material_large_failed[slot] = Some((key, generation));
+                        }
                         if self.preview_zoom == Some((id, slot))
                             && entry.preview_generation == generation
                             && matches!(&entry.source, Some(Source::Material { images, .. }) if images[slot].as_ref().is_some_and(|image| image.key == key))
@@ -1935,6 +1966,22 @@ impl Imports {
                             }
                             draft.prepared = prepared;
                         }
+                    }
+                }
+                Worker::Unreadable(id, generation, error) => {
+                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
+                        entry.preview_pending = false;
+                        entry.preview_not_before = None;
+                        entry.preview_error = Some(error.clone());
+                        // a file to fix: it stays selected, so nothing of the
+                        // queue is paid for until it is loaded again, restored
+                        // or left out (`estimate`). A step already under way
+                        // answers for itself, and a twin follows its row.
+                        if matches!(entry.status, Status::Ready) && entry.twin_of.is_none() {
+                            entry.status = Status::Error(error.clone());
+                        }
+                        self.message_preview = Some((id, error.clone()));
+                        self.message = error;
                     }
                 }
                 Worker::PreviewFailed(id, generation, error) => {
@@ -2317,23 +2364,23 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
-        let prepare = move || {
-            let pixels = source.or_else(|stored| stored.read())?;
-            import_texture::prepare(&pixels, options).map_err(|error| error.to_string())
-        };
-        jobs.execute(move || match prepare() {
-            Ok(image) => {
-                let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, image.width as usize * image.height as usize);
-                let size = [image.width as usize, image.height as usize];
-                let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
-                let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
-                let _ = tx.send(Worker::Preview(id, generation, pixels, alpha));
-                wake.request_repaint();
-            }
-            Err(error) => {
-                let _ = tx.send(Worker::PreviewFailed(id, generation, error));
-                wake.request_repaint();
-            }
+        self.clear_preview_message(id);
+        jobs.execute(move || {
+            let reply = match source.or_else(|stored| stored.read()) {
+                Err(error) => Worker::Unreadable(id, generation, error),
+                Ok(pixels) => match import_texture::prepare(&pixels, options) {
+                    Err(error) => Worker::PreviewFailed(id, generation, error.to_string()),
+                    Ok(image) => {
+                        let size = [image.width as usize, image.height as usize];
+                        let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, size[0] * size[1]);
+                        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, &rgba);
+                        let alpha = matches!(image.components, 2 | 4).then(|| alpha_picture(size, &rgba));
+                        Worker::Preview(id, generation, pixels, alpha)
+                    }
+                },
+            };
+            let _ = tx.send(reply);
+            wake.request_repaint();
         });
     }
     pub fn play(&mut self, id: Uuid, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context, rig: Arc<crate::scene::anim::Rig>) {
