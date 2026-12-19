@@ -1,8 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llimprocessing.cpp, newview/llimprocessing.h,
-//   newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
-//   newview/llworld.cpp, newview/llworld.h
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   [Firestorm] newview/llinspectremoteobject.cpp, newview/llinspectremoteobject.h,
+//   [Firestorm] newview/llworld.cpp, newview/llworld.h
 //     Copyright (C) 2010-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Kitty Barnett (RLVa:KB, @shownames on object names)
