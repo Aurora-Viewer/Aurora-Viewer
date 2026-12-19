@@ -8495,7 +8495,7 @@ impl App {
             );
             // (`sent`: when the session read the datagram, the time its
             // motion starts from)
-            self.receive_event(ev, self.director_render_stamp(sent));
+            self.receive_event(ev, self.director_render_stamp(sent), sent);
             self.scene.parts.add(Part::EventsApply, applied.elapsed().as_secs_f32() * 1000.0);
             let mut followed = None;
             if folder_reply {
