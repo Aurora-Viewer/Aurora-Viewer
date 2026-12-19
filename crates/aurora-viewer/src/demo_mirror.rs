@@ -58,7 +58,8 @@ pub fn tick(world: &mut crate::world::World, frame: u64) {
         return;
     }
     let shade = if frame.is_multiple_of(4) { 1.0 } else { 0.5 };
-    if let Some(b) = recolored_box(first, [shade, shade, shade, 1.0]) {
+    // (a box deleted in the demo stays deleted: an update would bring it back)
+    if let Some(b) = recolored_box(first, [shade, shade, shade, 1.0]).filter(|b| world.objects.index_of_uuid(&b.full_id).is_some()) {
         world.apply(aurora_net::NetEvent::ObjectUpdates {
             handle: super::HANDLE,
             objects: vec![b],

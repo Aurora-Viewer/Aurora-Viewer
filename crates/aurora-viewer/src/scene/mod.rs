@@ -5208,7 +5208,7 @@ impl Scene {
             return;
         };
         // release previous textures; a face built again keeps the record it
-        // had (`kept_record`), the others' are freed below
+        // had (`kept_record`), those no longer drawn free theirs below
         let mut g = std::mem::take(&mut self.gpu[idx]);
         self.ignored_draws.remove(&idx);
         let mut had: Vec<(u8, u32)> = Vec::with_capacity(g.faces.len());
@@ -5248,29 +5248,42 @@ impl Scene {
         let plant = plants::plant_face(o);
         let visible = world.rlva_object_visible(idx);
         g.rlva_hidden = !visible;
-        for (fi, face) in geom.faces.iter().enumerate() {
+        let shows_invisible = self.debug_alpha.is_some() || self.pass_view || self.beacon_highlights.contains(&idx) || selected_object;
+        // What face `fi` is drawn with: its texture face, its material and
+        // whether it is fully transparent (then drawn for a tool only).
+        // None for a face not drawn: an object RLVa hides, or a fully
+        // transparent face (LL registers it as PASS_ALPHA_INVISIBLE, never
+        // drawn, and its glow is not drawn either).
+        let look = |fi: usize| {
             if !visible {
-                continue;
+                return None;
             }
-            let Some(alloc) = face else {
-                continue;
-            };
             let tf = plant.unwrap_or_else(|| o.visual_texture_face(fi));
             let mat_id = o.visual_material(fi).filter(|_| plant.is_none());
             // a glTF material ignores the texture entry's color: its own base
             // color alpha decides, in `classify`
             let invisible = tf.color[3] < 0.004 && mat_id.is_none();
-            if invisible
-                && self.debug_alpha.is_none()
-                && !self.pass_view
-                && !self.beacon_highlights.contains(&idx)
-                && !selected_object
-                && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
-            {
-                // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
-                // never drawn, and its glow is not drawn either
-                continue;
+            let shown = !invisible || shows_invisible || selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) != 0;
+            shown.then_some((tf, mat_id, invisible))
+        };
+        // the faces no longer drawn free their records before any is handed
+        // out: a face drawn for the first time in the same change takes one
+        // of those slots (a new slot is not drawable while the records'
+        // buffer cannot grow)
+        had.retain(|&(te, record)| {
+            let drawn = geom.faces.get(te as usize).is_some_and(Option::is_some) && look(te as usize).is_some();
+            if !drawn {
+                renderer.records.free(record);
             }
+            drawn
+        });
+        for (fi, face) in geom.faces.iter().enumerate() {
+            let Some(alloc) = face else {
+                continue;
+            };
+            let Some((tf, mat_id, invisible)) = look(fi) else {
+                continue;
+            };
             let mut rec = te_record_base(model, &tf);
             if plant.is_some() {
                 rec.params[3] = PLANT_MASK_CUTOFF;
@@ -5575,7 +5588,7 @@ impl Scene {
                 first_person_hidden: false,
             });
         }
-        // (the faces no longer drawn)
+        // (a record no face took back)
         for (_, record) in had {
             renderer.records.free(record);
         }
