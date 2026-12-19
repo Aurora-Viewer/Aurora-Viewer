@@ -303,6 +303,13 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         && (fault.after_loss() || device_lost_in(&tail) || dir.join("gpu-lost.txt").exists())
     {
         rows.push(("Driver fault report", fault.text_at_known_loss()));
+        // the pass the GPU stopped in, where the markers were on
+        // (AURORA_GPU_MARKERS=1): a word of a fixed list; at the first
+        // loss of the session, as the driver's report (the GPU work row's
+        // can be a later one)
+        if let Some(pass) = fault.pass_text_at_known_loss() {
+            rows.push(("GPU pass at the first loss", pass));
+        }
     }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
@@ -4047,6 +4054,44 @@ mod tests {
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(
             body.contains("| Driver fault report | offered by the driver, not asked for |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_gpu_pass_row_is_there_only_with_the_markers_on_and_a_loss() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\n").unwrap();
+        // on, no loss: another crash shows neither row
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 9 0 0 0 0 3 0\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at the first loss"));
+        // read after a loss: the pass and its token
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 3 0 0 0 1 8 6\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| GPU pass at the first loss | the ray-traced passes [ray-traced] |"),
+            "{body}"
+        );
+        // the markers alone, the fault report not offered
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 0 0 0 0 0 0 1 9 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
+        assert!(
+            body.contains(
+                "| GPU pass at the first loss | after the frame's last pass, or at the next frame's start (the markers cannot tell which) |"
+            ),
+            "{body}"
+        );
+        // off (the version before the markers too): no row, even at a loss
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at the first loss"));
+        // on, its write at the loss failed: never "no loss" beside one
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 9 0 0 0 0 3 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| GPU pass at the first loss | on; not saved at the loss |"),
             "{body}"
         );
         std::fs::remove_dir_all(dir).unwrap();

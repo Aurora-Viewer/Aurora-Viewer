@@ -2422,7 +2422,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // air fog (a mix to a fog colour) made that colour near white under
         // a hazy, bright classic sky. Through ll_haze, as the objects beside
         // it (hazeF.glsl's blend uses atten.r, ll_haze the whole atten:
-        // TASKS.md), with calcAtmosphericVars in hazeF's eye space
+        // the AV plan), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
         color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
         // the weather's fog over the surface, once: what is seen through it
