@@ -109,7 +109,10 @@ pub struct LocalBakes {
     held: HashSet<Uuid>,
     /// Uploads in flight: request -> bake face.
     uploads: HashMap<Uuid, usize>,
-    /// Faces already available for this outfit (cached, uploaded or invisible).
+    /// Main region and teleport count when this round was last active.
+    /// A Hypergrid teleport can land on the same region handle.
+    destination: Option<(aurora_net::RegionHandle, u64)>,
+    /// Faces already available for this outfit here (cached, uploaded or invisible).
     baked: HashMap<usize, Uuid>,
     /// Faces the job will send, and the parameters once it is done.
     expected: HashSet<usize>,
@@ -255,6 +258,7 @@ impl LocalBakes {
 
     fn cancel(&mut self) {
         self.stop_worker();
+        self.destination = None;
         self.uploads.clear();
         self.baked.clear();
         self.expected.clear();
@@ -319,6 +323,25 @@ impl LocalBakes {
             self.inputs = inputs;
             self.restart();
             self.dirty = Some(now + SETTLE);
+        }
+        // A retry can outlive a crossing. Check before draining even a
+        // completed worker, so the new simulator never gets the old faces.
+        if self.dirty.is_some() || self.job.is_some() {
+            if world.teleporting {
+                return commands;
+            }
+            let Some(handle) = world.main_region else {
+                return commands;
+            };
+            if let Some((previous, teleports)) = self.destination
+                && (previous != handle || (teleports != world.teleports_finished && !world.arrived_by_local_teleport))
+            {
+                self.restart();
+                // Ask the destination what it can serve, except on a forced rebake.
+                self.queried = self.rebake_pending;
+                self.dirty = Some(now + SETTLE);
+            }
+            self.destination = Some((handle, world.teleports_finished));
         }
         self.receive(&mut commands, now);
         let Some(start) = self.dirty else {
@@ -387,23 +410,20 @@ impl LocalBakes {
             self.query = None;
         }
         let compose: HashSet<usize> = expected.iter().filter(|te| !self.baked.contains_key(te)).copied().collect();
-        // the textures the bakes read, held and ready; none when the region
-        // keeps every bake
+        // As in the wearable preview, only read slots of the faces being
+        // composed. A refreshed texture on a completed face cannot block them.
         let mut sources = HashMap::new();
         let mut ready = true;
         self.wanted.clear();
-        for texture in values
-            .iter()
-            .flat_map(|value| value.textures.values())
-            .copied()
-            .filter(|_| !compose.is_empty())
-            .collect::<HashSet<_>>()
-        {
-            if texture.is_nil() || texture == IMG_DEFAULT_AVATAR || texture == IMG_INVISIBLE || texture == aurora_prim::te::BLANK_TEXTURE {
+        for (&slot, &texture) in values.iter().flat_map(|value| &value.textures) {
+            if crate::wearable_editor::slot_bake(slot).is_none_or(|te| !compose.contains(&te))
+                || texture.is_nil()
+                || matches!(texture, IMG_DEFAULT_AVATAR | IMG_INVISIBLE | aurora_prim::te::BLANK_TEXTURE)
+                || !self.wanted.insert(texture)
+            {
                 continue;
             }
             scene.textures.note_usage(&texture, f32::MAX);
-            self.wanted.insert(texture);
             let source = scene.textures.bake_source(&texture);
             ready &= source.bake_ready(texture);
             sources.insert(texture, source);
@@ -483,6 +503,7 @@ impl LocalBakes {
             commands.push(NetCommand::SetAppearance(Box::new(self.appearance(params.clone(), *height))));
             log::info!("local bake: appearance sent with {} bakes", self.baked.len());
             self.sent = Some(self.baked.clone());
+            self.destination = None;
             self.rebake_pending = false;
             // the bakes are out: their textures need not stay at top priority
             self.wanted.clear();
@@ -803,6 +824,100 @@ mod tests {
             [NetCommand::SetAppearance(_)]
         ));
         assert_eq!(bakes.take_sent().unwrap()[&11], Uuid::from_u128(123));
+    }
+
+    #[test]
+    fn a_retry_reads_only_slots_for_missing_faces() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, eyes) = local_outfit(now);
+        // One alpha wearable spans three faces. The upper texture is no
+        // longer ready and the lower one would fail on the worker.
+        let key = bakes.inputs[0];
+        let item = world.inventory.items.get_mut(&key.0).unwrap();
+        item.flags = 13;
+        item.asset_type = 5;
+        let upper = Uuid::new_v4();
+        let lower = Uuid::new_v4();
+        let data = format!("LLWearable version 22\nAlpha\n\ntype 13\nparameters 0\ntextures 3\n22 {upper}\n21 {lower}\n24 {eyes}\n");
+        bakes.assets.insert(key, Wearable::parse(data.as_bytes()).unwrap());
+        scene.textures.test_used(lower, 1, Some(0));
+        scene.textures.set_local_pixels(
+            eyes,
+            Arc::new(aurora_render::preview::Image {
+                size: [1, 1],
+                rgba: vec![255; 4].into(),
+            }),
+        );
+        let request = Uuid::from_u128(17);
+        bakes.dirty = None;
+        bakes.uploads.insert(request, 11);
+        assert!(bakes.uploaded(request, &Err("failed".into())));
+        let retry = bakes.dirty.unwrap();
+        assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
+        assert_eq!(bakes.wanted, HashSet::from([eyes]));
+        let next = upload(&bakes.update_at(&world, &mut scene, retry));
+        assert_eq!(bakes.uploads[&next], 11);
+        assert_eq!(bakes.compose_retries, 0);
+    }
+
+    #[test]
+    fn a_grid_change_during_backoff_discards_old_faces_and_uploads() {
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        bakes.job = Some(rx);
+        bakes.dirty = None;
+        tx.send(Reply::Bake {
+            te: 11,
+            j2c: Some(vec![1]),
+        })
+        .unwrap();
+        drop(tx);
+        let request = upload(&bakes.update_at(&world, &mut scene, now));
+        assert_eq!(bakes.compose_retries, 1);
+        let change = now + Duration::from_secs(1);
+        // A local teleport stays on the same simulator.
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = true;
+        assert!(bakes.update_at(&world, &mut scene, change).is_empty());
+        assert!(bakes.uploads.contains_key(&request));
+        // A Hypergrid destination can reuse the previous region's handle.
+        world.teleports_finished += 1;
+        world.arrived_by_local_teleport = false;
+        let commands = bakes.update_at(&world, &mut scene, change);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        assert!(bakes.baked.is_empty());
+        assert!(!bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
+        assert_eq!(bakes.dirty, Some(change + SETTLE));
+        assert_eq!(bakes.compose_retries, 0);
+    }
+
+    #[test]
+    fn a_crossing_discards_a_completed_worker_before_sending() {
+        let now = Instant::now();
+        let (mut world, mut scene, mut bakes, _) = local_outfit(now);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        bakes.job = Some(rx);
+        bakes.dirty = None;
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        tx.send(Reply::Done {
+            params: vec![],
+            height: 1.8,
+        })
+        .unwrap();
+        world.teleporting = true;
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        assert!(bakes.job.is_some());
+        world.teleporting = false;
+        let old = world.main_region.unwrap();
+        let mut region = world.regions.remove(&old).unwrap();
+        region.handle += 1;
+        world.main_region = Some(region.handle);
+        world.regions.insert(region.handle, region);
+        let commands = bakes.update_at(&world, &mut scene, now);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        assert!(bakes.job.is_none() && bakes.sent.is_none());
     }
 
     #[test]
