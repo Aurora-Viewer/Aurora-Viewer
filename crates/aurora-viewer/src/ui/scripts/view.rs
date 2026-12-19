@@ -1077,9 +1077,9 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                                             // hovered word is painted (see
                                             // demo_insertion_events).
                                             if std::env::var("AURORA_DEMO_SCRIPTS").is_ok_and(|m| m == "hover-docs")
-                                                && let Some(byte) = text.find("state_entry")
+                                                && let Some(byte) = text.find("llSay")
                                             {
-                                                let chars = text[..byte].chars().count() + 5;
+                                                let chars = text[..byte].chars().count() + 2;
                                                 e.tools.demo_hover_rect = Some(
                                                     output
                                                         .galley

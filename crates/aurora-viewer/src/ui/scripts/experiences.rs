@@ -132,7 +132,8 @@ impl State {
             name,
             egui::TextFormat {
                 font_id: font,
-                color: ink,
+                // Placeholder: the faded ink is the painter's fallback.
+                color: egui::Color32::PLACEHOLDER,
                 ..Default::default()
             },
         );
@@ -142,8 +143,10 @@ impl State {
         let galley = ui.painter().layout_job(job);
         let enabled = editable && ui.is_enabled();
         let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
-        // The toolbar's script controls stand 24 points tall.
-        let (rect, response) = ui.allocate_exact_size(egui::Vec2::new(width, 24.0), sense);
+        // The toolbar's script controls stand 24 points tall, unless
+        // enlarged text needs more room than that.
+        let height = (galley.size().y + 8.0).max(24.0);
+        let (rect, response) = ui.allocate_exact_size(egui::Vec2::new(width, height), sense);
         self.combo_rect = Some(rect);
         let fade = if enabled { 1.0 } else { 0.45 };
         let hot = enabled && response.hovered();
