@@ -80,6 +80,7 @@ fn block(text: &str, font: &str, scale: f32, native: f32, zoom: f32, color: Colo
             color,
             zoom,
             None,
+            None,
         );
     });
     (text_shapes(output), shift)
@@ -161,7 +162,7 @@ fn three_independently_coloured_hud_prims_match_reference_coordinates() {
             let mut shift = 0.0;
             let output = ctx.run_ui(input(native), |ui| {
                 shift = glyph_shift(ui.ctx(), 12.0);
-                hud::draw_attachments(ui.ctx(), &world, &scene);
+                hud::draw_attachments(ui.ctx(), &world, &scene, &mut crate::ui::emoji::Emoji::load());
             });
             let shapes = text_shapes(output);
             let visible: Vec<_> = shapes.iter().filter(|text| text.override_text_color.is_none()).collect();
@@ -238,6 +239,7 @@ fn world_objects_use_the_same_baselines_without_changing_avatar_tags() {
             None,
             None,
             None,
+            &mut crate::ui::emoji::Emoji::load(),
         );
         assert!(hits.is_empty());
     });
@@ -310,6 +312,7 @@ fn tessellated_glyphs_stay_on_physical_pixels_without_resizing_the_font() {
                             12.0,
                             Color32::WHITE,
                             zoom,
+                            None,
                             None,
                         );
                         reference = Some(crate::ui::bidi::no_wrap(
@@ -417,6 +420,7 @@ fn world_cube_frame(settings: &crate::settings::Settings, hover: bool) -> Vec<Sh
             None,
             None,
             hover.then_some(cube),
+            &mut crate::ui::emoji::Emoji::load(),
         );
     });
     output.textures_delta.clear();
@@ -473,4 +477,99 @@ fn the_background_is_painted_behind_the_text_as_asked() {
         texts_and_cards(&world_cube_frame(&settings, true)).1,
         vec![Color32::from_black_alpha(191)]
     );
+}
+
+/// Colour emoji in llSetText are drawn as pictures, as in the chat
+/// (#4832), not as the "no glyph" square: one picture per emoji, and the
+/// line keeps its shadow and its baseline.
+#[test]
+fn hover_text_draws_its_colour_emoji_as_pictures() {
+    let ctx = context(fonts::INTER, 1.0);
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    assert!(emoji.available(), "the emoji font is loaded");
+    let mut shift = 0.0;
+    let mut frame = |emoji: &mut crate::ui::emoji::Emoji| {
+        let mut output = ctx.run_ui(input(1.0), |ui| {
+            shift = glyph_shift(ui.ctx(), 12.0);
+            paint(
+                &ui.ctx().layer_painter(egui::LayerId::background()),
+                "Ready 🟩 Busy 🟥".to_owned(),
+                egui::pos2(800.0, 500.0),
+                12.0,
+                Color32::WHITE,
+                1.0,
+                None,
+                Some(emoji),
+            );
+        });
+        output.textures_delta.clear();
+        output.shapes
+    };
+    // a picture's texture is ready from the second frame on
+    frame(&mut emoji);
+    let shapes = frame(&mut emoji);
+    let pictures = shapes
+        .iter()
+        .filter(|s| match &s.shape {
+            Shape::Mesh(m) => m.texture_id != egui::TextureId::default(),
+            Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id != egui::TextureId::default()),
+            _ => false,
+        })
+        .count();
+    assert_eq!(pictures, 2, "one picture per emoji");
+    let texts: Vec<_> = shapes
+        .into_iter()
+        .filter_map(|s| match s.shape {
+            Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts.len(), 2, "the shadow and the text");
+    let text = texts.iter().find(|t| t.override_text_color.is_none()).expect("text painted");
+    assert!((baselines(text, shift)[0] - 487.0).abs() <= 0.501, "the baseline is unchanged");
+}
+
+/// A colour emoji fades with its line: llSetText's alpha and the distance
+/// fade are the colour's alpha, and the pictures take the same (#4832).
+#[test]
+fn hover_text_emoji_fade_with_the_text() {
+    let ctx = context(fonts::INTER, 1.0);
+    let mut emoji = crate::ui::emoji::Emoji::load();
+    assert!(emoji.available(), "the emoji font is loaded");
+    for alpha in [255u8, 128, 40] {
+        let color = Color32::from_white_alpha(alpha);
+        let frame = |emoji: &mut crate::ui::emoji::Emoji| {
+            let mut output = ctx.run_ui(input(1.0), |ui| {
+                paint(
+                    &ui.ctx().layer_painter(egui::LayerId::background()),
+                    "Ready 🟩".to_owned(),
+                    egui::pos2(800.0, 500.0),
+                    12.0,
+                    color,
+                    1.0,
+                    None,
+                    Some(emoji),
+                );
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        // a picture's texture is ready from the second frame on
+        frame(&mut emoji);
+        let shapes = frame(&mut emoji);
+        let tints: Vec<Color32> = shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => m.vertices.first().map(|v| v.color),
+                Shape::Rect(r) if r.brush.as_ref().is_some_and(|b| b.fill_texture_id != egui::TextureId::default()) => Some(r.fill),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tints.len(), 1, "alpha {alpha}: one picture");
+        let picture = tints[0].a();
+        assert!(
+            (picture as i32 - alpha as i32).abs() <= 1,
+            "alpha {alpha}: the picture fades with the text, its alpha is {picture}"
+        );
+    }
 }

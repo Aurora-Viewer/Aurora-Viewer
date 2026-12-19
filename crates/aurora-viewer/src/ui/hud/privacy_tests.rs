@@ -124,6 +124,7 @@ fn a_bubble_shows_its_tag_under_shownametags() {
                         now,
                     }),
                     None,
+                    &mut crate::ui::emoji::Emoji::load(),
                 );
             },
         );
