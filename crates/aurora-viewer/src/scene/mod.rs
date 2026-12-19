@@ -6450,7 +6450,8 @@ impl Scene {
                 .collect()
         };
         // (those in view first: one behind the camera takes no place among
-        // the fully rendered, as in the Second Life viewer)
+        // the fully rendered, as in the Second Life viewer; the same 1.6 m
+        // sphere as the impostors' `in_view` below)
         impostors::rank(&mut avatars, |i| {
             Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| view.sphere_visible(g.center, 1.6))
         });
