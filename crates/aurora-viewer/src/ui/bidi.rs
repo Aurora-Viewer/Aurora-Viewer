@@ -1017,7 +1017,7 @@ mod tests {
         // the word once (its first width) and the first row's cut: a few
         // thousand characters measured, not the half million of before
         assert!(measured < 5_000, "{measured} characters measured");
-        // the row shown is the first one of the label broken in full
+        // the row shown is the first one of the label broken in full, cut
         let mut all = job(&word);
         all.wrap = wrap(usize::MAX);
         let full = visual_rows(&all, Base::Auto, &mut units);
@@ -1025,7 +1025,8 @@ mod tests {
         let text = |r: &VisualRow| r.segments.iter().map(|s| s.text.clone()).collect::<String>();
         let first = text(&full[0]);
         let cut = text(&rows[0]);
-        assert!(first.starts_with(cut.trim_end_matches('…')), "{first:?} / {cut:?}");
+        // (a right-to-left row: its overflow character is on its left)
+        assert!(first.ends_with(cut.trim_start_matches('…')), "{first:?} / {cut:?}");
         // every character is still placed once, shown or hidden
         let mut seen: Vec<usize> = rows
             .iter()
