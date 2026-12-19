@@ -225,11 +225,7 @@ impl App {
     /// Removes items listed in the Open window (asked or confirmed):
     /// `contents_delete::delete_open_now`, then the window's selection
     /// empties, only now, so a Cancel keeps it, as in Firestorm.
-    fn remove_open_contents(
-        &mut self,
-        object: uuid::Uuid,
-        ids: &[uuid::Uuid],
-    ) -> Result<(), String> {
+    fn remove_open_contents(&mut self, object: uuid::Uuid, ids: &[uuid::Uuid]) -> Result<(), String> {
         let mut open = self.interactions.contents.as_mut();
         let done = crate::build::ui::contents_delete::delete_open_now(&mut self.build, &self.world, open.as_deref_mut(), object, ids)
             .map_err(|refused| refused.text().to_owned())?;
