@@ -152,6 +152,18 @@ pub fn left_out(update_flags: u32) -> bool {
     update_flags & (FLAGS_USE_PHYSICS | FLAGS_TEMPORARY_ON_REZ) != 0
 }
 
+/// Whether a square's print counts an object with these update flags,
+/// `moving` or not (`Object::has_motion`: a spin or a speed reported, a
+/// correction still fading). What moves now is left out of the picture
+/// (`Scene::survey`), so it is left out of the print too: a prim that spins
+/// reports the same place and turn once stopped, and a print that counted
+/// it while it spun would stay the same, the picture kept without it. Out
+/// of the print while it moves, it changes the print when it stops, and the
+/// square is pictured again with it.
+pub fn in_print(update_flags: u32, moving: bool) -> bool {
+    !left_out(update_flags) && !moving
+}
+
 /// The print to keep with a square's picture: that of its objects as they
 /// are (`print`), unless one was left out or drawn with the shape it had
 /// before (`old_shape`: its sync or its shape still to come, not waited
@@ -1578,6 +1590,9 @@ mod tests {
             use crate::build::edits::{FLAGS_TEMPORARY_ON_REZ, FLAGS_USE_PHYSICS};
             assert!(left_out(FLAGS_TEMPORARY_ON_REZ) && left_out(FLAGS_USE_PHYSICS | 4));
             assert!(!left_out(0) && !left_out(!(FLAGS_TEMPORARY_ON_REZ | FLAGS_USE_PHYSICS)));
+            // what moves now (a prim that spins) is out of the print too, and back
+            // in it once still: stopping changes the print
+            assert!(in_print(0, false) && !in_print(0, true) && !in_print(FLAGS_USE_PHYSICS, false));
         }
         assert_eq!(print_taken(77, false), 77);
         for print in [0, 1, 77, u64::MAX] {

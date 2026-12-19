@@ -330,20 +330,21 @@ fn squares_in_reach(world: &World, eye: Vec3, reach: f32) -> Option<HashSet<far_
 }
 
 /// The prints of `places` (`squares_in_reach`): their objects, but those
-/// that move by themselves (physical, temporary) and the attachments
+/// that move by themselves (physical, temporary, or moving now: a prim that
+/// spins, `survey::in_print`) and the attachments
 /// (`survey::object_print`: where each stands, its size, how it is turned
 /// and its shape). A square with nothing on it has a print too:
 /// what is removed counts. Never 0: 0 is a square kept with no print
 /// (`FarTerrain::square_prints`), which an empty one is not.
 fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) -> HashMap<far_terrain::survey::Place, u64> {
     use crate::build::edits::FLAGS_USE_PHYSICS;
-    use far_terrain::survey::{SQUARE, left_out, object_print, shape_print};
+    use far_terrain::survey::{SQUARE, in_print, object_print, shape_print};
     let mut prints: HashMap<_, u64> = places.iter().map(|p| (*p, 0)).collect();
     let Some((ox, oy)) = world.main_origin() else {
         return prints;
     };
     for (_, o) in world.objects.iter() {
-        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || left_out(o.update_flags) {
+        if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || !in_print(o.update_flags, o.has_motion()) {
             continue;
         }
         let (mut local, mut z, mut turn) = (o.position, o.position.z, o.rotation);
@@ -351,7 +352,8 @@ fn square_prints(world: &World, places: &HashSet<far_terrain::survey::Place>) ->
             let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
                 continue;
             };
-            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+            // (under a root that moves it moves too, and is not pictured)
+            if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 || par.has_motion() {
                 continue;
             }
             local = par.position + par.rotation * o.position;
