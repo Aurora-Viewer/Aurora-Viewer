@@ -5953,8 +5953,10 @@ and jump height distinguish it from ordinary support; retransmission never
 renews the trajectory. Collision-aware targets preserve directional movement
 and walk/run speed. The viewer keeps one continuous Jumping AO signal through
 ascent and descent until actual landing (three-second timeout), suppressing
-native Falling locally and for observers through the ordinary AO owner. This prevents automatic
-flight and repeated jumps from a held key. Crouching may start a jump, but a
+native Falling locally and for observers through the ordinary AO owner. This prevents repeated
+jumps from a held key. A tap performs the water jump, and holding Jump for at least 0.5 seconds
+takes off into flight; another script's Up hold still blocks automatic flight. Crouching may start
+a jump, but a
 submerged avatar must first reach the surface. The bottom-toolbar `water_walk` button and Movement
 switch share this preference. Existing nonempty custom bars receive the button
 once; deliberate empty bars, side placement and later removal are preserved.
