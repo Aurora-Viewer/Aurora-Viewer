@@ -1,0 +1,129 @@
+use super::{App, Screen};
+use crate::keybinds::{Input, Mods};
+use winit::event::{ElementState, KeyEvent};
+use winit::keyboard::KeyCode;
+use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+
+impl App {
+    pub(super) fn handle_command_search(&mut self, action: crate::ui::command_search::Action) {
+        use crate::ui::command_search::Action;
+        match action {
+            Action::Environment(action) if !self.world.rlva.has("setenv") && !self.world.rlva.has("setsphere") => {
+                self.env_actions([action]);
+            }
+            Action::Preferences(page, tab) => {
+                self.options_ui.open(page, tab);
+                crate::ui::widgets::open_floater(&self.egui_ctx, crate::ui::options::WINDOW, &mut self.panels.settings);
+            }
+            Action::Teleport { asset, name } if !self.world.rlva.has("showloc") && self.world.rlva_can_teleport_landmark() => {
+                self.places_ui.confirm_landmark(asset, name);
+            }
+            Action::ShowOnMap(asset)
+                if !self.world.rlva.has("showloc") && !self.rlva_refuses_shortcut(crate::keybinds::Action::WorldMap) =>
+            {
+                self.world
+                    .landmarks
+                    .request_action(asset, crate::world::landmarks::Action::ShowOnMap, std::time::Instant::now());
+            }
+            _ => {}
+        }
+    }
+
+    /// The toolbar's Command Search button (`BarAction::CommandSearch`):
+    /// the palette opens where its key would open it. The click that
+    /// reached the button closed an open palette already (a click outside
+    /// a popup closes it): that click does not open it again.
+    pub(super) fn command_search_button(&mut self) {
+        if self.command_search.is_open() || self.command_search.closed_on(self.frame_count) {
+            return;
+        }
+        if matches!(self.screen, Screen::World) && self.windows_drawn() && !self.viewfinder_on() && !self.camera.mouselook() {
+            self.command_search.toggle(&self.egui_ctx);
+            self.down.clear();
+            self.egui_ctx.request_repaint();
+        }
+    }
+
+    pub(super) fn command_search_input(&mut self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        // drawn with the interface's windows only (`draw_ui`): hidden with
+        // them (UI off, the Director's playback, the full-frame photo), it
+        // would keep every key, Ctrl+Alt+F1 that brings them back included
+        if self.command_search.is_open() && !self.windows_drawn() {
+            self.command_search.close();
+        }
+        let open = self.command_search.is_open();
+        let demo = self.demo.then(crate::ui::command_search::demo_query).flatten();
+        let enabled = match demo {
+            Some("closed") => true,
+            Some("off") => false,
+            _ => self.settings.command_search,
+        };
+        if !enabled && !open {
+            return false;
+        }
+        let input = Input::key(code);
+        let pressed = event.state == ElementState::Pressed;
+        let requested =
+            pressed && !event.repeat && !self.altgr_text_input(event) && self.settings.keybinds.command_search_key(input.clone(), mods);
+        if open || (requested && self.command_search_can_open(code, event, mods)) {
+            if requested {
+                self.command_search.toggle(&self.egui_ctx);
+                self.down.clear();
+                self.check_temp_run();
+                self.egui_ctx.request_repaint();
+            } else {
+                self.down.remove(&input);
+                if !pressed && let Some(key) = crate::gestures::keys::from_key(code, &event.key_without_modifiers()) {
+                    self.gesture_state.manager.release(Some(key));
+                }
+                if pressed && code == KeyCode::Escape {
+                    self.command_search.dismiss(&self.egui_ctx);
+                    self.egui_ctx.request_repaint();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
+    fn command_search_can_open(&self, code: KeyCode, event: &KeyEvent, mods: Mods) -> bool {
+        let input = Input::key(code);
+        let keys = &self.settings.keybinds;
+        // Ctrl+PageUp and the like when Pass through walls has no key of its
+        // own (`KeyBindings::pass_wall_triggered`)
+        let pass_wall = self
+            .settings
+            .movements
+            .get(&self.world.agent_id)
+            .is_some_and(|prefs| prefs.pass_wall)
+            && keys.pass_wall_triggered(&input, mods);
+        if !matches!(self.screen, Screen::World)
+            || !self.windows_drawn()
+            || self.viewfinder_on()
+            || self.camera.mouselook()
+            || self.cursor_hold.held()
+            || self.web_has_focus()
+            || self.media.focus.is_some()
+            || self.egui_ctx.memory(|m| m.top_modal_layer().is_some())
+            || egui::Popup::is_any_open(&self.egui_ctx)
+            // a toolbar shortcut on the same key is the button's (ui/toolbar/shortcuts.rs)
+            || self.toolbar_shortcut(&input, mods).is_some()
+            // an action the key runs as it is pressed, also through the
+            // fallback to a binding without modifiers (Shift+F8 when Search
+            // is on F8), and the movement keys' derived shortcuts
+            || keys.triggered(&input, mods).is_some()
+            || pass_wall
+            // the focused inventory list keeps its chords (Cmd+Shift+P
+            // previews on a Mac, `inventory_list_keeps`)
+            || super::inventory_list_keeps(&self.egui_ctx, code, mods, mods.shift, mods.alt, false)
+            || (self.egui_ctx.egui_wants_keyboard_input()
+                && (!mods.ctrl && !mods.alt || crate::keybinds::text_field_keeps_key(code, Some(&event.logical_key), mods)))
+        {
+            return false;
+        }
+        let mask = u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 };
+        mods.alt
+            || !crate::gestures::keys::from_key(code, &event.key_without_modifiers())
+                .is_some_and(|key| self.gesture_state.manager.uses_key(key, mask))
+    }
+}

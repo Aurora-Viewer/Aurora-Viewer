@@ -18408,3 +18408,7 @@ import-li-reason-near = Fixé par le téléchargement : surtout le niveau { $lev
 import-li-reason-download = Fixé par le téléchargement : les données que les viewers chargent pour l’afficher.
 import-li-reason-physics = Fixé par la physique : sa forme de collision est lourde à simuler.
 import-li-levels-head = D’où vient le poids du téléchargement
+command-search-title = Recherche de commandes
+command-search-enable = Activer la recherche de commandes
+ui-options-opacity-command-search-override = Remplacer l’opacité de la recherche de commandes
+ui-options-opacity-command-search-override-hint = Désactivé, la recherche de commandes suit le curseur Menus. Activé, le curseur ci-dessous règle son opacité à part.

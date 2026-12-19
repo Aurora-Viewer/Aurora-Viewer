@@ -18393,3 +18393,7 @@ import-li-reason-near = Set by the download: mostly the { $level } level, seen f
 import-li-reason-download = Set by the download: the data viewers stream to show it.
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
+command-search-title = Command Search
+command-search-enable = Enable Command Search
+ui-options-opacity-command-search-override = Override Command Search’s opacity
+ui-options-opacity-command-search-override-hint = Off, Command Search follows the Menus slider. On, the slider below sets its opacity alone.

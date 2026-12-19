@@ -2643,6 +2643,27 @@ remain in progress.
 
 ## `aurora-viewer` in detail
 
+`app/command_search.rs` owns the rebindable world shortcut, enabled by default. It
+yields to every other owner of the key as it is pressed (viewer bindings,
+their fallback without modifiers, Pass through walls' derived shortcut,
+toolbar shortcuts, gestures and the focused inventory list's chords), never
+opens while the interface is hidden and closes when it is hidden, and keeps
+palette keystrokes out of movement and chat. The toolbar's `command_search`
+button opens it without a keyboard. `ui/command_search.rs` hosts the shared main
+menus in a keyboard-focused popup and prefers exact labels when selecting
+the initial result. The shared menu search (`ui/menu.rs`) keeps the selected
+row by its path and label, so a list that changes under the same query never
+lets Enter run another row, and an Enter typed with the query's last key runs
+the row that query selects. Actions follow the existing bar dispatch.
+The popup also enumerates Preferences pages and tabs, toolbar-only actions,
+and saved destinations. `world/landmarks.rs` caches those destinations by
+inventory generation and lists a landmark once per folder that holds it, so
+a Favorite that links to a landmark of Landmarks is found by either path. The app routes map and
+teleport selections through the existing landmark flows.
+Sky, water and day-cycle results reuse the Environment selector's cached
+catalog and inventory scan. Selection dispatches its existing local environment
+action with the current environment restrictions.
+
 Inventory local-file thumbnails prepare whole-image square scaling
 (LLViewerTextureList::convertToUploadFile with force_square), proportional fit
 with transparent margins, and a movable crop on bounded background jobs in

@@ -1439,6 +1439,11 @@ pub struct Settings {
     pub pie_opacity_override: bool,
     /// Opacity of the pie menu when overridden (PieMenuOpacity, 0.85).
     pub pie_opacity: f32,
+    /// Command Search takes `command_search_opacity` instead of the
+    /// menus' opacity (off). Aurora's own.
+    pub command_search_opacity_override: bool,
+    /// Opacity of Command Search when overridden (0.85).
+    pub command_search_opacity: f32,
     /// The entry of a conversation that receives a message while another
     /// is shown flashes in violet, then stays tinted until read
     /// (FSFloaterIMContainer::startFlashingTab, FlashCount / FlashPeriod;
@@ -1714,6 +1719,8 @@ pub struct Settings {
     /// The full-width top and bottom bars of Firestorm instead of the glass
     /// islands of `ui/bars/islands.rs`.
     pub classic_bars: bool,
+    /// Keyboard search for viewer actions, enabled by default.
+    pub command_search: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2562,7 +2569,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 55;
+const SETTINGS_VERSION: u32 = 56;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3204,6 +3211,8 @@ impl Default for Settings {
             minimap_opacity: crate::ui::surface_opacity::MINIMAP,
             pie_opacity_override: false,
             pie_opacity: crate::ui::surface_opacity::PIE,
+            command_search_opacity_override: false,
+            command_search_opacity: crate::ui::surface_opacity::COMMAND_SEARCH,
             flash_unread_conversations: true,
             conversation_unread_mark: UnreadMark::Tick,
             chat_latest_button: true,
@@ -3290,6 +3299,7 @@ impl Default for Settings {
             pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
+            command_search: true,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -4408,6 +4418,9 @@ impl Settings {
             // and turning it off since stays
             self.maps.world_globe = true;
         }
+        // version 56 (Command Search: `command_search`, its opacity and its
+        // shortcut) migrates nothing: its number tells an earlier Aurora,
+        // which reads it as newer, to keep these values when it saves
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4651,6 +4664,7 @@ impl Settings {
             (&mut self.console_opacity, crate::ui::surface_opacity::CONSOLE),
             (&mut self.minimap_opacity, crate::ui::surface_opacity::MINIMAP),
             (&mut self.pie_opacity, crate::ui::surface_opacity::PIE),
+            (&mut self.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH),
         ] {
             *opacity = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { default };
         }
@@ -5527,6 +5541,23 @@ mod tests {
         let restored: Settings = serde_json::from_slice(&saved).expect("restore preferences");
         assert_eq!(restored.audio.output_device, "Speakers");
         assert_eq!(restored.audio.voice_output_device, "Headset");
+    }
+
+    #[test]
+    fn command_search_defaults_on_and_keeps_an_explicit_disabled_choice() {
+        let old: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(old.command_search);
+        let disabled: super::Settings = serde_json::from_str(r#"{"command_search":false}"#).unwrap();
+        assert!(!disabled.command_search);
+        let saved = serde_json::to_string(&disabled).unwrap();
+        let restored: super::Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!restored.command_search);
+        // its own opacity is off for older preferences, and a broken value
+        // goes back to the default
+        assert!(!old.command_search_opacity_override);
+        assert_eq!(old.command_search_opacity, crate::ui::surface_opacity::COMMAND_SEARCH);
+        let broken: super::Settings = serde_json::from_str(r#"{"command_search_opacity":7.0}"#).unwrap();
+        assert_eq!(broken.sanitized().command_search_opacity, 1.0);
     }
 
     #[test]

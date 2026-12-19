@@ -1183,6 +1183,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_PIE=1` | Right-click pie menu |
 | `AURORA_DEMO_TEXT_MENU=1` | Right-click menu of a text field (Cut, Copy, Paste…) |
 | `AURORA_DEMO_MENU_SEARCH=<query>` | Wolf menu filtered by its search field |
+| `AURORA_DEMO_COMMAND_SEARCH=<query>[,run or ,confirm]` | Filters or runs a result in Command Search, or forces `off` / `closed` for profiling |
 | `AURORA_DEMO_POINTER=<points>` | Moves, clicks or holds the pointer over the interface |
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
@@ -1964,6 +1965,31 @@ when unfocused") is ignored during a screenshot.
   menu state: a walked chord must never open a context menu, and an ordinary
   subsequent right click must still work. Interactive objects, HUDs, media,
   build tools, modified clicks and ground double-click actions retain priority.
+- **`AURORA_DEMO_COMMAND_SEARCH=<query>[,run]`** opens the palette at frame 620
+  and types the query at 630. Capture frame 640 to inspect the results and
+  focus. With `AURORA_DEMO_COMMAND_SEARCH=world map,run` in English, Enter at
+  frame 650 opens World Map and closes the palette. Capture frame 700.
+  Other English queries are `preferences privacy,run`, `toolbar buttons library,run`,
+  `Aurora Lagoon`, and `show on map Aurora Lagoon,run`. Use
+  `AURORA_DEMO_PLACES=favorites:links` for the saved place link fixture and
+  leave `AURORA_DEMO_INVENTORY` unset. `Aurora Lagoon,confirm` uses Enter and
+  opens the existing teleport confirmation even if the demo preference is off.
+  For before/after profiling with `AURORA_PROFILE=1`, use `off` (disabled),
+  `closed` (enabled with the palette closed), or a broad query such as `e`
+  (open with results). These modes do not save the preference. Command Search
+  is enabled by default, including when loading older settings without this
+  field. An explicitly saved disabled choice is preserved.
+  The toolbar command `command_search` (Toolbar buttons window, "Command
+  Search") opens the palette without a keyboard; a click on it while the
+  palette is open only closes it. The palette does not open while the
+  interface is hidden (Ctrl+Alt+F1) and closes when it is hidden.
+  The palette is 520 points wide. `AURORA_DEMO_OPACITY=command_search:0.4`
+  gives it its own opacity for the run (Preferences › Appearance › Skin,
+  "Override Command Search's opacity"), while the other menus keep theirs.
+  Sky environment, Water environment and Day/Night also search the Environment
+  selector's presets. After its background inventory scan completes, search a
+  preset name and press Enter. Check the local sky, water or cycle changes and
+  that environment restrictions prevent selection.
 - **`AURORA_DEMO_MENU_SEARCH=<query>`**: the wolf menu of the top islands
   (the default bars; the click misses the wolf of the Legacy bars) is
   clicked at frames 540–541 and `query` is typed into its search field at
@@ -8173,7 +8199,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GLASS=0\|1` | Glass off or on for this run (Preferences › Accessibility › Disable glass), never saved |
 | `AURORA_DEMO_SCROLL_BARS=<choices>` | Scroll bar choices for this run (Preferences › Accessibility › Scrolling), never saved |
 | `AURORA_DEMO_COLORS=accent:<hex>,surface:<hex>,text:<hex>` | Interface colours of this run (Preferences › Appearance › Skin), never saved |
-| `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
+| `AURORA_DEMO_OPACITY=active:<0-1>,inactive:…,conversations:…,bars:…,menus:…,console:…,tags:…,minimap:…,command_search:…` | See-through surfaces of this run (Preferences › Appearance › Skin), never saved |
 | `AURORA_TITLE_BUTTONS=<key>:0\|1,<kind>/<key>:0\|1,…` | Title bar buttons shown or hidden for this demo run (Preferences › Layout › Window title bars), never saved |
 | `AURORA_DEMO_PERF=compact`, `full`, `network` or `monitor-<section>` | Opens the Performance window: compact, the resource monitor, or one of its sections |
 | `AURORA_DEMO_AUTOTUNE=1\|slow\|once` | The target frame rate (Autotune) running: on the real frames, or on a simulated heavy scene (with `AURORA_DEMO_CROWD=20`), with or without "Continuous" |

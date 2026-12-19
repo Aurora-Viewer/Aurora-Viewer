@@ -164,7 +164,8 @@ pub(super) fn category(command: &str) -> Category {
         | "bar_network"
         | "bar_media"
         | "bar_music"
-        | "bar_volume" => Interface,
+        | "bar_volume"
+        | "command_search" => Interface,
         "performance" | "beacons" | "settings_debug" | "statistics" | "soundexplorer" | "assetblacklist" | "omnifilter" | "RFO" => Advanced,
         "report_bug" | "reporter" | "gridstatus" | "howto" => Help,
         _ => Custom,
