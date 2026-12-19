@@ -871,7 +871,7 @@ impl Editor {
                 .on_hover_text(tip)
                 .clicked()
             {
-                session.enabled = !session.enabled;
+                session.toggle();
             }
         }
     }

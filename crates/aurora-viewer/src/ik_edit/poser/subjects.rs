@@ -182,6 +182,15 @@ impl Editor {
             self.poser.sessions.insert(self.poser.subject, data::Session::new(pose));
         }
         for (id, session) in &mut self.poser.sessions {
+            // the session was stopped until now: its subject shows the
+            // animations, which are the new start
+            if session.restart
+                && session.enabled
+                && let Some(frame) = Frame::subject(world, *id)
+                && let Some(pose) = SubjectPose::capture(&world.avatar_lib.rig, &frame)
+            {
+                session.restart_from(pose);
+            }
             if let Some(base) = base_for(*id) {
                 session.rebase(base);
             }

@@ -363,7 +363,7 @@ impl Editor {
                     )
                     .clicked()
                 {
-                    session.enabled = !session.enabled;
+                    session.toggle();
                 }
             });
         });

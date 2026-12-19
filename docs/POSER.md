@@ -208,7 +208,9 @@ the keyboard or the build tools' window is in front of the poser's (their
 Undo then). Gestures bound to these keys wait while the poser is open. Reset joint / Reset all restore
 the captured initial channels. T-pose restores the rig's neutral rotations.
 
-Stop releases a subject's pose while retaining its edits for Start. Closing
+Stop releases a subject's pose, and its animations play again. Start poses
+from what they show then: Reset all returns to that new start, and the edits
+made before Stop stay one Undo away. Closing
 stops posing by default; disable that setting to keep poses with the window
 closed. Switching to IK editing, teleporting or logging out releases the
 poser. Poses affect only this viewer, including poses of other residents.

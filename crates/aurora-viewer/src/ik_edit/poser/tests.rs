@@ -3874,6 +3874,77 @@ fn a_click_a_worn_hud_took_keeps_the_joint_and_the_next_one_on_the_ground_unsele
 }
 
 #[test]
+fn start_after_stop_poses_from_the_animation_of_now_and_keeps_the_old_edits_in_undo() {
+    let (mut world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let (head, elbow) = (rig.names["mHead"], rig.names["mElbowLeft"]);
+    let first = editor.poser.sessions[&world.agent_id].base.clone();
+    // an edit, then Stop posing
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.checkpoint();
+    Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::from_rotation_z(0.6) * session.base.rotations[elbow];
+    let edited = session.pose.clone();
+    session.toggle();
+    assert!(!session.enabled);
+    assert!(editor.pose_layers(&world).is_empty(), "stopped: the animations play");
+    // the animations move on while stopped: the head turns
+    let mut playing = rig.local_rot.clone();
+    playing[head] = Quat::from_rotation_z(0.5) * playing[head];
+    world.avatar_poses.insert(
+        world.agent_id,
+        rig.world_with(&playing, Vec3::ZERO, &rig.local_pos, &rig.scale)
+            .iter()
+            .zip(&rig.default_world_inv)
+            .map(|(p, i)| *p * *i)
+            .collect(),
+    );
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().toggle();
+    assert!(!editor.pose_layers(&world).is_empty(), "started again");
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(!session.restart);
+    assert!(
+        session.base.rotations[head].dot(first.rotations[head]).abs() < 0.99,
+        "the new start is the animation of now, not the first capture (#3236)"
+    );
+    assert!(session.base.rotations[head].dot(playing[head]).abs() > 0.9999);
+    assert!(Arc::ptr_eq(&session.base, &session.pose), "the restarted pose has no edit");
+    assert!(!(0..rig.len()).any(|bone| session.edited(bone)));
+
+    // Reset all goes back to the new start
+    let frame = Frame::new(&world).unwrap();
+    editor.select(elbow, &rig, &frame);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[elbow] = Quat::from_rotation_x(0.4) * session.base.rotations[elbow];
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    assert!(
+        session.pose.rotations[head].dot(playing[head]).abs() > 0.9999,
+        "Reset all keeps the new start"
+    );
+    assert!(!(0..rig.len()).any(|bone| session.edited(bone)));
+
+    // the edits made before Stop are still reachable through Undo
+    let mut found = false;
+    while !session.undo.is_empty() {
+        session.history(false);
+        found |= session.pose.rotations[elbow] == edited.rotations[elbow];
+    }
+    assert!(found, "Undo reaches the pose edited before Stop");
+}
+
+#[test]
+fn start_after_stop_without_edits_adds_no_undo_step() {
+    let (world, mut editor) = fixture();
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.toggle();
+    session.toggle();
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.enabled && !session.restart);
+    assert!(session.undo.is_empty());
+}
+
+#[test]
 fn the_reset_greys_out_once_posing_is_stopped() {
     let (world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
