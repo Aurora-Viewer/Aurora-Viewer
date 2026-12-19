@@ -503,6 +503,16 @@ impl App {
             self.safe_graphics_after_losses();
         }
         let (window, mut renderer) = self.open_renderer_after_loss(event_loop, &plan)?;
+        let (focused, focus_heard) = crate::keep_awake::focus_after_window_event(
+            window.has_focus(),
+            self.retired_window.as_ref().is_some_and(|old| old.has_focus()),
+        );
+        self.focused = focused;
+        self.focus_heard = focus_heard;
+        self.keep_awake.update(
+            crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
+            Instant::now(),
+        );
         renderer.apply_settings(self.photo_render_settings());
         self.adopt_gpu_scene(&mut renderer);
         self.note_gpus(&renderer);

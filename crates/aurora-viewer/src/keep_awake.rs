@@ -101,6 +101,14 @@ pub(crate) fn wanted(quit_hidden: bool, focus_heard: bool, focused: bool, outsid
     !quit_hidden && ((focus_heard && focused) || outside_focused)
 }
 
+/// Focus flags after a main-window replacement or a retired window's event.
+/// The retired window's events are discarded except focus, so both flags
+/// come from the actual focus of the new window or the retired one.
+pub(crate) fn focus_after_window_event(new_focused: bool, retired_focused: bool) -> (bool, bool) {
+    let focused = new_focused || retired_focused;
+    (focused, focused)
+}
+
 /// What to ask the system: `Some(true)` to keep the display awake,
 /// `Some(false)` to let it sleep, `None` when nothing is to ask. What was
 /// asked and not done (a hold not held, a release with the display still
@@ -633,5 +641,13 @@ mod tests {
     fn windows_hidden_by_quit_let_the_display_sleep() {
         assert!(!wanted(true, true, true, false));
         assert!(!wanted(true, true, true, true));
+    }
+
+    #[test]
+    fn replacement_focus_clears_stale_focus_only_when_neither_window_has_it() {
+        assert_eq!(focus_after_window_event(false, false), (false, false));
+        assert_eq!(focus_after_window_event(true, false), (true, true));
+        assert_eq!(focus_after_window_event(false, true), (true, true));
+        assert_eq!(focus_after_window_event(true, true), (true, true));
     }
 }
