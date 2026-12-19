@@ -608,3 +608,37 @@ fn closing_the_import_window_leaves_a_quick_import_chooser_open() {
         assert!(!f.imports.confirm);
     }
 }
+
+#[test]
+fn a_file_the_preview_cannot_read_again_opens_the_window() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16), texture("b.png", 16)]);
+    assert_eq!(f.ask(), Some(Ask::Preview { count: 2 }));
+    f.frame();
+    assert!(f.ask().is_some(), "the question stays while its files are good");
+    let generation = f.imports.entries[0].preview_generation;
+    f.imports
+        .tx
+        .send(Worker::Unreadable(picked[0], generation, "changed".into()))
+        .expect("reply");
+    f.frame();
+    assert!(f.imports.quick.is_none(), "no question without a price");
+    assert!(f.imports.open);
+    assert_eq!(f.imports.entries.len(), 2, "both stay in the list");
+    assert_eq!(f.imports.message, "changed");
+}
+
+#[test]
+fn the_footer_forgets_a_file_taken_out_with_the_question() {
+    let mut f = fixture(10);
+    f.prefs.quick_preview = true;
+    let picked = f.pick(Choice::Texture, vec![texture("a.png", 16)]);
+    let generation = f.imports.entries[0].preview_generation;
+    f.imports.unreadable(picked[0], generation, "changed".into());
+    assert_eq!(f.imports.message, "changed");
+    f.answer(Answer::Cancel);
+    f.frame();
+    assert!(f.imports.entries.is_empty());
+    assert!(f.imports.message.is_empty() && f.imports.message_preview.is_none());
+}

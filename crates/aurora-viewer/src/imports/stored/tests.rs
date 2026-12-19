@@ -468,3 +468,182 @@ fn an_enlarged_map_whose_file_is_gone_is_asked_for_once() {
     imports.preview_zoom = Some((id, 0));
     assert!(ui::loupe_asks(&ctx, &mut imports), "opened again, it tries again");
 }
+
+const PRICES: Prices = Prices {
+    texture: Some(10),
+    large_texture: None,
+    sound: None,
+    animation: None,
+};
+
+#[test]
+fn a_changed_file_found_by_try_it_on_holds_the_price_until_it_is_loaded_again() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let textures = folder.images(2);
+    let mut maps = folder.material("Crate", 10);
+    maps.extend(folder.material("Rock", 60));
+    // the second row's file, the base colour of the material
+    for (paths, file) in [(textures.clone(), textures[1].clone()), (maps.clone(), maps[5].clone())] {
+        let name = file.file_name().expect("name").to_string_lossy().into_owned();
+        let mut imports = Imports {
+            entries: load(paths, false, 1),
+            choice: Choice::Bulk,
+            ..Default::default()
+        };
+        let price = imports.total(&PRICES);
+        assert!(price.is_some(), "{name}");
+        let row = imports.entries[1].id;
+        let saved = std::fs::read(&file).expect("file");
+        std::fs::remove_file(&file).expect("remove");
+
+        let twin = imports.ensure_twin(row).expect("twin");
+        imports.publish_local(twin, &jobs, &ctx, None);
+        settle(&mut imports, &jobs, |imports| {
+            !imports.message.is_empty() && imports.message_preview.is_some()
+        });
+        let error = file_changed(&name);
+        assert!(
+            matches!(&imports.entries[1].status, Status::Error(reason) if *reason == error),
+            "{name}"
+        );
+        assert!(imports.entries[1].selected);
+        assert_eq!(imports.message, error);
+        assert_eq!(imports.total(&PRICES), None, "nothing is paid for meanwhile");
+        let shown = imports.entries.iter().find(|entry| entry.id == twin).expect("twin");
+        assert!(!shown.local_pending && shown.local_failed_generation == Some(shown.preview_generation));
+
+        std::fs::write(&file, saved).expect("write");
+        assert!(imports.reload(row, &jobs, &ctx));
+        settle(&mut imports, &jobs, |imports| !imports.entries[1].reloading);
+        assert!(matches!(imports.entries[1].status, Status::Ready), "{name}");
+        assert!(imports.message.is_empty(), "the footer lets go of the error: {}", imports.message);
+        assert_eq!(imports.total(&PRICES), price);
+        assert!(imports.sync_twins().is_empty());
+        let shown = imports.entries.iter().find(|entry| entry.id == twin).expect("twin");
+        assert!(
+            shown.local_failed_generation.is_none() && shown.preview_error.is_none(),
+            "shown again"
+        );
+    }
+}
+
+#[test]
+fn a_twin_of_the_source_a_row_had_before_leaves_the_row_alone() {
+    let folder = Folder::new();
+    let mut imports = Imports {
+        entries: load(folder.images(2), false, 1),
+        ..Default::default()
+    };
+    let twin = imports.ensure_twin(imports.entries[1].id).expect("twin");
+    let generation = imports.entries[2].preview_generation;
+    imports.entries[1].preview_generation += 1;
+    imports.unreadable(twin, generation, "changed".into());
+    assert!(matches!(imports.entries[1].status, Status::Ready));
+    assert!(imports.entries[1].preview_error.is_none());
+}
+
+#[test]
+fn a_changed_file_is_not_resumed_after_a_cancelled_upload() {
+    let folder = Folder::new();
+    let load = || Imports {
+        entries: load(folder.images(3), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let check = |imports: &Imports| {
+        assert!(matches!(&imports.entries[2].status, Status::Error(reason) if reason == "changed"));
+        assert!(matches!(imports.entries[1].status, Status::Cancelled), "the others can be resumed");
+        assert_eq!(imports.total(&PRICES), None);
+    };
+    let found = |imports: &mut Imports| {
+        let (id, generation) = (imports.entries[2].id, imports.entries[2].preview_generation);
+        imports.unreadable(id, generation, "changed".into());
+    };
+    // found while the row waited for its turn, then cancelled
+    let mut imports = load();
+    for entry in &mut imports.entries {
+        entry.status = Status::Preparing;
+    }
+    found(&mut imports);
+    assert!(
+        matches!(imports.entries[2].status, Status::Preparing),
+        "its step answers for itself"
+    );
+    imports.cancel_remaining();
+    check(&imports);
+    // cancelled, then found
+    let mut imports = load();
+    for entry in &mut imports.entries {
+        entry.status = Status::Preparing;
+    }
+    imports.cancel_remaining();
+    found(&mut imports);
+    check(&imports);
+}
+
+#[test]
+fn a_restored_texture_reads_its_file_again() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let ctx = egui::Context::default();
+    let paths = folder.images(2);
+    let mut imports = Imports {
+        entries: load(paths.clone(), false, IMAGE),
+        choice: Choice::Bulk,
+        ..Default::default()
+    };
+    let id = imports.entries[1].id;
+    imports.request_preview(id, &jobs, &ctx);
+    settle(&mut imports, &jobs, |imports| imports.entries[1].preview.is_some());
+    // gone before its upload step
+    std::fs::remove_file(&paths[1]).expect("remove");
+    let error = file_changed("1.png");
+    imports.entries[1].failed(error.clone());
+    imports.restore_draft(id);
+    assert!(matches!(imports.entries[1].status, Status::Ready));
+    assert!(imports.entries[1].preview.is_none(), "the window asks for its preview again");
+    imports.request_preview(id, &jobs, &ctx);
+    settle(&mut imports, &jobs, |imports| !imports.entries[1].preview_pending);
+    assert!(matches!(&imports.entries[1].status, Status::Error(reason) if *reason == error));
+    assert_eq!(imports.total(&PRICES), None);
+}
+
+#[test]
+fn a_changed_packed_map_names_every_file_it_is_made_from() {
+    let folder = Folder::new();
+    let name = |map: &str| format!("Crate_{map}.bmp");
+    let paths: Vec<_> = ["BaseColor", "Roughness", "Metallic"]
+        .iter()
+        .zip(1..)
+        .map(|(map, seed)| folder.map(&name(map), seed))
+        .collect();
+    let mut entry = load(paths.clone(), false, KEPT_BYTES).remove(0);
+    assert!(entry.store_pixels().is_some());
+    let before = std::fs::metadata(&paths[2]).expect("file");
+    folder.map(&name("Metallic"), 90);
+    let file = std::fs::File::options().write(true).open(&paths[2]).expect("file");
+    file.set_modified(before.modified().expect("date")).expect("date");
+    let mut source = entry.source.take().expect("source");
+    let error = source.load_pixels().expect_err("changed");
+    for map in ["Roughness", "Metallic"] {
+        assert!(error.contains(&name(map)), "{map}: {error}");
+    }
+    assert!(!error.contains(&name("BaseColor")), "{error}");
+}
+
+#[test]
+fn the_footer_forgets_a_file_whose_row_was_taken_out() {
+    let folder = Folder::new();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut imports = Imports {
+        entries: load(folder.images(2), false, IMAGE),
+        ..Default::default()
+    };
+    let (id, generation) = (imports.entries[1].id, imports.entries[1].preview_generation);
+    imports.unreadable(id, generation, "changed".into());
+    imports.entries.remove(1);
+    settle(&mut imports, &jobs, |imports| imports.message_preview.is_none());
+    assert!(imports.message.is_empty());
+}

@@ -186,6 +186,7 @@ impl Imports {
                 twin.options = *options;
                 twin.preview_generation += 1;
                 twin.local_failed_generation = None;
+                twin.preview_error = None;
             }
         }
         orphans

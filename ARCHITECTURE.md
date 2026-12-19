@@ -314,9 +314,10 @@ material lets go of its original pixels as it is loaded (`Source::Stored`,
 `LocalImage::stored`), and each preview, upload step or twin decodes them again
 on its worker, from the files and in the version the row read: the `read_stamp`
 of the files that image is made from, and the hash of its pixels, taken by the
-worker that loaded them. A file changed since fails its row, and the queue has
-no price until the row is loaded again or left out. Local previews, glTF
-materials and meshes keep theirs. Resource-size errors report measured and
+worker that loaded them. A file changed since, found by the row's preview or
+its twin's, fails the row (`Imports::unreadable`), and the queue has no price
+until the row is loaded again or left out. Local previews, glTF materials and
+meshes keep theirs. Resource-size errors report measured and
 allowed bytes; filesystem reads check external sizes before allocating and
 again after reading.
 

@@ -76,36 +76,42 @@ impl Stored {
                     .and_then(|bytes| import_texture::decode(&bytes))
                     .map_err(files::load_error)?;
                 if pixels_hash(&pixels) != *hash {
-                    return Err(changed(path));
+                    return Err(self.changed());
                 }
                 Arc::new(pixels)
             }
             Recipe::Group { maps, slot, key } => {
                 let entry = files::loose_material_slots(maps, Default::default(), std::array::from_fn(|wanted| wanted == *slot))?;
                 let Some(Source::Material { mut images, .. }) = entry.source else {
-                    return Err(changed(&self.stamp[0].0));
+                    return Err(self.changed());
                 };
                 images[*slot]
                     .take()
                     .filter(|image| image.key == *key)
                     .map(|image| image.pixels)
-                    .ok_or_else(|| changed(&self.stamp[0].0))?
+                    .ok_or_else(|| self.changed())?
             }
         };
         // saved while it was being read
         self.unchanged()?;
         let size = |image: &DecodedImage| (image.width, image.height, image.components);
         if size(&pixels) != size(&self.header) {
-            return Err(changed(&self.stamp[0].0));
+            return Err(self.changed());
         }
         Ok(pixels)
+    }
+
+    /// The error of pixels that are not the row's any more, with every file
+    /// they are made from: which of them was saved cannot be told.
+    fn changed(&self) -> String {
+        changed(self.stamp.iter().map(|(path, _)| path.as_path()))
     }
 
     fn unchanged(&self) -> Result<(), String> {
         let files: Vec<PathBuf> = self.stamp.iter().map(|(path, _)| path.clone()).collect();
         let now = local::stamp(&files);
         match self.stamp.iter().zip(&now).find(|(before, now)| before != now) {
-            Some(((path, _), _)) => Err(changed(path)),
+            Some(((path, _), _)) => Err(changed(std::iter::once(path.as_path()))),
             None => Ok(()),
         }
     }
@@ -128,11 +134,9 @@ pub struct Fingerprint {
     hash: u64,
 }
 
-fn changed(path: &std::path::Path) -> String {
-    aurora_i18n::tr!(
-        "import-file-changed",
-        file = path.file_name().unwrap_or_default().to_string_lossy().into_owned()
-    )
+fn changed<'a>(files: impl Iterator<Item = &'a std::path::Path>) -> String {
+    let names: Vec<_> = files.map(|file| file.file_name().unwrap_or_default().to_string_lossy()).collect();
+    aurora_i18n::tr!("import-file-changed", file = names.join(" / "))
 }
 
 impl LocalImage {
@@ -261,7 +265,48 @@ impl Budget {
     }
 }
 
+impl Entry {
+    /// Its files changed or are gone: a file to fix. It stays selected, so
+    /// nothing of the queue is paid for until it is loaded again, restored or
+    /// left out (`Imports::estimate`). A step under way answers for itself; if
+    /// the upload is cancelled first, the row keeps the error instead of going
+    /// back to the ones Resume takes (`Imports::cancel_remaining`).
+    fn unreadable(&mut self, error: &str) {
+        self.preview_error = Some(error.into());
+        match self.status {
+            Status::Ready | Status::Cancelled => self.status = Status::Error(error.into()),
+            Status::Preparing => self.unreadable = Some(error.into()),
+            _ => {}
+        }
+    }
+}
+
 impl Imports {
+    /// What a worker found when it read again the files of the row `id`, or
+    /// of the row it is the twin of: the twin's source is the row's, so the
+    /// row has the error as well, until it is loaded again.
+    pub(super) fn unreadable(&mut self, id: Uuid, generation: u64, error: String) {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) else {
+            return;
+        };
+        entry.preview_pending = false;
+        entry.preview_not_before = None;
+        let mut from = id;
+        if let Some(row) = entry.twin_of {
+            entry.preview_error = Some(error.clone());
+            let synced = entry.twin_synced;
+            // loaded again since, the row has another source to give
+            if let Some(row) = self.entries.iter_mut().find(|e| e.id == row && e.preview_generation == synced) {
+                row.unreadable(&error);
+                from = row.id;
+            }
+        } else {
+            entry.unreadable(&error);
+        }
+        self.message_preview = Some((from, error.clone()));
+        self.message = error;
+    }
+
     /// Keeps the whole queue within the budget once a batch has joined it or
     /// a row was loaded again: each batch is loaded on its own, with no count
     /// of the rows already there.

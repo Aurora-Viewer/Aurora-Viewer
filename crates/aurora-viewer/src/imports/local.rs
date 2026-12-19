@@ -1228,10 +1228,13 @@ impl Imports {
         let wake = ctx.clone();
         jobs.execute(move || {
             // a twin of a row that let go of its pixels (`try_on`)
-            let result = source
-                .load_pixels()
-                .and_then(|()| prepare(id, generation, &source, options, pool.as_deref()));
+            let read = source.load_pixels();
+            let unreadable = read.as_ref().err().cloned();
+            let result = read.and_then(|()| prepare(id, generation, &source, options, pool.as_deref()));
             let _ = tx.send(Worker::Local(id, generation, result));
+            if let Some(error) = unreadable {
+                let _ = tx.send(Worker::Unreadable(id, generation, error));
+            }
             wake.request_repaint();
         });
     }

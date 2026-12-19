@@ -222,6 +222,16 @@ impl Imports {
     ) {
         let Some(quick) = &self.quick else { return };
         if quick.ask.is_some() {
+            // a file its preview could not read again: the window says why
+            let asked = quick.ids.iter().flatten();
+            let failed = |id: &Uuid| {
+                self.entries
+                    .iter()
+                    .any(|entry| entry.id == *id && matches!(entry.status, Status::Error(_)))
+            };
+            if asked.into_iter().any(failed) {
+                self.quick_to_window(ctx);
+            }
             return;
         }
         let (choice, sent) = (quick.choice, quick.sent);

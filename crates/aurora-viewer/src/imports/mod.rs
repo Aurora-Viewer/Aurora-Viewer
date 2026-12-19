@@ -432,6 +432,9 @@ pub struct Entry {
     pub source_folders: Vec<String>,
     pub upload_path: Option<Vec<String>>,
     pub selected: bool,
+    /// Why its files could not be read again (`stored`), found while the
+    /// upload under way still had its step to come.
+    unreadable: Option<String>,
     /// The tick a failed step took: `restore_draft` gives it back.
     pub reselect: bool,
     pub source: Option<Source>,
@@ -614,6 +617,7 @@ impl Entry {
             source_folders: Vec::new(),
             upload_path: None,
             selected: source.is_some(),
+            unreadable: None,
             reselect: false,
             empty_alpha: empty_alpha
                 .unwrap_or_else(|| matches!(&source,Some(Source::Texture(image)) if import_texture::empty_alpha(image))),
@@ -694,7 +698,8 @@ pub(super) enum Worker {
     MaterialLargePreview(Uuid, u64, usize, Uuid, Option<egui::ColorImage>),
     PreviewFailed(Uuid, u64, String),
     /// The files of a row that let go of its pixels changed or are gone
-    /// (`stored`): found by the preview of this generation.
+    /// (`stored`): found by the preview of this generation, its own or its
+    /// twin's.
     Unreadable(Uuid, u64, String),
     MeshPrepared(
         Uuid,
@@ -1454,6 +1459,7 @@ impl Imports {
         for entry in &mut self.entries {
             if self.choice.accepts(entry) && entry.selected && matches!(entry.status, Status::Ready) {
                 entry.status = Status::Preparing;
+                entry.unreadable = None;
                 if entry.sound.completed_options != entry.sound.options {
                     entry.sound.completed.clear();
                     entry.sound.completed_options = entry.sound.options;
@@ -1470,7 +1476,7 @@ impl Imports {
         self.queue.clear();
         for entry in &mut self.entries {
             if matches!(entry.status, Status::Preparing) {
-                entry.status = Status::Cancelled;
+                entry.status = entry.unreadable.take().map_or(Status::Cancelled, Status::Error);
             }
         }
         // An in-flight paid upload runs to its confirmed result. Cancelling a
@@ -1502,6 +1508,12 @@ impl Imports {
             entry.preview_error = None;
             entry.preview_pending = false;
             entry.preview_generation += 1;
+            if matches!(entry.source, Some(Source::Stored(..))) {
+                // previewed again, so that a file still not the one imported
+                // fails the row again
+                entry.preview = None;
+                entry.preview_alpha = None;
+            }
             self.clear_preview_message(id);
         }
         // Keep the outcome/verification warning visible. Restoring editing
@@ -1683,6 +1695,12 @@ impl Imports {
         }
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
             self.active = self.entries.iter().find(|entry| self.choice.accepts(entry)).map(|entry| entry.id);
+        }
+        // the footer says nothing of a row taken out by any way
+        if let Some((id, _)) = self.message_preview
+            && self.entries.iter().all(|entry| entry.id != id)
+        {
+            self.clear_preview_message(id);
         }
         // animations bound with a timing changed meanwhile, bound again below
         let mut rebind = Vec::new();
@@ -1968,22 +1986,7 @@ impl Imports {
                         }
                     }
                 }
-                Worker::Unreadable(id, generation, error) => {
-                    if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
-                        entry.preview_pending = false;
-                        entry.preview_not_before = None;
-                        entry.preview_error = Some(error.clone());
-                        // a file to fix: it stays selected, so nothing of the
-                        // queue is paid for until it is loaded again, restored
-                        // or left out (`estimate`). A step already under way
-                        // answers for itself, and a twin follows its row.
-                        if matches!(entry.status, Status::Ready) && entry.twin_of.is_none() {
-                            entry.status = Status::Error(error.clone());
-                        }
-                        self.message_preview = Some((id, error.clone()));
-                        self.message = error;
-                    }
-                }
+                Worker::Unreadable(id, generation, error) => self.unreadable(id, generation, error),
                 Worker::PreviewFailed(id, generation, error) => {
                     if let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && e.preview_generation == generation) {
                         entry.preview_pending = false;
