@@ -113,7 +113,7 @@ impl App {
             && (!kept.free || self.camera.free().is_some())
             && self
                 .camera
-                .photo_framing_lens_matches(kept.fov, &self.settings.camera, self.view_aspect())
+                .photo_framing_lens_matches(kept.fov, &self.settings.camera, self.view_aspect(), &self.world)
         {
             return true;
         }

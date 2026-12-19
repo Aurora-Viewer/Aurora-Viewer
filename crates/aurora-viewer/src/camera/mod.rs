@@ -1776,8 +1776,15 @@ impl Camera {
 
     /// A lens shortcut can change the setting before the next camera update.
     /// Only skip restoration if both the displayed and pending angles match.
-    pub(crate) fn photo_framing_lens_matches(&self, saved: f32, settings: &CameraSettings, aspect: f32) -> bool {
-        (self.fov_y - saved).abs() < 1e-6 && (self.zoomed_fov(settings, aspect) - saved).abs() < 1e-6
+    pub(crate) fn photo_framing_lens_matches(&self, saved: f32, settings: &CameraSettings, aspect: f32, world: &World) -> bool {
+        let pending = if world.rlva.enabled() {
+            let settings = world.rlva.camera_settings(settings, aspect);
+            let fov = self.zoomed_fov(&settings, aspect);
+            world.rlva.camera_fov_limits(aspect).map_or(fov, |(min, max)| fov.clamp(min, max))
+        } else {
+            self.zoomed_fov(settings, aspect)
+        };
+        (self.fov_y - saved).abs() < 1e-6 && (pending - saved).abs() < 1e-6
     }
 
     /// A saved view replaces a drag's pending zoom, even at the same focus.
@@ -4876,11 +4883,11 @@ mod tests {
         let aspect = frame(1.0 / 60.0).aspect;
         settle(&mut cam, &mut world, &settings);
         let saved = cam.fov_y;
-        assert!(cam.photo_framing_lens_matches(saved, &settings, aspect));
+        assert!(cam.photo_framing_lens_matches(saved, &settings, aspect, &world));
 
         settings.fov /= 1.2;
         assert_eq!(cam.fov_y, saved);
-        assert!(!cam.photo_framing_lens_matches(saved, &settings, aspect));
+        assert!(!cam.photo_framing_lens_matches(saved, &settings, aspect, &world));
     }
 
     #[test]
