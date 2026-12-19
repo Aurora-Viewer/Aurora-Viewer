@@ -760,6 +760,32 @@ impl RecordStore {
         id
     }
 
+    /// Record `id` for the same face built again (its material or its
+    /// geometry changed): `rec` as a record handed out has it (`alloc`, and
+    /// `alloc_rigged` with `joints`), in the slot the face had. What follows
+    /// a face by its record from one frame to the next keeps following it:
+    /// the ray tracer's still faces (rt_shadows.rs), whose geometry would
+    /// otherwise be shaded with the record of another face until they are
+    /// built again, and the motion vectors, which keep the model of a frame
+    /// ago unless the record is placed another way now.
+    pub fn renew(&mut self, id: u32, mut rec: DrawRecord, joints: Option<u32>) {
+        use crate::types::flags::{ANCHORED, SKINNED};
+        let Some(slot) = self.mirror.get_mut(id as usize) else {
+            return;
+        };
+        let placed_as_before = (slot.flags[0] ^ rec.flags[0]) & (ANCHORED | SKINNED) == 0 && slot.flags[1] == rec.flags[1];
+        self.skin_products.detach(slot);
+        rec.identity[2] &= DrawRecord::FOLIAGE;
+        self.set(id, rec);
+        self.faces.set(id as usize, CullFace::NONE);
+        if !placed_as_before {
+            self.fresh.push(id);
+        }
+        if let (Some(joints), Some(slot)) = (joints, self.mirror.get_mut(id as usize)) {
+            self.skin_products.attach(slot, joints);
+        }
+    }
+
     fn mark(&mut self, idx: usize) {
         self.dirty.mark(idx);
         self.touched.mark(idx);
@@ -1297,6 +1323,55 @@ mod tests {
             ],
         });
         assert!(pollster::block_on(scope.pop()).is_none());
+    }
+
+    /// A face built again keeps its record (`renew`): the slot is the one it
+    /// had, no slot is freed nor handed out, the record reads as the new one
+    /// and its culling entry as a record handed out has it. Its previous
+    /// model stays the slot's (the same face, a frame ago), unless the new
+    /// record is placed another way. Needs a GPU, so not run by check.ps1:
+    /// `cargo test --workspace a_renewed_record -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_renewed_record_keeps_its_slot() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let mut store = RecordStore::new(&device);
+        let record = |i: u32| DrawRecord {
+            base_color: [i as f32, 1.0, 2.0, 3.0],
+            ..Default::default()
+        };
+        let (a, b) = (store.alloc(record(1)), store.alloc(record(2)));
+        let drawn = CullFace {
+            index_count: 3,
+            ..CullFace::NONE
+        };
+        store.set_face(a, drawn);
+        store.set_face(b, drawn);
+        store.flush(&device, &mut GpuWrites::default());
+        assert!(store.fresh.is_empty());
+        // both faces of an object built again, in their order
+        store.renew(a, record(10), None);
+        store.renew(b, record(20), None);
+        assert_eq!(store.get(a).map(|r| r.base_color[0]), Some(10.0));
+        assert_eq!(store.get(b).map(|r| r.base_color[0]), Some(20.0));
+        assert_eq!(store.live(), 2);
+        assert_eq!(store.faces.get(a as usize), Some(&CullFace::NONE));
+        assert!(store.fresh.is_empty(), "the same face keeps the model it had a frame ago");
+        // (a slot freed and handed out again would be one of theirs)
+        let c = store.alloc(record(3));
+        assert!(c != a && c != b);
+        // placed from an anchor now: what the slot's model was says nothing
+        // of where this record was
+        let mut anchored = record(11);
+        anchored.set_anchor(Some(5));
+        store.renew(a, anchored, None);
+        assert!(store.fresh.contains(&a));
     }
 
     /// GPU round trip of the draw records across growths of their buffer:

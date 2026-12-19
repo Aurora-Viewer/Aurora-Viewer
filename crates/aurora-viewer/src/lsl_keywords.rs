@@ -3,6 +3,8 @@
 //   newview/llpreviewscript.cpp, newview/llsyntaxid.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ima Mechanique (STORM-1831, the region's LSL syntax)
+//     and Cinder Roxley (STORM-1831, its simplified form)
 //   newview/app_settings/keywords_lsl_default.xml, as Firestorm carried it in
 //   its sources until March 2026 (the help of assets/lsl/reference.json)
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.

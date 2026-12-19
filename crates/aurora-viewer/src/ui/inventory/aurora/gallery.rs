@@ -435,7 +435,7 @@ fn pane(
         zoom(ui, &mut prefs.explorer, height);
     }
     // a drag between the tiles is no scroll: the tiles are dragged themselves
-    let mut area = egui::ScrollArea::vertical()
+    let mut area = crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("aurora_inventory_tiles")
         .auto_shrink([false, false])
         .scroll_source(egui::scroll_area::ScrollSource {
@@ -864,6 +864,8 @@ fn tile(
         (_, Some(_)) => {
             let mut open = false;
             let r = folder_response(ui, p, inv, id, r, None, &mut open, st, prefs, facts, actions);
+            // the middle click opens a tab behind: no auto-scroll
+            crate::ui::scroll_area::claim_middle(ui, &r);
             // a double-click, or cargo held over it, goes into the folder
             // (LLInventoryGalleryItem::handleDoubleClick)
             if r.double_clicked() || open {

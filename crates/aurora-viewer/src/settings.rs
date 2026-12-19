@@ -38,6 +38,22 @@
 //   newview/skins/default/xui/en/panel_volume_pulldown.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Ansariel Hiller (FS:Ansariel, about 40 options),
+//     PanteraPolnocy (FS:PP, menu, IM and notice options), Cinder Roxley
+//     (FS:CR, flashing, mini-map, names, pose stand, stream list and
+//     timestamp options), Beq Janus (FS:Beq, turn speed, rigged alpha
+//     debug, environment and teleport options; sounds auto-unmute after a
+//     patch by Rebecca Ashbourne), Liny Odell (FS:LO, home page, chat
+//     window, Growl and teleport cancel options), Hecklezz (FS:TJ, help
+//     buttons and IM opacity), minerjr (FS:minerjr, floating text
+//     background), Kadah Coba (FS:KC, object IM flash, group notices in the
+//     IM log), Zi Ree (FS:Zi, default Bento pose), Tonya Souther (FS:TS,
+//     legacy names in tags), Selo Jacobus (FIRE-2434, unnamed objects
+//     marked), Tinker (FS:TP, outfit list sort order), Holy Gavenkrantz
+//     (patch provided, optional gesture completion), Satomi Ahn (patch
+//     provided, name prediction), Zwagoth Klaar (patch provided, large
+//     surface protection) and Arrehn Oberlander (FIRE-713, that protection
+//     off by default)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1057,10 +1073,11 @@ pub struct Settings {
     /// A window whose title bar is dragged past the viewer's edge becomes a
     /// window of its own, outside the viewer's (`outside.rs`); off, it
     /// slides off the screen as in Firestorm, where a floater never leaves
-    /// the viewer. Aurora's own, on: what a drag past the edge always did
-    /// before the switch (human request of 2026-12-03, Firestorm's way is
-    /// the user's choice). The title bar's button sends a window outside
-    /// either way.
+    /// the viewer. Aurora's own; off by default since 2026-12-15 (human
+    /// request: Firestorm's way unless the user turns it on; it was on from
+    /// the switch of 2026-12-03 until then). Every earlier file turns it off
+    /// once (settings version 54), a choice made since stays. The title
+    /// bar's button sends a window outside either way.
     pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
@@ -1826,6 +1843,9 @@ pub struct Settings {
     /// Surfaces stay opaque, without frosting the world. High contrast
     /// already does this.
     pub disable_glass: bool,
+    /// Preferences › Accessibility › Scrolling: the width, look and
+    /// behaviour of every scroll bar (`crate::scroll_bars`).
+    pub scroll_bars: crate::scroll_bars::ScrollBars,
     /// Preferences › Appearance › Skin: the accent, background and text
     /// colours of the interface (`crate::interface_colors`), each the
     /// skin's by default.
@@ -2542,7 +2562,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 53;
+const SETTINGS_VERSION: u32 = 55;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3046,7 +3066,7 @@ impl Default for Settings {
             windows_stop_right: false,
             windows_stop_bottom: false,
             title_buttons: Default::default(),
-            windows_tear_off: true,
+            windows_tear_off: false,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -3311,6 +3331,7 @@ impl Default for Settings {
             color_blindness_strength: 1.0,
             high_contrast: false,
             disable_glass: false,
+            scroll_bars: crate::scroll_bars::ScrollBars::DEFAULT,
             interface_colors: Default::default(),
             classic_controls: false,
             compact_controls: false,
@@ -4357,6 +4378,13 @@ impl Settings {
             // stays, and so does 4,000 picked again since
             self.bandwidth_kbps = aurora_net::throttle::DEFAULT_KBPS as u32;
         }
+        if self.settings_version < 54 {
+            // dragging a window past the viewer's edge no longer sends it
+            // outside by default (#6606): every earlier file wrote the
+            // former "on", which cannot be told from a choice, so it goes
+            // off once, and a choice made since stays
+            self.windows_tear_off = false;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4372,6 +4400,13 @@ impl Settings {
             // which only stood in for the active one: they follow the layout
             // the compositor reports first (`keybinds::LayoutWatch`)
             self.defaults_follow_reported_layout = true;
+        }
+        if self.settings_version < 55 {
+            // the world map's globe is on by default since the sectors came
+            // (a human choice, 2026-12-18): every earlier file wrote the
+            // former "off", which almost nobody chose, so it turns on once,
+            // and turning it off since stays
+            self.maps.world_globe = true;
         }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
@@ -5212,8 +5247,17 @@ pub struct MapSettings {
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
-    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    /// Firestorm), on by default since the sectors came (a human choice,
+    /// 2026-12-18; earlier files turn it on once, settings version 55). Off,
+    /// the flat map, whose widest view goes on to the globe.
     pub world_globe: bool,
+    /// The sectors of Second Life's main grid on the world map: named areas
+    /// from Veyrn Ashrynthal's community atlas (its Sectors layer,
+    /// `ui/worldmap/sectors.rs`; not in Firestorm).
+    pub world_sectors: bool,
+    /// The regions' faint borders on the world map (its layer options and
+    /// the side panel's legend; not in Firestorm).
+    pub world_region_borders: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -5247,7 +5291,9 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
-            world_globe: false,
+            world_globe: true,
+            world_sectors: true,
+            world_region_borders: true,
             ban_lines: 1,
         }
     }
@@ -5491,6 +5537,19 @@ mod tests {
         assert!(!old.world_keep_place_on_teleport);
         let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
         assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
+    fn the_world_map_shows_its_sectors_and_borders_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        let new = MapSettings::default();
+        assert!(new.world_sectors && new.world_region_borders && new.world_globe);
+        // saved before the sectors: both on, the globe as it was saved
+        let old: MapSettings = serde_json::from_str(r#"{"world_globe":false}"#).expect("older map preferences");
+        assert!(old.world_sectors && old.world_region_borders);
+        assert!(!old.world_globe);
+        let off: MapSettings = serde_json::from_str(r#"{"world_sectors":false,"world_region_borders":false}"#).expect("map preferences");
+        assert!(!off.world_sectors && !off.world_region_borders);
     }
 
     #[test]
@@ -7155,6 +7214,21 @@ mod tests {
         assert!(chosen.pay_contactless);
     }
 
+    /// The world map's globe is on by default since version 55: an earlier
+    /// file, which wrote the former "off", turns it on once; one saved since
+    /// keeps its choice.
+    #[test]
+    fn the_world_map_globe_turns_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().maps.world_globe);
+        for version in [0, 53, 54] {
+            let former = read(serde_json::json!({ "settings_version": version, "maps": { "world_globe": false } }));
+            assert!(former.maps.world_globe, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
+        assert!(!chosen.maps.world_globe);
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -7216,14 +7290,16 @@ mod tests {
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
     }
 
-    /// The window drag keeps what Aurora did before its switches: a file
-    /// keeps its edge stops, and a drag past the edge still sends a window
-    /// outside, in a file written before the switch too.
+    /// The window drag options: a file keeps its edge stops, and a drag past
+    /// the edge sends a window outside only once the user turns it on (off
+    /// by default, as Firestorm keeps a floater inside). Every file written
+    /// before version 54 held the former default "on", so it goes off once;
+    /// turned on since, it stays.
     #[test]
-    fn window_drag_options_keep_the_former_behaviour() {
+    fn window_drag_options_defaults_and_saved_choices() {
         let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
         let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
-        assert!(Settings::default().windows_tear_off);
+        assert!(!Settings::default().windows_tear_off);
         let all = serde_json::json!({
             "settings_version": 49,
             "windows_stop_left": true,
@@ -7232,11 +7308,30 @@ mod tests {
         });
         let kept = read(all);
         assert_eq!(stops(&kept), (true, true, true));
-        assert!(kept.windows_tear_off);
+        assert!(!kept.windows_tear_off);
         let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
-        assert_eq!(stops(&read(one)), (false, true, false));
+        let one = read(one);
+        assert_eq!(stops(&one), (false, true, false));
+        // a file without the field (never rewritten since the switch came)
+        // takes the new default
+        assert!(!one.windows_tear_off);
         let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
         assert!(!read(off).windows_tear_off);
+        for version in [49, 53] {
+            let former = serde_json::json!({ "settings_version": version, "windows_tear_off": true });
+            let former = read(former);
+            assert!(!former.windows_tear_off, "version {version}: the former default goes off once");
+            assert_eq!(former.settings_version, SETTINGS_VERSION);
+        }
+        let chosen = serde_json::json!({ "settings_version": SETTINGS_VERSION, "windows_tear_off": true });
+        assert!(read(chosen).windows_tear_off, "a choice made since stays");
+        let chosen = Settings {
+            windows_tear_off: true,
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&chosen).expect("save settings");
+        let reloaded = serde_json::from_str::<Settings>(&json).expect("reload settings").sanitized();
+        assert!(reloaded.windows_tear_off, "a choice made since stays after a save and reload");
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice
