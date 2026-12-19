@@ -473,7 +473,7 @@ fn clipboard_refuses_no_copy_but_allows_a_link_without_changing_the_original() {
 }
 
 /// Several folders chosen, then Ctrl+V: each gets a link to every entry
-/// copied, and a copied link gives a link to its original.
+/// copied; a copied link refuses them all, as in one folder (#6028).
 #[test]
 fn links_are_pasted_into_every_chosen_folder() {
     let mut inv = fixture();
@@ -481,7 +481,7 @@ fn links_are_pasted_into_every_chosen_folder() {
     let (object, texture) = (id(8100), id(8104));
     let folders = [id(8000), id(8001)];
 
-    // a link to the texture, to copy along with the object
+    // a link to the texture: a link is not linked again
     let plan = paste(&inv, &[texture], inv.root, false, true, &none, &none).expect("link");
     demo_mutate(&mut inv, id(2), plan).expect("demo link");
     let link = inv
@@ -504,7 +504,9 @@ fn links_are_pasted_into_every_chosen_folder() {
         .map(|(folder, original)| links(&inv, *folder, *original))
         .collect();
 
-    let plan = paste_links_into(&inv, &[object, link], &folders, &none, &none).expect("links");
+    assert!(paste_links_into(&inv, &[object, link], &folders, &none, &none).is_err());
+
+    let plan = paste_links_into(&inv, &[object, texture], &folders, &none, &none).expect("links");
     demo_mutate(&mut inv, id(2), plan).expect("demo links");
 
     for ((folder, original), before) in pairs.iter().flatten().zip(before) {
