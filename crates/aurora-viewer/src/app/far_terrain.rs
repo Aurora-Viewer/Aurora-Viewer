@@ -243,9 +243,12 @@ impl App {
         // name, for a region that may be another grid's; and the visits
         // start again then: a square that left and came back meanwhile is
         // compared once the name is sure)
-        if !keep {
+        // (nor while something is not drawn, `whole`: the prints are not
+        // followed then, so a square that left and came back meanwhile was
+        // not seen to leave; its visit starts again too)
+        if !far_terrain::prints_followed(keep, whole) {
             far.prints_off();
-        } else if whole && far.prints_due(std::time::Instant::now()) {
+        } else if far.prints_due(std::time::Instant::now()) {
             let reach = self.scene.draw_distance * 0.9;
             if let Some(places) = squares_in_reach(&self.world, self.camera.position, reach)
                 && far.prints_needed(&places)

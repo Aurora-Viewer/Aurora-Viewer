@@ -167,6 +167,15 @@ pub fn grid_sure(said: Option<GridSaid>) -> bool {
     said.is_none_or(|s| s.features && (s.named || !s.named_before))
 }
 
+/// Whether the squares' objects are compared with their saved prints now
+/// (`FarTerrain::square_prints`): the grid's name is sure (`keep`,
+/// `grid_sure`) and everything is drawn (`whole`: no kind of thing hidden,
+/// no photo isolation, or what is hidden would be taken for removed). While
+/// they are not, the visits start again (`FarTerrain::prints_off`).
+pub fn prints_followed(keep: bool, whole: bool) -> bool {
+    keep && whole
+}
+
 /// The grid's name the maps show their pictures under (`MapSurveys::
 /// set_grid`), None to leave them as they are for now. Its name once that is
 /// sure (`grid_sure`). On OpenSim, before the region's features come, the
@@ -1571,6 +1580,9 @@ mod tests {
         far.square_prints(HashMap::from([(same, 9)]), at(500));
         far.square_prints(HashMap::from([(same, 9)]), at(560));
         assert!(far.changed.is_empty() && far.checked.contains(&same));
+        // (the same while something is hidden: the prints are not followed)
+        assert!(prints_followed(true, true));
+        assert!(!prints_followed(false, true) && !prints_followed(true, false));
         far.prints_off();
         assert!(far.prints_needed(&HashSet::from([same])), "its visit starts again");
         far.square_prints(HashMap::from([(same, 10)]), at(600));
