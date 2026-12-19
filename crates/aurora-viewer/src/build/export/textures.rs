@@ -171,7 +171,7 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
             // the entire image arrived. Check the original even for J2C.
             let pixels = aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
             if format == ImageFormat::J2c {
-                return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
+                return super::sidecar::write(path, &data).map_err(|e| e.to_string());
             }
             Arc::new(aurora_render::preview::Image {
                 size: [pixels.width, pixels.height],
@@ -188,7 +188,7 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
                 source.bytes
             };
             aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
-            return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
+            return super::sidecar::write(path, &data).map_err(|e| e.to_string());
         }
         Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
     };
@@ -200,7 +200,7 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
     };
     image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
         .map_err(|e| e.to_string())?;
-    crate::atomic_file::write(path, out.get_ref()).map_err(|e| e.to_string())
+    super::sidecar::write(path, out.get_ref()).map_err(|e| e.to_string())
 }
 
 #[test]

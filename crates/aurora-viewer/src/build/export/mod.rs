@@ -32,6 +32,7 @@
 //! - `model.rs`: the faces gathered per prim, with materials and options.
 //! - `collada.rs`, `obj.rs`: the file formats.
 //! - `textures.rs`: the texture files beside the model.
+//! - `sidecar.rs`: unique filenames and exclusive publication of images and materials.
 //! - `storage.rs`: bounded storage for verified originals and sculpt pixels.
 //!
 //! The window is `build/ui/export.rs`, the steps on the app's side
@@ -42,6 +43,7 @@ pub mod gather;
 pub mod model;
 pub mod obj;
 pub mod rights;
+pub(crate) mod sidecar;
 pub(crate) mod storage;
 pub mod textures;
 

@@ -32,7 +32,7 @@ use crate::build::export::gather::{self, PrimInput, UploadedSculpt, Waiting};
 use crate::build::export::rights::{self, Context};
 use crate::build::export::storage::{Storage, Stored};
 use crate::build::export::textures::{TexturePermit, TextureSaver};
-use crate::build::export::{Format, Settings, TextureFiles, collada, model, obj};
+use crate::build::export::{Format, Settings, TextureFiles, collada, model, obj, sidecar};
 use crate::build::ui::export::{Action, Progress, Summary};
 use crate::scene::jobs::Jobs;
 use crate::scene::textures::{EXPORT_TRANSFERS, PreviewSource, TextureStreamer};
@@ -295,16 +295,10 @@ impl ModelWriter {
         save: impl FnOnce(TextureSaver) -> Result<HashSet<Uuid>, String>,
     ) -> Result<Missing, String> {
         let mut prims = Vec::new();
-        let mut used = HashSet::new();
         for (object, result) in generated {
             self.missing.gathered(object, result.is_ok());
             match result {
-                Ok(prim) => {
-                    if self.settings.textures {
-                        used.extend(prim.faces.iter().map(|f| f.te.texture));
-                    }
-                    prims.push(prim);
-                }
+                Ok(prim) => prims.push(prim),
                 Err(e) => log::warn!("object export: leaving out an unreadable shape: {e}"),
             }
         }
@@ -312,9 +306,21 @@ impl ModelWriter {
             return Err("no shapes available".into());
         }
         let model = model::build(&prims, &self.settings);
+        let mut used = HashSet::new();
+        if self.settings.textures {
+            used.extend(model.materials.iter().map(|m| m.texture));
+            // A face skipped by the model needs no image. Only discount
+            // faces we actually gathered so a lost prim still gets reported.
+            for face in prims.iter().flat_map(|p| &p.faces) {
+                if !used.contains(&face.te.texture) {
+                    self.missing.textures.remove(&face.te.texture);
+                }
+            }
+        }
         drop(prims);
         let format = self.settings.texture_format;
         let mut files = TextureFiles::new(self.files.into_iter().filter(|(id, _)| used.contains(id)), format);
+        let material = sidecar::plan(target, self.settings.format, &mut files).map_err(|e| e.to_string())?;
         if !files.names.is_empty() {
             // A stale file at this path cannot stand in for a failed decode.
             // Keep the exact assigned names, including any collision suffixes.
@@ -323,15 +329,14 @@ impl ModelWriter {
             files.names.retain(|id, _| written.contains(id));
         }
         self.missing.writing(&files, self.settings.textures);
-        let result = match self.settings.format {
-            Format::Collada => {
+        let result = match material {
+            None => {
                 let text = collada::write(&model, &files, &self.settings, &self.header);
                 crate::atomic_file::write(target, text.as_bytes())
             }
-            Format::Obj => {
-                let mtl = target.with_extension("mtl");
+            Some(mtl) => {
                 let mtl_name = mtl.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                crate::atomic_file::write(&mtl, obj::write_mtl(&model, &files, &self.settings, &self.header.tool).as_bytes())
+                sidecar::write(&mtl, obj::write_mtl(&model, &files, &self.settings, &self.header.tool).as_bytes())
                     .and_then(|()| crate::atomic_file::write(target, obj::write_obj(&model, &mtl_name, &self.header.tool).as_bytes()))
             }
         };
@@ -1300,6 +1305,8 @@ mod tests {
         let storage = Storage::disk_only();
         for format in [Format::Obj, Format::Collada] {
             for image in ImageFormat::ALL {
+                let dir = dir.join(format!("{format:?}-{image:?}"));
+                std::fs::create_dir(&dir).unwrap();
                 let mut writer = model_writer(format);
                 writer.settings.texture_format = image;
                 let path = dir.join("model").with_extension(format.extension());
@@ -1343,6 +1350,131 @@ mod tests {
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn both_models_save_only_textures_that_contribute_materials() {
+        use crate::scene::{Scene, avatar::AvatarLibrary};
+
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let me = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("aurora-export-transparent-{me}"));
+        std::fs::create_dir(&root).unwrap();
+        let mut scene = Scene::new(root.clone(), Arc::new(AvatarLibrary::load()));
+        let (shared, hidden, empty, lost) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let original = Storage::default().store(Arc::new(texture(me, 52))).unwrap();
+        for format in [Format::Obj, Format::Collada] {
+            for skip in [true, false] {
+                let dir = root.join(format!("{format:?}-{skip}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                let path = dir.join("model").with_extension(format.extension());
+                let mut writer = model_writer(format);
+                writer.settings.skip_transparent = skip;
+                for (id, name) in [(shared, "shared"), (hidden, "hidden"), (empty, "empty"), (lost, "lost")] {
+                    writer.files.push((id, name.into()));
+                    writer.permits.insert(id, TexturePermit::Upload(original.clone()));
+                }
+                writer.missing = Missing::offered(&[], &writer.files);
+                let mut prim = textured_prim(&[shared, shared, hidden, empty]);
+                prim.faces[1].te.color[3] = 0.0;
+                prim.faces[2].te.color[3] = 0.0;
+                prim.faces[3].positions.clear();
+                let generated = [
+                    (Uuid::new_v4(), Ok(prim)),
+                    (Uuid::new_v4(), Err(std::io::Error::other("lost prim"))),
+                ];
+                let missing = writer
+                    .write(&path, generated, |mut saver| {
+                        assert_eq!(saver.total, if skip { 1 } else { 2 });
+                        let ctx = egui::Context::default();
+                        for _ in 0..2 {
+                            saver.poll(&ctx, &mut scene, Instant::now());
+                        }
+                        Ok(saver.written)
+                    })
+                    .unwrap();
+                assert_eq!(missing.textures, HashSet::from([lost]));
+                let references = if format == Format::Obj { path.with_extension("mtl") } else { path };
+                let text = std::fs::read_to_string(references).unwrap();
+                for (file, present) in [
+                    ("shared.png", true),
+                    ("hidden.png", !skip),
+                    ("empty.png", false),
+                    ("lost.png", false),
+                ] {
+                    assert_eq!(dir.join(file).exists(), present, "{file}");
+                    assert_eq!(text.contains(file), present, "{file}");
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_model_cannot_overwrite_its_image_or_material() {
+        let id = Uuid::new_v4();
+        let dir = std::env::temp_dir().join(format!("aurora-export-paths-{id}"));
+        std::fs::create_dir(&dir).unwrap();
+        for format in [Format::Obj, Format::Collada] {
+            for name in ["wood.png", "Wood.PNG", "wood.mtl"] {
+                let path = dir.join(name);
+                std::fs::write(&path, "original").unwrap();
+                let mut writer = model_writer(format);
+                writer.files.push((id, "wood".into()));
+                let result = writer.write(&path, [(id, Ok(textured_prim(&[id])))], |_| panic!("invalid export destination"));
+                assert!(result.is_err());
+                assert_eq!(std::fs::read_to_string(path).unwrap(), "original");
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn failed_and_repeated_exports_preserve_previous_images_and_materials() {
+        use crate::scene::{Scene, avatar::AvatarLibrary};
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let id = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("aurora-export-existing-{id}"));
+        std::fs::create_dir(&root).unwrap();
+        let mut scene = Scene::new(root.clone(), Arc::new(AvatarLibrary::load()));
+        for format in [Format::Obj, Format::Collada] {
+            for fail in [true, false] {
+                let dir = root.join(format!("{format:?}-{fail}"));
+                std::fs::create_dir(&dir).unwrap();
+                let path = dir.join("model").with_extension(format.extension());
+                if fail {
+                    // This destination cannot be replaced even when siblings can be created.
+                    std::fs::create_dir(&path).unwrap();
+                }
+                std::fs::write(dir.join("wood.png"), "original image").unwrap();
+                std::fs::write(dir.join("model.mtl"), "original material").unwrap();
+                let mut writer = model_writer(format);
+                writer.files.push((id, "wood".into()));
+                let image = Storage::default().store(Arc::new(texture(id, 17))).unwrap();
+                writer.permits.insert(id, TexturePermit::Upload(image));
+                let result = writer.write(&path, [(id, Ok(textured_prim(&[id])))], |mut saver| {
+                    let ctx = egui::Context::default();
+                    for _ in 0..2 {
+                        saver.poll(&ctx, &mut scene, Instant::now());
+                    }
+                    assert_eq!(saver.written, HashSet::from([id]));
+                    Ok(saver.written)
+                });
+                assert_eq!(result.is_err(), fail);
+                assert_eq!(std::fs::read_to_string(dir.join("wood.png")).unwrap(), "original image");
+                assert_eq!(std::fs::read_to_string(dir.join("model.mtl")).unwrap(), "original material");
+                if !fail {
+                    let mut text = std::fs::read_to_string(path).unwrap();
+                    if format == Format::Obj {
+                        assert!(text.contains("model_2.mtl"));
+                        text = std::fs::read_to_string(dir.join("model_2.mtl")).unwrap();
+                    }
+                    assert!(text.contains("wood_2.png"));
+                    assert!(dir.join("wood_2.png").is_file());
+                }
+            }
+        }
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

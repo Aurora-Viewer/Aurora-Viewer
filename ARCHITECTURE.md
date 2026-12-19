@@ -5030,6 +5030,8 @@ What passes from one thread to the other:
   handle releases the file. Workers use the snapshots even if the cache changes.
   A failed shape is skipped individually. The model writer waits off the frame
   thread for texture results and references only files saved by this export.
+  Only textures used by final materials are written. Images and OBJ material
+  files get fresh names on collision and never replace earlier files.
   The completion notice counts omitted prims and textures offered by the window.
 - **Write log** (`writes.rs`). `Queue::write_*` takes effect at the next
   `submit`, whichever thread calls it: a write made directly by the main
