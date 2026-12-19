@@ -5169,6 +5169,7 @@ impl Settings {
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
             probe_slots: self.probe_count.clamp(8, 256),
+            probe_resolution: aurora_render::probes::PROBE_RES,
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),

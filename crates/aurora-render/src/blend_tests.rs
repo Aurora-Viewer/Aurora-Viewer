@@ -1037,7 +1037,15 @@ fn a_fading_layer_rises_out_of_the_surface_under_it_gpu() {
 /// them whole like a layer on a skin.
 #[test]
 fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    let body = |source: &str, name: &str| {
+        let from = source
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("production function {name}"));
+        source[from..from + source[from..].find("\n}").expect("function end")].to_owned()
+    };
     let on_surface = body(&common, "on_occlusion_surface");
     assert!(on_surface.contains("textureLoad(solid_depth,"), "the depth it is measured against");
     assert!(!common.contains("var occlusion_depth"), "one depth for it");
