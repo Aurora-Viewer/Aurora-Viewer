@@ -31,7 +31,7 @@ fn logo_levels(image: image::RgbaImage) -> Levels {
     mips
 }
 
-fn upload(renderer: &mut Renderer) -> Option<u32> {
+fn mip_levels() -> Option<Vec<MipLevel<'static>>> {
     let levels: Vec<_> = LOGO
         .get()?
         .iter()
@@ -41,7 +41,7 @@ fn upload(renderer: &mut Renderer) -> Option<u32> {
             data,
         })
         .collect();
-    renderer.create_texture(&levels)
+    Some(levels)
 }
 
 #[derive(Default)]
@@ -52,6 +52,18 @@ pub(super) struct LoadingLogos {
 }
 
 impl LoadingLogos {
+    /// Reuse the slot referenced by every billboard. If memory is still
+    /// tight, let the normal lost texture backoff schedule the next try.
+    pub(super) fn texture_lost(&self, lost: &mut Vec<u32>, refused: &mut Vec<u32>, replace: impl FnOnce(u32, &[MipLevel]) -> bool) {
+        let Some(slot) = self.slot.filter(|s| lost.contains(s)) else {
+            return;
+        };
+        lost.retain(|&s| s != slot);
+        if !mip_levels().is_some_and(|levels| replace(slot, &levels)) {
+            refused.push(slot);
+        }
+    }
+
     /// The caller applies avatar visibility rules. Only allocate the
     /// texture and quad when the first logo actually comes into view.
     pub(super) fn append(
@@ -67,7 +79,7 @@ impl LoadingLogos {
                 continue;
             }
             if self.slot.is_none() {
-                self.slot = upload(renderer);
+                self.slot = mip_levels().and_then(|levels| renderer.create_texture(&levels));
             }
             let Some(slot) = self.slot else {
                 // Retry next frame without drawing an untextured rectangle.
@@ -161,6 +173,29 @@ mod tests {
         assert_eq!(r.tex[0], 41);
         assert_eq!(r.flags[0], flags::ALPHA_MASK | flags::FULLBRIGHT);
         assert_eq!(r.params[3], 0.5);
+    }
+
+    #[test]
+    fn a_lost_logo_retries_the_shared_slot_with_the_existing_backoff() {
+        let image = image::load_from_memory(crate::app::logo_png()).expect("Aurora logo");
+        prepare(image.resize(384, 384, image::imageops::FilterType::Triangle).into_rgba8());
+        let logos = LoadingLogos {
+            slot: Some(41),
+            ..Default::default()
+        };
+        let mut lost = vec![40, 41];
+        let mut refused = Vec::new();
+        logos.texture_lost(&mut lost, &mut refused, |slot, levels| {
+            assert_eq!(slot, 41);
+            assert!(!levels.is_empty());
+            false
+        });
+        assert_eq!(lost, [40]);
+        assert_eq!(refused, [41]);
+        logos.texture_lost(&mut lost, &mut refused, |_, _| panic!("unrelated slot"));
+        let mut retry = std::mem::take(&mut refused);
+        logos.texture_lost(&mut retry, &mut refused, |slot, _| slot == 41);
+        assert!(retry.is_empty() && refused.is_empty());
     }
 
     #[test]

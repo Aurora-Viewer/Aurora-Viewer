@@ -133,10 +133,6 @@ impl Watch {
         // Compare against a fixed origin so a sequence of small movements
         // also resets the quiet time. An early camera correction should
         // not disarm the watch for the rest of the arrival.
-        if age(self.start) < SETTLE {
-            self.report("settling", now);
-            return Action::Wait;
-        }
         let current = Camera {
             eye: c.camera_center,
             aim: c.camera_at,
@@ -154,6 +150,15 @@ impl Watch {
                 return Action::Finish;
             }
         }
+        // A holder or a camera correction just before settling ends still
+        // needs a full quiet interval before an automatic request.
+        if !available {
+            self.unheld_since = now;
+        }
+        if age(self.start) < SETTLE {
+            self.report("settling", now);
+            return Action::Wait;
+        }
         let sparse = self.sparse_at.is_some_and(|t| age(t) < FRESH);
         let live = age(self.last_full) <= FULL_GAP;
         if let Some(stop) = &self.stop {
@@ -162,10 +167,6 @@ impl Watch {
             } else {
                 Action::Wait
             };
-        }
-        // Allow any existing 360 request and the ensuing stream to finish.
-        if !available {
-            self.unheld_since = now;
         }
         let reason = if age(self.still_since) < SETTLE {
             "camera"
@@ -248,6 +249,24 @@ mod tests {
         assert!(!watch.compressed(3, now));
         drop(pulse);
         assert_eq!(watch.check(&controls, 1.0, true, now), Action::Finish);
+    }
+
+    #[test]
+    fn movement_or_a_holder_during_settling_restarts_the_quiet_interval() {
+        let start = Instant::now();
+        for moved in [true, false] {
+            let mut watch = Watch::new(start);
+            let c = AgentControls::default();
+            for sec in 0..=39 {
+                let now = start + Duration::from_secs(sec);
+                watch.full(80, now);
+                watch.sparse(sec >= 30, now);
+                let fov = if moved && sec >= 19 { 1.1 } else { 1.0 };
+                let available = moved || sec != 19;
+                let expected = if sec == 39 { Action::Request } else { Action::Wait };
+                assert_eq!(watch.check(&c, fov, available, now), expected);
+            }
+        }
     }
 
     #[test]

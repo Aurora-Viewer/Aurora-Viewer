@@ -59,24 +59,42 @@ impl Candidate {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Decision {
+    Start,
+    Defer,
+    DeferFirst,
+}
+
 #[derive(Default)]
 pub(super) struct Admission {
     ready: Vec<Candidate>,
-    allowed: Vec<bool>,
+    decisions: Vec<Decision>,
     turn: u8,
     /// Deferred first builds still count as loading. Generated levels must
     /// never hold one another back (`MeshStreamer::loading`).
-    pub(super) waiting_first: bool,
+    pub(super) waiting_first: usize,
 }
 
 impl Admission {
-    pub(super) fn allows(&self, index: usize) -> bool {
-        self.allowed.is_empty() || self.allowed[index]
+    pub(super) fn allows(&self, index: usize, e: &mut MeshEntry) -> bool {
+        let decision = self.decisions.get(index).copied().unwrap_or(Decision::Start);
+        e.deferred_first = decision == Decision::DeferFirst;
+        decision == Decision::Start
+    }
+
+    /// A deferred mesh can lose a level between plans. Only recheck the
+    /// affected mesh, including any other first level sharing its slot.
+    pub(super) fn withdrawn(&mut self, e: &mut MeshEntry) {
+        if e.deferred_first && !Candidate::new(0, e, Instant::now()).is_some_and(|c| c.first) {
+            e.deferred_first = false;
+            self.waiting_first -= 1;
+        }
     }
 
     pub(super) fn plan(&mut self, todo: &[Uuid], entries: &FastMap<Uuid, MeshEntry>, now: Instant, mut room: usize) {
-        self.waiting_first = false;
-        self.allowed.clear();
+        self.waiting_first = 0;
+        self.decisions.clear();
         // A mesh has at most sixteen level/variant codes.
         if todo.len() <= room / 16 {
             return;
@@ -90,7 +108,7 @@ impl Admission {
         if self.ready.iter().map(|c| c.jobs).sum::<usize>() <= room {
             return;
         }
-        self.allowed.resize(todo.len(), false);
+        self.decisions.resize(todo.len(), Decision::Defer);
         // One in four batches in arrival order, including when only one
         // slot becomes available at a time. Never reorder the waiting list.
         if room != 0 {
@@ -105,9 +123,12 @@ impl Admission {
         }
         for c in &self.ready {
             if room == 0 {
-                self.waiting_first |= c.first;
+                if c.first {
+                    self.decisions[c.index] = Decision::DeferFirst;
+                    self.waiting_first += 1;
+                }
             } else {
-                self.allowed[c.index] = true;
+                self.decisions[c.index] = Decision::Start;
                 // Start a mesh's levels together: its lighter variants can
                 // share a single decode. Only the last group can go over.
                 room = room.saturating_sub(c.jobs);
@@ -133,7 +154,7 @@ mod tests {
     #[test]
     fn a_crowd_only_starts_the_selected_reads() {
         let ids: Vec<_> = (1..=4_000).map(Uuid::from_u128).collect();
-        let entries = ids
+        let mut entries = ids
             .iter()
             .enumerate()
             .map(|(i, &id)| {
@@ -145,12 +166,12 @@ mod tests {
             .collect();
         let mut admission = Admission::default();
         admission.plan(&ids, &entries, Instant::now(), room(2, 0, 0));
-        for i in 0..ids.len() {
-            assert_eq!(admission.allows(i), i >= ids.len() - 32);
+        for (i, id) in ids.iter().enumerate() {
+            assert_eq!(admission.allows(i, entries.get_mut(id).unwrap()), i >= ids.len() - 32);
         }
-        assert!(admission.waiting_first);
+        assert_eq!(admission.waiting_first, ids.len() - 32);
         admission.plan(&ids[..1], &entries, Instant::now(), 1);
-        assert!(admission.allows(0));
-        assert!(!admission.waiting_first);
+        assert!(admission.allows(0, entries.get_mut(&ids[0]).unwrap()));
+        assert_eq!(admission.waiting_first, 0);
     }
 }

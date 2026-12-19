@@ -282,6 +282,9 @@ struct State {
     wait_for_assets: bool,
     /// Frames ready but still waiting for a first pose, oldest first.
     queued_frames: u32,
+    /// Granted a pose for the next frame, still hidden until its sync
+    /// confirms that the outfit is complete.
+    pose_reserved: bool,
     first_seen: Instant,
     /// Last time it was still loading.
     loading_at: Instant,
@@ -380,6 +383,7 @@ impl State {
             first_seen: now,
             wait_for_assets: false,
             queued_frames: 0,
+            pose_reserved: false,
             loading_at: now,
             shown_once: false,
             announced: 0,
@@ -432,7 +436,15 @@ impl State {
     /// later than the Legacy Viewer, sooner when they come from the cache,
     /// and in cold-cache arrivals at KB on 2026-10-27, almost every avatar
     /// showed after its 3 s with some of them still missing.
-    fn tick_with_slots(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool, slots: &mut usize) -> Tick {
+    fn tick_with_slots(
+        &mut self,
+        now: Instant,
+        (worn, announced): (usize, usize),
+        complete: bool,
+        textures: bool,
+        posed: bool,
+        slots: &mut usize,
+    ) -> Tick {
         let waiting = self.waiting_for_worn(worn, announced);
         let waited = now.duration_since(self.first_seen).as_secs_f32();
         let within = |t: Option<Instant>, wait: f32| t.is_some_and(|t| now.duration_since(t).as_secs_f32() < wait);
@@ -453,14 +465,18 @@ impl State {
         // Check the assets again on every queued frame. A late attachment
         // can take a resident out of the queue without costing anyone a slot.
         let ready = !still && (settled || limit);
-        let needs_slot = ready && self.wait_for_assets && !self.shown_once;
+        let needs_slot = ready && self.wait_for_assets && !self.shown_once && !self.pose_reserved;
         let queued = needs_slot && *slots == 0;
         self.queued_frames = if queued { self.queued_frames.saturating_add(1) } else { 0 };
-        let loaded = ready && !queued;
-        let first_show = loaded && !self.shown_once;
-        if first_show && self.wait_for_assets {
+        let waiting_for_pose = self.pose_reserved && self.wait_for_assets && !posed;
+        if needs_slot && !queued {
             *slots -= 1;
         }
+        self.pose_reserved = (needs_slot && !queued) || (ready && waiting_for_pose);
+        // A reservation permits animation on the next frame. That frame's
+        // sync and strict walk can still find a newly arrived attachment.
+        let loaded = ready && !needs_slot && !waiting_for_pose;
+        let first_show = loaded && !self.shown_once;
         if loaded {
             self.shown_once = true;
         }
@@ -479,9 +495,11 @@ impl State {
 
 #[derive(Default)]
 pub struct Loading {
-    /// Frozen before posing, released on the frame *after* readiness so
-    /// that the first visible frame has a pose and attachment transforms.
+    /// Hidden until the first posed frame passes its own readiness check.
     pub(super) deferred: super::FastSet<usize>,
+    /// KillObject retains the GPU records of the preceding frame until
+    /// sync collects them. Their slots may already have new occupants.
+    previously_deferred: super::FastSet<usize>,
     pub(super) mode: u8,
     states: HashMap<Uuid, State>,
     /// Avatars not fully loaded yet, with their progress (0..1).
@@ -494,6 +512,14 @@ pub struct Loading {
 }
 
 impl Loading {
+    pub(super) fn hides_derez(&self, root: usize, wearer: Option<usize>) -> bool {
+        self.previously_deferred.contains(&wearer.unwrap_or(root))
+    }
+
+    pub(super) fn skips_pose(&self, id: &Uuid, idx: usize) -> bool {
+        self.deferred.contains(&idx) && self.states.get(id).is_none_or(|s| !s.pose_reserved)
+    }
+
     pub(super) fn blocks(&self, idx: usize, clouds: bool) -> bool {
         self.deferred.contains(&idx) || (clouds && self.indices.contains(&idx))
     }
@@ -503,6 +529,7 @@ impl Scene {
     /// Note first appearances before any motion work. Use the avatar ID
     /// for persistence, never a slot from an earlier frame or region.
     pub fn prepare_avatar_loading(&mut self, world: &World, mode: u8) {
+        std::mem::swap(&mut self.loading.deferred, &mut self.loading.previously_deferred);
         self.loading.deferred.clear();
         self.loading.mode = mode;
         if mode == 0 {
@@ -521,8 +548,10 @@ impl Scene {
         }
     }
 
-    pub fn hides_loading_label(&self, idx: usize) -> bool {
-        self.loading.mode == 2 && self.loading.deferred.contains(&idx)
+    pub fn hides_loading_label(&self, world: &World, idx: usize) -> bool {
+        self.loading.mode == 2
+            && !self.loading.deferred.is_empty()
+            && Self::wearer_avatar(world, idx).is_some_and(|(_, wearer)| self.defers_avatar(wearer))
     }
 
     pub fn defers_avatar(&self, idx: usize) -> bool {
@@ -897,7 +926,20 @@ impl Scene {
             }
             s.wait_for_assets = loading.deferred.contains(&idx);
             let body_ready = !s.wait_for_assets || self.gpu.get(idx).is_some_and(|g| g.is_avatar && !g.morph_pending);
-            let t = s.tick_with_slots(now, worn, announced, missing.is_empty() && body_ready, tex == tex_total, &mut slots);
+            // A paused or distant skeleton can skip the reserved frame.
+            // Wait for its pose without spending another slot every frame.
+            let posed = s.pose_reserved && self.posed_now.contains(&idx);
+            let t = s.tick_with_slots(
+                now,
+                (worn, announced),
+                missing.is_empty() && body_ready,
+                tex == tex_total,
+                posed,
+                &mut slots,
+            );
+            if t.first_show && s.wait_for_assets {
+                loading.deferred.remove(&idx);
+            }
             if sample && s.wait_for_assets && !t.loaded {
                 waiting.note(&check, t, body_ready, s.queued_frames != 0);
             }
@@ -1038,7 +1080,7 @@ mod tests {
     impl State {
         /// A single avatar has the whole frame's budget to itself.
         fn tick(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool) -> Tick {
-            self.tick_with_slots(now, worn, announced, complete, textures, &mut first_pose_slots(false))
+            self.tick_with_slots(now, (worn, announced), complete, textures, true, &mut first_pose_slots(false))
         }
     }
 
@@ -1134,11 +1176,14 @@ mod tests {
         assert!(s.tick(t0 + secs(4.0), 2, 2, true, false).still);
         assert!(s.tick(t0 + secs(65.0), 2, 2, true, false).still);
         assert!(s.tick(t0 + secs(66.0), 2, 2, false, true).still);
-        assert!(s.tick(t0 + secs(68.0), 2, 2, true, true).first_show);
+        assert!(!s.tick(t0 + secs(68.0), 2, 2, true, true).first_show);
+        assert!(s.pose_reserved && !s.shown_once);
+        assert!(s.tick(t0 + secs(68.1), 2, 2, true, true).first_show);
         // A stale list alone cannot block the resident forever.
         let mut s = State::new(t0);
         s.wait_for_assets = true;
-        assert!(s.tick(t0 + secs(61.0), 2, 3, true, true).loaded);
+        assert!(!s.tick(t0 + secs(61.0), 2, 3, true, true).loaded);
+        assert!(s.tick(t0 + secs(61.1), 2, 3, true, true).loaded);
     }
 
     #[test]
@@ -1185,22 +1230,29 @@ mod tests {
         let mut remote = State::new(t0);
         remote.wait_for_assets = true;
         let mut late = remote;
-        assert!(late.tick_with_slots(now, 2, 2, true, false, &mut slots).still);
+        assert!(late.tick_with_slots(now, (2, 2), true, false, false, &mut slots).still);
         for mut resident in [remote; 2] {
-            assert!(resident.tick_with_slots(now, 2, 2, true, true, &mut slots).first_show);
+            assert!(!resident.tick_with_slots(now, (2, 2), true, true, false, &mut slots).first_show);
+            assert!(resident.pose_reserved && !resident.shown_once);
+            assert!(
+                resident
+                    .tick_with_slots(now + secs(0.1), (2, 2), true, true, true, &mut slots)
+                    .first_show
+            );
         }
         assert_eq!(slots, 0);
-        let t = remote.tick_with_slots(now, 2, 3, true, true, &mut slots);
+        let t = remote.tick_with_slots(now, (2, 3), true, true, false, &mut slots);
         assert!(!t.loaded && !t.first_show && !t.timed_out && !remote.shown_once);
         assert_eq!(remote.queued_frames, 1);
         // Our avatar, a copy or progressive mode can still start immediately.
         let mut usual = State::new(t0);
-        assert!(usual.tick_with_slots(now, 2, 2, true, true, &mut slots).first_show);
+        assert!(usual.tick_with_slots(now, (2, 2), true, true, false, &mut slots).first_show);
         let mut slots = first_pose_slots(true);
         let next = now + secs(0.1);
-        assert!(remote.tick_with_slots(next, 3, 3, false, true, &mut slots).still);
+        assert!(remote.tick_with_slots(next, (3, 3), false, true, false, &mut slots).still);
         assert_eq!(remote.queued_frames, 0, "a late attachment needs to load");
-        assert!(late.tick_with_slots(next, 2, 2, true, true, &mut slots).first_show);
+        assert!(!late.tick_with_slots(next, (2, 2), true, true, false, &mut slots).first_show);
+        assert!(late.pose_reserved);
         assert_eq!(slots, 1);
     }
 
@@ -1224,6 +1276,7 @@ mod tests {
                 objects: vec![obj],
             });
             world.apply(aurora_net::NetEvent::Appearance(look.clone()));
+            scene.palette_base(look.avatar_id);
             crowd.push(world.objects.index_of_uuid(&look.avatar_id).expect("resident"));
         }
         scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
@@ -1241,21 +1294,25 @@ mod tests {
         scene.update_loading(&world, now + secs(61.0));
         assert!(crowd.iter().all(|&idx| scene.defers_avatar(idx)), "the first pose is next frame");
         scene.prepare_avatar_loading(&world, 2);
-        assert_eq!(crowd.iter().filter(|&&idx| scene.defers_avatar(idx)).count(), batch + 1);
         for &idx in &crowd[..batch] {
             scene.gpu[idx].morph_pending = false;
         }
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(61.1));
         scene.update_loading(&world, now + secs(61.1));
+        assert_eq!(crowd.iter().filter(|&&idx| scene.defers_avatar(idx)).count(), batch + 1);
         scene.prepare_avatar_loading(&world, 2);
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(61.2));
+        scene.update_loading(&world, now + secs(61.2));
         assert!(crowd[batch..].iter().all(|&idx| !scene.defers_avatar(idx)));
         assert_eq!(crowd.iter().filter(|&&idx| scene.defers_avatar(idx)).count(), 1);
-        scene.update_loading(&world, now + secs(61.2));
         scene.prepare_avatar_loading(&world, 1);
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(61.3));
+        scene.update_loading(&world, now + secs(61.3));
         assert!(crowd.iter().all(|&idx| !scene.defers_avatar(idx)));
     }
 
     #[test]
-    fn loading_replacements_skip_remote_motions_and_release_before_the_first_visible_pose() {
+    fn loading_replacements_skip_remote_motions_and_release_after_the_first_pose() {
         let (mut world, mut scene, own, other) = cloud_self();
         let id = crate::demo::DEMO_LOUP;
         // Supply the other resident's appearance and simulate the initial
@@ -1273,7 +1330,7 @@ mod tests {
             scene.prepare_avatar_loading(&world, mode);
             assert!(!scene.defers_avatar(own));
             assert!(scene.loading.blocks(other, false));
-            assert_eq!(scene.hides_loading_label(other), mode == 2);
+            assert_eq!(scene.hides_loading_label(&world, other), mode == 2);
             scene.update_poses(&mut world, glam::Vec3::ZERO, now);
             assert!(!scene.motions.contains_key(&id));
             assert!(!world.avatar_poses.contains_key(&id));
@@ -1287,12 +1344,96 @@ mod tests {
             "never show the rest pose at the end of the loading frame"
         );
         scene.prepare_avatar_loading(&world, 1);
-        assert!(!scene.defers_avatar(other), "{:?}", scene.loading.states.get(&id));
+        assert!(scene.defers_avatar(other), "pose first, then check the current outfit");
         scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(6.3));
         assert!(world.avatar_poses.contains_key(&id));
         assert!(scene.motions.contains_key(&id));
+        scene.update_loading(&world, now + secs(6.3));
+        assert!(!scene.defers_avatar(other), "{:?}", scene.loading.states.get(&id));
         scene.prepare_avatar_loading(&world, 2);
         assert!(!scene.defers_avatar(other), "a resident already shown stays visible");
+    }
+
+    #[test]
+    fn a_new_attachment_between_pose_reservation_and_sync_keeps_the_outfit_hidden() {
+        let (mut world, mut scene, own, other) = cloud_self();
+        let id = crate::demo::DEMO_LOUP;
+        let appearance = crate::demo::classic_events(&world.avatar_lib.shape_params).remove(1);
+        world.apply(appearance);
+        for i in 0..world.objects.slots.len() {
+            world.objects.settle(i);
+        }
+        scene.palette_base(id);
+        scene.gpu[other].is_avatar = true;
+        let now = Instant::now();
+        scene.prepare_avatar_loading(&world, 1);
+        scene.update_loading(&world, now);
+        scene.update_loading(&world, now + secs(61.0));
+        assert!(scene.loading.states[&id].pose_reserved);
+
+        let part = add_part(&mut world, own, other, 100_001);
+        assert!(world.objects.is_arrival(part));
+        scene.prepare_avatar_loading(&world, 1);
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(61.1));
+        assert!(scene.posed_now.contains(&other));
+        scene.update_loading(&world, now + secs(61.1));
+        assert!(scene.defers_avatar(other));
+        assert!(scene.loading.skips_pose(&id, other));
+        assert!(!scene.loading.states[&id].shown_once);
+
+        scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
+        world.objects.settle(part);
+        scene.prepare_avatar_loading(&world, 1);
+        scene.update_loading(&world, now + secs(61.2));
+        assert!(scene.defers_avatar(other));
+        assert!(!scene.loading.skips_pose(&id, other));
+        scene.prepare_avatar_loading(&world, 1);
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(61.3));
+        scene.update_loading(&world, now + secs(61.3));
+        assert!(!scene.defers_avatar(other));
+    }
+
+    #[test]
+    fn a_removed_resident_and_outfit_keep_the_last_presentation_for_derez() {
+        for mode in [0, 1, 2] {
+            let (mut world, mut scene, own, other) = cloud_self();
+            let part = add_part(&mut world, own, other, 100_001);
+            scene.prepare_avatar_loading(&world, mode);
+            let key = world.objects.get(other).expect("resident").key;
+            world.apply(aurora_net::NetEvent::ObjectsKilled {
+                handle: key.region,
+                local_ids: vec![key.local_id],
+            });
+            scene.prepare_avatar_loading(&world, 0);
+            assert!(!scene.defers_avatar(other));
+            assert_eq!(scene.loading.hides_derez(other, None), mode != 0);
+            assert_eq!(scene.loading.hides_derez(part, Some(other)), mode != 0);
+            assert!(!scene.loading.hides_derez(own, None));
+            scene.prepare_avatar_loading(&world, 1);
+            assert!(
+                !scene.loading.hides_derez(other, None),
+                "only retained GPU records use the old slot"
+            );
+        }
+    }
+
+    #[test]
+    fn a_hidden_wearer_hides_text_on_the_entire_attachment() {
+        let (mut world, mut scene, own, other) = cloud_self();
+        let part = add_part(&mut world, own, other, 100_001);
+        let child = add_part(&mut world, own, part, 100_002);
+        let loose = add_part(&mut world, own, other, 100_003);
+        let mut update = crate::build::replace::demo_update(world.objects.get(loose).expect("object"));
+        update.parent_id = 0;
+        world.objects.upsert(world.main_region.expect("region"), update);
+        for mode in [0, 1, 2] {
+            scene.prepare_avatar_loading(&world, mode);
+            for idx in [other, part, child] {
+                assert_eq!(scene.hides_loading_label(&world, idx), mode == 2);
+            }
+            assert!(!scene.hides_loading_label(&world, loose));
+            assert!(!scene.hides_loading_label(&world, worn(&world, own, 1)));
+        }
     }
 
     #[test]
@@ -1302,7 +1443,7 @@ mod tests {
         assert!(scene.loading.blocks(other, false));
         scene.prepare_avatar_loading(&world, 0);
         assert!(!scene.loading.blocks(other, false));
-        assert!(!scene.hides_loading_label(other));
+        assert!(!scene.hides_loading_label(&world, other));
     }
 
     #[test]
@@ -1508,6 +1649,15 @@ mod tests {
         let own = world.objects.index_of_uuid(&world.agent_id).expect("demo agent");
         let loup = world.objects.index_of_uuid(&crate::demo::DEMO_LOUP).expect("other demo avatar");
         (world, scene, own, loup)
+    }
+
+    fn add_part(world: &mut World, own: usize, parent: usize, local_id: u32) -> usize {
+        let mut part = crate::build::replace::demo_update(world.objects.get(worn(world, own, 1)).expect("worn prim"));
+        let key = world.objects.get(parent).expect("parent").key;
+        part.parent_id = key.local_id;
+        part.local_id = local_id;
+        part.full_id = Uuid::from_u128(local_id.into());
+        world.objects.upsert(key.region, part)
     }
 
     /// Index of the prim our avatar wears on the given attachment point.

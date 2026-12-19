@@ -54,8 +54,7 @@ pub(super) struct InterestList {
     /// Last positive hint sent to the network. The network owns the retry
     /// window and also checks traffic and camera motion before acting.
     sparse: Option<(RegionHandle, Instant)>,
-    /// All insertions count, including those from a neighbouring region.
-    /// An arrival outside our view can only delay the optional request.
+    /// Insertions in the agent's region since the watch started.
     progress: Option<(RegionHandle, u64, Instant)>,
 }
 
@@ -156,7 +155,7 @@ impl App {
             .main_region
             .filter(|_| !self.demo && matches!(self.screen, Screen::World) && self.world.movement_complete && self.tp_overlay.is_none());
         let now = Instant::now();
-        let stalled = self.interest_list.stalled(region, self.world.objects.insertion_count(), now);
+        let stalled = self.interest_list.stalled(region, self.world.objects.insertion_count(region), now);
         let sparse = region.filter(|_| stalled && sparse_scene(st.objects, st.anchored, st.avatars.total, st.sync_backlog));
         if (sparse.is_some() || self.interest_list.sparse.is_some())
             && let Some((handle, sparse)) = self.interest_list.scenery_hint(sparse, now)

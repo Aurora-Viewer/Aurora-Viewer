@@ -8424,6 +8424,7 @@ impl App {
     /// grown to what the region needs while a loading or teleport screen
     /// (`covered`) hides what that costs (scene/geometry_need.rs).
     fn grow_geometry_ahead(&mut self, renderer: &mut Renderer, covered: bool) {
+        renderer.geometry.set_loading_region(self.world.main_region.filter(|_| covered));
         let Some(region) = self.world.main_region else {
             return;
         };

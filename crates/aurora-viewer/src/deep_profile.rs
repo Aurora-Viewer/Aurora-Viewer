@@ -14,6 +14,7 @@
 use crate::scene::{AvatarCounts, AvatarSample};
 use crate::sys_probe::ProcessMemory;
 use aurora_net::probe::{self, Durations, Hist, HttpTotals, MessageCount};
+use parking_lot::Mutex;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, Instant};
@@ -40,12 +41,12 @@ struct AssetProbes {
     mesh_cache: [AtomicU64; 2],
     /// Generated faces (P16 and reference), input corners and worker time
     /// in nanoseconds. Cached replays bypass tangent generation entirely.
-    tangents: [AtomicU64; 4],
+    tangents: Mutex<[u64; 4]>,
     /// Vertices in fours, scalar vertices, worker nanoseconds and vertices
     /// in eights. Disjoint counts keep shares bounded across sample windows.
-    vertices: [AtomicU64; 4],
+    vertices: Mutex<[u64; 4]>,
     /// P22 and baseline face counts, triangle counts, total worker nanoseconds.
-    order: [AtomicU64; 5],
+    order: Mutex<[u64; 5]>,
 }
 
 static ASSETS: AssetProbes = AssetProbes {
@@ -54,9 +55,9 @@ static ASSETS: AssetProbes = AssetProbes {
     mesh_lod: Hist::new(),
     mesh_parse: Hist::new(),
     mesh_cache: [AtomicU64::new(0), AtomicU64::new(0)],
-    tangents: [const { AtomicU64::new(0) }; 4],
-    vertices: [const { AtomicU64::new(0) }; 4],
-    order: [const { AtomicU64::new(0) }; 5],
+    tangents: Mutex::new([0; 4]),
+    vertices: Mutex::new([0; 4]),
+    order: Mutex::new([0; 5]),
 };
 
 /// The start of a timed job, when the probes are on.
@@ -86,10 +87,13 @@ pub fn mesh_built(start: Option<Instant>) {
 pub(crate) fn mesh_vertices_prepared(start: Option<Instant>, batched: usize, scalar: usize, wide: usize) {
     if let Some(start) = start {
         let ns = start.elapsed().as_nanos() as u64;
-        ASSETS.vertices[0].fetch_add((batched - wide) as u64, Relaxed);
-        ASSETS.vertices[1].fetch_add(scalar as u64, Relaxed);
-        ASSETS.vertices[2].fetch_add(ns, Relaxed);
-        ASSETS.vertices[3].fetch_add(wide as u64, Relaxed);
+        // Publish each operation as a unit so the interval boundary can
+        // never separate its work counts from its duration.
+        let mut totals = ASSETS.vertices.lock();
+        totals[0] += (batched - wide) as u64;
+        totals[1] += scalar as u64;
+        totals[2] += ns;
+        totals[3] += wide as u64;
     }
 }
 
@@ -99,9 +103,10 @@ pub(crate) fn mesh_ordered(start: Option<Instant>, p22: bool, triangles: usize) 
     if let Some(start) = start {
         let ns = start.elapsed().as_nanos() as u64;
         let slot = usize::from(!p22);
-        ASSETS.order[slot].fetch_add(1, Relaxed);
-        ASSETS.order[slot + 2].fetch_add(triangles as u64, Relaxed);
-        ASSETS.order[4].fetch_add(ns, Relaxed);
+        let mut totals = ASSETS.order.lock();
+        totals[slot] += 1;
+        totals[slot + 2] += triangles as u64;
+        totals[4] += ns;
     }
 }
 
@@ -109,9 +114,10 @@ pub(crate) fn mesh_ordered(start: Option<Instant>, p22: bool, triangles: usize) 
 pub(crate) fn tangents_generated(start: Option<Instant>, p16: bool, corners: usize) {
     if let Some(start) = start {
         let ns = start.elapsed().as_nanos() as u64;
-        ASSETS.tangents[usize::from(!p16)].fetch_add(1, Relaxed);
-        ASSETS.tangents[2].fetch_add(corners as u64, Relaxed);
-        ASSETS.tangents[3].fetch_add(ns, Relaxed);
+        let mut totals = ASSETS.tangents.lock();
+        totals[usize::from(!p16)] += 1;
+        totals[2] += corners as u64;
+        totals[3] += ns;
     }
 }
 
@@ -246,9 +252,9 @@ impl ProbeTotals {
             mesh_lod: ASSETS.mesh_lod.take(),
             mesh_parse: ASSETS.mesh_parse.take(),
             mesh_cache: [ASSETS.mesh_cache[0].swap(0, Relaxed), ASSETS.mesh_cache[1].swap(0, Relaxed)],
-            tangents: std::array::from_fn(|i| ASSETS.tangents[i].swap(0, Relaxed)),
-            vertices: std::array::from_fn(|i| ASSETS.vertices[i].swap(0, Relaxed)),
-            order: std::array::from_fn(|i| ASSETS.order[i].swap(0, Relaxed)),
+            tangents: std::mem::take(&mut *ASSETS.tangents.lock()),
+            vertices: std::mem::take(&mut *ASSETS.vertices.lock()),
+            order: std::mem::take(&mut *ASSETS.order.lock()),
             secs,
         }
     }
@@ -301,6 +307,7 @@ struct View {
 
 #[derive(Default)]
 struct CameraActivity {
+    since: Option<Instant>,
     start: Option<View>,
     moved: bool,
     turned: bool,
@@ -309,6 +316,16 @@ struct CameraActivity {
 }
 
 impl CameraActivity {
+    // Closing a ten-second probe report can reset the resource monitor's
+    // partial second. Keep the camera's interval independent of that cut.
+    fn sample(&mut self, view: View, now: Instant) {
+        self.observe(view);
+        if now.duration_since(*self.since.get_or_insert(now)) >= SECOND {
+            self.finish_second(view);
+            self.since = Some(now);
+        }
+    }
+
     fn observe(&mut self, view: View) {
         let start = self.start.get_or_insert(view);
         self.moved |= start.eye.distance_squared(view.eye) > 0.01_f32.powi(2);
@@ -403,7 +420,7 @@ impl DeepProfile {
         let second = *self.second.get_or_insert(now);
         let elapsed = now.duration_since(second);
         if self.enabled {
-            self.camera(camera, elapsed >= SECOND);
+            self.camera(camera, now);
         }
         if elapsed >= SECOND {
             self.second = Some(now);
@@ -423,9 +440,8 @@ impl DeepProfile {
         self.last_second.as_ref().map(|p| (self.serial, p))
     }
 
-    /// Only called while logging. The frame that ticked the one-second
-    /// probes closes this interval, including during a slow arrival.
-    fn camera(&mut self, camera: Option<&crate::camera::Camera>, new_second: bool) {
+    /// Only called while logging.
+    fn camera(&mut self, camera: Option<&crate::camera::Camera>, now: Instant) {
         let Some(camera) = camera else {
             self.camera = CameraActivity::default();
             return;
@@ -436,10 +452,7 @@ impl DeepProfile {
             distance: camera.position.distance(camera.target),
             fov: camera.fov_y,
         };
-        self.camera.observe(view);
-        if new_second {
-            self.camera.finish_second(view);
-        }
+        self.camera.sample(view, now);
     }
 
     /// End of a frame: adds it to the period, and every 10 s writes the
@@ -680,6 +693,24 @@ fn memory_line(s: &PeriodSample, before: &Before, secs: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_intervals_span_a_partial_probe_second() {
+        let view = View {
+            eye: glam::Vec3::ZERO,
+            aim: glam::Vec3::X,
+            distance: 4.,
+            fov: 1.,
+        };
+        let start = Instant::now();
+        let mut activity = CameraActivity::default();
+        activity.sample(view, start);
+        activity.sample(View { distance: 3.9, ..view }, start + Duration::from_millis(800));
+        assert!(activity.zoomed);
+        activity.sample(view, start + SECOND);
+        assert!(!activity.zoomed);
+        assert_eq!(activity.since, Some(start + SECOND));
+    }
 
     #[test]
     fn a_small_zoom_and_return_still_marks_the_second() {

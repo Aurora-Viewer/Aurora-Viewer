@@ -236,8 +236,6 @@ impl WornComplete {
         self.looked = Some(now);
         self.watch_visible(near, now);
         self.watched.clear();
-        self.watched
-            .extend(self.visible.iter().map(|(id, &(_, count, since))| (*id, (count, since))));
     }
 
     /// Counts for the same interval as the avatar waiting diagnostics.
@@ -347,11 +345,16 @@ impl WornComplete {
         }
         let usual = waits(STUCK) == wanting.len() || waits(STUCK_LONG) > 0;
         if !usual {
-            let delay = if waits(VISIBLE_STUCK) == wanting.len() {
-                VISIBLE_STUCK
-            } else {
-                VISIBLE_BUSY
-            };
+            // Only a replacement still in view in the same region gets
+            // credit for observation under the loading screen.
+            let quiet = self.watched.iter().all(|(id, &(_, since))| {
+                now.saturating_duration_since(since) >= VISIBLE_STUCK
+                    || self
+                        .visible
+                        .get(id)
+                        .is_some_and(|&(_, _, since)| now.saturating_duration_since(since) >= VISIBLE_STUCK)
+            });
+            let delay = if quiet { VISIBLE_STUCK } else { VISIBLE_BUSY };
             // The simulator cannot send just one avatar's linked prims.
             // Do not widen a neighbouring region's list early, nor hold
             // its normal request behind a long-running early one.
@@ -654,6 +657,19 @@ mod tests {
         let mut w = WornComplete::default();
         w.observe_arrival(&all, t);
         assert!(w.look(&all, |_| true, |_| 1, |_| 1, false, t + STUCK_LONG).is_none());
+    }
+
+    #[test]
+    fn turning_away_before_uncovering_starts_the_ordinary_wait_from_zero() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        w.observe_arrival(&[visible(1, 7, 0..4)], t);
+        t += 2 * SECOND;
+        let away = [near(1, 7, 0..4)];
+        assert!(w.look(&away, |_| true, |_| 1, |_| 1, false, t).is_none());
+        assert_eq!(
+            looks(&mut w, &away, 1, &mut t, 10),
+            [(10, Change::Started { avatars: 1, missing: 4 })]
+        );
     }
 
     #[test]

@@ -33,9 +33,13 @@ impl Scene {
             .and_then(|index| Self::object_transform(world, index, now, 0))
             .map_or(world.agent.position, |transform| transform.0);
         let hidden = &self.too_complex;
-        let deferred = &self.loading.deferred;
+        let loading = &self.loading;
         let candidates = world.objects.avatars().filter_map(|(index, avatar)| {
-            if avatar.full_id == world.agent_id || avatar.parent_id != 0 || hidden.contains(&index) || deferred.contains(&index) {
+            if avatar.full_id == world.agent_id
+                || avatar.parent_id != 0
+                || hidden.contains(&index)
+                || loading.skips_pose(&avatar.full_id, index)
+            {
                 return None;
             }
             let position = Self::object_transform(world, index, now, 0)?.0;

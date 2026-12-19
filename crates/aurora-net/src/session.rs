@@ -6933,6 +6933,9 @@ where
     Fut: std::future::Future<Output = bool>,
 {
     let mut restore_due = false;
+    // A real holder owns its own release. Only an automatic request can
+    // leave us responsible for retrying a failed return to default.
+    let mut pulse_due = false;
     while let Some(mut latest) = rx.recv().await {
         'latest: loop {
             while let Ok(next) = rx.try_recv() {
@@ -6949,17 +6952,25 @@ where
                 }
                 latest.pulse = None;
             }
-            if let Some(pulse) = latest.pulse.take() {
+            if let Some(mut pulse) = latest.pulse.take() {
                 restore_due = true;
+                pulse_due = true;
                 let until = pulse.until.into();
-                let sent = tokio::time::timeout_at(until, post(latest.url.clone(), InterestListMode::Capture360)).await;
-                if matches!(sent, Ok(true)) {
+                // Cancelling the local future says nothing about whether
+                // the simulator already applied the mode.
+                let confirmed = tokio::select! {
+                    biased;
+                    _ = &mut pulse.stop => false,
+                    sent = tokio::time::timeout_at(until, post(latest.url.clone(), InterestListMode::Capture360)) => matches!(sent, Ok(true)),
+                };
+                if confirmed {
                     log::info!(target: scenery_refresh::LOG, "scenery refresh: 360 confirmed");
                     tokio::select! {
                         biased;
                         Some(next) = rx.recv() => {
                             if next.mode == InterestListMode::Capture360 && next.url == latest.url {
                                 // The holder inherits the confirmed 360 mode.
+                                pulse_due = false;
                                 log::info!(target: scenery_refresh::LOG, "scenery refresh: 360 retained by another request");
                                 break 'latest;
                             }
@@ -6975,12 +6986,17 @@ where
                 }
                 log::info!(target: scenery_refresh::LOG, "scenery refresh: restoring interest list");
             }
-            // A failed return to default should not leave a region sending
-            // everything. Retry twice with backoff unless superseded.
-            for attempt in 0..3 {
+            // Keep the obligation alive with progressively longer delays.
+            // Session deduplicates ordinary mode requests,
+            // so connectivity can recover without another change of mode.
+            let mut delay = 1;
+            loop {
                 if let Ok(next) = rx.try_recv() {
                     latest = next;
                     continue 'latest;
+                }
+                if latest.mode == InterestListMode::Capture360 {
+                    pulse_due = false;
                 }
                 let result = tokio::time::timeout(timeout, post(latest.url.clone(), latest.mode)).await;
                 if matches!(result, Ok(true)) {
@@ -6988,28 +7004,28 @@ where
                         log::info!(target: scenery_refresh::LOG, "interest list: default confirmed");
                     }
                     restore_due = latest.mode == InterestListMode::Capture360;
+                    pulse_due = false;
                     log::info!("InterestList mode {} posted", latest.mode.as_str());
                     break;
                 }
                 restore_due |= latest.mode == InterestListMode::Capture360;
-                if latest.mode != InterestListMode::Default || attempt == 2 {
-                    if latest.mode == InterestListMode::Default {
-                        log::warn!(target: scenery_refresh::LOG, "interest list: default unconfirmed");
-                    }
-                    log::warn!(
-                        "InterestList mode {} not confirmed after {} attempt(s)",
-                        latest.mode.as_str(),
-                        attempt + 1
-                    );
+                if !pulse_due {
+                    log::warn!("InterestList mode {} not confirmed", latest.mode.as_str());
                     break;
                 }
+                if delay <= 4 {
+                    log::warn!(target: scenery_refresh::LOG, "interest list: default unconfirmed, retry in {delay}s");
+                }
                 tokio::select! {
-                    Some(next) = rx.recv() => {
+                    biased;
+                    next = rx.recv() => {
+                        let Some(next) = next else { return };
                         latest = next;
                         continue 'latest;
                     }
-                    _ = tokio::time::sleep(Duration::from_secs(1 << attempt)) => {}
+                    _ = tokio::time::sleep(Duration::from_secs(delay)) => {}
                 }
+                delay = (delay * 2).min(60);
             }
             break;
         }
@@ -10510,23 +10526,76 @@ mod interest_list_tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let (temporary, _stop) = pulse();
         tx.send(temporary).expect("queue");
-        drop(tx);
         let start = tokio::time::Instant::now();
         let sent = Mutex::new(Vec::new());
+        let sender = Mutex::new(Some(tx));
         interest_list_worker(rx, INTEREST_LIST_TIMEOUT, |_, mode| {
             let mut list = sent.lock();
             list.push(mode);
             let count = list.len();
+            if count == 5 {
+                sender.lock().take();
+            }
             async move {
                 if mode == Capture360 {
                     std::future::pending::<()>().await;
                 }
-                count == 3
+                count == 5
             }
         })
         .await;
-        assert_eq!(*sent.lock(), [Capture360, Default, Default]);
-        assert_eq!(start.elapsed().as_secs(), 6);
+        assert_eq!(*sent.lock(), [Capture360, Default, Default, Default, Default]);
+        assert_eq!(start.elapsed().as_secs(), 5 + 1 + 2 + 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn cancellation_during_the_360_post_returns_immediately_and_a_holder_supersedes_retries() {
+        use InterestListMode::{Capture360, Default};
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (temporary, stop) = pulse();
+        tx.send(temporary).expect("queue");
+        let (report, mut seen) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
+            report.send(mode).expect("report");
+            async move {
+                if mode == Capture360 {
+                    std::future::pending::<()>().await;
+                }
+                false
+            }
+        }));
+        let start = tokio::time::Instant::now();
+        assert_eq!(seen.recv().await, Some(Capture360));
+        drop(stop);
+        assert_eq!(seen.recv().await, Some(Default));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        tx.send(request(Capture360)).expect("holder");
+        assert_eq!(seen.recv().await, Some(Capture360));
+        assert!(start.elapsed() < Duration::from_secs(1));
+        drop(tx);
+        worker.await.expect("worker");
+        assert_eq!(seen.recv().await, None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_ordinary_release_has_no_retry_even_when_it_fails() {
+        use InterestListMode::{Capture360, Default};
+        let (tx, rx) = mpsc::unbounded_channel();
+        let (report, mut seen) = mpsc::unbounded_channel();
+        let worker = tokio::spawn(interest_list_worker(rx, INTEREST_LIST_TIMEOUT, move |_, mode| {
+            report.send(mode).expect("report");
+            std::future::ready(mode == Capture360)
+        }));
+        for mode in [Capture360, Default] {
+            tx.send(request(mode)).expect("queue");
+            assert_eq!(seen.recv().await, Some(mode));
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        tx.send(request(Capture360)).expect("reopen");
+        assert_eq!(seen.recv().await, Some(Capture360));
+        drop(tx);
+        worker.await.expect("worker");
+        assert_eq!(seen.recv().await, None);
     }
 
     #[tokio::test(start_paused = true)]

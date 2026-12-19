@@ -823,7 +823,9 @@ impl Scene {
                 continue;
             };
             let wearer = self.gpu.get(root).and_then(|g| g.owner_avatar);
-            if self.defers_avatar(wearer.unwrap_or(root)) {
+            // These are the old draw records. The resident may already
+            // have left the world or their slot may have been reused.
+            if self.loading.hides_derez(root, wearer) {
                 continue;
             }
             if wearer.is_some_and(|a| taken_off.get(&a).copied().unwrap_or(0) >= OUTFIT_ITEMS) {

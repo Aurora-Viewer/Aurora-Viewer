@@ -69,6 +69,9 @@ pub enum FaceUpload {
 /// of its skinned vertices per joint, and its vertex data staged for the
 /// GPU when the renderer's staging memory has room.
 pub struct PreparedGeom {
+    /// Mesh build that owns this result, including while it waits for
+    /// staging or upload. Zero for geometry outside the mesh streamer.
+    pub mesh_build: u64,
     pub faces: Vec<Option<FaceUpload>>,
     pub min: Vec3,
     pub max: Vec3,
@@ -264,6 +267,7 @@ impl PreparedGeom {
             })
             .collect();
         PreparedGeom {
+            mesh_build: 0,
             faces,
             min,
             max,
@@ -292,18 +296,21 @@ pub enum JobResult {
     },
     GeometryFailed {
         key: GeomKey,
+        build: u64,
     },
     /// The generated variant of a mesh level was tried and the level kept
     /// as uploaded (`meshes::build_mesh_lod`): the other geometry of the
     /// level holds these faces already, nothing is uploaded a second time.
     GeometrySame {
         key: GeomKey,
+        build: u64,
     },
     /// A lighter version of a mesh's high level was tried from the disk
     /// cache alone while the scene loads, and none is kept there
     /// (`meshes::MeshEntry::tries_kept`): nothing was made.
     GeometryNotKept {
         key: GeomKey,
+        build: u64,
     },
     Texture {
         id: Uuid,
@@ -423,6 +430,22 @@ pub(crate) fn below_normal_priority() {
 }
 
 impl JobResult {
+    pub(super) fn mesh_geometry(
+        key: GeomKey,
+        build: u64,
+        (faces, min, max): (Vec<FaceData>, Vec3, Vec3),
+        pool: Option<&StagingPool>,
+    ) -> Self {
+        let mut geom = PreparedGeom::mesh(faces, min, max, pool);
+        geom.mesh_build = build;
+        JobResult::Geometry {
+            key,
+            geom,
+            area: 1.0,
+            grid_area: 0.0,
+        }
+    }
+
     /// A geometry built by a job, prepared for the GPU on the job's thread.
     pub fn geometry(
         key: GeomKey,
@@ -431,7 +454,6 @@ impl JobResult {
         pool: Option<&StagingPool>,
     ) -> Self {
         let geom = match key {
-            GeomKey::Mesh { .. } => PreparedGeom::mesh(faces, min, max, pool),
             GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => PreparedGeom::new(faces, min, max, false, pool),
             _ => PreparedGeom::new(faces, min, max, true, pool),
         };
@@ -820,6 +842,7 @@ impl Jobs {
     pub(super) fn finish_mesh(
         &self,
         key: GeomKey,
+        build: u64,
         faces: Vec<aurora_assets::MeshFace>,
         start: Option<std::time::Instant>,
         finish: impl FnOnce(Vec<aurora_assets::MeshFace>) -> JobResult + Send + 'static,
@@ -853,7 +876,7 @@ impl Jobs {
                     }
                     built
                 },
-                move || JobResult::GeometryFailed { key },
+                move || JobResult::GeometryFailed { key, build },
                 false,
             );
             // Only the second job reports a geometry result.
@@ -2239,12 +2262,12 @@ mod tests {
         let (release, blocked) = crossbeam_channel::bounded(1);
         let pool = jobs.clone();
         jobs.spawn(move || {
-            pool.finish_mesh(key, level(), None, move |faces| {
+            pool.finish_mesh(key, 1, level(), None, move |faces| {
                 assert!(on_large_mesh_worker());
                 assert_eq!(faces[0].indices.len(), 65538);
                 started.send(()).unwrap();
                 blocked.recv_timeout(wait).unwrap();
-                JobResult::GeometrySame { key }
+                JobResult::GeometrySame { key, build: 1 }
             })
         });
         ready.recv_timeout(wait).unwrap();
@@ -2256,11 +2279,11 @@ mod tests {
         let worker = jobs.large_mesh_worker.get().unwrap().as_ref().unwrap();
         let slots: Vec<_> = (1..LARGE_MESH_LIMIT).map(|_| worker.claim().unwrap()).collect();
         assert!(worker.claim().is_none());
-        let inline = jobs.finish_mesh(key, level(), None, move |_| JobResult::GeometrySame { key });
+        let inline = jobs.finish_mesh(key, 2, level(), None, move |_| JobResult::GeometrySame { key, build: 2 });
         assert!(matches!(inline, JobResult::GeometrySame { .. }));
         drop(slots);
         release.send(()).unwrap();
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::GeometrySame { key: got }) if got == key));
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::GeometrySame { key: got, build: 1 }) if got == key));
         assert_eq!(jobs.pending(), 0);
         assert_eq!(worker.active.load(Ordering::Acquire), 0);
         assert!(jobs.finish_for_exit(wait));

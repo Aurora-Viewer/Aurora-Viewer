@@ -1,7 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Second Life viewer] llmath/llvolumemgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llmath/llvolumemgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] llmath/llvolumemgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! GPU ranges released by the last user of a geometry level.
 //!
 //! The Second Life viewer, Firestorm and Alchemy release the volume group
-//! on its last reference (LLVolumeMgr::unrefVolume). Aurora keeps the
+//! on its last reference (LLVolumeMgr::unrefVolume in llmath/llvolumemgr.cpp). Aurora keeps the
 //! ranges briefly so a camera at a detail boundary can use them again.
 //! Only a previously bound level goes through this short cache. A new
 //! request with zero references may still be downloading, building or

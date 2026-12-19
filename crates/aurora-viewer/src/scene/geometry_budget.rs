@@ -1,6 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Second Life viewer] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Adaptive geometry follows the viewer's texture memory readings so a
 //! second driver query or an independent pressure loop is not needed.
-//! LLVOVolume::calcLOD uses the wearer's extents for rigged attachments
+//! LLVOVolume::calcLOD (newview/llvovolume.cpp) uses the wearer's extents for rigged attachments
 //! in the Second Life viewer, Firestorm and Alchemy. Keep that common
 //! distance and the ordinary extent for the entire outfit, even on modest cards.
 
@@ -61,7 +79,7 @@ impl Scene {
         for (idx, _) in self.list_index.with(list_index::AVATAR_PART) {
             let owner = self.gpu[idx].owner_avatar;
             if owner.is_some() && (owner == old || owner == focus) {
-                self.sets.dirty.insert(idx);
+                self.sets.focus_checks.push(idx);
             }
         }
     }
@@ -182,27 +200,45 @@ mod tests {
 
     #[test]
     fn changing_focus_rechecks_both_outfits_but_not_the_rest_of_the_crowd() {
-        let (_, mut scene, _, _) = crate::scene::picking::tests::scene_with_two_objects();
+        use crate::scene::{sync_plan::FrameState, sync_sets::LodChecks};
+
+        let (mut world, mut scene, a, b) = crate::scene::picking::tests::scene_with_two_objects();
         let start = scene.gpu.len();
-        scene.gpu.resize_with(start + 6, Default::default);
-        for i in 0..3 {
-            let idx = start + i + 3;
+        let third = (0..start)
+            .find(|&i| i != a && i != b && world.objects.get(i).is_some())
+            .expect("demo object");
+        for (i, idx) in [a, b, third].into_iter().enumerate() {
+            let o = world.objects.get_mut_untracked(idx).expect("outfit");
+            o.render.needs_records = false;
+            o.shape_dirty = false;
+            o.material_dirty = false;
             scene.gpu[idx].owner_avatar = Some(start + i);
             scene.list_index.set(idx, &scene.gpu[idx]);
         }
-        scene.focus_outfit(Some(start));
-        assert!(scene.sets.dirty.contains(start + 3));
-        scene.sets.dirty.take();
-        scene.focus_outfit(Some(start));
-        assert!(!scene.sets.dirty.contains(start + 3));
-        scene.focus_outfit(Some(start + 1));
-        assert!(scene.sets.dirty.contains(start + 3));
-        assert!(scene.sets.dirty.contains(start + 4));
-        assert!(!scene.sets.dirty.contains(start + 5));
-        scene.sets.dirty.take();
-        scene.focus_outfit(None);
-        assert!(scene.sets.dirty.contains(start + 4));
-        assert!(!scene.sets.dirty.contains(start + 3));
+        let mut frame = |focus| {
+            scene.focus_outfit(focus);
+            let state = FrameState {
+                gpu: &scene.gpu,
+                anchors: &scene.anchors,
+                geoms: &scene.geoms,
+                textures: &scene.textures,
+                mat_gen: 0,
+                mat_changes: &scene.mat_changes,
+                still_huds: true,
+            };
+            let checks = LodChecks::Events {
+                anchored: &[],
+                dt: 0.0,
+                camera_moved: false,
+            };
+            let list = scene.sets.frame_list(&world.objects, world.agent_id, 0, start, &state, checks);
+            list.items.into_iter().map(|(idx, _)| idx).collect::<Vec<_>>()
+        };
+        assert_eq!(frame(Some(start)), [a]);
+        assert!(frame(Some(start)).is_empty());
+        let both = frame(Some(start + 1));
+        assert!(both.len() == 2 && both.contains(&a) && both.contains(&b));
+        assert_eq!(frame(None), [b]);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
 //   llmath/llvolume.cpp, llmath/llvolume.h, llmath/llvolumemgr.cpp,
 //   llmath/v4color.cpp, llprimitive/llmaterial.cpp, llprimitive/llmaterial.h,
@@ -36,8 +36,18 @@
 //   [Firestorm] llappearance/llavatarappearance.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfetchedgltfmaterial.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -2185,7 +2195,7 @@ impl Scene {
     }
 
     /// As in the depth-only path of LLFetchedGLTFMaterial::bind in the
-    /// Second Life viewer, Firestorm and Alchemy, keep the base map and
+    /// Second Life viewer, Firestorm and Alchemy (newview/llfetchedgltfmaterial.cpp), keep the base map and
     /// all its coverage data. Aurora also draws it with diffuse lighting.
     /// Only the resolved copy is simplified, after overrides and previews.
     fn display_material(&self, m: &mut aurora_assets::PbrMaterial) {
@@ -2643,9 +2653,11 @@ impl Scene {
 
     /// A second job can fail after the first one was uploaded (geom_drawn).
     /// Keep its live arena ranges and the corresponding picking geometry.
-    fn geometry_failed(&mut self, key: GeomKey) {
-        if let GeomKey::Mesh { id, lod, alt } = key {
-            self.meshes.on_geometry_done(&id, lod, alt);
+    fn geometry_failed(&mut self, key: GeomKey, build: u64) {
+        if let GeomKey::Mesh { id, lod, alt } = key
+            && !self.meshes.on_geometry_done(&id, lod, alt, build)
+        {
+            return;
         }
         if let Some(e) = self.geoms.get_mut(&key)
             && matches!(e.state, GeomState::Pending)
@@ -2798,12 +2810,28 @@ impl Scene {
             })
         {
             self.skin_binds.release(&id);
-            self.meshes.unwant(&id);
+            if !self.meshes.wanted_outside_scene(&id) {
+                self.meshes.unwant(&id);
+            }
         }
     }
 
     fn update_mesh_demand(&mut self, idx: usize, wanted: Option<GeomKey>, stand_in: Option<GeomKey>) {
         let g = &mut self.gpu[idx];
+        // A refused level becomes pending again on retry. Its previous
+        // complete fallback still counts as shown until the new bind.
+        let stand_in = stand_in.or_else(|| {
+            if g.wanted_geom == wanted
+                && g.stands_in()
+                && let (Some(key @ GeomKey::Mesh { id, .. }), Some(shown @ GeomKey::Mesh { id: other, .. })) = (wanted, g.geom)
+                && id == other
+                && matches!(self.geoms.get(&key).map(|e| &e.state), Some(GeomState::Pending))
+                && matches!(self.geoms.get(&shown).map(|e| &e.state), Some(GeomState::Ready(_)))
+            {
+                return Some(shown);
+            }
+            None
+        });
         let previous = std::mem::replace(&mut g.wanted_geom, wanted);
         let fallback = std::mem::replace(&mut g.stand_in, stand_in);
         self.mesh_demand_changed(previous, wanted);
@@ -2820,7 +2848,7 @@ impl Scene {
             return matches!(e.state, GeomState::Ready(_));
         }
         // (a failed build is a geometry that failed: drawn without it)
-        let failed = move || JobResult::GeometryFailed { key };
+        let failed = move || JobResult::GeometryFailed { key, build: 0 };
         match key {
             GeomKey::Prim { lod, .. } => {
                 let params = obj.volume;
@@ -2932,9 +2960,9 @@ impl Scene {
                         let (face, min, max) = morph::morphed(p, &w);
                         JobResult::geometry(key, (vec![Some(face)], min, max), (1.0, 0.0), pool.as_deref())
                     }
-                    None => JobResult::GeometryFailed { key },
+                    None => JobResult::GeometryFailed { key, build: 0 },
                 },
-                move || JobResult::GeometryFailed { key },
+                move || JobResult::GeometryFailed { key, build: 0 },
             );
             self.geom_insert(key, GeomState::Pending);
         }
@@ -3144,9 +3172,9 @@ impl Scene {
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
-                JobResult::GeometryFailed { key } => self.geometry_failed(key),
-                JobResult::GeometrySame { key } => self.geometry_same(key),
-                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
+                JobResult::GeometryFailed { key, build } => self.geometry_failed(key, build),
+                JobResult::GeometrySame { key, build } => self.geometry_same(key, build),
+                JobResult::GeometryNotKept { key, build } => self.geometry_not_kept(key, build),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -3178,7 +3206,9 @@ impl Scene {
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
         if let GeomKey::Mesh { id, lod, alt } = key {
-            self.meshes.on_level_prepared(&id, lod, alt);
+            if !self.meshes.on_level_prepared(&id, lod, alt, geom.mesh_build) {
+                return;
+            }
             if self.geometry_pressure > 0 && !self.geoms.get(&key).is_some_and(|e| matches!(e.state, GeomState::Pending)) {
                 // Expired or duplicate result. In particular do not grow the
                 // arena again for a request which was collected in transit.
@@ -3408,8 +3438,8 @@ impl Scene {
 
     /// Slots whose texels the renderer could not stage (app/lost_textures.rs):
     /// the streamer's textures and the scene's own are sent again. Returns
-    /// the slots none of them holds; the streamer's and the snow detail's
-    /// sent again that video memory refused a layer for go to `refused`.
+    /// the slots none of them holds. Slots refused a layer on retry go
+    /// to `refused`.
     pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
         let mut left = self.textures.send_again(slots, renderer, refused, &mut 0);
         // (each of these holds two slots, lost together or not)
@@ -3417,6 +3447,8 @@ impl Scene {
         self.snow_detail.texture_lost(&mut left, renderer, refused);
         self.water_foam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
+        self.loading_logos
+            .texture_lost(&mut left, refused, |slot, levels| renderer.replace_texture(slot, levels));
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
     }
@@ -7823,6 +7855,7 @@ impl Scene {
         self.foot_scope.support_frames = 0;
         self.stats.skeletons_rebuilt = 0;
         let n = self.palette_count as usize * anim::PALETTE_JOINTS;
+        self.posed_now.clear();
         if n == 0 {
             // Sync can consume attachment changes before palettes return.
             for skeleton in self.skeletons.values_mut() {
@@ -7840,7 +7873,6 @@ impl Scene {
         let mut work = std::mem::take(&mut self.pose_work);
         let mut shape_dz: Vec<(Uuid, f32)> = Vec::new();
         let mut posed: Vec<(Uuid, usize)> = Vec::new();
-        self.posed_now.clear();
         // Only a held impostor without a cached skeleton needs an
         // exception when retaining poses by the owners with a height.
         let mut held_without_shape = Vec::new();
@@ -7857,8 +7889,8 @@ impl Scene {
             }
             // A loading logo needs neither a pose nor a motion
             // controller. This includes animated meshes worn by the avatar.
-            let deferred = !self.loading.deferred.is_empty()
-                && Self::wearer_avatar(world, idx).is_some_and(|(_, a)| self.loading.deferred.contains(&a));
+            let deferred =
+                !self.loading.deferred.is_empty() && Self::wearer_avatar(world, idx).is_some_and(|(id, a)| self.loading.skips_pose(&id, a));
             let near = self
                 .gpu
                 .get(idx)
@@ -9505,16 +9537,16 @@ mod tests {
         assert!(!scene.geom_drawn(&key));
         scene.geom_insert(GeomKey::Tree { species: 2, lod: 1 }, GeomState::Pending);
         let other_pending = scene.geom_pending;
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert!(!scene.geoms.contains_key(&key));
         scene.geom_insert(key, GeomState::Pending);
         assert!(!scene.geom_drawn(&key));
         assert_eq!(scene.geom_pending, other_pending + 1);
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert!(scene.geom_failed(&key));
         assert!(!scene.geom_drawn(&key));
         assert_eq!(scene.geom_pending, other_pending);
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert_eq!(scene.geom_pending, other_pending);
         // the second job's copy is dropped: the objects bound to the first
         // one draw from its arena ranges, which must stay theirs
@@ -9536,7 +9568,7 @@ mod tests {
         );
         assert!(scene.geom_drawn(&key));
         let ready = scene.geom_ready(&key).unwrap();
-        scene.geometry_failed(key);
+        scene.geometry_failed(key, 0);
         assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
         assert!(Arc::ptr_eq(&ready, &kept));

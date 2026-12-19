@@ -311,6 +311,7 @@ pub struct GeometryArena {
     index_delay: GrowthDelay,
     retryable: bool,
     pressure: u8,
+    loading_region: Option<u64>,
     /// An optional reservation failed. Avoid trying the same allocation
     /// every frame of the loading screen. Real meshes still get a try.
     ahead_refused: bool,
@@ -339,6 +340,7 @@ impl GeometryArena {
             index_delay: GrowthDelay::default(),
             retryable: false,
             pressure: 0,
+            loading_region: None,
             ahead_refused: false,
             grown: 0,
         }
@@ -350,6 +352,15 @@ impl GeometryArena {
     pub fn set_pressure(&mut self, pressure: u8) {
         self.pressure = pressure;
         if pressure == 0 {
+            self.ahead_refused = false;
+        }
+    }
+
+    /// A refusal lasts for one covered visit. Leave demand-driven growth's
+    /// own memory backoff intact when the screen or destination changes.
+    pub fn set_loading_region(&mut self, region: Option<u64>) {
+        if self.loading_region != region {
+            self.loading_region = region;
             self.ahead_refused = false;
         }
     }
@@ -578,7 +589,7 @@ impl GeometryArena {
         indices: u32,
         allowance: Option<u64>,
     ) -> bool {
-        if self.pressure != 0 && (self.ahead_refused || self.backoff.waiting()) {
+        if self.pressure != 0 && (self.ahead_refused || !self.backoff.ready(Instant::now())) {
             return false;
         }
         // Budget the actual rounded/capped buffers, not the smaller wish:
@@ -1408,10 +1419,19 @@ mod tests {
         let mut uploads = UploadQueue::new(&device, false);
         arena.set_pressure(1);
         let (v, i) = arena.capacity();
+        arena.set_loading_region(Some(1));
         // A refused reservation rules out more speculation (even a
         // smaller one), but must not block a real mesh.
         assert!(!arena.grow_ahead(&device, &mut writes, &mut uploads, v + 1, i, None));
+        arena.set_loading_region(Some(1));
         assert!(!arena.grow_ahead(&device, &mut writes, &mut uploads, v, i + 2, None));
+        arena.set_loading_region(Some(2));
+        assert!(!arena.ahead_refused);
+        assert!(!arena.grow_ahead(&device, &mut writes, &mut uploads, v + 1, i, None));
+        assert!(arena.ahead_refused);
+        arena.set_loading_region(None);
+        arena.set_loading_region(Some(2));
+        assert!(!arena.ahead_refused);
         assert_eq!(arena.capacity(), (v, i));
         let first = arena.reserve(&device, &mut writes, &mut uploads, v, 3).unwrap();
         // Both the doubling and the intermediate buffer exceed 64 MiB.
@@ -1430,6 +1450,10 @@ mod tests {
         let recycled = arena.reserve(&device, &mut writes, &mut uploads, 1 << 20, 3).unwrap();
         assert_eq!(recycled.vertex_offset, 0);
         assert_eq!(recycled.index_offset, 0);
+        arena.set_pressure(1);
+        assert!(!arena.grow_ahead(&device, &mut writes, &mut uploads, v, i + 2, None));
+        arena.backoff.failed(before - Duration::from_secs(31));
+        assert!(arena.grow_ahead(&device, &mut writes, &mut uploads, v, i + 2, None));
         writes.replay(&mut crate::writes::QueueSink(&queue));
         queue.submit([]);
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");

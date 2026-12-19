@@ -4,6 +4,7 @@
 //! first pixels of many different objects a head start over refinements.
 
 use super::{FastSet, Scene};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -34,8 +35,7 @@ pub(super) struct Adaptive {
     pub enabled: bool,
     /// New asset identities, not the queue of outstanding refinements.
     /// Counting the latter would keep the viewer blurry indefinitely.
-    pub new_assets: usize,
-    window: Option<Instant>,
+    arrivals: VecDeque<Instant>,
     coarse_until: Option<Instant>,
     moving_until: Option<Instant>,
     limit: Option<u32>,
@@ -45,6 +45,19 @@ pub(super) struct Adaptive {
 impl Adaptive {
     pub fn arrive(&mut self, now: Instant) {
         self.coarse_until = Some(now + ARRIVAL);
+    }
+
+    /// Measure at insertion time, even across a long frame. Keep at most
+    /// one burst of timestamps so a burst spanning two ticks still counts.
+    pub fn note_new_asset(&mut self, now: Instant) {
+        self.arrivals.push_back(now);
+        if self.arrivals.len() == BURST {
+            let first = self.arrivals.pop_front().unwrap();
+            if now.saturating_duration_since(first) < WINDOW {
+                self.coarse_until = Some(self.coarse_until.unwrap_or(now).max(now + BUSY));
+                self.arrivals.clear();
+            }
+        }
     }
 
     pub fn limit_for(&self, id: &Uuid) -> Option<u32> {
@@ -57,15 +70,6 @@ impl Adaptive {
             return;
         }
         self.enabled = true;
-        let start = *self.window.get_or_insert(now);
-        if self.new_assets >= BURST {
-            self.coarse_until = Some(self.coarse_until.unwrap_or(now).max(now + BUSY));
-            self.new_assets = 0;
-            self.window = Some(now);
-        } else if now.duration_since(start) >= WINDOW {
-            self.new_assets = 0;
-            self.window = Some(now);
-        }
         if fast {
             self.moving_until = Some(now + COAST);
         }
@@ -151,14 +155,14 @@ mod tests {
 
     #[test]
     fn adaptive_texture_loading_counts_new_assets_and_coasts_after_motion() {
-        let mut a = Adaptive {
-            new_assets: BURST - 1,
-            ..Default::default()
-        };
+        let mut a = Adaptive::default();
         let now = Instant::now();
+        for _ in 1..BURST {
+            a.note_new_asset(now);
+        }
         a.tick(now, true, false);
         assert_eq!(a.limit, None);
-        a.new_assets += 1;
+        a.note_new_asset(now);
         a.tick(now, true, false);
         assert_eq!(a.limit, Some(256));
         let later = now + BUSY + STEP * 3;
@@ -171,5 +175,24 @@ mod tests {
         assert_eq!(a.limit_for(&Uuid::from_u128(2)), Some(512));
         a.tick(later + COAST + STEP, true, false);
         assert_eq!(a.limit, None);
+    }
+
+    #[test]
+    fn a_long_frame_cannot_complete_an_expired_texture_burst() {
+        let mut a = Adaptive::default();
+        let start = Instant::now();
+        for _ in 1..BURST {
+            a.note_new_asset(start);
+        }
+        a.tick(start, true, false);
+        let later = start + WINDOW + Duration::from_millis(1);
+        a.note_new_asset(later);
+        a.tick(later, true, false);
+        assert_eq!(a.limit, None);
+        for _ in 1..BURST {
+            a.note_new_asset(later + WINDOW / 2);
+        }
+        a.tick(later + WINDOW / 2, true, false);
+        assert_eq!(a.limit, Some(256));
     }
 }

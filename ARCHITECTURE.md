@@ -5283,17 +5283,19 @@ viewer closes cleanly.
 The interest list (`app/interest_list.rs`, LLAgent::changeInterestListMode) normally follows the camera. The 360° photo and Area Search share one request for everything around. For the first 30 s of Area Search a frame applies fewer network messages, unless they wait.
 
 Aurora also watches for a crowded arrival dominated by attachments.
-`app/interest_list.rs` tracks actual object insertions, independently of
+`app/interest_list.rs` tracks insertions in the agent's region, independently of
 profiling, retransmissions and departures. After 30 seconds with none it
 can send a short-lived hint if the scene has caught up. A large first batch
 of compressed updates does not prove that the simulator sent the scenery.
 `aurora-net/src/session/scenery_refresh.rs` checks the main circuit's
 object traffic, camera stability and existing interest list holders.
 Camera motion restarts the quiet time or ends an active request. At
-most once per login or teleport, the region worker can ask for 360° for
-up to five seconds. The first new compressed updates end the request.
-The worker serializes its return with the ordinary holders and retries
-a failed return twice. This is a heuristic. The simulator does not give
+most once per login or teleport, the region worker can ask for 360°.
+Five seconds is the deadline to start restoring the ordinary mode.
+New compressed updates trigger an earlier return. The simulator may
+confirm it later or never. While the circuit is alive the worker retries
+an unconfirmed automatic return with exponential backoff up to one minute.
+An ordinary holder takes priority. This is a heuristic. The simulator does not give
 the viewer a count of all objects that should have arrived.
 
 Once a second, `app/worn_complete.rs` compares nearby avatars on every side with their simulator lists. Missing attachments can temporarily widen the interest list of the affected regions (`NetCommand::SetInterestListRegions`, with the same eased frames). "Reload avatar" makes the same request. A stalled first appearance in view can advance the request after arrival. This only happens when every affected region has a visible stalled outfit. The loading screen counts towards observation after arrival, but no request goes out until it lifts. With `AURORA_WORN_TRACE=1`, `aurora-net/src/worn_trace.rs` records what the regions sent of the worn objects and `app/worn_trace.rs` logs where the missing ones were lost.

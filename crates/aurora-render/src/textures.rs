@@ -627,12 +627,8 @@ fn wants_spare(free: u32, spare: u32, queued: u32) -> bool {
 
 /// Grow with demand while there is room. When video memory runs out, a
 /// 32 MB page may never fit again even though the next few layers would.
-fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32, small: bool) -> u32 {
-    let target = if small {
-        PAGE_FIRST_BYTES
-    } else {
-        (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES)
-    };
+fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32, growth_limit: u64) -> u32 {
+    let target = (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES).min(growth_limit);
     (target / layer_bytes.max(1)).clamp(1, max_layers.max(1) as u64) as u32
 }
 
@@ -788,13 +784,13 @@ struct PageStore {
     /// Memory pressure: compaction takes any page that fits in the others
     /// (`compaction_pick`).
     eager: bool,
-    small_pages: bool,
+    /// During recovery, the streamer's page budget after scenery reserve.
+    recovery_target: Option<u64>,
     warned_full: bool,
     /// A page could not be made (video memory full): when to try again.
     page_backoff: crate::gpu_alloc::Backoff,
     page_failures: u64,
-    /// The last `replace` / `replace_staged` was refused for want of a page
-    /// video memory could not hold (not for its size or format).
+    /// A page lacked video memory or a free binding. Both are retryable.
     refused_for_memory: bool,
     /// Pages created so far, by whom and in how long (AURORA_PROFILE).
     made: PagesMade,
@@ -859,7 +855,7 @@ impl PageStore {
             dropped: false,
             freed: false,
             eager: false,
-            small_pages: false,
+            recovery_target: None,
             warned_full: false,
             page_backoff: Default::default(),
             page_failures: 0,
@@ -918,6 +914,21 @@ impl PageStore {
         !self.free_pages.is_empty() || (self.pages.len() as u32) < self.page_capacity
     }
 
+    /// Keep recovery pages small until half the bindings are in use.
+    /// Then let common sizes grow up to their share of the remaining
+    /// bytes. A first page is still needed for reductions to free memory.
+    fn page_growth_limit(&self) -> u64 {
+        let Some(target) = self.recovery_target else {
+            return PAGE_MAX_BYTES;
+        };
+        let free = self.page_capacity - (self.pages.len() - self.free_pages.len()) as u32;
+        if free > self.page_capacity / 2 {
+            PAGE_FIRST_BYTES
+        } else {
+            PAGE_FIRST_BYTES.max(target.saturating_sub(self.page_bytes) / u64::from(free.max(1)))
+        }
+    }
+
     /// Layers of the next page of a size, from what its pages already hold
     /// (the spare one included).
     fn next_page_layers(&self, key: PageKey) -> u32 {
@@ -925,8 +936,9 @@ impl PageStore {
             .by_key
             .get(&key)
             .map_or(0, |ids| ids.iter().filter_map(|&p| self.page(p)).map(|p| p.layers.len as u64).sum());
-        let allocated = (layers + self.spare_layers(key) as u64) * key.layer_bytes();
-        page_layers(key.layer_bytes(), allocated, self.max_layers, self.small_pages)
+        let layer_bytes = key.layer_bytes();
+        let allocated = (layers + self.spare_layers(key) as u64) * layer_bytes;
+        page_layers(layer_bytes, allocated, self.max_layers, self.page_growth_limit())
     }
 
     /// Free layers in the pages of a size.
@@ -1004,6 +1016,9 @@ impl PageStore {
         // (no room in the table: nothing is made, rather than a page made
         // in video memory then dropped, at each texture that asks again)
         if !self.has_page_room() {
+            // Compaction or eviction may release a binding later. Keep
+            // this upload retryable without reporting a driver failure.
+            self.refused_for_memory = true;
             if !std::mem::replace(&mut self.warned_full, true) {
                 log::warn!("texture pages: all {} page slots in use", self.page_capacity);
             }
@@ -1042,15 +1057,11 @@ impl PageStore {
         };
         let index = match self.free_pages.pop() {
             Some(Reverse(i)) => i,
-            None if (self.pages.len() as u32) < self.page_capacity => {
+            None => {
+                // has_page_room checked above, before making the page.
+                debug_assert!((self.pages.len() as u32) < self.page_capacity);
                 self.pages.push(None);
                 (self.pages.len() - 1) as u32
-            }
-            None => {
-                if !std::mem::replace(&mut self.warned_full, true) {
-                    log::warn!("texture pages: all {} page slots in use", self.page_capacity);
-                }
-                return None;
             }
         };
         let (layers, texture, view) = match (spare, made) {
@@ -1125,6 +1136,7 @@ impl PageStore {
     }
 
     fn create(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, mips: &[MipLevel]) -> Option<u32> {
+        self.refused_for_memory = false;
         let key = page_key(mips, self.max_dim)?;
         let slot = match self.free_slots.pop() {
             Some(Reverse(s)) => s,
@@ -1869,11 +1881,10 @@ impl TextureTable {
         self.store.page_failures
     }
 
-    /// Under pressure, ask only for a first page's worth of layers and
-    /// only once there is nowhere to put the next texture. Keep pages
-    /// already made or on their way, including spares.
-    pub fn set_small_pages(&mut self, small: bool) {
-        self.store.small_pages = small;
+    /// Under pressure, limit page growth and ask for pages only once
+    /// there is nowhere to put the next texture. Keep existing spares.
+    pub fn set_recovery_target(&mut self, bytes: Option<u64>) {
+        self.store.recovery_target = bytes;
     }
 
     /// The video memory work of the textures since the last call (pages
@@ -1916,7 +1927,7 @@ impl TextureTable {
         }
         // this upload takes a layer (of the spare page when the others are
         // full, which then joins the table)
-        if !self.store.small_pages && wants_spare(free, spare, queued) {
+        if self.store.recovery_target.is_none() && wants_spare(free, spare, queued) {
             self.ask_for_page(key);
         }
         true
@@ -2052,8 +2063,8 @@ impl TextureTable {
     }
 
     /// After a refused `replace` / `replace_staged`: when to upload it
-    /// again if video memory was full (its page could not be made), `None`
-    /// if it was refused for good (size, format, table full).
+    /// again if video memory or page bindings ran out, `None` if it was
+    /// refused for good (size, format, invalid slot).
     pub fn retry_after_refusal(&self) -> Option<Instant> {
         retry_after(self.store.refused_for_memory, self.store.page_backoff.next_try(), Instant::now())
     }
@@ -2492,7 +2503,7 @@ pub fn preserve_alpha_coverage(mips: &mut [(u32, u32, Vec<u8>)], cutoff: u8) {
 
 /// When a texture refused by `replace` is uploaded again: at the pages'
 /// next try if video memory refused its page, `now` when no try is waiting
-/// any more; `None` when it was refused for good (size, format, table).
+/// or the bindings ran out. `None` for permanent refusals.
 fn retry_after(refused_for_memory: bool, next_try: Option<Instant>, now: Instant) -> Option<Instant> {
     refused_for_memory.then(|| next_try.unwrap_or(now))
 }
@@ -2524,7 +2535,7 @@ mod tests {
     fn only_a_texture_refused_for_memory_is_uploaded_again() {
         let now = Instant::now();
         let later = now + std::time::Duration::from_secs(4);
-        // refused for its size or format, or the table full: for good
+        // refused for its size or format, or an invalid slot: for good
         assert_eq!(retry_after(false, Some(later), now), None);
         assert_eq!(retry_after(false, None, now), None);
         // its page refused: at the pages' next try, or now if none waits
@@ -3068,7 +3079,7 @@ mod tests {
         let mut allocated = 0;
         (0..pages)
             .map(|_| {
-                let layers = page_layers(layer_bytes, allocated, 2048, false);
+                let layers = page_layers(layer_bytes, allocated, 2048, PAGE_MAX_BYTES);
                 allocated += layers as u64 * layer_bytes;
                 layers
             })
@@ -3159,27 +3170,58 @@ mod tests {
         // the free layers of a new page stay under a third of the size's memory
         let mut allocated = 0u64;
         for _ in 0..40 {
-            let page = page_layers(small, allocated, 2048, false) as u64 * small;
+            let page = page_layers(small, allocated, 2048, PAGE_MAX_BYTES) as u64 * small;
             allocated += page;
             assert!(page <= PAGE_FIRST_BYTES.max(allocated / 3 + small), "{page} of {allocated}");
         }
         // tiny textures are bounded by the layer limit, huge ones get one
-        assert_eq!(page_layers(4, 0, 2048, false), 2048);
-        assert_eq!(page_layers(4, 0, 256, false), 256);
-        assert_eq!(page_layers(small, 1 << 40, 2048, false), (PAGE_MAX_BYTES / small) as u32);
-        assert_eq!(page_layers(small, 1 << 40, 1024, false), 1024);
-        assert_eq!(page_layers(100 << 20, 1 << 30, 2048, false), 1);
+        assert_eq!(page_layers(4, 0, 2048, PAGE_MAX_BYTES), 2048);
+        assert_eq!(page_layers(4, 0, 256, PAGE_MAX_BYTES), 256);
+        assert_eq!(page_layers(small, 1 << 40, 2048, PAGE_MAX_BYTES), (PAGE_MAX_BYTES / small) as u32);
+        assert_eq!(page_layers(small, 1 << 40, 1024, PAGE_MAX_BYTES), 1024);
+        assert_eq!(page_layers(100 << 20, 1 << 30, 2048, PAGE_MAX_BYTES), 1);
     }
 
     #[test]
     fn small_pages_ignore_earlier_growth_but_still_fit_one_whole_layer() {
         let layer = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9).layer_bytes();
         let allocated = 64 << 20;
-        let first = page_layers(layer, 0, MAX_LAYERS, false);
-        assert!(page_layers(layer, allocated, MAX_LAYERS, false) > first);
-        assert_eq!(page_layers(layer, allocated, MAX_LAYERS, true), first);
-        assert_eq!(page_layers(4, allocated, 256, true), 256);
-        assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, true), 1);
+        let first = page_layers(layer, 0, MAX_LAYERS, PAGE_MAX_BYTES);
+        assert!(page_layers(layer, allocated, MAX_LAYERS, PAGE_MAX_BYTES) > first);
+        assert_eq!(page_layers(layer, allocated, MAX_LAYERS, PAGE_FIRST_BYTES), first);
+        assert_eq!(page_layers(4, allocated, 256, PAGE_FIRST_BYTES), 256);
+        assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, PAGE_FIRST_BYTES), 1);
+    }
+
+    #[test]
+    fn recovery_pages_budget_both_binding_slots_and_bytes() {
+        let mut store = bare_store(512, 64);
+        store.pages.resize_with(2, || None); // two reserved bindings
+        store.page_bytes = 2 * PAGE_FIRST_BYTES;
+        let target = 256 << 20;
+        store.recovery_target = Some(target);
+        let layer = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9).layer_bytes();
+        let mut layers = 0;
+        while layers < 373 {
+            assert!(store.has_page_room());
+            let growth = store.page_growth_limit();
+            if store.pages.len() < 32 {
+                assert_eq!(growth, PAGE_FIRST_BYTES);
+            }
+            let count = page_layers(layer, layers * layer, MAX_LAYERS, growth) as u64;
+            layers += count;
+            store.pages.push(None);
+            store.page_bytes += count * layer;
+        }
+        assert!(store.has_page_room());
+        assert!(store.page_bytes <= target);
+        store.recovery_target = Some(store.page_bytes + PAGE_FIRST_BYTES);
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
+        store.recovery_target = Some(target);
+        for i in 2..store.pages.len() {
+            store.free_pages.push(Reverse(i as u32));
+        }
+        assert_eq!(store.page_growth_limit(), PAGE_FIRST_BYTES);
     }
 
     #[test]
@@ -4135,6 +4177,10 @@ mod tests {
         }];
         let made = full.made.inline;
         assert!(full.create(&device, &mut writes, &other).is_none());
+        assert!(full.refused_for_memory);
+        assert_eq!(full.page_failures, 0);
+        assert!(full.create(&device, &mut writes, &one).is_some());
+        assert!(!full.refused_for_memory);
         assert_eq!(full.made.inline, made, "no page made");
         writes.clear();
     }
@@ -4428,7 +4474,7 @@ mod tests {
         assert!(!table.prepare_page(slot, chain, 0));
         assert_eq!(table.store.page_backoff.next_try(), deadline);
         assert_eq!(table.page_failures(), 2);
-        table.set_small_pages(true);
+        table.set_recovery_target(Some(256 << 20));
         // a little later (video memory free again): the page thread is asked
         // again, makes the page, and the upload goes
         table.requests.failed.insert(key, long_ago);
@@ -4458,7 +4504,7 @@ mod tests {
         // a page the page thread made says nothing of whether the caller's
         // own new page fits: its wait goes on
         assert!(table.store.page_backoff.waiting());
-        table.set_small_pages(false);
+        table.set_recovery_target(None);
         let other = table.create_placeholder().expect("another slot");
         assert!(table.prepare_page(other, chain, 1024));
         assert!(table.requests.asked.contains_key(&key));

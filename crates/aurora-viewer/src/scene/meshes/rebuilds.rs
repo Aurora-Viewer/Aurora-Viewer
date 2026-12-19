@@ -34,11 +34,12 @@ impl MeshStreamer {
     /// A real geometry reached the upload step. A failed parse, an empty
     /// cache lookup or a generated variant identical to the original does
     /// not count. A refusal is a subset of the repeated preparations.
-    pub(in crate::scene) fn on_level_prepared(&mut self, id: &Uuid, lod: u8, alt: u8) {
+    pub(in crate::scene) fn on_level_prepared(&mut self, id: &Uuid, lod: u8, alt: u8, build: u64) -> bool {
+        if !self.on_geometry_done(id, lod, alt, build) {
+            return false;
+        }
         let code = wanted_code(lod, alt);
-        if let Some(e) = self.entries.get_mut(id)
-            && e.building.contains(&code)
-        {
+        if let Some(e) = self.entries.get_mut(id) {
             let bit = 1 << code;
             if e.prepared & bit == 0 {
                 self.rebuilds.first += 1;
@@ -51,7 +52,7 @@ impl MeshStreamer {
             e.refused &= !bit;
             self.rebuilds.changed = true;
         }
-        self.on_geometry_done(id, lod, alt);
+        true
     }
 
     pub(in crate::scene) fn level_refused(&mut self, key: GeomKey) {
@@ -91,7 +92,7 @@ impl MeshStreamer {
         let &GeomKey::Mesh { id, lod, alt } = key else { return false };
         let code = wanted_code(lod, alt);
         self.entries.get(&id).is_some_and(|e| {
-            e.building.contains(&code)
+            e.building.contains_key(&code)
                 || e.held.contains(&code)
                 || (e.wanted_lods.contains(&code) && (e.stage != Stage::Failed || e.retries()))
         })
@@ -103,7 +104,7 @@ impl MeshStreamer {
         let GeomKey::Mesh { id, lod, alt } = key else { return false };
         let Some(e) = self.entries.get_mut(&id) else { return false };
         let code = wanted_code(lod, alt);
-        if e.local || e.wanted_physics || e.external != 0 || e.building.contains(&code) {
+        if e.local || e.wanted_physics || e.external & (1 << code) != 0 || e.building.contains_key(&code) {
             return false;
         }
         let queued = e.wanted_lods.remove(&code);
@@ -127,6 +128,7 @@ impl MeshStreamer {
             }
         }
         e.kept_tries &= !(1 << code);
+        self.admission.withdrawn(e);
         self.rebuilds.cancelled += 1;
         self.rebuilds.changed = true;
         true
@@ -145,8 +147,9 @@ mod tests {
         let other = Uuid::from_u128(101);
         let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
         let prepare = |s: &mut MeshStreamer, id, lod, alt| {
-            s.entries.entry(id).or_default().building.insert(wanted_code(lod, alt));
-            s.on_level_prepared(&id, lod, alt);
+            let build = s.test_build(id, lod, alt);
+            assert!(s.on_level_prepared(&id, lod, alt, build));
+            assert!(!s.on_level_prepared(&id, lod, alt, build));
         };
         prepare(&mut meshes, id, 3, 0);
         meshes.level_refused(key);
@@ -161,7 +164,6 @@ mod tests {
         meshes.unwant(&id);
         prepare(&mut meshes, id, 3, 0);
         prepare(&mut meshes, id, 3, 0);
-        meshes.on_geometry_done(&id, 3, 0);
         assert_eq!(meshes.rebuilds.repeated, 2);
         assert_eq!(meshes.rebuilds.after_refusal, 1);
         assert_eq!(meshes.level_history(&key), (true, true));
@@ -169,17 +171,53 @@ mod tests {
     }
 
     #[test]
+    fn only_a_current_build_can_update_counts_and_history() {
+        let mut s = MeshStreamer::new(PathBuf::new());
+        let id = Uuid::from_u128(103);
+        let old = s.test_build(id, 2, 0);
+        s.gpu_reset();
+        let new = s.test_build(id, 2, 0);
+        assert!(!s.on_level_prepared(&id, 2, 0, old));
+        assert_eq!((s.builds, s.first_builds, s.rebuilds.first), (1, 1, 0));
+        assert!(s.on_level_prepared(&id, 2, 0, new));
+        assert_eq!((s.builds, s.first_builds, s.rebuilds.first), (0, 0, 1));
+        let again = s.test_build(id, 2, 0);
+        assert!(!s.on_geometry_done(&id, 2, 0, new));
+        assert_eq!((s.builds, s.first_builds), (1, 1));
+        assert!(s.on_geometry_done(&id, 2, 0, again));
+        assert_eq!((s.builds, s.first_builds), (0, 0));
+    }
+
+    #[test]
     fn a_request_during_a_build_uses_the_result_already_in_flight() {
         let mut s = MeshStreamer::new(PathBuf::new());
         let id = Uuid::from_u128(101);
         let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
-        s.entries.entry(id).or_default().building.insert(3);
+        let build = s.test_build(id, 3, 0);
         s.want_variant(id, 3, 0);
         assert!(s.level_pending(&key));
         assert!(!s.cancel_queued_level(key));
-        s.on_level_prepared(&id, 3, 0);
+        assert!(s.on_level_prepared(&id, 3, 0, build));
         assert!(!s.level_pending(&key));
         assert!(s.todo.is_empty());
+    }
+
+    #[test]
+    fn withdrawing_the_last_scene_level_keeps_a_separate_export_request() {
+        use crate::scene::{AvatarLibrary, GeomState, Scene};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        let id = Uuid::from_u128(104);
+        let low = GeomKey::Mesh { id, lod: 2, alt: 0 };
+        let high = GeomKey::Mesh { id, lod: 3, alt: 0 };
+        scene.meshes.want(id, 3);
+        scene.meshes.want_variant(id, 2, 0);
+        scene.geom_insert(low, GeomState::Pending);
+        scene.mesh_demand_changed(None, Some(low));
+        scene.mesh_demand_changed(Some(low), None);
+        scene.cancel_superseded_meshes();
+        assert!(!scene.geoms.contains_key(&low));
+        assert!(!scene.meshes.level_pending(&low));
+        assert!(scene.meshes.level_pending(&high));
     }
 
     #[test]
@@ -202,6 +240,9 @@ mod tests {
         s.want_physics(id, false);
         s.want(id, 3);
         assert!(!s.cancel_queued_level(key));
-        assert_eq!(s.rebuilds.cancelled, 1);
+        s.want_variant(id, 2, 0);
+        assert!(s.cancel_queued_level(GeomKey::Mesh { id, lod: 2, alt: 0 }));
+        assert!(s.level_pending(&key));
+        assert_eq!(s.rebuilds.cancelled, 2);
     }
 }
