@@ -289,7 +289,7 @@ impl ToolbarUi {
             // were cut).
             let room = ui.available_height();
             let preset_height = (room - 290.0).max(room * 0.5).max(48.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("toolbar_preset_section")
                 .max_height(preset_height)
                 .auto_shrink([false, true])
@@ -462,7 +462,7 @@ impl ToolbarUi {
                 }
             });
             let filter = super::sort_key(self.search.trim());
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("toolbar_tiles", self.advanced_catalogue, !filter.is_empty()))
                 .max_height(ui.available_height().max(0.0))
                 .min_scrolled_height(0.0)

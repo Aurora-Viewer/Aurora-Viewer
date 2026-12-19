@@ -207,13 +207,19 @@ const LATE_EDGE: f32 = 1.0;
 // meshes, avatars most of all, the eye's side is the one surely outside).
 fn ray_origin(world: vec3<f32>, n: vec3<f32>, dist: f32) -> vec3<f32> {
     let off = normalize(n + normalize(params.camera.xyz - world));
+    let lift = ray_lift(dist);
+    return world + off * lift;
+}
+
+// How far off its surface the ray of a pixel `dist` from the eye starts.
+fn ray_lift(dist: f32) -> f32 {
     var lift = LIFT_LEAST + LIFT_FAR * dist;
     // (a float's bits: no level is late, as on most frames)
     if (tex_clock.z != 0u) {
         let late = bitcast<f32>(tex_clock.z) * smoothstep(-LATE_EDGE, 0.0, dist - bitcast<f32>(tex_clock.w));
         lift = mix(lift, LIFT_LATE + LIFT_LATE_FAR * dist, late);
     }
-    return world + off * lift;
+    return lift;
 }
 
 // How far along a ray from a pixel the layers lying on its surface reach
@@ -262,6 +268,56 @@ fn lies_on(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lyi
 
 // The cosine of the most a layer lying on a surface may be turned from it.
 const LAYER_TURN: f32 = 0.9;
+
+// What a pane of glass (the candidate `c` of a sun ray, as `lies_on`)
+// leaves of the sun's light on the surface it lies near (rt_common.wgsl
+// `glass_passes`), and in w the share of its shadow it casts there: none
+// where it lies on the surface, all from twice as far off or turned
+// LAYER_TURN_CLEAR from it, a share in between. The shadow maps' biases end
+// no more sharply, and a pane's shadow may be any share. How far off it
+// lies is measured from the pane's own smooth face, not from the facet
+// under it. A yes or a no measured from the facet drew the facets of a sky
+// dome whose layer of clouds hangs about that far before its backdrop:
+// dark lines along their edges, and blocks that came and went
+// (2026-12-13, grid).
+fn layer_passes(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32) -> vec4<f32> {
+    // (`AURORA_RT_AB`'s `layer`, rt_shadows.rs `ab_layer_off`: the yes or no)
+    if ((tex_clock.w & 8u) != 0u) {
+        if (lies_on(c, posed, dir, flat, lying)) {
+            return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+        }
+        let leaves = glass_passes(c, posed, dir);
+        if (c.kind == RAY_QUERY_INTERSECTION_TRIANGLE) {
+            // (for the ray view: a pane clear of the surface)
+            pane_note(c.t, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index).record, 1.0, 0.0, 0.0, leaves);
+        }
+        return vec4<f32>(leaves, 1.0);
+    }
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
+    // (`lying_on`'s height: 0 for a ray into the surface, which nothing lies on)
+    let height = lying * dot(flat, dir);
+    var near = 0.0;
+    var along = 0.0;
+    if (height > 0.0) {
+        let off = c.t * abs(dot(s.normal, dir));
+        near = 1.0 - smoothstep(height, 2.0 * height, off);
+        along = smoothstep(LAYER_TURN_CLEAR, LAYER_TURN, abs(dot(s.normal, flat)));
+    }
+    let casts = 1.0 - near * along;
+    if (casts <= 0.0) {
+        return vec4<f32>(1.0, 1.0, 1.0, 0.0);
+    }
+    let leaves = pane_leaves(h.record, s.uv);
+    pane_note(c.t, h.record, height, near, along, leaves);
+    return vec4<f32>(mix(vec3<f32>(1.0), leaves, casts), casts);
+}
+
+// The cosine from which a pane near a surface casts its whole shadow on it.
+const LAYER_TURN_CLEAR: f32 = 0.8;
 
 // Two numbers in [0, 1) for a pixel's point on a light's disc this frame
 // (rt_shadows.wgsl's sun, rt_lights.wgsl's lamps): a sequence that fills

@@ -32,29 +32,13 @@ impl App {
 
     pub(super) fn show_blender_live(&mut self, ctx: &egui::Context, palette: &Palette) {
         self.blender_live.edit_linked = self.settings.build.edit_linked;
-        self.blender_live.attach_choices = self
-            .world
-            .avatar_lib
-            .attach_points
-            .iter()
-            .map(|(&id, point)| {
-                let name = self
-                    .world
-                    .avatar_lib
-                    .attach_names
-                    .get(&id)
-                    .map(String::as_str)
-                    .unwrap_or(aurora_i18n::tr!("common-attachment"));
-                (id, point.hud, crate::ui::appearance::items::point_name(name).to_owned())
-            })
-            .collect();
-        self.blender_live.attach_choices.sort_by(|a, b| a.2.cmp(&b.2));
-        self.blender_live.shape.blocked = crate::blender_live::shape::editable(&self.world)
-            .and_then(|_| self.blender_live.shape_connection())
-            .err();
-        self.blender_live.shape.apply_blocked = crate::blender_live::shape::editable(&self.world)
-            .and_then(|_| self.blender_live.shape_apply_connection())
-            .err();
+        // what only its window and its Undo over the world show: not made
+        // again every frame while neither is up (0.05 ms a frame on the
+        // grid: the attachment points named, translated and sorted, the
+        // worn shape looked up twice)
+        if self.blender_live.open || self.blender_live.undo.is_some() {
+            self.blender_live_choices();
+        }
         let can_upload = !self.imports.busy()
             && self.imports.pending_files.is_none()
             && self.imports.entries.len() < 512
@@ -91,9 +75,128 @@ impl App {
                 self.imports
                     .open_live_mesh(source.clone(), snapshot.images.clone(), &self.scene.jobs, ctx);
             } else {
-                self.blender_live.request_import(id);
+                // through the import queue: a row that holds the object
+                // takes the new levels instead of a second row being added
+                self.imports.want_live(id);
             }
         }
+    }
+
+    /// The attachment points the window offers, by name, and whether the
+    /// worn shape can be sent and applied.
+    fn blender_live_choices(&mut self) {
+        self.blender_live.attach_choices = self
+            .world
+            .avatar_lib
+            .attach_points
+            .iter()
+            .map(|(&id, point)| {
+                let name = self
+                    .world
+                    .avatar_lib
+                    .attach_names
+                    .get(&id)
+                    .map(String::as_str)
+                    .unwrap_or(aurora_i18n::tr!("common-attachment"));
+                (id, point.hud, crate::ui::appearance::items::point_name(name).to_owned())
+            })
+            .collect();
+        self.blender_live.attach_choices.sort_by(|a, b| a.2.cmp(&b.2));
+        self.blender_live.shape.blocked = crate::blender_live::shape::editable(&self.world)
+            .and_then(|_| self.blender_live.shape_connection())
+            .err();
+        self.blender_live.shape.apply_blocked = crate::blender_live::shape::editable(&self.world)
+            .and_then(|_| self.blender_live.shape_apply_connection())
+            .err();
+    }
+
+    /// The LiveMesh objects of the import queue (`imports::live`): the
+    /// streamed objects reported to the window, the levels it asks for
+    /// requested from Blender one at a time, and those Blender prepared
+    /// handed to it.
+    fn follow_live_rows(&mut self) {
+        let now = std::time::Instant::now();
+        let connected = self.blender_live.connected();
+        // `AURORA_DEMO_IMPORTS=live`: the demo's objects stream without a
+        // plug-in, and their levels are made up below
+        let demo = self.demo && self.imports.demo_mode == "live";
+        let streamed = self
+            .blender_live
+            .snapshot
+            .as_ref()
+            .filter(|_| connected || demo)
+            .map(crate::imports::Imports::streamed_of)
+            .unwrap_or_default();
+        self.imports.report_streamed(streamed, now);
+        self.imports.live.names_revisions = self.blender_live.names_revisions();
+        if let Some(snapshot) = self.blender_live.snapshot.as_ref().filter(|_| connected || demo) {
+            self.imports.report_revision(snapshot.session, snapshot.revision, now);
+        }
+        if demo && !self.imports.demo_live_added {
+            let first = self.imports.live.streamed.iter().find(|s| !s.rigged).map(|s| s.id);
+            if let Some(source) = first {
+                self.imports.want_live(source);
+                self.imports.demo_live_added = true;
+            }
+        }
+        // an ask that ended without levels (refused, timed out, disconnected)
+        if self.imports.live.asking.is_some() && !self.blender_live.import.busy() {
+            let message = self.blender_live.import.message.clone();
+            self.imports.live_ask_failed(message);
+        }
+        if let Some(bundle) = self.blender_live.import.ready.take()
+            && let Some(bundle) = self.imports.receive_live(bundle, &self.scene.jobs, &self.egui_ctx)
+        {
+            self.blender_live.import.ready = Some(bundle);
+        }
+        if !self.blender_live.import.busy()
+            && let Some(source) = self.imports.next_live_ask(now)
+        {
+            if demo && !connected {
+                // no Blender to prepare the levels: the streamed object, its
+                // High copied to each level
+                let bundle = self.blender_live.snapshot.as_ref().and_then(|snapshot| {
+                    let high = snapshot.sources.iter().find(|s| s.id == source)?.clone();
+                    Some(crate::blender_live::import::Bundle {
+                        lods: std::array::from_fn(|_| high.scene.clone()),
+                        high,
+                        images: snapshot.images.clone(),
+                        revision: Some(snapshot.revision),
+                        session: snapshot.session,
+                    })
+                });
+                self.blender_live.import.ready = bundle;
+                return;
+            }
+            self.blender_live.request_import(source);
+            if !self.blender_live.import.busy() {
+                let message = self.blender_live.import.message.clone();
+                self.imports.live_ask_failed(message);
+            }
+        }
+    }
+
+    /// `AURORA_DEMO_IMPORTS=live`: where the queue's LiveMesh rows stand.
+    fn log_demo_live(&self) {
+        let rows: Vec<_> = self
+            .imports
+            .entries
+            .iter()
+            .filter(|e| e.live_source.is_some())
+            .map(|e| format!("{:?}", self.imports.live_status(e.id)))
+            .collect();
+        log::info!(
+            "demo live: streamed={} not_added={} rows={} status=[{}] generation={}",
+            self.imports.live.streamed.len(),
+            self.imports.live_not_added().count(),
+            rows.len(),
+            rows.join(","),
+            self.imports
+                .entries
+                .iter()
+                .find(|e| e.live_source.is_some())
+                .map_or(0, |e| e.preview_generation)
+        );
     }
 
     pub(super) fn clear_blender_preview(&mut self) {
@@ -191,12 +294,9 @@ impl App {
             self.blender_live.stop();
         }
         self.blender_live.poll_import();
-        if !self.imports.busy()
-            && self.imports.pending_files.is_none()
-            && self.imports.entries.len() < 512
-            && let Some(bundle) = self.blender_live.import.ready.take()
-        {
-            self.imports.open_blender_lods(bundle, &self.scene.jobs, &self.egui_ctx);
+        self.follow_live_rows();
+        if self.demo && self.imports.demo_mode == "live" && self.frame_count.is_multiple_of(120) {
+            self.log_demo_live();
         }
         if std::mem::take(&mut self.blender_live.start_requested) {
             self.blender_live.start(
@@ -245,18 +345,37 @@ impl App {
             );
             let mode = std::env::var("AURORA_DEMO_BLENDER_LIVE").unwrap_or_default();
             if mode == "plugins" || mode.starts_with("installer-") {
-                self.blender_live.tab = crate::blender_live::Tab::Plugins;
+                self.blender_live.tab = crate::blender_live::Tab::Setup;
             }
-            // the window's other tabs, for the captures
+            // the window's other tabs, for the captures; the old Place tab is
+            // the selected row opened in place, the old Import tab its Import
             use crate::blender_live::Tab;
-            match std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").unwrap_or_default().as_str() {
-                "place" => self.blender_live.tab = Tab::Place,
+            let tab = std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").unwrap_or_default();
+            match tab.as_str() {
                 "avatar" => self.blender_live.tab = Tab::Avatar,
-                "import" => self.blender_live.tab = Tab::Import,
-                "plugins" => self.blender_live.tab = Tab::Plugins,
+                "setup" | "plugins" => self.blender_live.tab = Tab::Setup,
                 _ => {}
             }
-            let quick_look = std::env::var("AURORA_DEMO_BLENDER_LIVE_TAB").is_ok_and(|tab| tab == "quick-look");
+            let quick_look = matches!(tab.as_str(), "quick-look" | "place" | "import");
+            // the window at a set size, for the captures of a narrow window
+            if let Ok(value) = std::env::var("AURORA_DEMO_BLENDER_LIVE_SIZE")
+                && let Some((width, height)) = value.split_once(',')
+                && let (Ok(width), Ok(height)) = (width.trim().parse::<f32>(), height.trim().parse::<f32>())
+                && width.is_finite()
+                && height.is_finite()
+                && width > 0.0
+                && height > 0.0
+            {
+                crate::blender_live::demo_size(&self.egui_ctx, egui::vec2(width, height));
+            }
+            // the plug-in that connects names its program, or not (an older
+            // plug-in)
+            match std::env::var("AURORA_DEMO_BLENDER_LIVE_PROGRAM").unwrap_or_default().as_str() {
+                "blender" => self.blender_live.demo_connect(Some(("blender", "4.5.2"))),
+                "maya" => self.blender_live.demo_connect(Some(("maya", "2025"))),
+                "unnamed" => self.blender_live.demo_connect(None),
+                _ => {}
+            }
             self.blender_live.installer.demo(&mode);
             if mode.starts_with("shape") {
                 self.demo_blender_shape(mode == "shape-readonly");
@@ -450,7 +569,8 @@ impl App {
             }
             // `static-derez-closed` keeps the camera on the object, unselected,
             // so its Derez shows
-            if mode == "static-derez-closed" {
+            // `AURORA_DEMO_IMPORTS=live` shows the import window alone
+            if mode == "static-derez-closed" || self.imports.demo_mode == "live" {
                 self.blender_live.open = false;
             } else {
                 self.blender_live.object_action = Some((source, action));

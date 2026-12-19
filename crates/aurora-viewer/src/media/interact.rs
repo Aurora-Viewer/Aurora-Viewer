@@ -202,6 +202,7 @@ impl MediaManager {
                     positions: &f.positions,
                     uvs: &f.uvs,
                     indices: &f.indices,
+                    accel: None,
                 })
             });
             let Some(hit) = pick::ray_faces_with_sidedness(tris, model, origin, dir, |face| scene.face_double_sided(world, o, face)) else {
@@ -462,7 +463,9 @@ impl MediaManager {
         let Some(p) = self.focused_mut().and_then(|m| m.plugin.as_mut()) else {
             return pressed;
         };
-        keys::edit(p, letter, code, pressed, repeat, mods) || keys::forward(p, code, scancode, pressed, repeat, text, mods) || pressed
+        keys::edit(p, letter, code, pressed, repeat, mods).is_some()
+            || keys::forward(p, code, scancode, pressed, repeat, text, mods)
+            || pressed
     }
 
     /// Release the focus (LLViewerMediaFocus::clearFocus).

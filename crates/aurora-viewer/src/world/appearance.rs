@@ -3,6 +3,7 @@
 //   newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Tonya Souther (FS:TS, bridge AO switch)
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
 //   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,

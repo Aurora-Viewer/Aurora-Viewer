@@ -305,7 +305,7 @@ impl EnvironmentUi {
                 // apart from the Weather page's)
                 ui.push_id("aurora_weather_sea_page", |ui| {
                     let (mut list, footer) = widgets::above_footer(ui);
-                    egui::ScrollArea::vertical()
+                    crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("aurora_weather_sea")
                         .auto_shrink([false, false])
                         .show(&mut list, |ui| sea::body(ui, p, sea, water, &mut self.sea_name, sea_now));
@@ -969,7 +969,7 @@ pub fn settings_list(
                 }
                 // the search stays put above its own scrolling list
                 let searching = !query.trim().is_empty();
-                let scroll = egui::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
+                let scroll = crate::ui::scroll_area::ScrollArea::vertical().max_height(LIST_H).show(ui, |ui| {
                     if !searching {
                         // the two fixed entries show the state; they cannot be
                         // picked (setDefaultPresetsEnabled(false))

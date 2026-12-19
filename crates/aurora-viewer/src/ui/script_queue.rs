@@ -34,7 +34,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, queue: &ScriptQueue) -> bool {
     )
     .show(ctx, p, &mut open, |ui| {
         let (mut list, foot) = widgets::above_footer(ui);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(list.available_height())
             .auto_shrink([false, false])
             .stick_to_bottom(true)
