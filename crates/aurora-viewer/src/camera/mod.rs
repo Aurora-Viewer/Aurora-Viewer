@@ -1774,6 +1774,11 @@ impl Camera {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
 
+    /// An object-focused shot may recalculate its lens correction after a lens change.
+    pub(crate) fn photo_framing_has_object_zoom(&self) -> bool {
+        self.fov_zoom != 0.0 || self.current_fov_zoom != 0.0 || self.focus_geom.is_some_and(|g| !g.avatar && !self.focus_on_avatar)
+    }
+
     /// Saved photographic framing replaces previous object and flycam zoom.
     pub(crate) fn reset_photo_framing_lens(&mut self) {
         self.fov_zoom = 0.0;
@@ -4870,19 +4875,27 @@ mod tests {
             }
             cam.fov_zoom = 0.7;
             cam.current_fov_zoom = 0.7;
-            cam.flycam_lens = Some((s.fov, s.fov * 0.5));
+            let saved_fov = cam.zoomed_fov(&s, frame(1.0 / 60.0).aspect);
+            assert!(saved_fov < s.fov);
+            let restored = CameraSettings {
+                fov: saved_fov,
+                ..s.clone()
+            };
+            cam.flycam_lens = Some((saved_fov, saved_fov * 0.5));
+            assert!(cam.photo_framing_has_object_zoom());
 
             match cam.free_mut() {
                 Some(camera) => *camera = FreeCamera::from_view(eye, at),
-                None => cam.set_view(eye, at, &mut w.agent, &s),
+                None => cam.set_view(eye, at, &mut w.agent, &restored),
             }
             cam.reset_photo_framing_lens();
-            settle(&mut cam, &mut w, &s);
+            settle(&mut cam, &mut w, &restored);
 
             assert_eq!(cam.fov_zoom, 0.0);
             assert_eq!(cam.current_fov_zoom, 0.0);
             assert!(cam.flycam_lens.is_none());
-            assert_eq!(cam.base_fov(&s), s.fov);
+            assert!(!cam.photo_framing_has_object_zoom());
+            assert!((cam.fov_y - saved_fov).abs() < 1e-6);
             assert!(cam.position.distance(eye) < 0.01);
         }
     }

@@ -240,24 +240,18 @@ impl KeptView {
     /// openings does not discard the saved composition (#6239, #6185).
     /// A locked vehicle or scripted camera is never replaced because
     /// `set_view` would unlock it (#5098). An active joystick flycam
-    /// retains its existing view unless it already shows the saved shot.
+    /// retains ownership of its view and lens, even on the saved shot.
     pub fn restore(&self, origin: (u32, u32), avatar: glam::Vec3, reach: f32, open: OpenView) -> Option<(glam::Vec3, glam::Vec3)> {
-        if open.locked {
+        if open.locked || open.flycam {
             return None;
         }
-        let (eye, at) = self.back(origin, avatar, reach)?;
-        if open.flycam && !Self::shown(eye, at, open.eye, open.at) {
-            return None;
-        }
-        Some((eye, at))
+        self.back(origin, avatar, reach)
     }
 }
 
 /// Where the camera is as the photo mode opens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OpenView {
-    pub eye: glam::Vec3,
-    pub at: glam::Vec3,
     /// A vehicle's sit camera or a scripted follow camera holds the view.
     pub locked: bool,
     /// A joystick flycam currently owns the view.
@@ -1351,54 +1345,21 @@ mod tests {
             .back(origin, avatar, 64.0)
             .expect("the avatar stayed, so the old rule would jump");
         let follow = OpenView {
-            eye: Vec3::new(8.0, 20.0, 24.0),
-            at: avatar + Vec3::Z,
             locked: false,
             flycam: false,
         };
         assert_eq!(
             kept.restore(origin, avatar, 64.0, follow),
             Some(shot),
-            "the ordinary camera takes the framing back"
-        );
-        let moved = OpenView {
-            eye: Vec3::new(30.0, 40.0, 28.0),
-            at: Vec3::new(32.0, 40.0, 27.0),
-            locked: false,
-            flycam: false,
-        };
-        assert_eq!(
-            kept.restore(origin, avatar, 64.0, moved),
-            Some(shot),
             "ordinary camera movement does not discard kept framing"
         );
-        let flycam = OpenView { flycam: true, ..moved };
+        let flycam = OpenView { flycam: true, ..follow };
         assert!(
             kept.restore(origin, avatar, 64.0, flycam).is_none(),
-            "an active joystick flycam retains its own view"
+            "an active joystick flycam retains its own view, even on the saved shot"
         );
-        let same = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: false,
-            flycam: true,
-        };
-        assert_eq!(kept.restore(origin, avatar, 64.0, same), Some(shot), "already on the shot");
-        let locked = OpenView {
-            eye: Vec3::new(40.0, 10.0, 30.0),
-            at: Vec3::new(42.0, 10.0, 29.0),
-            locked: true,
-            flycam: false,
-        };
+        let locked = OpenView { locked: true, ..follow };
         assert!(kept.restore(origin, avatar, 64.0, locked).is_none(), "a vehicle lock stays");
-        // even when the locked camera happens to sit on the old shot
-        let locked_on_shot = OpenView {
-            eye: shot.0,
-            at: shot.1,
-            locked: true,
-            flycam: false,
-        };
-        assert!(kept.restore(origin, avatar, 64.0, locked_on_shot).is_none());
         assert!(
             kept.restore(origin, Vec3::new(40.0, 20.0, 22.0), 64.0, follow).is_none(),
             "walked away"

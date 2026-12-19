@@ -73,7 +73,7 @@ impl App {
             eye: crate::camera::presets::to_global(origin, self.camera.position),
             at: crate::camera::presets::to_global(origin, self.camera.target),
             avatar: crate::camera::presets::to_global(origin, self.world.agent.position),
-            fov: self.settings.camera.fov,
+            fov: self.camera.fov_y,
             free: self.camera.free().is_some(),
         });
     }
@@ -99,8 +99,6 @@ impl App {
         };
         let reach = self.settings.draw_distance.max(64.0);
         let open = vf::OpenView {
-            eye: self.camera.position,
-            at: self.camera.target,
             locked: self.camera.photo_camera_locked(self.world.scripted_camera.has_active()),
             flycam: self.camera.photo_camera_flycam(),
         };
@@ -108,6 +106,10 @@ impl App {
             log::info!("viewfinder: the camera stays where it is");
             return false;
         };
+        let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
+        if shown && (!kept.free || self.camera.free().is_some()) && (self.camera.fov_y - kept.fov).abs() < 1e-6 {
+            return true;
+        }
         if kept.fov.is_finite() {
             self.settings.camera.fov = kept.fov;
         }
@@ -115,10 +117,10 @@ impl App {
             self.snapshots.ui.free.on = true;
             self.photo_free_camera();
         }
-        let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
+        let refocus = self.camera.photo_framing_has_object_zoom();
         match self.camera.free_mut() {
             Some(free) => *free = crate::camera::FreeCamera::from_view(eye, at),
-            None if shown => {}
+            None if shown && !refocus => {}
             None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
         }
         self.camera.reset_photo_framing_lens();
