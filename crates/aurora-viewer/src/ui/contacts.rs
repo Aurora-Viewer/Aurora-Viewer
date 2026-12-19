@@ -1236,6 +1236,7 @@ fn friend_table(
                             == Some(r.id),
                     );
                     resp.dnd_set_drag_payload(super::call_invite::PersonDrag(r.id));
+                    super::call_invite::PersonDrag::note_chosen(&resp, r.id, &st.friends_sel);
                     navigation.row(ui, &resp, rect, r.id);
                     if demo_online_menu() && st.friends_sel.first() == Some(&r.id) {
                         ui.ctx().data_mut(|d| d.insert_temp(demo_online_menu_id(), rect));
