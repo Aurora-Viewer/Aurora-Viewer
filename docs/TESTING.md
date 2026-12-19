@@ -12014,7 +12014,19 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   are there); `globe-zoom:<zoom>` pins the globe for that launch (the map's
   Globe switch, the saved setting untouched) at that zoom (log2 of points
   per region / 256: -9 seen whole, -6 a continent, -2 regions with their
-  names, as the flat map). `minimized` minimizes the map, then at frame 700 shows the
+  names, as the flat map). The sectors of Agni's community atlas (the
+  Sectors pill, on by default) show in the demo, which counts as Agni
+  while the grid chosen is Second Life's main one (`--grid aditi` shows
+  the pill greyed): `globe-zoom:-6` or `globe-zoom:-5` shows their borders
+  and names over the made-up tiles (a name only where it fits its sector,
+  Bellisseria's parts under a small "Bellisseria"), `globe-zoom:-1` the
+  regions' faint borders, the sectors' names faded out for the regions'
+  own (`scale:<px>` loads no made-up tiles and leaves the Globe switch as
+  it is set, the globe by default); hovering
+  the map, the sea too, puts the sector's name and reference in the
+  tooltip. The Sectors pill turns them off, the layer options' Region
+  borders the borders.
+  `minimized` minimizes the map, then at frame 700 shows the
   same place the way every Show on map button does (#4868): the map expands
   on it instead of staying a title bar. What to see: the place
   card at the bottom left (rating, people, X / Y / Z, distance, five buttons

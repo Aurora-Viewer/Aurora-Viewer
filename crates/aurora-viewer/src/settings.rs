@@ -2562,7 +2562,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 54;
+const SETTINGS_VERSION: u32 = 55;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4401,6 +4401,13 @@ impl Settings {
             // the compositor reports first (`keybinds::LayoutWatch`)
             self.defaults_follow_reported_layout = true;
         }
+        if self.settings_version < 55 {
+            // the world map's globe is on by default since the sectors came
+            // (a human choice, 2026-12-18): every earlier file wrote the
+            // former "off", which almost nobody chose, so it turns on once,
+            // and turning it off since stays
+            self.maps.world_globe = true;
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -5240,8 +5247,17 @@ pub struct MapSettings {
     /// onTeleportFinished does (the default). Not in Firestorm.
     pub world_keep_place_on_teleport: bool,
     /// The world map as a globe at every zoom (its Globe switch; not in
-    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    /// Firestorm), on by default since the sectors came (a human choice,
+    /// 2026-12-18; earlier files turn it on once, settings version 55). Off,
+    /// the flat map, whose widest view goes on to the globe.
     pub world_globe: bool,
+    /// The sectors of Second Life's main grid on the world map: named areas
+    /// from Veyrn Ashrynthal's community atlas (its Sectors layer,
+    /// `ui/worldmap/sectors.rs`; not in Firestorm).
+    pub world_sectors: bool,
+    /// The regions' faint borders on the world map (its layer options and
+    /// the side panel's legend; not in Firestorm).
+    pub world_region_borders: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -5275,7 +5291,9 @@ impl Default for MapSettings {
             world_grid_coords: false,
             world_double_click_tp: true,
             world_keep_place_on_teleport: false,
-            world_globe: false,
+            world_globe: true,
+            world_sectors: true,
+            world_region_borders: true,
             ban_lines: 1,
         }
     }
@@ -5519,6 +5537,19 @@ mod tests {
         assert!(!old.world_keep_place_on_teleport);
         let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
         assert!(kept.world_keep_place_on_teleport);
+    }
+
+    #[test]
+    fn the_world_map_shows_its_sectors_and_borders_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        let new = MapSettings::default();
+        assert!(new.world_sectors && new.world_region_borders && new.world_globe);
+        // saved before the sectors: both on, the globe as it was saved
+        let old: MapSettings = serde_json::from_str(r#"{"world_globe":false}"#).expect("older map preferences");
+        assert!(old.world_sectors && old.world_region_borders);
+        assert!(!old.world_globe);
+        let off: MapSettings = serde_json::from_str(r#"{"world_sectors":false,"world_region_borders":false}"#).expect("map preferences");
+        assert!(!off.world_sectors && !off.world_region_borders);
     }
 
     #[test]
@@ -7181,6 +7212,21 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
         assert!(chosen.pay_contactless);
+    }
+
+    /// The world map's globe is on by default since version 55: an earlier
+    /// file, which wrote the former "off", turns it on once; one saved since
+    /// keeps its choice.
+    #[test]
+    fn the_world_map_globe_turns_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().maps.world_globe);
+        for version in [0, 53, 54] {
+            let former = read(serde_json::json!({ "settings_version": version, "maps": { "world_globe": false } }));
+            assert!(former.maps.world_globe, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "maps": { "world_globe": false } }));
+        assert!(!chosen.maps.world_globe);
     }
 
     /// The bandwidth is the Second Life viewer's 3,000 by default since
