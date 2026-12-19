@@ -44,19 +44,19 @@ pub fn supported(caps: &std::collections::HashMap<String, String>) -> bool {
 }
 
 /// A handle alone can name two simulators on different grids. Keep a
-/// local identity for the circuit and seed, stable across capability
-/// updates. This value never goes on the wire.
+/// local identity for each turn as main on a given circuit and seed.
+/// Capability refreshes preserve it. This value never goes on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Destination {
     pub handle: crate::RegionHandle,
-    circuit: Uuid,
+    activation: Uuid,
 }
 
 impl Destination {
     pub fn new(handle: crate::RegionHandle) -> Self {
         Self {
             handle,
-            circuit: Uuid::new_v4(),
+            activation: Uuid::new_v4(),
         }
     }
 }

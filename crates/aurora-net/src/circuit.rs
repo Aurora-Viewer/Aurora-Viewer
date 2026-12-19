@@ -103,14 +103,14 @@ impl OfferReceipt {
     }
 }
 
-/// An appearance only needs the first socket write. Until then the
-/// viewer can still cancel it by dropping the round's destination.
-struct AppearanceReceipt {
+/// Cache queries and appearances are revocable until the first socket
+/// write succeeds. Only an appearance needs to report that write.
+struct BakeReceipt {
     destination: std::sync::Weak<Destination>,
     dispatched: Option<crossbeam_channel::Sender<Dispatch>>,
 }
 
-impl AppearanceReceipt {
+impl BakeReceipt {
     fn finish(&mut self, status: Dispatch) {
         if let Some(sender) = self.dispatched.take() {
             let _ = sender.try_send(status);
@@ -118,7 +118,7 @@ impl AppearanceReceipt {
     }
 }
 
-impl Drop for AppearanceReceipt {
+impl Drop for BakeReceipt {
     fn drop(&mut self) {
         // Expiry, circuit removal or an ACK before any successful write.
         self.finish(Dispatch::Unsent);
@@ -127,14 +127,19 @@ impl Drop for AppearanceReceipt {
 
 enum Receipt {
     Offer(OfferReceipt),
-    Appearance(AppearanceReceipt),
+    Bake(BakeReceipt),
 }
 
 impl Receipt {
-    fn transmitted(&mut self) {
-        match self {
-            Self::Offer(offer) => offer.transmitted(),
-            Self::Appearance(appearance) => appearance.finish(Dispatch::Sent),
+    fn transmitted(receipt: &mut Option<Self>) {
+        match receipt {
+            Some(Self::Offer(offer)) => offer.transmitted(),
+            Some(Self::Bake(bake)) => {
+                bake.finish(Dispatch::Sent);
+                // Only inventory offers still need a receipt for the ACK.
+                *receipt = None;
+            }
+            None => {}
         }
     }
 }
@@ -274,19 +279,16 @@ impl Circuit {
         self.send_with(sock, stats, msg, Some(Resend::DEFAULT), Some(Receipt::Offer(offer)))
     }
 
-    pub(crate) fn send_appearance<M: Msg>(
+    pub(crate) fn send_bake<M: Msg>(
         &mut self,
         sock: &impl DatagramOut,
         stats: &NetStats,
         msg: &M,
         destination: std::sync::Weak<Destination>,
-        dispatched: crossbeam_channel::Sender<Dispatch>,
+        dispatched: Option<crossbeam_channel::Sender<Dispatch>>,
     ) -> u32 {
-        let appearance = AppearanceReceipt {
-            destination,
-            dispatched: Some(dispatched),
-        };
-        self.send_with(sock, stats, msg, Some(Resend::DEFAULT), Some(Receipt::Appearance(appearance)))
+        let bake = BakeReceipt { destination, dispatched };
+        self.send_with(sock, stats, msg, Some(Resend::DEFAULT), Some(Receipt::Bake(bake)))
     }
 
     fn send_with<M: Msg>(
@@ -309,10 +311,8 @@ impl Circuit {
         self.pending_acks.drain(..n);
         crate::probe::message_out(&payload, buf.len());
         self.buf = buf;
-        if self.raw_send(sock, stats)
-            && let Some(receipt) = &mut receipt
-        {
-            receipt.transmitted();
+        if self.raw_send(sock, stats) {
+            Receipt::transmitted(&mut receipt);
         }
         if let Some(policy) = reliable {
             let now = Instant::now();
@@ -444,11 +444,10 @@ impl Circuit {
             };
             // A first write on a retry still belongs to the original
             // outfit and main circuit. After it, normal reliability applies.
-            if let Some(Receipt::Appearance(appearance)) = &mut u.receipt
-                && appearance.dispatched.is_some()
-                && appearance.destination.upgrade().is_none_or(|owner| !can_dispatch(*owner))
+            if let Some(Receipt::Bake(bake)) = &mut u.receipt
+                && bake.destination.upgrade().is_none_or(|owner| !can_dispatch(*owner))
             {
-                appearance.finish(Dispatch::Stale);
+                bake.finish(Dispatch::Stale);
                 self.unacked.remove(&seq);
                 continue;
             }
@@ -463,9 +462,9 @@ impl Circuit {
             let has_receipt = u.receipt.is_some();
             if self.raw_send(sock, stats)
                 && has_receipt
-                && let Some(receipt) = self.unacked.get_mut(&seq).and_then(|u| u.receipt.as_mut())
+                && let Some(packet) = self.unacked.get_mut(&seq)
             {
-                receipt.transmitted();
+                Receipt::transmitted(&mut packet.receipt);
             }
             stats.resent.fetch_add(1, Ordering::Relaxed);
         }
@@ -599,6 +598,14 @@ impl Circuit {
 }
 
 #[cfg(test)]
+pub(crate) fn rewind(c: &mut Circuit, age: Duration) {
+    let sent = Instant::now() - age;
+    for packet in c.unacked.values_mut() {
+        packet.sent = sent;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::net::UdpSocket;
@@ -629,7 +636,7 @@ mod tests {
     ) -> (u32, crossbeam_channel::Receiver<Dispatch>) {
         let (send, receipt) = crossbeam_channel::bounded(1);
         let message = aurora_msg::msgs::AgentSetAppearance::default();
-        let seq = c.send_appearance(&Writable(false), stats, &message, std::sync::Arc::downgrade(owner), send);
+        let seq = c.send_bake(&Writable(false), stats, &message, std::sync::Arc::downgrade(owner), Some(send));
         assert_eq!(receipt.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
         (seq, receipt)
     }
@@ -958,13 +965,6 @@ mod tests {
         let latest = c.last_ping_at.expect("ping time");
         let _ = c.on_ping_reply_at(old, latest);
         assert_eq!(c.pings_in_transit, 2);
-    }
-
-    fn rewind(c: &mut Circuit, age: Duration) {
-        let sent = Instant::now() - age;
-        for packet in c.unacked.values_mut() {
-            packet.sent = sent;
-        }
     }
 
     async fn bound() -> UdpSocket {
