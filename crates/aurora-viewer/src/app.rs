@@ -3846,6 +3846,9 @@ impl App {
                     next_owner_mask: permissions.map_or(0x7fff_ffff, |p| p.next_owner),
                     group_mask: permissions.map_or(0, |p| p.group),
                     everyone_mask: permissions.map_or(0, |p| p.everyone),
+                    // the server dates every item it creates: the Recent
+                    // tab leaves out an undated one (#5891)
+                    created_at: crate::ui::inventory::view::now(),
                     ..Default::default()
                 };
                 self.on_app_event(NetEvent::InventoryCreated(item));
@@ -8785,9 +8788,11 @@ impl App {
 
     fn record_inventory_logout(&mut self) {
         if self.in_world() && !self.demo {
-            self.settings.inventory.last_logout = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
+            // LLAppViewer::disconnectViewer (indra/newview/llappviewer.cpp)
+            // stores LastLogoff on the grid's clock (`view::now`), the clock
+            // of the items' creation dates the Recent tab compares it with
+            // (#5891).
+            self.settings.inventory.last_logout = crate::ui::inventory::view::now();
             self.settings.save();
             // LLAppViewer::disconnectViewer: the next login flies if this
             // session ends flying (world/flying_at_exit.rs)
@@ -13876,8 +13881,13 @@ impl App {
             // it: the outlines here, the faces' halo and pattern, and below
             // the Create tool's preview, the holograms and the physics
             // shapes. The tools may be open behind the photo view, or in a
-            // window outside.
-            let bare = self.photo_full_frame() || self.director_playing() || self.director_filming() || self.interface.ui_off;
+            // window outside. (Nor in an inventory item's picture, from its
+            // bare frame to its capture: `ImageJobs::photo_pending`, #5652.)
+            let bare = self.photo_full_frame()
+                || self.director_playing()
+                || self.director_filming()
+                || self.interface.ui_off
+                || self.inventory_images.photo_pending();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
@@ -13921,7 +13931,10 @@ impl App {
             } else {
                 build_faces
             };
-            if let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
+            // The pipette's face, a drag's and the repair bar's flash are
+            // the interface's too: none of them in a bare frame
+            if !bare
+                && let Some((object, face)) = ui::texture_picker::pipette::highlighted(&self.egui_ctx)
                 && face < 64
                 && let Some(idx) = self.world.objects.index_of_uuid(&object)
             {
@@ -13929,12 +13942,14 @@ impl App {
             }
             // The UI pass retains drag feedback for the next world frame.
             // Merge it before sync/list construction, alongside real selection.
-            for &(idx, mask) in &self.library_drag.highlighted {
-                *selected_faces.entry(idx).or_default() |= mask;
-            }
-            // the objects the test bar of the repaired levels makes flash
-            for idx in self.lod_repair_revealed() {
-                *selected_faces.entry(idx).or_default() = u64::MAX;
+            if !bare {
+                for &(idx, mask) in &self.library_drag.highlighted {
+                    *selected_faces.entry(idx).or_default() |= mask;
+                }
+                // the objects the test bar of the repaired levels makes flash
+                for idx in self.lod_repair_revealed() {
+                    *selected_faces.entry(idx).or_default() = u64::MAX;
+                }
             }
             self.scene.set_face_selection(&mut self.world, selected_faces);
             self.scene.set_face_pattern(&mut self.world, &pattern);
@@ -14941,17 +14956,17 @@ impl App {
             rlva_spheres: self.world.rlva_sphere_frames(self.camera.position, Instant::now()),
             // the poser's hovered part, drawn from the subject's meshes
             // none in a photo: the part is the poser's interface, not the
-            // scene (a photo without the interface must not carry it)
+            // scene (a photo, an item's picture included, must not carry it)
             part_joints: self
                 .ik_editor
                 .poser_part_overlay()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map_or([0; 8], |(_, mask)| mask),
             part_classes: self.ik_editor.poser_pick_classes(&self.world.avatar_lib.rig),
             part_pick: self
                 .ik_editor
                 .poser_pick_subject()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
             // softer than a selection: the alpha scales the halo, its dark
@@ -14966,7 +14981,7 @@ impl App {
                 .scene
                 .fit_clip
                 .as_ref()
-                .filter(|_| self.snapshots.capturing.is_none())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
                 .map(|_| {
                     let [r, g, b, _] = egui::Rgba::from(self.palette.danger).to_array();
                     let [tr, tg, tb, _] = egui::Rgba::from(self.palette.warn).to_array();
@@ -16203,7 +16218,16 @@ impl App {
 
         self.poll_outfit_photo(&gfx.renderer);
         if let Some(request) = self.inventory_images.capture.take() {
-            if self.scene_capture_pending
+            if !gfx.renderer.can_capture() {
+                // a surface that cannot be read back never answers: refused
+                // before anything is staged, so the world's overlays stay
+                // and the other captures are not held behind it
+                self.inventory_images.staged = false;
+                self.finish_inventory_image(
+                    request,
+                    Some(aurora_i18n::tr!("app-inventory-thumbnail-snapshot-unavailable").into()),
+                );
+            } else if self.scene_capture_pending
                 || self.inventory_images.capturing.is_some()
                 || self.inventory_images.auto_capture_pending
                 // Bug report form (disabled, see main.rs):
@@ -16211,7 +16235,13 @@ impl App {
                 || self.report_abuse.capture_pending
             {
                 self.inventory_images.capture = Some(request);
+            } else if !self.inventory_images.staged {
+                // first a frame drawn bare (`photo_pending`): the request
+                // came after this one's world was prepared (#5652)
+                self.inventory_images.staged = true;
+                self.inventory_images.capture = Some(request);
             } else {
+                self.inventory_images.staged = false;
                 gfx.renderer.capture_scene = true;
                 self.inventory_images.capturing = Some(request);
             }
@@ -16219,6 +16249,7 @@ impl App {
         if self.want_scene_capture
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
+            && !self.inventory_images.staged
             && !self.inventory_images.auto_capture_pending
             // Bug report form (disabled, see main.rs):
             // && !self.bug_report.capture_pending
@@ -17074,6 +17105,7 @@ impl App {
             if !self.inventory_images.auto_capture_pending
                 && files.iter().any(|(at, _)| *at <= self.frame_count)
                 && self.inventory_images.capturing.is_none()
+                && !self.inventory_images.staged
                 && !self.scene_capture_pending
                 // (with the MSAA and SSR asked, once their pipelines compiled)
                 && gfx.renderer.settings_applied()
@@ -21477,7 +21509,8 @@ impl App {
                 // no tag, mark nor guide (they are drawn before the film's frame is
                 // taken, `Capture::Scene`)
                 let filming = self.director_filming();
-                let bare = held || filming;
+                // (nor in an item's picture, #5652: inventory_thumbnail.rs)
+                let bare = held || filming || self.inventory_images.photo_pending();
                 // what belongs to the world first: the HUD attachments, the bars and
                 // every window cover the name tags, the floating texts and the beacon
                 // the look-at crosshairs under the name tags (none over a held
@@ -21543,7 +21576,11 @@ impl App {
                 }
                 let tg = crate::frame_profile::step("tags_bubbles", tg);
                 self.name_tags = if bare {
-                    self.name_tag_visibility.clear();
+                    // an item's picture lasts a frame or two: the temporary
+                    // tags keep their timers, and come back as they were
+                    if held || filming {
+                        self.name_tag_visibility.clear();
+                    }
                     Vec::new()
                 } else {
                     ui::hud::draw(
@@ -21640,7 +21677,9 @@ impl App {
                 if let Some(action) = self.draw_hover_tips(&ctx, &p, !self.camera.mouselook() && !bare) {
                     a.ctx_action = Some(action);
                 }
-                if !filming {
+                // (nor in an item's picture: the beacons go with render_ui
+                // too, `ImageJobs::photo_pending`)
+                if !filming && !self.inventory_images.photo_pending() {
                     ui::sky_beacons::draw(
                         &ctx,
                         &p,
@@ -21665,15 +21704,17 @@ impl App {
                             alt: self.alt,
                         },
                     );
+                    // the debug hitboxes are world overlays too: none in an
+                    // item's picture (#5652), a film or over a held photo
+                    ui::debug_overlay::draw_hitboxes(
+                        &ctx,
+                        &self.world,
+                        &self.scene,
+                        projector,
+                        self.camera.position,
+                        &self.settings.debug,
+                    );
                 }
-                ui::debug_overlay::draw_hitboxes(
-                    &ctx,
-                    &self.world,
-                    &self.scene,
-                    projector,
-                    self.camera.position,
-                    &self.settings.debug,
-                );
                 let tg = crate::frame_profile::step("tags_hover", tg);
                 aurora_render::end_world_labels(&ctx);
                 ui::hud::draw_attachments(&ctx, &self.world, &self.scene);
