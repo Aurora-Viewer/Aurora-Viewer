@@ -2601,6 +2601,8 @@ ui-context-multi-add-friends = 添加好友
 ui-context-multi-remove-friends = 移除好友
 ui-context-multi-im = 多人对话
 ui-context-multi-render-settings = 渲染设置
+ui-context-online-status-visible-to-selected-friends = 在线状态仅对所选好友可见
+ui-context-invisible-to-all-friends = 对所有好友隐身
 ui-call-in-progress = 通话进行中
 ui-call-ringing = 来电：在标题栏下方的悬浮通知处接听
 ui-call-volume-of = { $name } 的音量
@@ -4818,6 +4820,22 @@ ui-options-high-contrast-help = 适合视力不佳者：不透明黑底白字、
 ui-options-high-contrast-skin = 启用高对比度时（无障碍），它会取代皮肤配色。
 ui-options-disable-glass = 禁用玻璃效果
 ui-options-disable-glass-help = 窗口、栏、菜单和对话框保持不透明，不再对其后方的世界做磨砂模糊。高对比度模式已经如此。
+ui-options-scrolling = 滚动
+ui-options-scroll-bar-width = 滚动条宽度
+ui-options-scroll-bar-width-help = 每根滚动条的宽度。“特宽”为 24 点，符合无障碍指南要求的触控目标大小。
+ui-options-scroll-bar-standard = 标准
+ui-options-scroll-bar-wide = 宽
+ui-options-scroll-bar-extra-wide = 特宽
+ui-options-scroll-bar-visible = 高可见度滚动条
+ui-options-scroll-bar-visible-help = 浅色滑块带防滑纹，置于凹陷的轨道上，滑块至少长 40 点。指向或拖动滑块时，它会填满整条轨道。
+ui-options-scroll-bar-arrows = 两端显示箭头按钮
+ui-options-scroll-bar-arrows-help = 每条滚动条两端各有一个按钮，每次点击滚动一行，按住可连续滚动。
+ui-options-scroll-fine-drag = 按住 Shift 精细滚动
+ui-options-scroll-fine-drag-help = 拖动滚动条滑块时按住 Shift，速度减慢四倍，在长列表中每像素最多移动一行。松开 Shift 即从滑块当前位置继续。
+ui-options-scroll-track-pages = 点击轨道翻页
+ui-options-scroll-track-pages-help = 点击滑块旁的区域会朝该方向翻一页，按住可连续翻页。关闭后，滑块会直接跳到点击处。
+ui-options-scroll-autoscroll = 中键单击自动滚动
+ui-options-scroll-autoscroll-help = 在列表中按下鼠标中键，然后上下移动鼠标，列表便朝该方向滚动，移动越远越快。单击后它会持续滚动，直到再次单击、按 Esc、滚动滚轮或指针移到其他窗口上；按住时松手即停止。
 ui-options-interface-colors = 界面颜色
 ui-options-opacity = 界面不透明度
 ui-options-opacity-help = 设置窗口和工具栏背景遮挡世界画面的程度，文字与图片本身仍保持完全清晰不透明。
@@ -7057,6 +7075,7 @@ ui-options-private-edit-beam = 隐藏编辑光束
 ui-options-private-edit-beam-help = 编辑或抓取物件时彻底隐藏编辑光束，自己和其他人都看不到，也不会发送。不影响选择目标提示以及给予或放下物品时的光束。
 ui-options-private-look-at-help = 他人看到您直视前方，而非看您所看之处
 ui-options-private-local-look-at = 完全不发送注视目标，连我自己也不例外
+ui-options-no-look-at-target-help = 即使在你的视角中，化身也会直视前方而非看向你的注视目标，头部也不再跟随你的视线（姿势中的颈部弯曲会重新显示）。与上方设置一起，将完全不发送任何内容。
 ui-options-limit-look-at-distance = 限制距头部距离
 ui-options-head-follows-mouse = 头部跟随鼠标
 ui-options-head-vertical-range = 垂直范围
@@ -7507,6 +7526,7 @@ ui-options-commands-teleport-home = 瞬间传送回家
 ui-options-commands-teleport-to-a-position-in-the-region = 瞬间传送到区域内的某个位置
 ui-options-based-on-detected-video-memory = 基于检测到的显存
 ui-options-sensitivity = 灵敏度
+ui-options-sensitivity-help = 鼠标转动视角的速度：适用于第一人称视角、右键拖动，以及在物件视图下或按住 Alt 围绕化身拖动相机时。
 build-ui-floaters-server = 服务器
 ui-options-l-sound-threshold = L$ 音效阈值
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = 仅超出上限的化身（显示为剪影）
@@ -9374,6 +9394,8 @@ ui-display-name-your-display-name-must-contain-characters-other-than-punctuation
 ui-display-name-your-name-is-not-yet-known = 尚未获取您的名字…
 ui-contacts-do-you-want-to-revoke-s-edit-permissions = { "要撤销 " }{ $value0 } 的编辑权限吗？
 ui-contacts-do-you-want-to-remove-multiple-residents-from-your = 确定要从好友列表中移除多位居民吗？
+ui-contacts-grant-modify-rights-selected = 授予修改权限将使其他居民可以更改、删除或取走你的任何 Second Life 物件。授予前请三思。{ "\u000A" }要授予所选居民修改权限吗？
+ui-contacts-revoke-modify-rights-selected = 要撤销所选居民的修改权限吗？
 ui-contacts-do-you-want-to-remove-from-your-friends-list = { "要将 " }{ $value0 }{ " 从好友列表中移除吗？" }
 ui-places-do-you-really-want-to-clear-your-teleport-history = 确实要清除瞬间传送历史吗？
 ui-context-do-you-really-want-to-teleport-to = { "确实要瞬间传送到 " }{ $region }？
@@ -9497,6 +9519,12 @@ ui-worldmap-adult-events = 完全成人活动
 ui-worldmap-grid-coordinates = 地图坐标
 ui-worldmap-globe = 地球仪
 ui-worldmap-globe-hint = 任意缩放级别下都以地球仪显示地图
+ui-worldmap-sectors = 分区
+ui-worldmap-sectors-hint = 显示服务器的已命名区域，来自 Veyrn Ashrynthal 的社区地图集
+ui-worldmap-sectors-agni-only = 分区仅映射于 Second Life 主服务器。
+ui-worldmap-scale-km = { $d }{ " 公里" }
+ui-worldmap-sector-tip = 分区：{ $name }
+ui-worldmap-region-borders = 区域边界
 ui-worldmap-double-click-teleport = 双击瞬间传送
 ui-worldmap-keep-place-on-teleport = 瞬间传送后保持当前地图位置
 ui-worldmap-keep-place-on-teleport-help = 瞬间传送后，世界地图仍停留在原先查看的位置，而不会自动跳转至你的新位置。
@@ -15530,7 +15558,6 @@ blender-live-package-extension = Blender 4.2+（扩展）
 blender-live-package-legacy = Blender 2.93–4.1（经典插件）
 blender-live-addon-saved = 插件已保存。请在 Blender 偏好设置中安装此 ZIP。
 blender-live-addon-error = 无法保存插件：{ $error }
-blender-live-maya-version = Aurora LiveMesh for Maya { $version }
 blender-live-maya-instructions = 保存 ZIP 并解压，然后把 install.mel 拖入 Maya 视口。从 Aurora 工具架打开 LiveMesh，添加网格并点击“连接”。
 blender-live-save-maya = 保存 Maya 插件…
 blender-live-maya-saved = 插件已保存。解压 ZIP 并把 install.mel 拖入 Maya 视口。
@@ -15549,7 +15576,6 @@ blender-live-invalid-weights = 顶点未加权、法线无效或关节索引无�
 blender-live-invalid-revision = 同一次连接内修订号必须递增。
 blender-live-port = 端口
 livemesh-plugin-connected = 插件已连接
-blender-live-addon-outdated = Blender 插件已过时，无法连接。请在“插件”标签页更新，然后重启 Blender。
 livemesh-token-refused = 某程序尝试在没有此预览密钥的情况下连接。只有 Blender 或 Maya 中的 Aurora 插件可以连接。
 livemesh-waiting-plugin = 正在等待 Blender 或 Maya…
 blender-live-stopped = 预览已禁用
@@ -15629,46 +15655,17 @@ blender-object-child = { $name } — 联结到 { $root }
 blender-object-child-frame = 相对根部的位置与旋转：{ $root }
 blender-object-linkset = { $name } — 根部 #1 · { $prims } 个基本体
 blender-object-linked-prim = #{ $number } · { $name }
-blender-live-tab-place = 放置
 blender-live-tab-avatar = 化身
-blender-live-objects-help = Blender 或 Maya 正在发送的网格模型。选择其一以放置，或从其菜单导入。
 blender-live-more = 更多
-blender-live-place = 放置
 blender-live-linked-prims = 显示或隐藏联结的基本体
 blender-live-tag-rigged = 已绑定
-blender-live-card-rigged = { $triangles ->
-    [one] { $triangles } 个三角面
-   *[other] { $triangles } 个三角面
-    }
-blender-live-card-static = 静态 · { $triangles ->
-    [one] { $triangles } 个三角面
-   *[other] { $triangles } 个三角面
-    }
-blender-live-card-linkset = 静态 · { $prims ->
-    [one] { $prims } 个基本体
-   *[other] { $prims } 个基本体
-    } · { $triangles ->
-    [one] { $triangles } 个三角面
-   *[other] { $triangles } 个三角面
-    }
-blender-live-triangles = { $triangles ->
-    [one] { $triangles } 个三角面
-   *[other] { $triangles } 个三角面
-    }
-blender-live-place-help = 所选静态网格模型的位置。绑定网格模型始终跟随您的化身。
-blender-live-place-none = 请选择要放置的静态物件。
 blender-live-where = 位置
-blender-live-transform = 位置、旋转与大小
 blender-live-size-note = 大小会与插件发送的值相乘，因此之后在 Blender 或 Maya 中的修改会保留。
-blender-live-avatar-help = 对绑定网格模型：把您的身形发送到 Blender 或 Maya，以便在其上建模。
 livemesh-shape-section = 您在 Blender 或 Maya 中的身形
-blender-live-import-help = 为常规导入冻结该物件的快照：检查、计价后确认。之后在 Blender 或 Maya 中的修改不会改变它。
-blender-live-from = 来自
 blender-live-plugins-help = Aurora 会在每个 Blender 中安装匹配的插件，备份上一个，且绝不会安装更旧的版本。
 blender-live-ago-seconds = { $count } 秒
 blender-live-ago-minutes = { $count } 分钟
 blender-live-ago-hours = { $count } 小时
-blender-live-changed-tip = 距 Blender 或 Maya 上次修改此物件的时间
 blender-live-show-all = 全部显示
 blender-live-hide-all = 全部隐藏
 blender-live-bend-section = 检查权重
@@ -15707,12 +15704,8 @@ fit-lab-remove = 移除假人
 fit-lab-choose = 请至少选择一个体型。
 fit-lab-clip = 显示穿模位置
 fit-lab-clip-note = 红色：身体穿过服装。琥珀色：身体与服装贴合接触。以当前摄像机视角为准，作用于您的虚拟化身及假人。您穿戴的其他所有绑定网格模型都会被视为身体：请脱掉套在服装外面的外套或头发。
-blender-live-levels = 细节层次
-blender-live-levels-pending = 点击“导入”时，Blender 或 Maya 会准备细节层次。
 blender-live-levels-note = 在 Blender 或 Maya 中按各物件的 LiveMesh 设置准备。
-blender-live-quick-look-tip = 快速查看：放大查看此物件
 blender-live-quick-look-drag = 拖动以旋转，双击恢复正面朝向。
-blender-live-quick-look-changed = { $ago }前在 Blender 或 Maya 中修改。
 blender-live-quick-look-bend = 按“化身”标签页弯曲：手肘 { $elbows }°，膝盖 { $knees }°。
 blender-live-undo = 撤销
 blender-live-warning-textures = 已跳过纹理，显示纯色
@@ -15721,6 +15714,89 @@ blender-live-undo-derez = 已收回 { $name } · 仍在插件列表中
 blender-live-undo-detach = 已脱下 { $name } · 仍在插件列表中
 blender-live-undo-drop = 已将 { $name } 放到地面
 blender-live-undo-attach = 已将 { $name } 移到 { $point }
+livemesh-tab-setup = 设置
+livemesh-connected-blender = Blender { $version } 已连接
+livemesh-connected-maya = Maya { $version } 已连接
+livemesh-summary-changed = 修订 { $revision } · 修改于 { $ago } 前
+livemesh-summary-nothing = 尚未发送任何内容
+livemesh-summary-waiting = 请在 Blender 或 Maya 的 Aurora 面板中连接
+livemesh-summary-off = 启用后即可实时在你身上看到网格模型
+livemesh-figure-objects = 物件
+livemesh-figure-prims = 基本体
+livemesh-figure-triangles = 三角面
+livemesh-figure-joints = 关节
+livemesh-figure-materials = 材质
+livemesh-figure-changed = 最近更改
+livemesh-footer = 只有你能看到此预览
+livemesh-addon-outdated = Blender 插件已过时，无法连接。请在“设置”标签页中更新，然后重启 Blender。
+livemesh-view = 视图
+livemesh-search-objects = 搜索物件
+livemesh-sort-by = 排序依据
+livemesh-sort-name = 名称
+livemesh-sort-changed = 最近更改
+livemesh-sort-triangles = 三角面
+livemesh-show = 显示
+livemesh-show-all = 全部
+livemesh-show-rigged = 绑骨
+livemesh-show-static = 静态
+livemesh-no-match = 没有物件符合搜索。
+livemesh-no-match-filter = 没有此类物件：“视图”仅显示蒙皮或仅显示静态物件。
+livemesh-empty-off = 预览已关闭
+livemesh-empty-off-text = 请在上方启用，然后从 Blender 或 Maya 连接。你的网格会实时显示在你身上。
+livemesh-empty-waiting = 插件尚未发送任何内容
+livemesh-empty-waiting-text = 在 Blender 中选中你的网格模型，然后打开“侧栏 › Aurora › 连接到 Aurora”。在 Maya 中，从 Aurora 工具架打开 LiveMesh。
+livemesh-open-setup = 打开设置
+livemesh-hide-object = 从预览中隐藏
+livemesh-show-object = 在预览中显示
+livemesh-row-open-tip = 打开：快速查看、放置与数据
+livemesh-thousands = { $count }k
+livemesh-row-prims = { $prims ->
+        [one] { $prims } 个基本体
+       *[other] { $prims } 个基本体
+    } · { $triangles }
+livemesh-follows-avatar = 跟随你的化身
+livemesh-follows-avatar-text = 绑骨网格模型会在本地穿戴在你身上。弯曲肘部和膝盖即可检查权重。
+livemesh-check-weights = 检查权重
+livemesh-import-note = 在导入器中打开，带有各级细节层次，可直接计算价格。
+livemesh-import-tip = Blender 或 Maya 会先准备好各级细节层次，然后导入器随之打开
+livemesh-import-busy = 导入器正忙于处理其他模型。
+livemesh-placing = 正在放置物件…
+livemesh-bend-only-you = 只有你能看到弯曲效果
+livemesh-bend-shown = 在你身上及“快速查看”中：肘部 { $elbows }°、膝部 { $knees }°
+livemesh-shape-create-title = 用我的体型添加骨架
+livemesh-shape-create-text = 一个可供建模的新绑骨参考身体
+livemesh-shape-apply-title = 将我的体型应用到所选骨架
+livemesh-shape-apply-text = 调整 Blender 或 Maya 中所选骨架及其网格模型
+livemesh-get-started = 开始使用
+livemesh-get-started-note = 约一分钟
+livemesh-step-install = 安装插件
+livemesh-step-install-text = Aurora 会找到 Blender 并为你安装
+livemesh-step-connect = 从 Blender 连接
+livemesh-step-connect-text = 选中你的网格，然后打开“侧栏 › Aurora › 连接到 Aurora”
+livemesh-step-see = 实时在化身身上查看
+livemesh-step-see-text = 在 Blender 中的每次编辑都会立刻显示在这里。只有你能看到。
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = 附带 LiveMesh { $version }
+livemesh-maya-included = LiveMesh for Maya { $version }
+livemesh-not-searched = 尚未查找 Blender。
+livemesh-up-to-date = 已是最新
+livemesh-install-in-blender = 安装到 Blender
+livemesh-maya-plugin = Aurora LiveMesh for Maya
+livemesh-save-plugin = 保存插件
+livemesh-save-blender-plugin = 保存 Blender 插件
+livemesh-port-local = 位于 127.0.0.1，仅限本机
+livemesh-port-note = 端口只能在预览关闭时更改。
+fit-lab-note = 仅你可见的假人
+fit-lab-bodies = 身形，穿着你当前的衣物
+fit-lab-motion-range-short = 动作幅度
+fit-lab-clip-out = 身体穿出
+fit-lab-clip-meet = 身体与衣物贴合
+fit-lab-place-short = 移至此处
+fit-lab-standing = { $count ->
+        [one] 面前站着 1 个假人
+       *[other] 面前站着 { $count } 个假人
+    }
 inventory-bulk-permissions = 批量权限
 inventory-bulk-adjust = 调整项目权限
 inventory-bulk-reading = 正在读取所选文件夹及其子文件夹…
@@ -16050,6 +16126,22 @@ scene-nav-vertical = 垂直角色
 about-tab-info = 信息
 about-tab-licences = 许可证
 about-tab-libraries = 开源组件库
+about-tab-credits = 致谢
+about-credits-team = Aurora Viewer 团队
+about-credits-team-intro = Aurora Viewer 由其团队与贡献者共同打造：
+about-credits-founders = 创始人
+about-credits-project-management = 项目管理
+about-credits-development = 开发
+about-credits-infrastructure-management = 基础设施管理
+about-credits-quality-assurance = 质量保证
+about-credits-community-management = 社区管理
+about-credits-community-mediation = 社区调解
+about-credits-every-contributor = 所有贡献者
+about-credits-authors = Aurora 所沿用的代码的作者
+about-credits-authors-intro = Aurora Viewer 移植了 Second Life 查看器、Firestorm 与 Alchemy 的代码。以下为其所沿用代码的作者或修改者，按其许可证所列致谢：
+about-credits-who-wrote-what = 谁写了什么
+about-credits-secondlife = Second Life 查看器贡献者
+about-credits-secondlife-intro = Second Life 由 Linden 团队打造，并有以下开源贡献者：
 about-copy = 复制到剪贴板
 about-copied = 已复制
 about-copy-hint = 以英文复制以上全部内容，用于支持请求或错误报告。
@@ -16139,6 +16231,10 @@ object-export-writing = 正在写入文件…
 object-export-saving-textures = 正在保存纹理（剩余 { $count } 个）
 object-export-success = 已成功将 { $object } 保存至 { $file }。
 object-export-failure = 将 { $object } 导出至 { $file } 失败。
+object-export-shapes-missing = { $count ->
+    [one] 有 { $count } 个基本体无法导出。
+   *[other] 有 { $count } 个基本体无法导出。
+    }
 object-export-textures-missing = { $count ->
     [one] 有 { $count } 张纹理无法保存。
    *[other] 有 { $count } 张纹理无法保存。
