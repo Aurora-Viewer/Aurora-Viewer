@@ -89,6 +89,7 @@ macro_rules! each_value {
             glow,
             avatar_physics_detail,
             hdr_emissive,
+            pbr_enabled,
             max_texture_resolution,
             local_light_count,
             effects
@@ -564,6 +565,7 @@ mod tests {
             ("sharpen", Box::new(|s| s.sharpen += 0.1)),
             ("avatar_physics_detail", Box::new(|s| s.avatar_physics_detail -= 0.25)),
             ("hdr_emissive", Box::new(|s| s.hdr_emissive = !s.hdr_emissive)),
+            ("pbr_enabled", Box::new(|s| s.pbr_enabled = !s.pbr_enabled)),
             ("local_light_count", Box::new(|s| s.local_light_count -= 1)),
         ];
         for (name, change) in changes {
@@ -593,6 +595,7 @@ mod tests {
                 "sharpen" => after.sharpen == mine.sharpen,
                 "avatar_physics_detail" => after.avatar_physics_detail == mine.avatar_physics_detail,
                 "hdr_emissive" => after.hdr_emissive == mine.hdr_emissive,
+                "pbr_enabled" => after.pbr_enabled == mine.pbr_enabled,
                 "local_light_count" => after.local_light_count == mine.local_light_count,
                 _ => unreachable!(),
             };

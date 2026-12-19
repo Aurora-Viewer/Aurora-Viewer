@@ -186,6 +186,39 @@ impl LodHold {
     }
 }
 
+/// Find the nearest complete uploaded level without starting another
+/// download. The waiting list and the binding path must agree on it.
+pub(super) fn available_level(
+    geoms: &super::FastMap<GeomKey, super::GeomEntry>,
+    wanted: GeomKey,
+    drawn: Option<GeomKey>,
+) -> Option<GeomKey> {
+    let GeomKey::Mesh { id, lod, .. } = wanted else { return None };
+    let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+    let ready = |key: &GeomKey| matches!(geoms.get(key).map(|e| &e.state), Some(super::GeomState::Ready(_)));
+    if id != crate::demo::CROWD_DENSE_MESH
+        && let Some(
+            shown @ GeomKey::Mesh {
+                id: previous,
+                lod: current,
+                ..
+            },
+        ) = drawn
+        && previous == id
+        && ready(&shown)
+    {
+        // On zooming in, a refused high level need not leave the coarsest
+        // one on screen. Never overshoot the request or trade the current
+        // variant for another at the same or a lower level.
+        return (current + 1..=lod).rev().map(key).find(ready).or(Some(shown));
+    }
+    (0_u8..4)
+        .rev()
+        .filter(|&level| ready(&key(level)))
+        .min_by_key(|&level| (lod.abs_diff(level), if id == crate::demo::CROWD_DENSE_MESH { 0 } else { level }))
+        .map(key)
+}
+
 impl Scene {
     /// Once a frame, after the mesh streamer's visit: the generated levels
     /// are held back while the scene loads (the module comment). Except for
@@ -260,13 +293,12 @@ impl Scene {
         };
         // Generated crowd shirts have no backing asset to fetch again.
         // Use the nearest complete level after a failed arena upload.
-        if id == crate::demo::CROWD_DENSE_MESH && self.geom_failed(&wanted) {
-            let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
-            return (0_u8..4)
-                .rev()
-                .filter(|&level| self.geom_drawn(&key(level)))
-                .min_by_key(|&level| lod.abs_diff(level))
-                .map(key);
+        // A streamed mesh under pressure can also lose an arena allocation.
+        // Keep the available copy until its requested level can be retried.
+        if (id == crate::demo::CROWD_DENSE_MESH && self.geom_failed(&wanted))
+            || matches!(self.geoms.get(&wanted).map(|e| &e.state), Some(super::GeomState::Refused))
+        {
+            return available_level(&self.geoms, wanted, drawn);
         }
         if !self.meshes.after_load {
             return None;
@@ -310,9 +342,11 @@ impl Scene {
     /// kept as uploaded (`JobResult::GeometrySame`): there is nothing to
     /// draw from it, and what waited for it asks again, for the geometry
     /// the level has (`MeshStreamer::variant_wanted`).
-    pub(super) fn geometry_same(&mut self, key: GeomKey) {
-        if let GeomKey::Mesh { id, lod, alt } = key {
-            self.meshes.on_geometry_done(&id, lod, alt);
+    pub(super) fn geometry_same(&mut self, key: GeomKey, build: u64) {
+        if let GeomKey::Mesh { id, lod, alt } = key
+            && !self.meshes.on_geometry_done(&id, lod, alt, build)
+        {
+            return;
         }
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.geoms.remove(&key);
@@ -326,13 +360,18 @@ impl Scene {
     /// (`JobResult::GeometryNotKept`): while an object still waits for it,
     /// it is asked for again, and held back like the other generated
     /// levels. Its objects go on drawing the level as uploaded.
-    pub(super) fn geometry_not_kept(&mut self, key: GeomKey) {
+    pub(super) fn geometry_not_kept(&mut self, key: GeomKey, build: u64) {
         let GeomKey::Mesh { id, lod, alt } = key else {
             return;
         };
-        self.meshes.on_not_kept(&id, lod, alt);
+        if !self.meshes.on_not_kept(&id, lod, alt, build) {
+            return;
+        }
         if matches!(self.geoms.get(&key).map(|e| &e.state), Some(super::GeomState::Pending)) {
             self.meshes.want_variant(id, lod, alt);
+            // The final user may have gone during the disk probe. The
+            // full build is now queued and can be withdrawn again.
+            self.idle_geometry.check_unwanted(key);
         }
     }
 }
@@ -363,6 +402,65 @@ mod tests {
             joint_bounds: Vec::new(),
             pick_faces: Vec::new(),
         }))
+    }
+
+    #[test]
+    fn a_refused_upgrade_uses_the_finest_complete_intermediate_level() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+        scene.geom_insert(key(0), built());
+        scene.geom_insert(key(1), built());
+        scene.geom_insert(key(2), GeomState::Pending);
+        scene.geom_insert(GeomKey::Mesh { id, lod: 2, alt: 1 }, built());
+        scene.geom_insert(key(3), GeomState::Refused);
+        assert_eq!(scene.stand_in(key(3), Some(key(0))), Some(key(1)));
+        scene.geom_insert(key(2), built());
+        assert_eq!(scene.stand_in(key(3), Some(key(0))), Some(key(2)));
+        assert_eq!(scene.stand_in(key(3), Some(key(2))), Some(key(2)));
+    }
+
+    #[test]
+    fn a_refusal_fallback_remains_bound_only_for_the_same_pending_retry() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let key = |lod| GeomKey::Mesh { id, lod, alt: 0 };
+        let idx = scene.gpu.len();
+        scene.gpu.push(ObjGpu {
+            geom: Some(key(1)),
+            ..Default::default()
+        });
+        scene.geom_insert(key(1), built());
+        scene.geom_insert(key(3), GeomState::Refused);
+        scene.update_mesh_demand(idx, Some(key(3)), scene.stand_in(key(3), Some(key(1))));
+        assert!(scene.gpu[idx].stands_in());
+        scene.geom_insert(key(3), GeomState::Pending);
+        scene.update_mesh_demand(idx, Some(key(3)), scene.stand_in(key(3), Some(key(1))));
+        assert!(scene.gpu[idx].geometry_built());
+        scene.geom_insert(key(2), GeomState::Pending);
+        scene.update_mesh_demand(idx, Some(key(2)), None);
+        assert!(!scene.gpu[idx].geometry_built());
+        scene.update_mesh_demand(idx, Some(key(3)), Some(key(1)));
+        scene.geom_insert(key(3), built());
+        scene.update_mesh_demand(idx, Some(key(3)), None);
+        assert_eq!(scene.gpu[idx].stand_in, None);
+    }
+
+    #[test]
+    fn a_refused_level_keeps_the_current_variant_and_never_overshoots() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(9);
+        let key = |lod, alt| GeomKey::Mesh { id, lod, alt };
+        scene.geom_insert(key(0, 0), built());
+        scene.geom_insert(key(1, 0), built());
+        scene.geom_insert(key(1, 1), built());
+        scene.geom_insert(key(2, 0), GeomState::Refused);
+        scene.geom_insert(key(3, 0), built());
+        assert_eq!(scene.stand_in(key(2, 0), Some(key(1, 1))), Some(key(1, 1)));
+        assert_eq!(scene.stand_in(key(2, 0), Some(key(3, 0))), Some(key(3, 0)));
+        scene.geom_insert(key(1, 1), GeomState::Refused);
+        assert_eq!(scene.stand_in(key(1, 1), Some(key(0, 0))), Some(key(1, 0)));
+        assert_eq!(scene.stand_in(key(1, 1), Some(key(1, 0))), Some(key(1, 0)));
     }
 
     /// What an object draws while the generated level it wants is not made.
@@ -414,6 +512,28 @@ mod tests {
         assert!(g.geometry_built());
     }
 
+    #[test]
+    fn late_mesh_results_after_gpu_loss_leave_the_replacement_pending() {
+        let mut scene = scene();
+        let id = Uuid::from_u128(11);
+        let key = GeomKey::Mesh { id, lod: 3, alt: 1 };
+        let old = scene.meshes.test_build(id, 3, 1);
+        scene.meshes.gpu_reset();
+        let replacement = scene.meshes.test_build(id, 3, 1);
+        scene.geom_insert(key, GeomState::Pending);
+        scene.geometry_failed(key, old);
+        scene.geometry_same(key, old);
+        scene.geometry_not_kept(key, old);
+        assert!(!scene.meshes.on_level_prepared(&id, 3, 1, old));
+        assert!(scene.meshes.loading());
+        assert!(matches!(scene.geoms[&key].state, GeomState::Pending));
+        assert_eq!(scene.geom_pending, 1);
+        scene.geometry_failed(key, replacement);
+        assert!(!scene.meshes.loading());
+        assert!(scene.geom_failed(&key));
+        assert_eq!(scene.geom_pending, 0);
+    }
+
     /// A generated variant that came out as the level uploaded leaves
     /// nothing pending; a geometry drawn is left alone.
     #[test]
@@ -424,9 +544,11 @@ mod tests {
         scene.geom_insert(uploaded, built());
         scene.geom_insert(generated, GeomState::Pending);
         assert_eq!(scene.geom_pending, 1);
-        scene.geometry_same(generated);
+        let build = scene.meshes.test_build(id, 1, 1);
+        scene.geometry_same(generated, build);
         assert!(!scene.geoms.contains_key(&generated) && scene.geom_pending == 0);
-        scene.geometry_same(uploaded);
+        let build = scene.meshes.test_build(id, 1, 0);
+        scene.geometry_same(uploaded, build);
         assert!(scene.geom_drawn(&uploaded) && scene.geom_pending == 0);
     }
 
@@ -443,8 +565,14 @@ mod tests {
         }
         let lighter = |id| GeomKey::Mesh { id, lod: 3, alt: 1 };
         scene.geom_insert(lighter(waited), GeomState::Pending);
-        scene.geometry_not_kept(lighter(waited));
-        scene.geometry_not_kept(lighter(gone));
+        scene.mesh_demand_changed(None, Some(lighter(waited)));
+        scene.geom_insert(lighter(gone), GeomState::Pending);
+        let first = scene.meshes.test_build(waited, 3, 1);
+        let second = scene.meshes.test_build(gone, 3, 1);
+        scene.geometry_not_kept(lighter(waited), first);
+        scene.geometry_not_kept(lighter(gone), second);
+        scene.cancel_superseded_meshes();
+        assert!(!scene.geoms.contains_key(&lighter(gone)));
         assert!(scene.meshes.held_back(&waited, 3, 1) && !scene.meshes.held_back(&gone, 3, 1));
         assert_eq!((scene.meshes.held(), scene.geom_pending), (1, 1));
         // its objects go on drawing the level as uploaded
@@ -454,6 +582,9 @@ mod tests {
             alt: 0,
         };
         assert_eq!(scene.stand_in(lighter(waited), Some(uploaded)), Some(uploaded));
+        assert_eq!(scene.meshes.release_held(), 1);
+        assert!(scene.meshes.level_pending(&lighter(waited)));
+        assert!(!scene.meshes.level_pending(&lighter(gone)));
     }
 
     /// What the demo reports of an arrival.

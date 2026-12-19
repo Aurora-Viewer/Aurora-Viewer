@@ -25,6 +25,7 @@ use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use super::blend_order::{self, BlendEntry};
+use super::{CullView, Scene};
 
 /// Half size of the framed square around an avatar (m): body, hair, worn
 /// objects.
@@ -89,6 +90,8 @@ pub fn alternate_poses(n: u64) -> Option<bool> {
 pub struct Far {
     /// Object index.
     pub idx: usize,
+    /// One of the avatar's face records, for camera clicks only.
+    pub record: u32,
     pub center: Vec3,
     pub distance: f32,
     pub in_view: bool,
@@ -199,6 +202,78 @@ pub struct Impostors {
     states: HashMap<usize, State>,
     free: Vec<u32>,
     capacity: u32,
+    /// Wearer of the object on which the camera is focused.
+    pub(super) focus: Option<usize>,
+}
+
+impl Scene {
+    /// The same restrictions apply to granting a full slot and to
+    /// selecting a resident by clicking their picture with the camera.
+    pub(super) fn ready_for_focus(&self, idx: usize) -> bool {
+        let g = &self.gpu[idx];
+        !g.faces.is_empty()
+            && !g.hidden
+            && !g.unseen
+            && !g.parcel_hidden
+            && !g.rlva_hidden
+            && !self.loading.indices.contains(&idx)
+            && !self.defers_avatar(idx)
+            && !self.too_complex.contains(&idx)
+    }
+
+    /// The original distance order also feeds Autotune's counts. Reorder a
+    /// separate list so people behind the camera do not take the places of
+    /// the people in view (`rank`, as the Second Life viewer and Firestorm do,
+    /// Aurora issue 5184); on modest cards a focus also uses one of those
+    /// places and people not ready yet wait. Mesh detail adapts separately.
+    /// There is only one full-avatar limit.
+    pub(super) fn full_avatars(&self, avatars: &[(f32, usize)], view: &CullView) -> Vec<bool> {
+        let adaptive = self.geometry_pressure != 0;
+        let in_view = |i: usize| Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| view.sphere_visible(g.center, 1.6));
+        let mut ranked: Vec<(f32, usize)> = if !adaptive && self.loading.deferred.is_empty() {
+            avatars.to_vec()
+        } else {
+            avatars
+                .iter()
+                .copied()
+                .filter(|&(_, i)| {
+                    if adaptive && Some(i) != self.agent_idx {
+                        !self.loading.blocks(i, self.hide_loading)
+                    } else {
+                        !self.defers_avatar(i)
+                    }
+                })
+                .collect()
+        };
+        if adaptive {
+            // Stable, so each group keeps its distance order. The
+            // camera can focus on the wearer through an attachment.
+            ranked.sort_by_cached_key(|&(d, i)| {
+                if Some(i) == self.agent_idx {
+                    return 0;
+                }
+                if d >= self.draw_distance || !self.ready_for_focus(i) {
+                    return 3;
+                }
+                if Some(i) == self.impostors.focus {
+                    1
+                } else if in_view(i) {
+                    2
+                } else {
+                    3
+                }
+            });
+        } else {
+            rank(&mut ranked, in_view);
+        }
+        in_full(
+            &ranked,
+            self.gpu.len(),
+            self.max_avatars,
+            &self.avatar_keep_full,
+            self.avatar_keep_full_within,
+        )
+    }
 }
 
 /// This frame's impostor work: avatars to picture (slot in the captures)
@@ -217,6 +292,16 @@ fn period(distance: f32) -> f32 {
 }
 
 impl Impostors {
+    /// A reused slot must not inherit the previous resident's picture or focus.
+    pub(super) fn forget(&mut self, idx: usize) {
+        if self.focus == Some(idx) {
+            self.focus = None;
+        }
+        if let Some(state) = self.states.remove(&idx) {
+            self.free.push(state.tile);
+        }
+    }
+
     /// Whether impostor `a` (as the last frame's lists saw it) can keep the
     /// pose it was given at `posed` in this frame: posed less than its
     /// picture period ago, and, in view, its picture still good (taken less
@@ -381,6 +466,7 @@ impl Impostors {
                 None => axes(dir, up_axis(dir)),
             };
             plan.sprites.push(ImpostorSprite {
+                record: a.record,
                 center: a.center.to_array(),
                 tile: s.map_or(IMPOSTOR_PENDING | IMPOSTOR_FULLBRIGHT, |s| {
                     s.tile | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
@@ -489,6 +575,89 @@ mod tests {
     use aurora_render::DrawCmd;
     use std::time::Duration;
 
+    fn crowd() -> (Scene, Vec<(f32, usize)>, CullView) {
+        use crate::scene::{AvatarLibrary, ObjGpu, Pass, tests::test_face};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        scene.agent_idx = Some(0);
+        scene.geometry_pressure = 2;
+        scene.draw_distance = 96.0;
+        scene.gpu.resize_with(61, ObjGpu::default);
+        let mut face = test_face(Pass::Opaque, false);
+        face.cmd.index_count = 900_000;
+        let mut avatars = Vec::new();
+        for (i, g) in scene.gpu.iter_mut().enumerate() {
+            g.is_avatar = true;
+            let d = if i == 0 { -1.0 } else { i as f32 + 4.0 };
+            g.center = -Vec3::Z * d;
+            g.faces.push(face);
+            avatars.push((d, i));
+        }
+        let view = CullView::new(glam::Mat4::IDENTITY, Vec3::ZERO, 900.0, std::f32::consts::FRAC_PI_3);
+        (scene, avatars, view)
+    }
+
+    #[test]
+    fn changing_the_full_avatar_limit_takes_effect_even_for_expensive_outfits_under_pressure() {
+        let (mut scene, avatars, view) = crowd();
+        for pressure in [1, 2] {
+            scene.geometry_pressure = pressure;
+            for max in [8, 54, 8] {
+                scene.max_avatars = max;
+                let full = scene.full_avatars(&avatars, &view);
+                assert!(full[..max].iter().all(|&f| f));
+                assert!(full[max..].iter().all(|&f| !f));
+            }
+        }
+    }
+
+    #[test]
+    fn a_distant_focus_takes_one_place_after_self_then_near_visible_people_come_first() {
+        let (mut scene, avatars, view) = crowd();
+        scene.gpu[1].center = Vec3::X * 5.0;
+        scene.impostors.focus = Some(60);
+        let selected = |scene: &Scene| {
+            scene
+                .full_avatars(&avatars, &view)
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, f)| f.then_some(i))
+                .collect::<Vec<_>>()
+        };
+        scene.max_avatars = 1;
+        assert_eq!(selected(&scene), [0]);
+        scene.max_avatars = 2;
+        assert_eq!(selected(&scene), [0, 60]);
+        scene.max_avatars = 4;
+        assert_eq!(selected(&scene), [0, 2, 3, 60]);
+        // without pressure there is no focus place, but the person out of
+        // the view still takes none (Aurora issue 5184)
+        scene.geometry_pressure = 0;
+        assert_eq!(selected(&scene), [0, 2, 3, 4], "those in view by distance");
+    }
+
+    #[test]
+    fn a_focus_request_cannot_promote_an_unready_or_restricted_avatar() {
+        let (mut scene, avatars, view) = crowd();
+        scene.max_avatars = 2;
+        scene.impostors.focus = Some(60);
+        scene.loading.deferred.insert(60);
+        scene.loading.deferred.insert(1);
+        scene.hide_loading = true;
+        scene.loading.indices.insert(2);
+        let full = scene.full_avatars(&avatars, &view);
+        assert!(full[0] && full[3]);
+        assert!(!full[1] && !full[2] && !full[60]);
+        scene.loading.deferred.remove(&60);
+        scene.too_complex.insert(60);
+        assert_eq!(scene.full_avatars(&avatars, &view), full);
+        scene.avatar_keep_full.insert(4);
+        scene.avatar_keep_full.insert(8);
+        scene.avatar_keep_full_within = 4;
+        let tuned = scene.full_avatars(&avatars, &view);
+        assert!(tuned[0] && tuned[3] && tuned[4]);
+        assert!(!tuned[8], "Autotune only spares friends inside the user limit");
+    }
+
     #[test]
     fn autotune_spares_the_avatars_kept_in_full_within_the_users_limit() {
         // ours (slot 0) first, then slots 1..=9 by distance
@@ -592,11 +761,28 @@ mod tests {
     fn far(idx: usize, silhouette: bool) -> Far {
         Far {
             idx,
+            record: idx as u32 + 100,
             center: Vec3::new(20.0, 0.0, 1.0),
             distance: 20.0,
             in_view: true,
             silhouette,
         }
+    }
+
+    #[test]
+    fn the_focus_pick_follows_the_visible_wearer_across_reordering_and_tile_reuse() {
+        let mut imp = Impostors::default();
+        let now = Instant::now();
+        let mut near = far(9, false);
+        near.distance = 6.0;
+        let mut behind = far(1, false);
+        behind.in_view = false;
+        let plan = imp.plan(&[behind, far(3, false), near], Vec3::ZERO, now);
+        assert_eq!(plan.sprites.iter().map(|s| s.record).collect::<Vec<_>>(), [109, 103]);
+        imp.forget(9);
+        near.record = 0;
+        let plan = imp.plan(&[near], Vec3::ZERO, now + Duration::from_millis(16));
+        assert_eq!(plan.sprites[0].record, 0);
     }
 
     #[test]
@@ -636,6 +822,7 @@ mod tests {
         let t0 = Instant::now();
         let plan = imp.plan(&[far(7, false)], Vec3::ZERO, t0);
         assert_eq!(plan.capture.get(&7), Some(&0));
+        assert_eq!(plan.sprites[0].record, 107);
         assert_eq!(plan.sprites[0].tile & IMPOSTOR_FULLBRIGHT, 0);
         // a moment later, well within its period: the picture is kept
         let t1 = t0 + Duration::from_millis(50);
@@ -650,6 +837,19 @@ mod tests {
         let plan = imp.plan(&[far(7, false)], Vec3::ZERO, t1);
         assert_eq!(plan.captures.len(), 1);
         assert_eq!(plan.sprites[0].tile & IMPOSTOR_FULLBRIGHT, 0);
+    }
+
+    #[test]
+    fn a_reused_slot_cannot_inherit_a_picture_or_the_focus() {
+        let mut imp = Impostors::default();
+        imp.plan(&[far(4, false)], Vec3::ZERO, Instant::now());
+        let tile = imp.states[&4].tile;
+        imp.focus = Some(4);
+        imp.forget(4);
+        imp.forget(4);
+        assert!(imp.focus.is_none());
+        assert!(!imp.states.contains_key(&4));
+        assert_eq!(imp.free.iter().filter(|&&t| t == tile).count(), 1);
     }
 
     #[test]

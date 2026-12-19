@@ -3109,6 +3109,11 @@ demo-hud-front = Avant
 ui-appearance-items-right-forearm = Avant-bras droit
 ui-appearance-items-left-forearm = Avant-bras gauche
 ui-options-avatars = Avatars
+ui-options-avatar-loading-mode = Autres avatars en chargement
+ui-options-avatar-loading-display-hint = L’affichage progressif conserve votre réglage du nuage et de la barre de progression. Vous pouvez aussi remplacer chaque avatar par le logo Aurora ou le masquer jusqu’à ce qu’il soit prêt. Votre propre avatar reste inchangé.
+ui-options-avatar-loading-progressive = Affichage progressif
+ui-options-avatar-loading-logo = Logo Aurora
+ui-options-avatar-loading-hide = Masquer
 ui-options-loading-avatars = Avatars en chargement
 ui-options-avatar-cache = Avatars depuis le cache
 ui-options-avatar-cache-help = Pendant que l'apparence et les objets portés d'un avatar arrivent, afficher sa forme, sa peau et ses objets tels qu'ils étaient la dernière fois qu'il a été vu (avec les animations que vos propres objets jouent sur vous), puis ceux de la région (propre à Aurora ; le Legacy Viewer affiche un nuage jusqu'à ce que la région les envoie)
@@ -7556,6 +7561,7 @@ ui-options-commands-teleport-home = Se téléporter à son domicile
 ui-options-commands-teleport-to-a-position-in-the-region = Se téléporter à une position de la région
 ui-options-based-on-detected-video-memory = Selon la mémoire vidéo détectée
 ui-options-sensitivity = Sensibilité
+ui-options-sensitivity-help = La vitesse à laquelle la souris fait tourner la vue : en vue subjective, avec le glisser droit, et quand vous déplacez la caméra avec Alt, en vue objet ou sur votre avatar.
 build-ui-floaters-server = Serveur
 ui-options-l-sound-threshold = Seuil des sons L$
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = Seulement pour les avatars au-delà de la limite (affichés en silhouette)
@@ -7964,6 +7970,13 @@ ui-options-sharp-textures-viewed-at-an-angle = Textures nettes vues de biais
 ui-options-maximum-texture-resolution = Résolution maximale des textures
 ui-options-world-textures-load-no-larger-more-fit-before-blurring = La plus grande taille des textures du monde : davantage tiennent dans la mémoire des textures avant que certaines deviennent floues
 ui-options-texture-resolution-pixels = { $size } pixels
+ui-options-pbr-rendering = Rendu PBR
+ui-options-pbr-rendering-hint = Désactivez cette option pour économiser de la mémoire vidéo. Aurora conserve la couleur de base et la transparence (alpha) des objets et du terrain, sans utiliser les textures PBR secondaires.
+ui-options-adaptive-texture-loading = Chargement adaptatif des textures
+ui-options-adaptive-texture-loading-auto = Automatique
+ui-options-adaptive-texture-loading-hint = Pour limiter les saccades à l’arrivée, en déplacement rapide ou quand beaucoup d’objets se chargent, les nouvelles textures du monde apparaissent d’abord moins détaillées, puis s’affinent. Les HUD et les textures cuites de votre avatar gardent leur netteté. Le mode automatique s’active avec un GPU intégré (hors puces Apple), moins de 2 Go de mémoire vidéo, moins de 8 Go de RAM ou une limite de 512 ou 1024 pixels.
+ui-options-world-texture-priority = Priorité aux textures du décor
+ui-options-world-texture-priority-hint = À taille comparable à l’écran, Aurora charge d’abord les textures du décor. Les textures des autres avatars et de leurs tenues peuvent apparaître plus tard.
 ui-options-textures-meshes-animations-shared-across-regions-objects-per-region = Textures, mesh, animations (partagés entre régions), objets par région, inventaire
 ui-place-details-title = Titre :
 ui-contacts-titles = Titres
@@ -9548,6 +9561,12 @@ ui-worldmap-adult-events = Événements adultes
 ui-worldmap-grid-coordinates = Coordonnées de la grille
 ui-worldmap-globe = Globe
 ui-worldmap-globe-hint = Afficher la carte en globe à tous les zooms
+ui-worldmap-sectors = Secteurs
+ui-worldmap-sectors-hint = Afficher les zones nommées de la grille, d’après l’atlas communautaire de Veyrn Ashrynthal
+ui-worldmap-sectors-agni-only = Les secteurs ne sont cartographiés que sur la grille principale de Second Life.
+ui-worldmap-scale-km = { $d }{ " km" }
+ui-worldmap-sector-tip = Secteur : { $name }
+ui-worldmap-region-borders = Frontières des régions
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter
 ui-worldmap-keep-place-on-teleport = Garder le lieu après une téléportation
 ui-worldmap-keep-place-on-teleport-help = Après une téléportation, la carte reste sur le lieu affiché au lieu de se placer sur votre nouvelle position.
@@ -16377,6 +16396,10 @@ object-export-saving-textures = { $count ->
     }
 object-export-success = Enregistrement réussi de { $object } dans { $file }.
 object-export-failure = L'exportation de { $object } vers { $file } a échoué.
+object-export-shapes-missing = { $count ->
+    [one] { $count } prim n'a pas pu être exporté.
+   *[other] { $count } prims n'ont pas pu être exportés.
+    }
 object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.

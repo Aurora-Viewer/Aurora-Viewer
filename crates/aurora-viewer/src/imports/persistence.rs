@@ -1313,6 +1313,9 @@ mod tests {
     /// older time.
     #[test]
     fn a_restore_stamps_the_chosen_files_it_reads_before_reading_them() {
+        // A fast reload can already have finished when poll returns.
+        // Complete it here and check the content instead of a transient flag.
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
         let files = Files::new();
         let mut entry = files.entry("material-demo.gltf");
         let custom = files.0.join("custom-roughness.png");
@@ -1357,9 +1360,11 @@ mod tests {
             ..Default::default()
         };
         imports.entries[0].local_live = true;
+        let generation = imports.entries[0].preview_generation;
         imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         assert!(!imports.entries[0].reloading, "nothing changed");
+        assert_eq!(imports.entries[0].preview_generation, generation);
         image::RgbImage::from_pixel(4, 4, image::Rgb([10; 3]))
             .save(&custom)
             .expect("replaced");
@@ -1371,7 +1376,15 @@ mod tests {
             .expect("time");
         imports.tx.send(Worker::Watch(id, local::stamp(&paths))).expect("send");
         imports.poll(&ctx, &jobs, &world, &Default::default());
-        assert!(imports.entries[0].reloading, "the replacement, older in time, reloads");
+        let entry = &imports.entries[0];
+        assert!(!entry.reloading);
+        let Some(Source::Material { images, .. }) = &entry.source else {
+            panic!("expected the reloaded material")
+        };
+        let pixels = &images[2].as_ref().expect("reloaded roughness").pixels;
+        assert_eq!((pixels.width, pixels.height), (4, 4), "the replacement, older in time, reloads");
+        let replacement = local::stamp(std::slice::from_ref(&custom));
+        assert!(entry.watch.as_ref().expect("watched").stamp.contains(&replacement[0]));
     }
 
     #[test]
