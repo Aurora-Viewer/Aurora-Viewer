@@ -890,13 +890,15 @@ impl LandUi {
             ui.horizontal_top(|ui| {
                 ui.allocate_ui_with_layout(Vec2::new(140.0, height), egui::Layout::top_down(egui::Align::Min), |ui| {
                     ui.set_width(140.0);
-                    egui::ScrollArea::vertical().id_salt("land_navigation").show(ui, |ui| {
-                        for tab in tabs {
-                            if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
-                                self.tab = tab;
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("land_navigation")
+                        .show(ui, |ui| {
+                            for tab in tabs {
+                                if widgets::navigation(ui, p, tab.icon(), tab.label(), self.tab == tab).clicked() {
+                                    self.tab = tab;
+                                }
                             }
-                        }
-                    });
+                        });
                 });
                 widgets::divider(ui, p);
                 ui.vertical(|ui| {
@@ -1162,7 +1164,7 @@ fn pane(
     // the tabs made of rows scroll when the window is small; the
     // others size their lists to the height left
     let scroll = |ui: &mut egui::Ui, body: &mut dyn FnMut(&mut egui::Ui)| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("about_land_body")
             .auto_shrink([false, false])
             .show(ui, |ui| {

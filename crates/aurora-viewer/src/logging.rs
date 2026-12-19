@@ -707,6 +707,16 @@ pub fn init() {
             log::error!("GPU recovery: wgpu failed dropping the lost renderer, taken: {info}");
             return;
         }
+        // a driver refusing a device asked to keep its fault report:
+        // taken as a refused open by `refusal_as_error` (aurora-render
+        // gpu_diagnostics), which opens it again without; any other panic
+        // there is reported
+        if aurora_render::gpu_diagnostics::in_guarded_open()
+            && info.payload_as_str().is_some_and(aurora_render::gpu_diagnostics::is_refusal_panic)
+        {
+            log::warn!("GPU device refused: {info}");
+            return;
+        }
         // egui-wgpu's interface upload on a device lost since the frame's
         // checks: taken as the loss, the frame goes without its interface
         // (aurora-render device_lost.rs `ui_upload_guarded`, #3844)

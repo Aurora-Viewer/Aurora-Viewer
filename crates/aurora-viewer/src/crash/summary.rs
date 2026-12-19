@@ -297,6 +297,20 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
             rows.push(("Open files at the loss", open));
         }
     }
+    // the driver's own report of the loss (aurora-render gpu_diagnostics),
+    // rebuilt from its numbers: its addresses and texts stay on the PC
+    if let Some(fault) = aurora_render::gpu_diagnostics::Report::decode_public(&text(super::GPU_FAULT))
+        && (fault.after_loss() || device_lost_in(&tail) || dir.join("gpu-lost.txt").exists())
+    {
+        rows.push(("Driver fault report", fault.text_at_known_loss()));
+        // the pass the GPU stopped in, where the markers were on
+        // (AURORA_GPU_MARKERS=1): a word of a fixed list; at the first
+        // loss of the session, as the driver's report (the GPU work row's
+        // can be a later one)
+        if let Some(pass) = fault.pass_text_at_known_loss() {
+            rows.push(("GPU pass at the first loss", pass));
+        }
+    }
     let has_gpu_trouble = dir.join("gpu-lost.txt").exists()
         || dir.join("gpu-stall.txt").exists()
         || !stall.is_empty()
@@ -357,6 +371,9 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
     }
     if let Some(recoveries) = gpu_recoveries(&text("gpu-recoveries.txt"), record.started_unix) {
         rows.push(("GPU recoveries", recoveries));
+    }
+    if let Some(failed) = gpu_restart_failures(&text("gpu-restart-failed.txt"), record.started_unix) {
+        rows.push(("Renderer restarts that failed", failed));
     }
     // A row only when it has something to say: the hooks seen, the layers
     // listed, a runtime loaded. The snapshot at the loss is written on a
@@ -758,6 +775,67 @@ fn gpu_recoveries(text: &str, started_unix: u64) -> Option<String> {
         .collect();
     let more = if recoveries.len() > shown.len() { ", …" } else { "" };
     Some(format!("{}: {}{more}", recoveries.len(), shown.join(", ")))
+}
+
+/// The starts of a new renderer that failed, after a GPU device loss or
+/// without the VR runtime (`gpu-restart-failed.txt`: `<unix> <word>
+/// again|end` a line, `RestartFailure`; `<unix> retry` when the start after
+/// an `again` began), as numbers and fixed words: how many, how many of them
+/// ended the recovery (the viewer closes), and for the first ones when in
+/// the session, why, and how it went on: the viewer gave up, the renderer
+/// was started again, or the session ended in the wait before that start.
+/// A line of any other shape is left out. None without any.
+fn gpu_restart_failures(text: &str, started_unix: u64) -> Option<String> {
+    /// How a failed start went on.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Next {
+        GaveUp,
+        /// `again`, and no `retry` line after it yet.
+        Planned,
+        Retried,
+    }
+    let mut failures: Vec<(u64, &'static str, Next)> = Vec::new();
+    for line in text.lines() {
+        let mut parts = line.split(' ');
+        let (Some(Ok(unix)), Some(word), then, None) = (parts.next().map(str::parse::<u64>), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let next = match (word, then) {
+            // the start after the last failure began
+            ("retry", None) => {
+                if let Some(last) = failures.last_mut().filter(|last| last.2 == Next::Planned) {
+                    last.2 = Next::Retried;
+                }
+                continue;
+            }
+            (_, Some("end")) => Next::GaveUp,
+            (_, Some("again")) => Next::Planned,
+            _ => continue,
+        };
+        let Some(why) = super::RestartFailure::ALL.into_iter().find(|why| why.word() == word) else {
+            continue;
+        };
+        failures.push((unix.saturating_sub(started_unix), why.text(), next));
+    }
+    if failures.is_empty() {
+        return None;
+    }
+    let ended = failures.iter().filter(|failure| failure.2 == Next::GaveUp).count();
+    let shown: Vec<String> = failures
+        .iter()
+        .take(5)
+        .map(|(at, why, next)| {
+            let next = match next {
+                Next::GaveUp => "gave up",
+                Next::Retried => "started again",
+                Next::Planned => "the session ended before the next start",
+            };
+            format!("at {at} s, {why}, {next}")
+        })
+        .collect();
+    let more = if failures.len() > shown.len() { ", …" } else { "" };
+    Some(format!("{} ({ended} gave up): {}{more}", failures.len(), shown.join("; ")))
 }
 
 /// The keys of `alive.txt` published, with their labels.
@@ -2704,6 +2782,76 @@ mod tests {
     const FREEZE: &str = "Freeze: no answer for 20 s\nThread: main\nNative stack (modules):\n00: ntdll+0x9d0e4\n01: aurora_viewer+0x5000\nModules:\nntdll id=0123456789ABCDEF0123456789ABCDEF1 code=1234ABCD1f8000\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\nThread: aurora-render\nNative stack (modules):\n00: nvoglv64+0x9abc\n01: aurora_viewer+0x7000\nModules:\nnvoglv64 code=65000000200000\naurora_viewer id=FEDCBA9876543210FEDCBA98765432101 code=6700000Ac5e0000\nThread: Private Name\nNative stack (modules):\n00: secret+0x1\n";
 
     #[test]
+    fn failed_restarts_are_named_by_fixed_words_and_nothing_else() {
+        assert_eq!(gpu_restart_failures("", 1000), None);
+        // a first start that failed and a second that worked: nothing gave up
+        assert_eq!(
+            gpu_restart_failures("1310 panicked again\n1312 retry\n", 1000).as_deref(),
+            Some("1 (0 gave up): at 310 s, the renderer's start panicked on the new device, started again")
+        );
+        // the session ended in the wait before the second start: the report
+        // does not say that start was made
+        assert_eq!(
+            gpu_restart_failures("1310 panicked again\n", 1000).as_deref(),
+            Some("1 (0 gave up): at 310 s, the renderer's start panicked on the new device, the session ended before the next start")
+        );
+        // a retry line marks the failure before it only, and none alone
+        assert_eq!(gpu_restart_failures("1312 retry\n", 1000), None);
+        assert_eq!(
+            gpu_restart_failures("1310 window end\n1312 retry\n1320 retry now\n", 1000).as_deref(),
+            Some("1 (1 gave up): at 310 s, no new window, gave up")
+        );
+        // both starts failed: the recovery gave up
+        assert_eq!(
+            gpu_restart_failures("1310 device-lost again\n1312 retry\n1312 panicked end\n", 1000).as_deref(),
+            Some(
+                "2 (1 gave up): at 310 s, the new device was lost while the renderer started, started again; at 312 s, the renderer's start panicked on the new device, gave up"
+            )
+        );
+        // a line that is not a time, one of the words and how it went on is
+        // left out: no free text reaches the report
+        assert_eq!(
+            gpu_restart_failures(
+                "1310 C:\\Users\\someone end\nsoon window end\n1400 device refused by NVIDIA\n1450 window\n1460 window end PRIVATE\n1500 memory-full end\n",
+                1000
+            )
+            .as_deref(),
+            Some("1 (1 gave up): at 500 s, video memory full, gave up")
+        );
+        // every word the viewer writes is read back
+        for why in super::super::RestartFailure::ALL {
+            let row = gpu_restart_failures(&format!("1001 {} end\n", why.word()), 1000);
+            assert_eq!(row, Some(format!("1 (1 gave up): at 1 s, {}, gave up", why.text())), "{why:?}");
+        }
+        let many = "1001 window end\n".repeat(7);
+        assert!(gpu_restart_failures(&many, 1000).is_some_and(|s| s.starts_with("7 (7 gave up): ") && s.ends_with(", …")));
+    }
+
+    /// The row is in the report of a session whose recovery gave up, and
+    /// absent from one with no failed start.
+    #[test]
+    fn a_recovery_that_gave_up_is_a_row_of_its_report() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        assert!(!build(&record, &dir).body.contains("Renderer restarts that failed"));
+        std::fs::write(
+            dir.join("gpu-restart-failed.txt"),
+            format!(
+                "{0} panicked again\n{1} retry\n{1} panicked end\n",
+                record.started_unix + 40,
+                record.started_unix + 42
+            ),
+        )
+        .unwrap();
+        let body = build(&record, &dir).body;
+        assert!(
+            body.contains("| Renderer restarts that failed | 2 (1 gave up): at 40 s, the renderer's start panicked on the new device, started again; at 42 s, the renderer's start panicked on the new device, gave up |"),
+            "{body}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn recoveries_are_counted_with_when_and_how_and_nothing_else() {
         assert_eq!(gpu_recoveries("", 1000), None);
         assert_eq!(
@@ -3862,6 +4010,90 @@ mod tests {
         std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
         let body = build_at(&record, &dir, Some(10)).body;
         assert!(body.contains("| GPU errors | none in the retained session log |"), "{body}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_driver_fault_report_publishes_fixed_words_and_never_its_private_file() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\n").unwrap();
+        // asked for, no loss: another crash shows no row
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0 0\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("Driver fault report"));
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 6 2 1 10 1\n").unwrap();
+        std::fs::write(
+            dir.join("gpu-device-fault-private.txt"),
+            "description: private-driver-text\naddress: WRITE_INVALID 0x12345678\n",
+        )
+        .unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| Driver fault report | read: 2 addresses (write-invalid, instruction pointer), 1 vendor record |"),
+            "{body}"
+        );
+        assert!(!body.contains("private-driver-text") && !body.contains("0x12345678"), "{body}");
+        // a file that is not the numbers gives no row
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 private-driver-text\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("Driver fault report"));
+        // not offered, and the device lost: said so
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 0 0 0 0 0 0 0\n").unwrap();
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
+        // asked for, its write at the loss failed: never "no loss" beside one
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 9 0 0 0 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| Driver fault report | asked for; not saved at the loss |"),
+            "{body}"
+        );
+        // not asked for, lost, the loss line out of the tail and no
+        // gpu-lost.txt: the report's own flag keeps the row
+        std::fs::remove_file(dir.join("gpu-lost.txt")).unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 0 1 0 0 0 1\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| Driver fault report | offered by the driver, not asked for |"),
+            "{body}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_gpu_pass_row_is_there_only_with_the_markers_on_and_a_loss() {
+        let (dir, record) = session();
+        std::fs::write(dir.join("alive.txt"), "tick=1098\nscreen=world\n").unwrap();
+        // on, no loss: another crash shows neither row
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 9 0 0 0 0 3 0\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at the first loss"));
+        // read after a loss: the pass and its token
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 3 0 0 0 1 8 6\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| GPU pass at the first loss | the ray-traced passes [ray-traced] |"),
+            "{body}"
+        );
+        // the markers alone, the fault report not offered
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 0 0 0 0 0 0 1 9 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(body.contains("| Driver fault report | not offered by the driver |"), "{body}");
+        assert!(
+            body.contains(
+                "| GPU pass at the first loss | after the frame's last pass, or at the next frame's start (the markers cannot tell which) |"
+            ),
+            "{body}"
+        );
+        // off (the version before the markers too): no row, even at a loss
+        std::fs::write(dir.join("gpu-lost.txt"), "").unwrap();
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f1 1 1 3 0 0 0 1\n").unwrap();
+        assert!(!build_at(&record, &dir, Some(10)).body.contains("GPU pass at the first loss"));
+        // on, its write at the loss failed: never "no loss" beside one
+        std::fs::write(dir.join(super::super::GPU_FAULT), "f2 1 1 9 0 0 0 0 3 0\n").unwrap();
+        let body = build_at(&record, &dir, Some(10)).body;
+        assert!(
+            body.contains("| GPU pass at the first loss | on; not saved at the loss |"),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -45,6 +45,32 @@ pub struct ProfileGroup {
     pub insignia: Uuid,
 }
 
+/// AvatarGroupsReply as the event queue carries it: the avatar and its groups.
+/// OpenSim sends this reply through the event queue only
+/// (LLClientView.SendAvatarGroupsReply), where Second Life sends the UDP
+/// message; the fields are the template's, read as
+/// LLAvatarPropertiesProcessor::processAvatarGroupsReply reads them
+/// (indra/newview/llavatarpropertiesprocessor.cpp). None without an avatar id
+/// or without a group list: only a list that is there, even empty, may
+/// replace the groups known.
+pub fn parse_avatar_groups(body: &Llsd) -> Option<(Uuid, Vec<ProfileGroup>)> {
+    let avatar = body["AgentData"][0]["AvatarID"].as_uuid();
+    if avatar.is_nil() || !matches!(body["GroupData"], Llsd::Array(_)) {
+        return None;
+    }
+    let groups = body["GroupData"]
+        .as_array()
+        .iter()
+        .filter(|g| !g["GroupID"].as_uuid().is_nil())
+        .map(|g| ProfileGroup {
+            id: g["GroupID"].as_uuid(),
+            name: g["GroupName"].as_str().to_owned(),
+            insignia: g["GroupInsigniaID"].as_uuid(),
+        })
+        .collect();
+    Some((avatar, groups))
+}
+
 /// Everything a profile shows (LLAvatarData).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct AvatarProfile {
@@ -455,6 +481,48 @@ mod tests {
         assert_eq!(p.caption_text, "El Jefe!");
         // reply about someone else
         assert!(parse_agent_profile(Uuid::from_u128(8), &v).is_none());
+    }
+
+    /// OpenSim's AvatarGroupsReply (event queue): an empty list still names
+    /// the avatar, so that the groups known are cleared.
+    #[test]
+    fn avatar_groups_from_the_event_queue() {
+        let (avatar, group, insignia) = (Uuid::from_u128(7), Uuid::from_u128(9), Uuid::from_u128(11));
+        let agent = || {
+            Llsd::Array(vec![llsd_map! {
+                "AgentID" => Llsd::Uuid(Uuid::from_u128(1)),
+                "AvatarID" => Llsd::Uuid(avatar)
+            }])
+        };
+        let body = llsd_map! {
+            "AgentData" => agent(),
+            "GroupData" => Llsd::Array(vec![
+                llsd_map! {
+                    "GroupTitle" => "Member",
+                    "GroupID" => Llsd::Uuid(group),
+                    "GroupName" => "Loups",
+                    "GroupInsigniaID" => Llsd::Uuid(insignia)
+                },
+                llsd_map! { "GroupID" => Llsd::Uuid(Uuid::nil()), "GroupName" => "" },
+            ])
+        };
+        let (who, groups) = parse_avatar_groups(&body).expect("an avatar");
+        assert_eq!(who, avatar);
+        assert_eq!(
+            groups,
+            vec![ProfileGroup {
+                id: group,
+                name: "Loups".into(),
+                insignia
+            }]
+        );
+
+        let none = llsd_map! { "AgentData" => agent(), "GroupData" => Llsd::Array(Vec::new()) };
+        assert_eq!(parse_avatar_groups(&none), Some((avatar, Vec::new())));
+        assert_eq!(parse_avatar_groups(&llsd_map! { "GroupData" => Llsd::Array(Vec::new()) }), None);
+        // no list, or one that is not a list: not an empty one
+        assert_eq!(parse_avatar_groups(&llsd_map! { "AgentData" => agent() }), None);
+        assert_eq!(parse_avatar_groups(&llsd_map! { "AgentData" => agent(), "GroupData" => "" }), None);
     }
 
     #[test]

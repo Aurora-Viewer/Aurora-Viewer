@@ -135,6 +135,7 @@ pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
+mod tangent_cache;
 pub mod tangents;
 mod terrain_surface;
 pub mod texture_budget;
@@ -1877,6 +1878,18 @@ const NO_MATERIAL_MASK_CUTOFF: f32 = 0.33;
 /// lldrawpooltree.cpp).
 const PLANT_MASK_CUTOFF: f32 = 0.5;
 
+/// The record face `te_index` of an object had, taken out of `had` (its
+/// faces' (face, record) before they are built again): a face keeps its
+/// record through a change of its material or of its geometry. The records
+/// are handed out again last freed first, so freed and allocated anew the
+/// faces of an object swapped theirs at each change: a script recolouring a
+/// prim several times a second then made the ray tracer, which follows a
+/// still face by its record, shade each face with another's material every
+/// other change (the reflections of such an object flashed).
+fn kept_record(had: &mut Vec<(u8, u32)>, te_index: u8) -> Option<u32> {
+    had.iter().position(|(te, _)| *te == te_index).map(|at| had.swap_remove(at).1)
+}
+
 fn te_record_base(model: Mat4, f: &TextureFace) -> DrawRecord {
     let shiny = f.shiny();
     let roughness = match shiny {
@@ -2546,6 +2559,23 @@ impl Scene {
         matches!(self.geoms.get(key).map(|e| &e.state), Some(GeomState::Failed))
     }
 
+    /// A second job can fail after the first one was uploaded (geom_drawn).
+    /// Keep its live arena ranges and the corresponding picking geometry.
+    fn geometry_failed(&mut self, key: GeomKey) {
+        if let GeomKey::Mesh { id, lod, alt } = key {
+            self.meshes.on_geometry_done(&id, lod, alt);
+        }
+        if let Some(e) = self.geoms.get_mut(&key)
+            && matches!(e.state, GeomState::Pending)
+        {
+            e.state = GeomState::Failed;
+            self.geom_pending = self.geom_pending.saturating_sub(1);
+            // An object waiting for this fallback may already have a
+            // different level available. Reconsider it on the next round.
+            self.sets.geometry_changed(sync_plan::wait_token(&key));
+        }
+    }
+
     fn geom_ref(&mut self, key: GeomKey) {
         if let Some(e) = self.geoms.get_mut(&key) {
             e.refs += 1;
@@ -2933,16 +2963,7 @@ impl Scene {
                     }
                     self.finish_geometry(renderer, key, geom, area)
                 }
-                JobResult::GeometryFailed { key } => {
-                    if let GeomKey::Mesh { id, lod, alt } = key {
-                        self.meshes.on_geometry_done(&id, lod, alt);
-                    }
-                    if let Some(e) = self.geoms.get_mut(&key)
-                        && matches!(std::mem::replace(&mut e.state, GeomState::Failed), GeomState::Pending)
-                    {
-                        self.geom_pending = self.geom_pending.saturating_sub(1);
-                    }
-                }
+                JobResult::GeometryFailed { key } => self.geometry_failed(key),
                 JobResult::GeometrySame { key } => self.geometry_same(key),
                 JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
@@ -5186,9 +5207,21 @@ impl Scene {
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        // release previous records/textures
+        // release previous textures; a face built again keeps the record it
+        // had (`kept_record`), those no longer drawn free theirs below
         let mut g = std::mem::take(&mut self.gpu[idx]);
-        self.drop_faces(renderer, idx, &mut g);
+        self.ignored_draws.remove(&idx);
+        let mut had: Vec<(u8, u32)> = Vec::with_capacity(g.faces.len());
+        for f in g.faces.drain(..) {
+            self.slot_users.remove(&(f.base_slot, idx as u32));
+            had.push((f.te_index, f.record));
+        }
+        if aurora_render::ab_records_off() {
+            // (`AURORA_RT_AB=records`: freed first, as they were)
+            for (_, record) in had.drain(..) {
+                renderer.records.free(record);
+            }
+        }
         let old_tex: Vec<Uuid> = std::mem::take(&mut g.tex_ids);
         g.material_ids.clear();
         let wearer = Self::wearer_avatar(world, idx);
@@ -5215,29 +5248,42 @@ impl Scene {
         let plant = plants::plant_face(o);
         let visible = world.rlva_object_visible(idx);
         g.rlva_hidden = !visible;
-        for (fi, face) in geom.faces.iter().enumerate() {
+        let shows_invisible = self.debug_alpha.is_some() || self.pass_view || self.beacon_highlights.contains(&idx) || selected_object;
+        // What face `fi` is drawn with: its texture face, its material and
+        // whether it is fully transparent (then drawn for a tool only).
+        // None for a face not drawn: an object RLVa hides, or a fully
+        // transparent face (LL registers it as PASS_ALPHA_INVISIBLE, never
+        // drawn, and its glow is not drawn either).
+        let look = |fi: usize| {
             if !visible {
-                continue;
+                return None;
             }
-            let Some(alloc) = face else {
-                continue;
-            };
             let tf = plant.unwrap_or_else(|| o.visual_texture_face(fi));
             let mat_id = o.visual_material(fi).filter(|_| plant.is_none());
             // a glTF material ignores the texture entry's color: its own base
             // color alpha decides, in `classify`
             let invisible = tf.color[3] < 0.004 && mat_id.is_none();
-            if invisible
-                && self.debug_alpha.is_none()
-                && !self.pass_view
-                && !self.beacon_highlights.contains(&idx)
-                && !selected_object
-                && selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) == 0
-            {
-                // fully transparent face: LL registers it as PASS_ALPHA_INVISIBLE,
-                // never drawn, and its glow is not drawn either
-                continue;
+            let shown = !invisible || shows_invisible || selected_faces & 1u64.checked_shl(fi as u32).unwrap_or(0) != 0;
+            shown.then_some((tf, mat_id, invisible))
+        };
+        // the faces no longer drawn free their records before any is handed
+        // out: a face drawn for the first time in the same change takes one
+        // of those slots (a new slot is not drawable while the records'
+        // buffer cannot grow)
+        had.retain(|&(te, record)| {
+            let drawn = geom.faces.get(te as usize).is_some_and(Option::is_some) && look(te as usize).is_some();
+            if !drawn {
+                renderer.records.free(record);
             }
+            drawn
+        });
+        for (fi, face) in geom.faces.iter().enumerate() {
+            let Some(alloc) = face else {
+                continue;
+            };
+            let Some((tf, mat_id, invisible)) = look(fi) else {
+                continue;
+            };
             let mut rec = te_record_base(model, &tf);
             if plant.is_some() {
                 rec.params[3] = PLANT_MASK_CUTOFF;
@@ -5504,7 +5550,10 @@ impl Scene {
                     && matches!(legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND)),
             );
             rec.set_anchor(anchor.map(|a| a.matrix));
-            let record = if let Some(count) = prepared_joints {
+            let record = if let Some(record) = kept_record(&mut had, fi as u8) {
+                renderer.records.renew(record, rec, prepared_joints);
+                record
+            } else if let Some(count) = prepared_joints {
                 renderer.records.alloc_rigged(rec, count)
             } else {
                 renderer.records.alloc(rec)
@@ -5538,6 +5587,10 @@ impl Scene {
                 layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
                 first_person_hidden: false,
             });
+        }
+        // (a record no face took back)
+        for (_, record) in had {
+            renderer.records.free(record);
         }
         for t in old_tex {
             self.textures.release(&t);
@@ -7366,8 +7419,6 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
-        // (after the visit: what was asked for at this frame counts)
-        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -7375,6 +7426,8 @@ impl Scene {
         // (what arrived is counted by note_material_changes)
         self.legacy_mats.update(net.runtime(), &net.caps_http());
         self.note_material_changes();
+        // All the asset streamers get first use of the job pool.
+        self.hold_generated_levels(Instant::now(), || renderer.settings_applied());
         let t = self.parts.lap(Part::Assets, t);
         let dirty = self.skin_binds.take_dirty();
         renderer.set_skin_binds(self.skin_binds.list(), &dirty);
@@ -7597,14 +7650,18 @@ impl Scene {
             let (target, ahead) = world.look_at.gaze_of(owner, world.agent_id);
             let photo_look = world.look_at.photo.at(owner, world.agent_id).is_some();
             use crate::world::lookat::Gaze;
+            // (mode, target): 0 follows the target (None: straight ahead),
+            // 1 cleared: the head motion stops, the eyes keep their point,
+            // 2 ahead: the head motion stops too, the eyes come back ahead
             let look = match crate::world::lookat::gaze(target, ahead) {
-                Gaze::Unknown | Gaze::Ahead => Some((false, None)),
-                Gaze::Cleared => Some((true, None)),
+                Gaze::Unknown => Some((0, None)),
+                Gaze::Ahead => Some((2, None)),
+                Gaze::Cleared => Some((1, None)),
                 Gaze::At(t) => match (self.look_target_pos(world, owner, &t, now), self.head_world(world, &owner, now)) {
                     (Some(tp), Some(head)) => {
                         let rot = Self::object_transform(world, idx, now, 0).map(|x| x.1).unwrap_or(Quat::IDENTITY);
                         let d = rot.inverse() * (tp - head);
-                        d.is_finite().then_some((false, Some(d)))
+                        d.is_finite().then_some((0, Some(d)))
                     }
                     _ => None,
                 },
@@ -7684,16 +7741,20 @@ impl Scene {
                 None
             };
             match look {
-                Some((true, _)) => motions.look_cleared = true,
-                Some((false, None)) => {
+                Some((1, _)) => motions.look_cleared = true,
+                Some((2, _)) => {
+                    motions.look_cleared = true;
+                    motions.look = None;
+                }
+                Some((0, None)) => {
                     motions.look_cleared = false;
                     motions.look = None;
                 }
-                Some((false, Some(d))) => {
+                Some((_, Some(d))) => {
                     motions.look_cleared = false;
                     motions.look = Some(d);
                 }
-                None => {}
+                Some(_) | None => {}
             }
             let anims = &mut self.anims;
             if motions.control {
@@ -9113,6 +9174,24 @@ mod tests {
     }
 
     #[test]
+    fn a_face_built_again_keeps_the_record_it_had() {
+        // the two faces of an object, in the records 7 and 9
+        let mut had = vec![(0u8, 7u32), (1, 9)];
+        // built again in their order, each takes its own back (handed out
+        // again from the free list, they came back swapped)
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(kept_record(&mut had, 1), Some(9));
+        assert!(had.is_empty());
+        // a face not drawn any more leaves its record to be freed, and a
+        // face drawn for the first time has none
+        let mut had = vec![(0u8, 7u32), (1, 9), (3, 4)];
+        assert_eq!(kept_record(&mut had, 3), Some(4));
+        assert_eq!(kept_record(&mut had, 2), None);
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(had, vec![(1, 9)]);
+    }
+
+    #[test]
     fn saved_material_local_maps_rebuild_the_object_after_local_slot_restoration() {
         let avatars = Arc::new(AvatarLibrary::load());
         let mut world = World::new(avatars.clone());
@@ -9174,10 +9253,19 @@ mod tests {
         // a first arrival is uploaded: nothing there, or still pending
         // (asked for again after `geom_gc` collected it), or failed before
         assert!(!scene.geom_drawn(&key));
-        for state in [GeomState::Pending, GeomState::Failed] {
-            scene.geom_insert(key, state);
-            assert!(!scene.geom_drawn(&key));
-        }
+        scene.geom_insert(GeomKey::Tree { species: 2, lod: 1 }, GeomState::Pending);
+        let other_pending = scene.geom_pending;
+        scene.geometry_failed(key);
+        assert!(!scene.geoms.contains_key(&key));
+        scene.geom_insert(key, GeomState::Pending);
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending + 1);
+        scene.geometry_failed(key);
+        assert!(scene.geom_failed(&key));
+        assert!(!scene.geom_drawn(&key));
+        assert_eq!(scene.geom_pending, other_pending);
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         // the second job's copy is dropped: the objects bound to the first
         // one draw from its arena ranges, which must stay theirs
         let drawn = MeshAlloc {
@@ -9197,7 +9285,11 @@ mod tests {
             })),
         );
         assert!(scene.geom_drawn(&key));
+        let ready = scene.geom_ready(&key).unwrap();
+        scene.geometry_failed(key);
+        assert_eq!(scene.geom_pending, other_pending);
         let kept = scene.geom_ready(&key).expect("the geometry drawn stays");
+        assert!(Arc::ptr_eq(&ready, &kept));
         assert_eq!(kept.faces, vec![Some(drawn)]);
     }
 

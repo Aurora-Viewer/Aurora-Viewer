@@ -2546,6 +2546,8 @@ ui-context-multi-add-friends = フレンドに追加
 ui-context-multi-remove-friends = フレンドから削除
 ui-context-multi-im = グループ会話
 ui-context-multi-render-settings = 描画設定
+ui-context-online-status-visible-to-selected-friends = 選択したフレンドにオンライン状況を表示
+ui-context-invisible-to-all-friends = すべてのフレンドに非表示
 ui-call-in-progress = 通話中
 ui-call-ringing = 着信：頭の下の帯で応答してください
 ui-call-volume-of = { $name }の音量
@@ -4760,6 +4762,22 @@ ui-options-high-contrast-help = 視力が弱い方向け：スキンの色の代
 ui-options-high-contrast-skin = ハイコントラストが有効な間（アクセシビリティ）は、スキンの色を置き換えます。
 ui-options-disable-glass = ガラス効果を無効にする
 ui-options-disable-glass-help = ウィンドウ、バー、メニュー、ダイアログを不透明にし、背後のワールドをぼかしません。ハイコントラストではすでに無効です。
+ui-options-scrolling = スクロール
+ui-options-scroll-bar-width = スクロールバーの幅
+ui-options-scroll-bar-width-help = すべてのスクロールバーの幅です。「特大」は２４ポイントで、アクセシビリティのガイドラインが求めるターゲットサイズです。
+ui-options-scroll-bar-standard = 標準
+ui-options-scroll-bar-wide = 広い
+ui-options-scroll-bar-extra-wide = 特大
+ui-options-scroll-bar-visible = 見やすいスクロールバー
+ui-options-scroll-bar-visible-help = くぼんだトラックの上に、つまみ線の付いた明るいハンドルを表示します。長さは最低４０ポイントです。ポインターを合わせたりドラッグしたりすると、バーの幅いっぱいに広がります。
+ui-options-scroll-bar-arrows = 両端の矢印ボタン
+ui-options-scroll-bar-arrows-help = すべてのスクロールバーの両端にボタンを表示し、１クリックで１行ずつ移動します。押し続けると移動し続けます。
+ui-options-scroll-fine-drag = Shiftで微調整
+ui-options-scroll-fine-drag-help = スクロールバーのハンドルをドラッグ中にShiftを押し続けると、４分の１の速さで移動します。長いリストでも１ピクセルにつき１行を超えません。Shiftを離すと、ハンドルの位置から続けて操作できます。
+ui-options-scroll-track-pages = トラックのクリックで１ページ移動
+ui-options-scroll-track-pages-help = ハンドルの横をクリックすると、その方向に１ページ移動し、押し続けると移動し続けます。オフの場合は、クリックした位置へハンドルが移動します。
+ui-options-scroll-autoscroll = 中クリックで自動スクロール
+ui-options-scroll-autoscroll-help = リストの中でマウスの中ボタンを押してからマウスを上下に動かすと、その方向へスクロールします。離れるほど速くなります。クリックすると、次のクリック、Esc、ホイール操作、またはポインターが別のウィンドウに移るまでスクロールを続けます。押し続けた場合は離すと止まります。
 ui-options-interface-colors = インターフェースの色
 ui-options-opacity = 不透明度
 ui-options-opacity-help = ウィンドウとバーの背景がワールドを隠す度合いです。文字と画像はそのまま表示されます。
@@ -6981,7 +6999,7 @@ ui-options-private-edit-beam = 編集ビームを非表示にする
 ui-options-private-edit-beam-help = オブジェクトの編集やつかみ操作中のビームを、自分の画面でも他の人の画面でも完全に非表示にし、送信もしません。選択対象のヒントやアイテムの受け渡し・ドロップ時のビームには影響しません。
 ui-options-private-look-at-help = 他の人からは、見ている場所ではなく正面を見ているように見えます
 ui-options-private-local-look-at = 自分にも含め、注視先を一切送信しない
-ui-options-private-local-look-at-help = 自分の画面でも、アバターの頭と目は見ているものではなく正面を向きます。上の設定と組み合わせると、何も送信されません
+ui-options-no-look-at-target-help = 自分の画面でも、アバターの目は見ているものではなく正面を向き、頭は視線を追わなくなります（ポーズの首の曲がりが再び見えます）。上の設定と組み合わせると、何も送信されません
 ui-options-limit-look-at-distance = 頭部からの距離を制限
 ui-options-head-follows-mouse = 頭がマウスを追う
 ui-options-head-vertical-range = 垂直方向の範囲
@@ -9280,6 +9298,8 @@ ui-display-name-your-display-name-must-contain-characters-other-than-punctuation
 ui-display-name-your-name-is-not-yet-known = 名前はまだわかりません…
 ui-contacts-do-you-want-to-revoke-s-edit-permissions = { $value0 }{ "の編集権限を取り消してもよろしいですか？" }
 ui-contacts-do-you-want-to-remove-multiple-residents-from-your = 複数の住人をフレンドリストから削除してもよろしいですか？
+ui-contacts-grant-modify-rights-selected = 修正の権限を与えると、他の住人があなたのSecond Lifeのオブジェクトを変更、削除、または取得できるようになります。権限を与える前によく考えてください。{ "\u000A" }本当に選択した住人に修正の権限を与えますか？
+ui-contacts-revoke-modify-rights-selected = 選択した住人の修正の権限を取り消してもよろしいですか？
 ui-contacts-do-you-want-to-remove-from-your-friends-list = { $value0 }{ "をフレンドリストから削除しますか？" }
 ui-places-do-you-really-want-to-clear-your-teleport-history = 本当にテレポートの履歴を消去しますか？
 ui-context-do-you-really-want-to-teleport-to = { "本当に" }{ $region }{ "にテレポートしてもよろしいですか？" }
@@ -15374,15 +15394,12 @@ blender-live-title = LiveMesh
 blender-live-invalid-source = ライブオブジェクトの識別子が無効か、重複しています。
 blender-live-connection = 接続
 blender-live-objects = オブジェクト
-blender-live-plugins = プラグイン
-blender-shape-send = 自分のシェイプでスケルトンを追加
 livemesh-import-connect = インポートのＬｏＤを準備するには、プラグイン0.11.0以降のBlender、またはプラグイン0.2.0以降のMayaを接続してください。
 livemesh-import-preparing = BlenderまたはMayaでオブジェクトとそのＬｏＤを準備しています…
 livemesh-import-ready = ＬｏＤを受信しました。インポーターで準備完了です。
 livemesh-import-failed = インポートの準備に失敗しました：{ $error }
 livemesh-import-timeout = BlenderまたはMayaがインポートの準備を完了しませんでした。接続を確認し（Blenderではオブジェクトモードにして）再試行してください。
 import-preview-bend = 曲げのテスト（度）
-blender-shape-apply = 選択したスケルトンに自分のシェイプを適用
 livemesh-shape-apply-tooltip = 修正の権限を確認してから、BlenderまたはMayaで選択したスケルトンとバインドされたメッシュを調整します（MayaStarのリグはMayaStarで）。Second Life互換のローカルのスケルトンを選択してください。
 livemesh-shape-update-apply = Blenderのプラグインを0.10.0以降に、またはMayaのプラグインを0.4.0以降に更新してから、再接続してください。
 livemesh-shape-applied = 選択したスケルトンにシェイプを適用しました。
@@ -15398,9 +15415,7 @@ livemesh-shape-success = シェイプを新しいリグ付きの参照ボディ�
 blender-shape-failed = シェイプの転送に失敗しました：{ $error }
 blender-shape-invalid = このシェイプには有効で使用可能なアバターの定義が含まれていません。
 blender-shape-too-large = このシェイプは8 MiBの転送上限を超えています。
-blender-live-bundled-version = Auroraライブメッシュ{ $version }
 blender-live-detect = Blenderを検索
-blender-live-choose-blender = Blenderにインストール…
 blender-live-checking = 選択したBlenderを確認しています…
 blender-live-choosing = Blenderの実行ファイルを選択してください…
 blender-live-choose-executable = プラグインをインストールするBlenderの実行ファイルを選択
@@ -15425,7 +15440,6 @@ blender-live-invalid-executable = Blenderの実行ファイル（Windowsでは b
 blender-live-installer-timeout = Blenderが時間内に完了しませんでした。操作を再試行してください。以前のファイルはインストール中にバックアップされます。
 blender-live-installer-no-report = Blenderはこの操作を完了できませんでした。この実行ファイルが正常に起動するか確認してから、再試行してください。
 blender-live-empty = このプレビューにオブジェクトはありません。
-blender-live-visible = このオブジェクトを自分のアバターに表示
 blender-live-upload = インポート
 blender-live-restore = 削除したオブジェクトを復元
 blender-live-upload-frozen = LiveMeshのスナップショットです。この後のライブ編集はこの下書きを変更しません。新しいスナップショットにはもう一度インポートを使ってください。
@@ -15438,7 +15452,6 @@ blender-live-package-extension = Blender 4.2以降（拡張機能）
 blender-live-package-legacy = Blender 2.93～4.1（従来のアドオン）
 blender-live-addon-saved = プラグインを保存しました。BlenderのプリファレンスでこのZIPをインストールしてください。
 blender-live-addon-error = プラグインを保存できませんでした：{ $error }
-blender-live-maya-version = Maya用Auroraライブメッシュ{ $version }
 blender-live-maya-instructions = ZIPを保存して展開し、install.melをMayaのビューポートにドラッグしてください。AuroraシェルフからLiveMeshを開き、メッシュを追加して「Connect」をクリックします。
 blender-live-save-maya = Mayaのプラグインを保存…
 blender-live-maya-saved = プラグインを保存しました。ZIPを展開し、install.melをMayaのビューポートにドラッグしてください。
@@ -15457,7 +15470,6 @@ blender-live-invalid-weights = ウェイトのない頂点、無効な法線、�
 blender-live-invalid-revision = リビジョンは接続内で増加する必要があります。
 blender-live-port = ポート
 livemesh-plugin-connected = プラグイン接続済み
-blender-live-addon-outdated = Blenderプラグインが古いため接続できません。プラグインタブで更新してから、Blenderを再起動してください。
 livemesh-token-refused = このプレビューのキーを持たないプログラムが接続しようとしました。接続できるのはBlenderまたはMayaのAuroraプラグインだけです。
 livemesh-waiting-plugin = BlenderまたはMayaを待機しています…
 blender-live-stopped = プレビュー無効
@@ -15472,7 +15484,6 @@ blender-live-counts =
         [one] 三角形{ $triangles }個の三角形
        *[other] 三角形{ $triangles }個の三角形
     }
-blender-live-revision = リビジョン{ $revision }
 blender-live-error = プレビュー：{ $error }
 blender-live-no-avatar = アバターはまだ利用できません。表示されてからもう一度送信してください。
 blender-live-instructions = BlenderでAurora LiveMeshをインストールし、メッシュを選択してから、サイドバー › Aurora › Connect to Aurora を開いてください。
@@ -15540,59 +15551,19 @@ blender-object-root = { $name }（ルート）
 blender-object-child = { $name }‐{ $root }にリンク
 blender-object-child-frame = ルートに対する位置と回転：{ $root }
 
-blender-live-linkset-counts =
-    { $objects ->
-        [one] { $objects }個のオブジェクト
-       *[other] { $objects }個のオブジェクト
-    } · { $prims ->
-        [one] { $prims }個のプリム
-       *[other] { $prims }個のプリム
-    } · { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
 blender-object-linkset = { $name }‐ルート#1・{ $prims }個のプリム
 blender-object-linked-prim = #{ $number }個・{ $name }
-blender-live-tab-place = 配置
 blender-live-tab-avatar = アバター
-blender-live-objects-help = BlenderまたはMayaが送信しているメッシュです。選択すると配置でき、メニューからインポートできます。
 blender-live-more = その他
-blender-live-place = 配置
 blender-live-linked-prims = リンクされたプリムを表示または非表示
 blender-live-tag-rigged = リグ付き
-blender-live-card-rigged = { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-card-static = 静的・{ $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-card-linkset = 静的・{ $prims ->
-        [one] { $prims }個のプリム
-       *[other] { $prims }個のプリム
-    }・{ $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-triangles = { $triangles ->
-        [one] { $triangles }個の三角形
-       *[other] { $triangles }個の三角形
-    }
-blender-live-place-help = 選択した静的メッシュの場所です。リグ付きメッシュは常にアバターに追従します。
-blender-live-place-none = 配置する静的オブジェクトを選択してください。
 blender-live-where = 場所
-blender-live-transform = 位置、回転、サイズ
 blender-live-size-note = サイズはプラグインから送られる寸法に掛けられるため、BlenderまたはMayaでの後の編集でも保持されます。
-blender-live-avatar-help = リグ付きメッシュ用：シェイプをBlenderまたはMayaに送り、それに合わせてモデリングします。
 livemesh-shape-section = BlenderまたはMaya内のシェイプ
-blender-live-import-help = 通常のインポート用にオブジェクトのスナップショットを固定します：確認、料金、そして確定。BlenderまたはMayaでの後の編集は反映されません。
-blender-live-from = 元
 blender-live-plugins-help = Auroraは各Blenderに対応するプラグインをインストールし、以前のものをバックアップし、古いバージョンをインストールすることはありません。
 blender-live-ago-seconds = { $count }秒
 blender-live-ago-minutes = { $count }分
 blender-live-ago-hours = { $count }時間
-blender-live-changed-tip = BlenderまたはMayaでこのオブジェクトが最後に変更されてからの時間
 blender-live-show-all = すべて表示
 blender-live-hide-all = すべて非表示
 blender-live-bend-section = ウェイトを確認
@@ -15631,12 +15602,8 @@ fit-lab-remove = マネキンを削除
 fit-lab-choose = 体型を1つ以上選んでください。
 fit-lab-clip = 体が突き抜ける場所を表示
 fit-lab-clip-note = 赤：体が衣服から出ています。琥珀色：体と衣服が接しています。あなたのアバターとマネキンに、カメラから見た状態で表示します。身に着けているほかのリグ付きアイテムは体として扱われます。衣服の上に着ているジャケットや髪は外してください。
-blender-live-levels = 詳細レベル
-blender-live-levels-pending = インポートをクリックすると、BlenderまたはMayaが詳細レベルを準備します。
 blender-live-levels-note = 各オブジェクトのLiveMesh設定に基づいてBlenderまたはMayaで準備されます。
-blender-live-quick-look-tip = クイックルック：このオブジェクトを大きく表示
 blender-live-quick-look-drag = ドラッグで回転、ダブルクリックで元の向きに戻ります。
-blender-live-quick-look-changed = { $ago }前にBlenderまたはMayaで変更されました。
 blender-live-quick-look-bend = アバタータブと同じ曲げ：肘 { $elbows }°、膝 { $knees }°
 blender-live-undo = 元に戻す
 blender-live-warning-textures = テクスチャを読み込めず、単色で表示
@@ -15645,6 +15612,83 @@ blender-live-undo-derez = { $name }をRez解除しました（プラグインの
 blender-live-undo-detach = { $name }を取り外しました（プラグインのリストには残っています）
 blender-live-undo-drop = { $name }を地面に置きました
 blender-live-undo-attach = { $name }を{ $point }に移動しました
+livemesh-tab-setup = セットアップ
+livemesh-connected-blender = Blender { $version }接続済み
+livemesh-connected-maya = Maya { $version }接続済み
+livemesh-summary-changed = リビジョン{ $revision }・{ $ago }前に変更
+livemesh-summary-nothing = まだ何も送信されていません
+livemesh-summary-waiting = BlenderまたはMayaのAuroraパネルから接続してください
+livemesh-summary-off = 有効にすると、メッシュを自分の体でライブ確認できます
+livemesh-figure-objects = オブジェクト
+livemesh-figure-prims = プリム
+livemesh-figure-triangles = 三角形
+livemesh-figure-joints = ジョイント
+livemesh-figure-materials = マテリアル
+livemesh-figure-changed = 最終変更
+livemesh-footer = このプレビューはあなたにしか見えません
+livemesh-addon-outdated = Blenderプラグインが古いため接続できません。セットアップタブで更新してから、Blenderを再起動してください。
+livemesh-view = 表示
+livemesh-search-objects = オブジェクトを検索
+livemesh-sort-by = 並べ替え
+livemesh-sort-name = 名前
+livemesh-sort-changed = 最終変更
+livemesh-sort-triangles = 三角形
+livemesh-show = 表示
+livemesh-show-all = すべて
+livemesh-show-rigged = リグ付き
+livemesh-show-static = 静的
+livemesh-no-match = 検索に一致するオブジェクトはありません。
+livemesh-no-match-filter = この種類のオブジェクトはありません。表示でリグ付きのみ、または静的のみに絞り込まれています。
+livemesh-empty-off = プレビューは無効です
+livemesh-empty-off-text = 上で有効にしてから、BlenderまたはMayaから接続してください。メッシュが自分の体にライブで表示されます。
+livemesh-empty-waiting = プラグインからまだ何も届いていません
+livemesh-empty-waiting-text = Blenderでメッシュを選択してから、サイドバー › Aurora › Connect to Aurora を開いてください。Mayaでは、AuroraシェルフからLiveMeshを開いてください。
+livemesh-open-setup = セットアップを開く
+livemesh-hide-object = プレビューから隠す
+livemesh-show-object = プレビューに表示
+livemesh-row-open-tip = 開く：クイックルック、配置、数値
+livemesh-thousands = { $count }Ｋ
+livemesh-row-prims = { $prims }プリム・{ $triangles }
+livemesh-follows-avatar = アバターに追従
+livemesh-follows-avatar-text = リグ付きメッシュはローカルであなたが装着します。肘と膝を曲げてウェイトを確認してください。
+livemesh-check-weights = ウェイトを確認
+livemesh-import-note = 詳細レベル付きでインポーターに開き、価格を確認できます。
+livemesh-import-tip = BlenderまたはMayaが詳細レベルを準備してから、インポーターで開きます
+livemesh-import-busy = インポーターは別のモデルを処理中です。
+livemesh-placing = オブジェクトを配置しています…
+livemesh-bend-only-you = 曲げはあなたにしか見えません
+livemesh-bend-shown = 肘{ $elbows }°、膝{ $knees }°をアバターとクイックルックに適用中
+livemesh-shape-create-title = 自分のシェイプでスケルトンを追加
+livemesh-shape-create-text = モデリング用の新しいリグ付き参照ボディ
+livemesh-shape-apply-title = 選択したスケルトンに自分のシェイプを適用
+livemesh-shape-apply-text = BlenderまたはMayaで選択したスケルトンとそのメッシュを調整します
+livemesh-get-started = はじめに
+livemesh-get-started-note = 約１分
+livemesh-step-install = プラグインをインストール
+livemesh-step-install-text = AuroraがBlenderを見つけてインストールします
+livemesh-step-connect = Blenderから接続
+livemesh-step-connect-text = メッシュを選択してから、サイドバー › Aurora › Connect to Aurora
+livemesh-step-see = 自分の体でライブ確認
+livemesh-step-see-text = Blenderでの編集はすぐにここに表示されます。あなたにしか見えません。
+livemesh-blender = Blender
+livemesh-maya = Maya
+livemesh-blender-included = LiveMesh { $version }同梱
+livemesh-maya-included = Maya用LiveMesh { $version }
+livemesh-not-searched = Blenderはまだ検索されていません。
+livemesh-up-to-date = 最新
+livemesh-install-in-blender = Blenderにインストール
+livemesh-maya-plugin = Maya用Aurora LiveMesh
+livemesh-save-plugin = プラグインを保存
+livemesh-save-blender-plugin = Blenderのプラグインを保存
+livemesh-port-local = 127.0.0.1、このコンピューターのみ
+livemesh-port-note = ポートはプレビューが無効なときだけ変更できます。
+fit-lab-note = あなたにしか見えないマネキン
+fit-lab-bodies = 着ているものを着せた体型
+fit-lab-motion-range-short = 可動域
+fit-lab-clip-out = 体がはみ出す
+fit-lab-clip-meet = 体と衣服が接する
+fit-lab-place-short = ここに呼ぶ
+fit-lab-standing = マネキン{ $count }体があなたの前に立っています
 
 inventory-bulk-permissions = 権限の一括変更
 inventory-bulk-adjust = アイテムの権限を調整
@@ -15986,6 +16030,22 @@ scene-nav-vertical = 垂直のキャラクター
 about-tab-info = 情報
 about-tab-licences = ライセンス
 about-tab-libraries = ライブラリ
+about-tab-credits = クレジット
+about-credits-team = Auroraビューアのチーム
+about-credits-team-intro = Auroraビューアは、チームと貢献者によって開発されています：
+about-credits-founders = 創設者
+about-credits-project-management = プロジェクト管理
+about-credits-development = 開発
+about-credits-infrastructure-management = インフラ管理
+about-credits-quality-assurance = 品質保証
+about-credits-community-management = コミュニティマネジメント
+about-credits-community-mediation = コミュニティの調停
+about-credits-every-contributor = すべての貢献者
+about-credits-authors = Auroraが従うコードの作者
+about-credits-authors-intro = AuroraビューアはSecond Lifeビューア、Firestorm、Alchemyのコードを移植しています。Auroraが従うコードを書いた、または変更した人々（ライセンスの記載どおり）：
+about-credits-who-wrote-what = 誰が何を書いたか
+about-credits-secondlife = Second Lifeビューアの貢献者
+about-credits-secondlife-intro = Second Life は Lindens によって開発され、以下のオープンソースの貢献があります：
 about-copy = クリップボードにコピー
 about-copied = コピーしました
 about-copy-hint = サポートへの問い合わせやバグレポート用に、上記のすべてを英語でコピーします。

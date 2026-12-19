@@ -122,7 +122,7 @@ impl App {
     /// Each frame, after the renderer was asked for one.
     pub(super) fn gpu_stall_frame(&mut self, renderer: &aurora_render::Renderer) {
         let now = Instant::now();
-        // a VR session is not recovered yet (TASKS.md): it closes as before
+        // a VR session is not recovered yet (the AV plan): it closes as before
         let recovers = super::gpu_recovery::enabled(self.settings.gpu_recovery) && !renderer.vr_engaged();
         // once per loss, whether it is recovered or closes the viewer
         if renderer.device_lost() && !self.gpu_stall.lost {
