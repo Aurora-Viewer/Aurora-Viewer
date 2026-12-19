@@ -448,14 +448,20 @@ pub struct Camera {
     target_distance: f32,
     current_distance: f32,
     /// Leaving mouselook restarts both distances at the minimum; until
-    /// the boom reaches the target the first frame computes (or a sit
-    /// camera takes the view over) the view is not settled, however
-    /// well the distances agree at the minimum.
+    /// the boom has eased out past the head buffer (or a sit camera
+    /// takes the view over) the view is not settled, however well the
+    /// distances agree at the minimum. Past the head the remaining
+    /// boom lag — behind a moving wall clamp's target or a zoom ease —
+    /// is tracking, not unsettledness.
     distance_target_pending: bool,
     /// Leaving mouselook into a scripted follow camera resets the
-    /// follow simulation at the mouselook eye; until its first update
-    /// the displayed eye is still travelling to the scripted pose.
+    /// follow simulation at the mouselook eye; until the displayed eye
+    /// stops travelling to the scripted pose (in the avatar's frame)
+    /// the view is not settled.
     follow_target_pending: bool,
+    /// The previous frame's follow eye, subject point and rotation, to
+    /// measure that travelling in the avatar's frame.
+    follow_prev: Option<(Vec3, Vec3, Quat)>,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -607,6 +613,7 @@ impl Default for Camera {
             current_distance: distance,
             distance_target_pending: false,
             follow_target_pending: false,
+            follow_prev: None,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -778,18 +785,19 @@ impl Camera {
     /// as unsettled), no pan, and no other camera (flycam, free camera, a
     /// track, an imposed fixed view) holding the view. Third
     /// person adds: no orbit or pitch, the settings' zoom framing and
-    /// the boom target from leaving mouselook reached (it eases out of
-    /// mouselook from `MIN_CAMERA_DISTANCE` with no animation running,
-    /// and until it is reached both distances sit at that minimum and
-    /// would read settled). Boom-distance lag behind a moving wall
-    /// clamp or a zoom ease does not count, and neither does the
-    /// position smoothing's lag: while the avatar turns or moves the
-    /// smoothed eye trails its goal by more than the tolerance for as
-    /// long as it turns, and both lags are tracking, not a view offset
-    /// a reset removes — gating on them would keep Escape from
-    /// cancelling a pilot whose whole job is turning the avatar.
-    /// Scripted follow likewise waits for its first update after
-    /// leaving mouselook (`follow_target_pending`).
+    /// the boom out past the head buffer after leaving mouselook (it
+    /// eases out from `MIN_CAMERA_DISTANCE` with no animation running,
+    /// and until it clears the buffer both distances sit at that
+    /// minimum and would read settled at the head). Boom-distance lag
+    /// behind a moving wall clamp or a zoom ease does not count past
+    /// that, and neither does the position smoothing's lag: while the
+    /// avatar turns or moves the smoothed eye trails its goal by more
+    /// than the tolerance for as long as it turns, and both lags are
+    /// tracking, not a view offset a reset removes — gating on them
+    /// would keep Escape from cancelling a pilot whose whole job is
+    /// turning the avatar. Scripted follow likewise waits for its eye
+    /// to finish travelling to the scripted pose after leaving
+    /// mouselook (`follow_target_pending`).
     /// Scripted follow adds only that a scripted camera is available: the
     /// displayed eye is derived from the scripted one every frame through
     /// the same constraints (`calc_camera_target`'s draw-distance clamp
@@ -1072,6 +1080,7 @@ impl Camera {
         }
         let animate = !self.mouselook();
         self.follow_target_pending = self.mode == CameraMode::Mouselook;
+        self.follow_prev = None;
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2824,9 +2833,18 @@ impl Camera {
                     self.follow
                         .reset(eye, at, self.avatar.follow_root, self.follow_rotation(&world.agent));
                 }
-                self.follow
-                    .update(params, self.avatar.follow_root, self.follow_rotation(&world.agent), dt);
-                self.follow_target_pending = false;
+                let rotation = self.follow_rotation(&world.agent);
+                self.follow.update(params, self.avatar.follow_root, rotation, dt);
+                // The initial travelling ends when the eye stops moving
+                // in the avatar's frame — a moving avatar carries a
+                // settled scripted eye with it without re-pending it.
+                if let Some((eye, subject, rot)) = self.follow_prev {
+                    let prev = self.avatar.follow_root + rotation * (rot.inverse() * (eye - subject));
+                    if (prev - self.follow.eye).length() <= ON_AVATAR_TOLERANCE {
+                        self.follow_target_pending = false;
+                    }
+                }
+                self.follow_prev = Some((self.follow.eye, self.avatar.follow_root, rotation));
             } else {
                 self.change_to_third_person(&mut world.agent, s, true);
             }
@@ -3176,9 +3194,12 @@ impl Camera {
         if self.target_distance != self.current_distance {
             self.current_distance += (self.target_distance - self.current_distance) * interpolant(CAMERA_ZOOM_HALF_LIFE, dt);
         }
-        // Leaving mouselook stays unsettled until the boom has reached
-        // the target it is easing out to (a sit camera clears it instead).
-        if (self.current_distance - self.target_distance).abs() <= ON_AVATAR_TOLERANCE {
+        // Leaving mouselook stays unsettled only while the boom is
+        // still at the head: past the head buffer the remaining lag
+        // behind the target (a moving wall clamp can hold that gap open
+        // for a whole walk) is tracking, not unsettledness. A sit
+        // camera clears the flag instead.
+        if self.current_distance >= HEAD_BUFFER_SIZE {
             self.distance_target_pending = false;
         }
         let camera = base + dir * self.current_distance;
@@ -5946,12 +5967,10 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         assert!(!cam.on_avatar(), "in mouselook");
         // Leaving mouselook starts the boom at the head with no animation
-        // running; the distance (and the smoothing behind it) ease out over
-        // the following frames, so the view is not settled yet.
+        // running and both distances at the minimum: however well they
+        // agree there, the view at the head is not settled yet.
         cam.toggle_mouselook(&mut w.agent, &s);
-        assert!(!cam.on_avatar(), "the new boom target is not computed yet");
-        cam.update(&mut w, &s, &frame(1.0 / 60.0));
-        assert!(!cam.on_avatar(), "still easing out of the head");
+        assert!(!cam.on_avatar(), "still at the head, boom target not yet earned");
         settle(&mut cam, &mut w, &s);
         assert!(cam.on_avatar(), "eased out and settled");
     }
@@ -6053,7 +6072,7 @@ mod tests {
     }
 
     #[test]
-    fn leaving_mouselook_into_follow_waits_for_the_first_follow_frame() {
+    fn leaving_mouselook_into_follow_waits_for_the_eye_to_settle() {
         let s = CameraSettings::default();
         let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
         let mut cam = Camera::default();
