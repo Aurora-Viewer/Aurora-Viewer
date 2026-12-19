@@ -95,6 +95,10 @@ impl Dialog {
             let r = ui.add(
                 egui::TextEdit::multiline(&mut self.text)
                     .char_limit(block_notes::NOTE_MAX)
+                    // only Shift+Enter is a new line: a plain Enter saves the
+                    // text as it is (egui's default would first put a line
+                    // break at the cursor, over the selection)
+                    .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, egui::Key::Enter))
                     .desired_rows(3)
                     .hint_text(hint)
                     .desired_width(f32::INFINITY),

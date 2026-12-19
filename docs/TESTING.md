@@ -193,7 +193,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_WINDOW_SIZE="w,h"` | Window size for this launch |
 | `AURORA_RENDER_SCALE=50..100` | World resolution percentage; turns "Match the display" off for the launch |
 | `AURORA_TEXTURE_BUDGET_MB=256..32768` | Manual texture memory budget for this launch |
-| `AURORA_BLOCK_NOTES=1\|0` | Turns the block notes on or off for this launch |
+| `AURORA_BLOCK_NOTES=1\|0` | Turns the block notes on or off for this launch, over the saved setting, which it does not change |
 | `AURORA_MAX_TEXTURE_RES=512\|1024\|2048` | Overrides "Maximum texture resolution" (Graphics › Distance and detail) |
 | `AURORA_DEMO_TEXTURE_RES=1` | Boards with 2048 px streamed textures, tinted by the resolution shown |
 | `AURORA_TEST_NEUTRAL_POSE=1` | Local neutral-pose comparison in the online or demo Hover Height floater |
