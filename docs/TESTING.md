@@ -14137,11 +14137,8 @@ after three requests. The log says it in lines opening with `avatars without wha
 avatar" on someone else makes the same request for at least 20 s.
 
 With the logo or hidden mode, point the camera at a waiting avatar.
-If each affected region has such a stalled outfit, the thresholds drop
-to 6 s and 10 s respectively. Observation can start behind the loading
-screen once arrival is confirmed. No request goes out while covered.
-Check `outfit requests` for visible missing roots and the oldest wait.
-The same cooldowns and maximum number of attempts still apply.
+The same 10 s and 25 s thresholds apply regardless of the camera or
+display mode. The wait starts after the loading screen clears.
 
 **`AURORA_DEMO_WORN_COMPLETE=1`**: Violet Wolf's list names its two objects
 and three that come 3 s after they are asked for. Expected in the log, after
@@ -14154,10 +14151,9 @@ added high above: what the looks take in a region of that many, with
 
 Use `AURORA_DEMO_WORN_COMPLETE=arrival`, `AURORA_DEMO_CLOUD=1` and
 `AURORA_DEMO_SOCIAL_MENU=menu` together. The last option keeps Violet Wolf
-off the demo's block list. A blocked silhouette is ineligible for early
-recovery. The three missing objects are announced before the first render.
-Compare the logo and progressive modes at 60 FPS. With the logo in view,
-expect a request after about 6 s of observation instead of 10 s. In both
+off the demo's block list. The three missing objects are announced before
+the first render. Compare the logo and progressive modes at 60 FPS.
+Expect a request after about 10 s of observation in either mode. In both
 runs the region supplies the objects 3 s after the request and all five
 worn prims should appear.
 

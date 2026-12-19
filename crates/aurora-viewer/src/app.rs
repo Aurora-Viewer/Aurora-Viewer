@@ -13586,6 +13586,7 @@ impl App {
         // weather, no shadows (`FrameParams::scene_paused`)
         let scene_paused = self.scene_paused();
         self.scene.drawing_paused = scene_paused;
+        let mut texture_frame = None;
         if in_world {
             self.step_draw_distance();
             let wanted = self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user);
@@ -14403,6 +14404,7 @@ impl App {
             );
             self.scene
                 .stream(&mut gfx.renderer, &self.net, &self.world, texture_budget * 1024 * 1024, frame_time);
+            texture_frame = Some(frame_time);
         }
         self.perf.update_ms = t_up.elapsed().as_secs_f32() * 1000.0;
         self.frame_profile.lap(Lap::Stream);
@@ -16332,10 +16334,19 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
+        // HUD and UI demand are now known. A skipped frame leaves the
+        // reductions in the streamer for a fresh eligibility check.
+        let textures = &mut self.scene.textures;
+        let mut reduce_textures = |renderer: &mut Renderer| {
+            if let Some(frame) = texture_frame {
+                textures.reduce_for_render(renderer, frame);
+            }
+        };
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
-            gfx.renderer.render_world_texture_capture(fp, lists)
+            gfx.renderer.capture_world_with_texture_update(fp, lists, &mut reduce_textures)
         } else {
-            gfx.renderer.render(fp, lists, Some(egui_frame))
+            gfx.renderer
+                .render_with_texture_update(fp, lists, Some(egui_frame), &mut reduce_textures)
         };
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);

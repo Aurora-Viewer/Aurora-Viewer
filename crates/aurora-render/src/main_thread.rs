@@ -1986,7 +1986,19 @@ impl Renderer {
     }
 
     pub fn render(&mut self, params: FrameParams, lists: &DrawLists, ui: Option<crate::EguiFrame>) -> RenderStats {
-        self.render_output(params, lists, ui, None)
+        self.render_with_texture_update(params, lists, ui, &mut |_| {})
+    }
+
+    /// Run the streamer's last texture decisions on this thread only
+    /// when the frame can carry the corresponding GPU copies.
+    pub fn render_with_texture_update(
+        &mut self,
+        params: FrameParams,
+        lists: &DrawLists,
+        ui: Option<crate::EguiFrame>,
+        update: &mut dyn FnMut(&mut Self),
+    ) -> RenderStats {
+        self.render_output(params, lists, ui, None, update)
     }
 
     /// A window of the interface outside the viewer's (outside.rs): a
@@ -2064,12 +2076,22 @@ impl Renderer {
     /// by the caller. Each independent view needs its own rendering history;
     /// alternating eyes through this renderer would mix temporal state.
     pub fn render_to_texture(&mut self, params: FrameParams, lists: &DrawLists, texture: wgpu::Texture) -> RenderStats {
-        self.render_output(params, lists, None, Some(texture))
+        self.render_output(params, lists, None, Some(texture), &mut |_| {})
     }
 
     /// Offline integration check of the complete world pass into an owned
     /// texture. Used only on a requested demo capture, not every frame.
     pub fn render_world_texture_capture(&mut self, params: FrameParams, lists: &DrawLists) -> RenderStats {
+        self.capture_world_with_texture_update(params, lists, &mut |_| {})
+    }
+
+    /// Same texture handoff as the window frame for an offline capture.
+    pub fn capture_world_with_texture_update(
+        &mut self,
+        params: FrameParams,
+        lists: &DrawLists,
+        update: &mut dyn FnMut(&mut Self),
+    ) -> RenderStats {
         let texture = self.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("world output integration capture"),
             size: wgpu::Extent3d {
@@ -2087,7 +2109,7 @@ impl Renderer {
         let mut world = DrawLists::default();
         world.copy_from(lists);
         world.strip_viewer_overlays();
-        self.render_to_texture(params, &world, texture)
+        self.render_output(params, &world, None, Some(texture), update)
     }
 
     fn render_output(
@@ -2096,6 +2118,7 @@ impl Renderer {
         lists: &DrawLists,
         ui: Option<crate::EguiFrame>,
         output: Option<wgpu::Texture>,
+        update_textures: &mut dyn FnMut(&mut Self),
     ) -> RenderStats {
         let t0 = Instant::now();
         let mut ui = ui;
@@ -2164,6 +2187,11 @@ impl Renderer {
             crate::skin_products::Budget::Grow
         };
         self.records.flush_frame(&self.device, &mut self.writes, budget);
+        // A busy render thread can skip several frames while the HUD and
+        // previews change. Reserve and copy only after that wait, together.
+        if !self.failed {
+            update_textures(self);
+        }
         self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
         // (what the frame asks of video memory besides its passes)
         let mut memory_work = self.textures.take_work();

@@ -7693,7 +7693,7 @@ impl Scene {
         self.textures.upload(renderer, &self.jobs, textures::UploadBudget::for_frame(frame));
         self.parts.add(Part::Pages, renderer.textures.page_create_ms() - pages_before);
         let t = self.parts.lap(Part::Upload, t);
-        self.textures.maintain(renderer, &self.jobs, texture_budget, frame);
+        self.textures.maintain(renderer, &self.jobs, texture_budget);
         let t = self.parts.lap(Part::Maintain, t);
         if self.last_diag.elapsed() > std::time::Duration::from_secs(30) {
             self.last_diag = std::time::Instant::now();
