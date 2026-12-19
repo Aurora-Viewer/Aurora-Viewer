@@ -31,6 +31,14 @@ permissions:
 jobs:
   triage:
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'issues' && contains(github.event.issue.body, '<!-- aurora-crash v1 -->'))
+    # One triage at a time. A run lists the references, then closes
+    # the report against the one it picked: a "Run workflow" on that reference
+    # in between could change or remove its signature. `queue: max` keeps every
+    # waiting run (up to 100): by default a newer run cancels the one waiting,
+    # and that report would never be triaged.
+    concurrency:
+      group: crash-triage
+      queue: max
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
