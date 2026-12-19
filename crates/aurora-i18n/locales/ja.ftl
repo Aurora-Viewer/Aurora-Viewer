@@ -1318,6 +1318,7 @@ import-loop-out = ループ終了
 import-ease-in = イーズイン
 import-ease-out = イーズアウト
 import-reload = ファイルをリロード
+import-file-changed = { $file }は、インポート後に変更されたか、なくなっています。アップロードの前にファイルをリロードしてください。
 import-reload-material-count = マテリアルの数が変わりました。ファイルをもう一度開いてください。
 import-base-color = ベースカラー
 import-normal = 法線

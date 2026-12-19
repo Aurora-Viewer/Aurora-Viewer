@@ -76,7 +76,7 @@ pub enum Answer {
 fn could_be_large(entry: &Entry) -> bool {
     let large = |w: u32, h: u32| w.max(h) > 1024;
     match &entry.source {
-        Some(Source::Texture(image)) => large(image.width, image.height),
+        Some(Source::Texture(image) | Source::Stored(image, _)) => large(image.width, image.height),
         Some(Source::Material { images, .. }) => images
             .iter()
             .flatten()

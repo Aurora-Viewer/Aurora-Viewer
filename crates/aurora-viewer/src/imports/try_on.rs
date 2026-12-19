@@ -41,7 +41,7 @@ impl Way {
         match &entry.source {
             Some(Source::Mesh(draft)) if draft.options.skin && Self::rigged(entry, draft) => Some(Self::WearOn),
             Some(Source::Mesh(_)) => Some(Self::Place),
-            Some(Source::Texture(_) | Source::Material { .. }) => Some(Self::Faces),
+            Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }) => Some(Self::Faces),
             _ => None,
         }
     }

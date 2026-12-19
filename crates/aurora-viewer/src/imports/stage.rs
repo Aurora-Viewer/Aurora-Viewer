@@ -152,7 +152,7 @@ fn local_maps(entries: &[Entry]) -> HashMap<Uuid, LocalImage> {
     let mut maps = HashMap::new();
     for entry in entries.iter().filter(|entry| entry.local) {
         match &entry.source {
-            Some(Source::Texture(pixels)) => {
+            Some(Source::Texture(pixels) | Source::Stored(pixels, _)) => {
                 maps.insert(
                     entry.id,
                     LocalImage {
@@ -163,6 +163,10 @@ fn local_maps(entries: &[Entry]) -> HashMap<Uuid, LocalImage> {
                         asset: None,
                         empty_alpha: entry.empty_alpha,
                         from_group: false,
+                        stored: match &entry.source {
+                            Some(Source::Stored(_, stored)) => Some(stored.clone()),
+                            _ => None,
+                        },
                     },
                 );
             }

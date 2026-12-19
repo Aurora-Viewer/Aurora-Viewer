@@ -526,11 +526,12 @@ fn quick_preview(
                 apply_preview_colors(&mut entry.view, p, prefs);
                 metadata_controls(ui, entry);
                 ui.add_space(8.0);
-                if matches!(&entry.source, Some(Source::Texture(image)) if image.width.max(image.height) > 1024) {
+                if matches!(&entry.source, Some(Source::Texture(image) | Source::Stored(image, _)) if image.width.max(image.height) > 1024)
+                {
                     image_size_limit(ui, entry, prefs);
                     ui.add_space(4.0);
                 }
-                if let Some(Source::Texture(image)) = &entry.source {
+                if let Some(Source::Texture(image) | Source::Stored(image, _)) = &entry.source {
                     texture(
                         ui,
                         p,
@@ -706,7 +707,7 @@ fn linear_color(color: [f32; 4]) -> [f32; 4] {
 fn image_size_limit(ui: &mut egui::Ui, entry: &mut Entry, prefs: &Preferences) {
     let old = entry.image_size_limit;
     ui.horizontal_wrapped(|ui| {
-        ui.label(if matches!(entry.source, Some(Source::Texture(_))) {
+        ui.label(if matches!(entry.source, Some(Source::Texture(_) | Source::Stored(..))) {
             aurora_i18n::tr!("import-image-size-single")
         } else {
             aurora_i18n::tr!("import-image-size-limit")

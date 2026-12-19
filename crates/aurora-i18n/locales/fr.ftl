@@ -1360,6 +1360,7 @@ import-loop-out = Fin de boucle
 import-ease-in = Fondu d’entrée
 import-ease-out = Fondu de sortie
 import-reload = Recharger le fichier
+import-file-changed = { $file } a changé ou n’est plus là depuis son import. Rechargez le fichier avant de l’envoyer.
 import-reload-material-count = Le nombre de matériaux a changé. Ouvrez à nouveau le fichier.
 import-base-color = Couleur de base
 import-normal = Normales

@@ -811,7 +811,7 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (e.texture_target == 0 || e.local)
-                    && matches!(e.source, Some(Source::Texture(_)))
+                    && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))
             })
             .map(|e| e.id)
             .collect();
@@ -828,7 +828,7 @@ impl App {
                     && (!e.preview_pending || e.preview_job_generation != e.preview_generation)
                     && e.preview_error.is_none()
                     && (matches!(e.source, Some(Source::Material { .. } | Source::Mesh(_) | Source::Animation { .. }))
-                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_)))))
+                        || (e.texture_target != 0 && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..)))))
             })
             .map(|e| e.id)
             .collect();
@@ -844,7 +844,7 @@ impl App {
                 // first application. Mesh resources still load on demand.
                 (e.local_published
                     || e.local_restore_active
-                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Material { .. }))))
+                    || (e.local && matches!(e.source, Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. }))))
                     && e.source.is_some()
                     && !e.local_pending
                     && (!e.local_published || e.local_generation != e.preview_generation)

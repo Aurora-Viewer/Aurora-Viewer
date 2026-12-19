@@ -511,6 +511,8 @@ pub(super) fn build(
                 });
             }
         }
+        // decoded again by the caller (`Source::load_pixels`)
+        Source::Stored(..) => return Err(aurora_assets::AssetError::invalid("texture pixels are not loaded")),
         Source::Texture(pixels) if target == 9 => {
             let params = aurora_prim::VolumeParams {
                 sculpt: Some(aurora_prim::params::SculptParams {
@@ -718,11 +720,17 @@ impl Imports {
         jobs.execute(move || {
             // The loupe keeps native detail when it already fits. Larger maps
             // show the actual upload reduction instead of a 2K-only preview.
-            let pixels = if image.pixels.width <= options.max_width && image.pixels.height <= options.max_height {
-                Some(image.pixels.clone())
-            } else {
-                import_texture::prepare(&image.pixels, options).ok().map(Arc::new)
-            };
+            let pixels = image
+                .loaded()
+                .inspect_err(|error| log::warn!("import: no large map preview: {error}"))
+                .ok();
+            let pixels = pixels.and_then(|pixels| {
+                if pixels.width <= options.max_width && pixels.height <= options.max_height {
+                    Some(pixels)
+                } else {
+                    import_texture::prepare(&pixels, options).ok().map(Arc::new)
+                }
+            });
             let pixels = pixels.map(|pixels| {
                 let rgba = crate::scene::jobs::to_rgba(pixels.components, &pixels.data, pixels.width as usize * pixels.height as usize);
                 egui::ColorImage::from_rgba_unmultiplied([pixels.width as usize, pixels.height as usize], &rgba)
@@ -779,15 +787,18 @@ impl Imports {
         }
         jobs.execute(move || {
             let result = (|| {
+                source.load_pixels()?;
                 let prepared = if let Source::Mesh(draft) = &mut source {
                     if draft.prepared.is_none() {
-                        draft.prepared = Some(Arc::new(super::mesh::prepare(draft)?));
+                        draft.prepared = Some(Arc::new(super::mesh::prepare(draft).map_err(|error| error.to_string())?));
                     }
                     draft.prepared.clone()
                 } else {
                     None
                 };
-                build(&source, target, shape, options, &avatars).map(|model| (model, prepared))
+                build(&source, target, shape, options, &avatars)
+                    .map(|model| (model, prepared))
+                    .map_err(|error| error.to_string())
             })();
             match result {
                 Ok((model, prepared)) => {
@@ -799,7 +810,7 @@ impl Imports {
                     let _ = tx.send(Worker::Model(id, generation, Arc::new(model), prepared, floor));
                 }
                 Err(error) => {
-                    let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
+                    let _ = tx.send(Worker::PreviewFailed(id, generation, error));
                 }
             }
             wake.request_repaint();

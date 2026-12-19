@@ -38,6 +38,7 @@ pub mod preview;
 pub mod quick;
 pub mod sound;
 mod stage;
+mod stored;
 #[cfg(test)]
 pub(crate) mod tests;
 pub mod try_on;
@@ -291,6 +292,9 @@ pub struct LocalImage {
     /// One of a loose material's own maps, as its group built it (packed or
     /// converted): saved as the group's, never as a raw file.
     pub from_group: bool,
+    /// Set once the row let go of the map's pixels (`stored`): `pixels` then
+    /// has its size and channels only, and `loaded` decodes it again.
+    pub stored: Option<Arc<stored::Stored>>,
 }
 impl LocalImage {
     /// The local preview texture this image becomes once prepared with
@@ -335,6 +339,9 @@ impl LocalImage {
 #[derive(Clone)]
 pub enum Source {
     Texture(Arc<DecodedImage>),
+    /// A texture whose pixels are decoded again from its file when they are
+    /// needed (`stored`): its size and channels, with no pixels.
+    Stored(Arc<DecodedImage>, Arc<stored::Stored>),
     Sound(Arc<Sound>),
     Animation {
         bytes: Arc<Vec<u8>>,
@@ -362,7 +369,7 @@ impl Source {
                 .sum::<usize>()
         };
         match self {
-            Self::Texture(image) => image.data.len(),
+            Self::Texture(image) | Self::Stored(image, _) => image.data.len(),
             Self::Sound(sound) => sound.mono.len() * 4,
             Self::Animation { bytes, animation, .. } => {
                 bytes.len()
@@ -391,7 +398,7 @@ impl Source {
     }
     pub fn kind(&self) -> Kind {
         match self {
-            Self::Texture(_) => Kind::Texture,
+            Self::Texture(_) | Self::Stored(..) => Kind::Texture,
             Self::Sound(_) => Kind::Sound,
             Self::Animation { .. } => Kind::Animation,
             Self::Material { .. } => Kind::Material,
@@ -400,7 +407,7 @@ impl Source {
     }
     pub fn dimensions(&self, options: import_texture::Options) -> (u32, u32) {
         match self {
-            Self::Texture(image) => import_texture::dimensions(image.width, image.height, options),
+            Self::Texture(image) | Self::Stored(image, _) => import_texture::dimensions(image.width, image.height, options),
             _ => (0, 0),
         }
     }
@@ -535,9 +542,13 @@ impl Entry {
         self.reselect |= std::mem::take(&mut self.selected);
     }
     /// Keep the cached preparation options and preview revisions in step with
-    /// the effective limit; the original decoded pixels remain available.
+    /// the effective limit; the original pixels remain available, decoded
+    /// again if the row let go of them (`stored`).
     pub fn sync_image_size(&mut self, limit_texture_size: bool) -> bool {
-        if !matches!(self.source, Some(Source::Texture(_) | Source::Material { .. } | Source::Mesh(_))) {
+        if !matches!(
+            self.source,
+            Some(Source::Texture(_) | Source::Stored(..) | Source::Material { .. } | Source::Mesh(_))
+        ) {
             return false;
         }
         let maximum = self.image_size_limit.maximum(limit_texture_size);
@@ -1375,7 +1386,10 @@ impl Imports {
                             },
                             name: files::texture_names::upload_name(&entry.name, &image.name),
                             description: String::new(),
-                            source: Source::Texture(image.pixels.clone()),
+                            source: match &image.stored {
+                                Some(stored) => Source::Stored(image.pixels.clone(), stored.clone()),
+                                None => Source::Texture(image.pixels.clone()),
+                            },
                             options,
                             sound_options: Default::default(),
                             cost: self
@@ -1686,6 +1700,7 @@ impl Imports {
                         .flatten();
                     self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
+                    self.release_pixels(jobs);
                     self.sync_folder_plan(world);
                     demo::apply_quotes(ctx, &mut self.entries);
                     if let Some(id) = failed {
@@ -1846,6 +1861,7 @@ impl Imports {
                             Err(error) => entry.status = Status::Error(error),
                         }
                     }
+                    self.release_pixels(jobs);
                     for reply in replay {
                         let _ = self.tx.send(reply);
                     }
@@ -2288,10 +2304,11 @@ impl Imports {
         let Some(entry) = self.entries.iter().find(|e| e.id == id) else {
             return;
         };
-        let Some(Source::Texture(source)) = &entry.source else {
-            return;
+        let source = match &entry.source {
+            Some(Source::Texture(pixels)) => Ok(pixels.clone()),
+            Some(Source::Stored(_, stored)) => Err(stored.clone()),
+            _ => return,
         };
-        let source = source.clone();
         let options = self.options(entry);
         let tx = self.tx.clone();
         let wake = ctx.clone();
@@ -2300,7 +2317,11 @@ impl Imports {
         entry.preview_pending = true;
         entry.preview_job_generation = generation;
         entry.preview_error = None;
-        jobs.execute(move || match import_texture::prepare(&source, options) {
+        let prepare = move || {
+            let pixels = source.or_else(|stored| stored.read())?;
+            import_texture::prepare(&pixels, options).map_err(|error| error.to_string())
+        };
+        jobs.execute(move || match prepare() {
             Ok(image) => {
                 let rgba = crate::scene::jobs::to_rgba(image.components, &image.data, image.width as usize * image.height as usize);
                 let size = [image.width as usize, image.height as usize];
@@ -2310,7 +2331,7 @@ impl Imports {
                 wake.request_repaint();
             }
             Err(error) => {
-                let _ = tx.send(Worker::PreviewFailed(id, generation, error.to_string()));
+                let _ = tx.send(Worker::PreviewFailed(id, generation, error));
                 wake.request_repaint();
             }
         });

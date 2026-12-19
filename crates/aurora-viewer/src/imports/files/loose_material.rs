@@ -299,13 +299,22 @@ pub(super) fn build_slots(group: &Group, options: import_texture::Options, wante
 }
 
 /// Splits `paths` into the materials they make and the files left to load
-/// one by one. A material that cannot be read gives its files back.
-pub(super) fn extract(paths: &[PathBuf], options: import_texture::Options) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
+/// one by one. A material that cannot be read gives its files back. Past the
+/// budget, a material lets go of its maps before the next one is decoded.
+pub(super) fn extract_within(
+    paths: &[PathBuf],
+    options: import_texture::Options,
+    budget: &mut Budget,
+) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
     let mut materials = Vec::new();
     let mut consumed = HashSet::new();
     for group in group(paths) {
-        match build(&group, options) {
-            Ok(entry) => {
+        let started = std::time::SystemTime::now();
+        let (built, before) = recording(|| build(&group, options));
+        match built {
+            Ok(mut entry) => {
+                stamp_read(&mut entry, &before, started);
+                budget.admit(&mut entry);
                 consumed.extend(group.paths().cloned());
                 let first = group.paths().min().cloned().unwrap_or_default();
                 materials.push((first, entry));
@@ -314,4 +323,9 @@ pub(super) fn extract(paths: &[PathBuf], options: import_texture::Options) -> (V
         }
     }
     (materials, consumed)
+}
+
+#[cfg(test)]
+fn extract(paths: &[PathBuf], options: import_texture::Options) -> (Vec<(PathBuf, Entry)>, HashSet<PathBuf>) {
+    extract_within(paths, options, &mut Budget::default())
 }

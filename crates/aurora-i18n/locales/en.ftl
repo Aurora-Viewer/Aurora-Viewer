@@ -1354,6 +1354,7 @@ import-loop-out = Loop end
 import-ease-in = Ease in
 import-ease-out = Ease out
 import-reload = Reload file
+import-file-changed = { $file } changed or is no longer there since it was imported. Reload the file before uploading it.
 import-reload-material-count = The material count changed. Open the file again.
 import-base-color = Base color
 import-normal = Normals

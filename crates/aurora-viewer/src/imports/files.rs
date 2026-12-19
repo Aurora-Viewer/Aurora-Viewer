@@ -16,6 +16,7 @@
 
 //! Native file selection and validated loading, off the frame thread.
 
+use super::stored::Budget;
 use super::*;
 use aurora_assets::{
     AssetError, import_animation,
@@ -30,6 +31,8 @@ pub(crate) mod lods;
 mod loose_material;
 pub(super) mod texture_names;
 pub(super) use folder::load as load_folder;
+#[cfg(test)]
+pub(super) use folder::load_within as load_folder_within;
 
 enum Selection {
     Files(Option<Choice>),
@@ -294,6 +297,7 @@ pub(super) fn local_image(pixels: DecodedImage, name: String) -> LocalImage {
         asset: None,
         name,
         from_group: false,
+        stored: None,
     }
 }
 pub(super) fn mesh_scene(
@@ -592,6 +596,7 @@ fn load_read(
                                         pixels,
                                         asset: None,
                                         from_group: false,
+                                        stored: None,
                                     };
                                     cache.insert(index, image.clone());
                                     image
@@ -837,8 +842,11 @@ fn mesh_dependencies(path: &Path, scene: &aurora_assets::import_mesh::Scene) -> 
 }
 
 pub(super) fn encode(source: &Source, options: import_texture::Options, sound_options: sound::Options) -> Result<Vec<u8>, String> {
+    let texture =
+        |pixels: &DecodedImage| import_texture::prepare(pixels, options).and_then(|image| import_texture::encode(&image, options));
     let result = match source {
-        Source::Texture(pixels) => import_texture::prepare(pixels, options).and_then(|image| import_texture::encode(&image, options)),
+        Source::Texture(pixels) => texture(pixels),
+        Source::Stored(_, stored) => texture(&*stored.read()?),
         Source::Sound(sound) => return sound_options.render(sound)?.encode().map_err(|error| error.to_string()),
         Source::Animation { bytes, animation, bvh } => {
             if bvh.is_some() {
@@ -1196,7 +1204,7 @@ impl Imports {
             return;
         };
         let choice = match entry.source {
-            Some(Source::Texture(_)) => Choice::Texture,
+            Some(Source::Texture(_) | Source::Stored(..)) => Choice::Texture,
             Some(Source::Material { .. }) => Choice::Material,
             _ => return,
         };
@@ -1273,7 +1281,8 @@ impl Imports {
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
 /// each selected document. A decoded-memory budget must not reject valid files
-/// after their images have already been allocated (#4211).
+/// after their images have already been allocated (#4211): past it, rows let go
+/// of pixels they can decode again (`stored`).
 pub(super) fn load_paths(
     paths: Vec<PathBuf>,
     choice: Choice,
@@ -1283,13 +1292,27 @@ pub(super) fn load_paths(
     local: bool,
     filters: [bool; 5],
 ) -> Vec<Entry> {
+    load_paths_within(paths, choice, options, sound_limit, prefs, local, filters, Budget::default())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn load_paths_within(
+    paths: Vec<PathBuf>,
+    choice: Choice,
+    options: import_texture::Options,
+    sound_limit: u32,
+    prefs: &Preferences,
+    local: bool,
+    filters: [bool; 5],
+    mut budget: Budget,
+) -> Vec<Entry> {
     let mut entries = Vec::new();
     // several map images of one material dropped or chosen together, while
     // materials are among the types asked for: with Textures alone, the
     // maps stay textures
     let material = Imports::type_index(Choice::Material).is_some_and(|index| filters[index]);
     let paths = if choice == Choice::Bulk && !local && paths.len() > 1 && material {
-        let (materials, consumed) = loose_material::extract(&paths, options);
+        let (materials, consumed) = loose_material::extract_within(&paths, options, &mut budget);
         entries.extend(materials.into_iter().map(|(_, entry)| entry));
         paths.into_iter().filter(|path| !consumed.contains(path)).collect()
     } else {
@@ -1297,20 +1320,32 @@ pub(super) fn load_paths(
     };
     for path in paths {
         match load_selected(&path, choice, options, sound_limit, prefs, local, filters) {
-            Ok(mut loaded) => entries.append(&mut loaded),
+            Ok(mut loaded) => {
+                // each file's pixels go before the next one is decoded
+                if !local {
+                    for entry in &mut loaded {
+                        budget.admit(entry);
+                    }
+                }
+                entries.append(&mut loaded);
+            }
             Err(error) => entries.push(Entry::new(path, Err(load_error(error)), options)),
         }
     }
     if local {
         localize(&mut entries, prefs);
     }
+    log_loaded(&entries);
+    entries
+}
+
+fn log_loaded(entries: &[Entry]) {
     let bytes: usize = entries
         .iter()
         .filter_map(|entry| entry.source.as_ref())
         .map(Source::retained_bytes)
         .sum();
-    log::info!("import sources loaded: {} assets, {} decoded bytes", entries.len(), bytes);
-    entries
+    log::info!("import sources loaded: {} assets, {} decoded bytes kept", entries.len(), bytes);
 }
 
 #[cfg(test)]

@@ -104,6 +104,7 @@ mod tests {
             asset: None,
             empty_alpha: false,
             from_group: false,
+            stored: None,
         });
         let entry = Entry::new(
             "material.gltf".into(),

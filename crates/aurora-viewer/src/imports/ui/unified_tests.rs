@@ -332,6 +332,7 @@ fn confirmation_mentions_shared_textures_only_when_a_checked_material_reuses_the
         asset: None,
         empty_alpha: false,
         from_group: false,
+        stored: None,
     };
     let material = Source::Material {
         value: PbrMaterial::default(),
