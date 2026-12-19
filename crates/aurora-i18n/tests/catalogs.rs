@@ -839,3 +839,12 @@ fn english_regional_catalogs_cover_american_spellings() {
         missing.into_iter().collect::<Vec<_>>().join("\n")
     );
 }
+
+#[test]
+fn korean_is_available_by_choice_and_system_locale() {
+    let codes: Vec<_> = SOURCES.iter().map(|&(code, _)| code).collect();
+    assert!(aurora_i18n::available_languages().any(|language| language == ("ko", "한국어")));
+    assert_eq!(resolve_language("default", "ko-KR", &codes), "ko");
+    assert_eq!(resolve_language("ko", "en-US", &codes), "ko");
+    assert_eq!(aurora_i18n::text_in("ko_KR", "ui-options-proxy"), "프록시");
+}
