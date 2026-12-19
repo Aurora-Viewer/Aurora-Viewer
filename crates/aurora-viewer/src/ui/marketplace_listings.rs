@@ -76,7 +76,7 @@ pub enum Action {
         cut: bool,
         editor: Uuid,
     },
-    /// A Marketplace page, in the Marketplace window.
+    /// A Marketplace page, where the browser choice opens it.
     OpenMarketplace(String),
     /// A page outside the Marketplace, in the system browser.
     OpenExternal(String),
