@@ -60,9 +60,32 @@ thread_local! {
     static CANDIDATE: std::cell::RefCell<Option<HashMap<&'static str, Arc<str>>>> = const { std::cell::RefCell::new(None) };
 }
 
-/// The folder of the shaders in the checkout this viewer was built from.
+/// The folder of the shaders in the checkout this viewer was built from,
+/// found at run time above the executable (`<checkout>/target/<profile>/`)
+/// or the working directory. Not `env!("CARGO_MANIFEST_DIR")`: a path baked
+/// into this crate would make each checkout compile it again, and a build
+/// cache could not share it between two checkouts of the same commit.
 fn folder() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/shaders")
+    static FOLDER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    FOLDER
+        .get_or_init(|| {
+            let starts = [std::env::current_exe().ok(), std::env::current_dir().ok()];
+            find_folder(starts.iter().flatten().map(std::path::PathBuf::as_path), |dir| dir.is_dir())
+        })
+        .clone()
+}
+
+/// The checkout's shader folder: the first `crates/aurora-render/src/shaders`
+/// above one of `starts`, else that path relative to the working directory
+/// (a reload then logs the files it cannot read).
+fn find_folder<'a>(starts: impl IntoIterator<Item = &'a std::path::Path>, is_dir: impl Fn(&std::path::Path) -> bool) -> std::path::PathBuf {
+    let relative = std::path::Path::new("crates/aurora-render/src/shaders");
+    starts
+        .into_iter()
+        .flat_map(std::path::Path::ancestors)
+        .map(|dir| dir.join(relative))
+        .find(|dir| is_dir(dir))
+        .unwrap_or_else(|| relative.to_path_buf())
 }
 
 /// What `AURORA_SHADER_RELOAD` asks for: (read the checkout from the start,
@@ -346,6 +369,20 @@ mod tests {
         assert_eq!(mode_from(Some("0")), (false, false));
         assert_eq!(mode_from(Some("1")), (true, false));
         assert_eq!(mode_from(Some(" Watch ")), (true, true));
+    }
+
+    #[test]
+    fn the_checkout_is_found_above_the_executable_or_the_working_directory() {
+        use std::path::{Path, PathBuf};
+        let shaders = Path::new("/co/crates/aurora-render/src/shaders");
+        let exists = |dir: &Path| dir == shaders;
+        let exe = Path::new("/co/target/debug/aurora-viewer.exe");
+        assert_eq!(find_folder([exe], exists), shaders);
+        // an executable outside the checkout: the working directory decides
+        let elsewhere = Path::new("/apps/aurora-viewer.exe");
+        let package = Path::new("/co/crates/aurora-render");
+        assert_eq!(find_folder([elsewhere, package], exists), shaders);
+        assert_eq!(find_folder([elsewhere], exists), PathBuf::from("crates/aurora-render/src/shaders"));
     }
 
     #[test]
