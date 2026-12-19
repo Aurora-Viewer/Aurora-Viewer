@@ -311,6 +311,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: Uuid::from_u128(1),
@@ -341,9 +342,11 @@ mod tests {
         let (object_cache, mut files) = ObjectCaches::new(Some(dir.clone()));
         let mut session = Session {
             default_perms: Default::default(),
+            language_posted: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: addrs.map(|addr| (addr, Sim::new(addr, 10))).into(),
             main: Some(addrs[0]),
             last_run_sent: None,
@@ -384,11 +387,14 @@ mod tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: inventory_copies::Pending::default(),

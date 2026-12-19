@@ -9,7 +9,7 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Calling cards between residents: "Give my calling card" of an avatar's
+//! Calling cards between residents: "Give calling card" of an avatar's
 //! menu, the offers we receive and the answers to ours. Port of
 //! LLAvatarGiveCard (indra/newview/llviewermenu.cpp) and of
 //! process_offer_callingcard, callingcard_offer_callback,

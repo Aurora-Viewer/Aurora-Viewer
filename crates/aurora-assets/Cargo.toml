@@ -25,9 +25,11 @@ parry3d = "0.31.1"
 # the tree through the voice stack (webrtc), ISC / MIT / Apache-2.0
 ring = "0.17.14"
 aurora-llsd = { path = "../aurora-llsd" }
-# The texture decoder (JPEG 2000); openjpeg-sys stays for what it refuses
-# and for encoding
-aurora-j2k = { path = "../aurora-j2k" }
+# The texture codec (JPEG 2000): pnj2k decodes the textures and encodes
+# the uploads (MIT or Apache-2.0, the codec of the Alchemy viewer; no
+# unsafe code of its own). openjpeg-sys decodes what it refuses, and every
+# texture under AURORA_J2K=openjpeg.
+pnj2k = "0.3.0"
 
 [build-dependencies]
 cc = "1.6.0"

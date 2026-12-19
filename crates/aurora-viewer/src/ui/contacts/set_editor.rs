@@ -244,7 +244,7 @@ fn body(
     tab_bar(ui, p, &mut st.editor.tab, cfg.friends.len());
     ui.add_space(18.0);
     let rows_h = (ui.available_height() - FOOTER_H).max(0.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt(("set-editor-tab", st.editor.tab as u8))
         .auto_shrink([false, false])
         .max_height(rows_h)
@@ -319,7 +319,7 @@ fn identity(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut Contacts
             let online = cfg
                 .friends
                 .iter()
-                .filter(|id| world.social.friends.iter().any(|f| f.id == **id && f.online))
+                .filter(|id| world.social.friends.any_entry(id, |f| f.online))
                 .count();
             let mut parts = vec![aurora_i18n::tr!("people-sets-people", count = cfg.friends.len())];
             if online > 0 {
@@ -1135,7 +1135,8 @@ fn replies(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut ContactsU
                 };
                 if enabled {
                     ui.add_space(8.0);
-                    let field = ui.add(
+                    let field = crate::ui::widgets::text_edit(
+                        ui,
                         egui::TextEdit::multiline(&mut texts[i])
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),

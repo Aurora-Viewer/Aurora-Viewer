@@ -527,7 +527,7 @@ impl GroupCreateUi {
         let wide = ui.available_width() >= 620.0;
         let draft = &mut self.draft;
         let mut change = false;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_create_body")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -656,7 +656,7 @@ impl GroupCreateUi {
             self.name_edit(ui, None, w);
         });
         ui.add_space(4.0);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("group_create_classic")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -679,7 +679,8 @@ impl GroupCreateUi {
                     }
                     self.texture.drop_target(ui, pic.rect, false, enabled);
                     ui.add_enabled_ui(enabled, |ui| {
-                        ui.add(
+                        crate::ui::widgets::text_edit(
+                            ui,
                             egui::TextEdit::multiline(&mut self.draft.info.charter)
                                 .hint_text(aurora_i18n::tr!("ui-group-create-charter-hint"))
                                 .desired_rows(6)
@@ -855,7 +856,7 @@ impl GroupCreateUi {
             ui.set_width(380.0);
             ui.label(egui::RichText::new(title).size(15.0).strong().color(p.ink));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(&text).size(12.5).color(p.muted));
+            crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.muted));
             ui.add_space(12.0);
             clicked = widgets::dialog_buttons(ui, p, &buttons, 28.0);
         });
@@ -883,7 +884,7 @@ fn levels_list(ui: &mut egui::Ui, p: &Palette, world: &World, classic: bool) {
     let levels = world.login.as_ref().map(|l| levels_of(&l.raw)).unwrap_or_default();
     if levels.is_empty() {
         let text = aurora_i18n::tr!("ui-group-create-fee-line", cost = aurora_i18n::integer(i64::from(fee(world))));
-        ui.label(egui::RichText::new(text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(text).size(12.5).color(p.ink));
         return;
     }
     for l in levels {

@@ -18,6 +18,45 @@ const TITLE_HEIGHT: i64 = 40;
 const REACHABLE_WIDTH: i64 = 40;
 const REACHABLE_HEIGHT: i64 = 10;
 
+/// The monitor's name, or `None` when the system has none.
+///
+/// On Windows this is `GetMonitorInfoW` on the handle. winit 0.30.13's
+/// `MonitorHandle::name` unwraps that call
+/// (`platform_impl/windows/monitor.rs:155`) and panics when the handle is
+/// stale: the monitor slept, was unplugged, or the mode changed (a display
+/// change, a remote session, an HDR toggle). The method's contract is
+/// `None` then (#5507). `hmonitor` only returns the handle.
+/// Linux and macOS call winit's `name`. That path does not unwrap
+/// `GetMonitorInfoW`; only the Windows implementation does.
+pub(crate) fn monitor_name(monitor: &MonitorHandle) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use winit::platform::windows::MonitorHandleExtWindows;
+        name_from_hmonitor(monitor.hmonitor())
+    }
+    #[cfg(not(windows))]
+    {
+        monitor.name()
+    }
+}
+
+/// Device name from a `GetMonitorInfoW` result. `None` is a failed call
+/// (a null or stale `HMONITOR`): winit unwraps that and panics.
+#[cfg(any(windows, test))]
+pub(crate) fn name_from_monitor_info(info: Option<&[u16]>) -> Option<String> {
+    let chars = info?;
+    let end = chars.iter().position(|&unit| unit == 0).unwrap_or(chars.len());
+    Some(String::from_utf16_lossy(&chars[..end]))
+}
+
+/// The device name `GetMonitorInfoW` gives for a handle, read through
+/// screen_info.rs, which does not unwrap a stale one.
+#[cfg(windows)]
+fn name_from_hmonitor(handle: isize) -> Option<String> {
+    let info = crate::screen_info::monitor_info(handle);
+    name_from_monitor_info(info.as_ref().map(|info| &info.szDevice[..]))
+}
+
 /// The display identity and geometry at the time window placement was saved.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -45,12 +84,15 @@ impl Default for SavedDisplay {
 }
 
 impl SavedDisplay {
-    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Self {
+    /// None for a screen the system no longer describes: winit 0.30 panics
+    /// reading its name or size on Windows, so the name goes through
+    /// `monitor_name` and the size through screen_info.rs (#4851), and such
+    /// a screen is no place for a window.
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        let size = crate::screen_info::size(monitor)?;
         let position = monitor.position();
-        let size = monitor.size();
-        Self {
-            name: monitor
-                .name()
+        Some(Self {
+            name: monitor_name(monitor)
                 .filter(|name| !name.trim().is_empty())
                 .map(|name| name.chars().take(256).collect()),
             x: position.x,
@@ -58,7 +100,7 @@ impl SavedDisplay {
             width: size.width,
             height: size.height,
             scale_milli: scale_milli(monitor.scale_factor()),
-        }
+        })
     }
 }
 
@@ -85,10 +127,23 @@ impl Display {
     }
 }
 
-impl From<&MonitorHandle> for Display {
-    fn from(monitor: &MonitorHandle) -> Self {
-        SavedDisplay::from_monitor(monitor).into()
+impl Display {
+    /// None for a screen the system no longer describes
+    /// ([`SavedDisplay::from_monitor`]).
+    pub(crate) fn from_monitor(monitor: &MonitorHandle) -> Option<Self> {
+        SavedDisplay::from_monitor(monitor).map(Self::from)
     }
+}
+
+/// The screens the system still describes, with their displays: the same
+/// index in both, so a placement's `monitor_index` names its screen.
+pub(crate) fn described(monitors: impl Iterator<Item = MonitorHandle>) -> (Vec<MonitorHandle>, Vec<Display>) {
+    monitors
+        .filter_map(|monitor| {
+            let display = Display::from_monitor(&monitor)?;
+            Some((monitor, display))
+        })
+        .unzip()
 }
 
 impl From<SavedDisplay> for Display {
@@ -135,7 +190,7 @@ impl SavedWindowPlacement {
         let position = normal_position(window)?;
         Some(Self {
             position: Some(position),
-            display: window.current_monitor().as_ref().map(SavedDisplay::from_monitor),
+            display: window.current_monitor().as_ref().and_then(SavedDisplay::from_monitor),
         })
     }
 }
@@ -164,7 +219,7 @@ pub(crate) struct Placement {
 
 /// Finds the current monitor corresponding to a winit handle.
 pub(crate) fn monitor_index(monitor: Option<&MonitorHandle>, displays: &[Display]) -> Option<usize> {
-    let saved = monitor.map(SavedDisplay::from_monitor)?;
+    let saved = monitor.and_then(SavedDisplay::from_monitor)?;
     matching_display(&saved, displays)
 }
 
@@ -482,5 +537,26 @@ mod tests {
         let written = serde_json::to_string(&settings).unwrap();
         let reread: crate::settings::Settings = serde_json::from_str(&written).unwrap();
         assert_eq!(reread.outside_window_placements, settings.outside_window_placements);
+    }
+
+    #[test]
+    fn a_failed_monitor_query_has_no_name() {
+        assert_eq!(name_from_monitor_info(None), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_null_hmonitor_has_no_name() {
+        assert_eq!(name_from_hmonitor(0), None);
+    }
+
+    #[test]
+    fn a_device_name_stops_at_the_nul() {
+        let mut chars = [0u16; 32];
+        for (i, unit) in r"\\.\DISPLAY1".encode_utf16().enumerate() {
+            chars[i] = unit;
+        }
+        assert_eq!(name_from_monitor_info(Some(&chars)).as_deref(), Some(r"\\.\DISPLAY1"));
+        assert_eq!(name_from_monitor_info(Some(&[0u16; 4])).as_deref(), Some(""));
     }
 }

@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Continue'
 
 # Main repository (also when called from a worktree) and its parent folder,
-# which holds work\ and phoenix-firestorm\. Found from the scripts' own
+# which holds work\ and the reference viewers' sources. Found from the scripts' own
 # folder, so a script works whatever the current folder (double-click…).
 function Get-AuroraPaths {
     $common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -36,6 +36,21 @@ function Test-InUse([string]$Dir) {
             $cwd = (Get-Item -LiteralPath "/proc/$($_.Id)/cwd" -Force -ErrorAction SilentlyContinue).LinkTarget
             ($_.Path -and $_.Path.StartsWith($full)) -or ($_.CommandLine -and $_.CommandLine.Contains($full)) -or
             ($cwd -and "$($cwd.TrimEnd($sep))$sep".StartsWith($full))
+        })
+    }
+    if ($IsMacOS) {
+        # no /proc and no command line from Get-Process: ps and lsof give them.
+        # lsof names the real folder (/private/var for /var): both are tried.
+        $real = "$(realpath -- $Dir 2>$null)".TrimEnd($sep)
+        $names = @($full) + @(if ($real) { "$real$sep" })
+        return [bool](Get-Process cargo, rustc, clippy-driver, aurora-viewer -ErrorAction SilentlyContinue | Where-Object {
+            $line = "$(ps -o args= -p $_.Id 2>$null)"
+            $cwd = "$(lsof -a -d cwd -p $_.Id -Fn 2>$null | Where-Object { $_ -like 'n*' } | Select-Object -First 1)" -replace '^n', ''
+            $proc = $_
+            [bool]($names | Where-Object {
+                ($proc.Path -and $proc.Path.StartsWith($_)) -or $line.Contains($_) -or
+                ($cwd -and "$($cwd.TrimEnd($sep))$sep".StartsWith($_))
+            })
         })
     }
     $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue -Filter (
@@ -361,7 +376,15 @@ function Exit-BuildSlot([Threading.Mutex]$Slot) {
 
 # Run a native command and stop on failure.
 function Invoke-Checked([string]$What, [scriptblock]$Command) {
-    & $Command
+    # A command that is not installed sets no exit code: the last command's
+    # stood for it (0 after a git command), or, inside a caller's try, its
+    # error ended that block alone and the script went on. Both stop here.
+    $global:LASTEXITCODE = $null
+    try {
+        & $Command
+    } catch [System.Management.Automation.CommandNotFoundException] {
+        throw "Failed: $What ($($_.Exception.Message))"
+    }
     if ($LASTEXITCODE -ne 0) { throw "Failed: $What (code $LASTEXITCODE)." }
 }
 
@@ -393,6 +416,27 @@ function Get-MainRepo([string]$Dir) {
         $slug = Get-GitHubSlug (git -C $Dir remote get-url $r 2>$null)
         if ($slug) { return $slug }
     }
+}
+
+# Why PR $Number may not be built on this PC (build-release.ps1 -Pr), or
+# nothing when it may. Building a PR runs its code here (its build scripts,
+# procedural macros, packaging script), so only the PR of a branch of the
+# main repository, which only those with write access push to, or of the own
+# fork of its author when they are the repository's owner, a member of its
+# organisation or a collaborator. An outside contributor's fork is pushed to
+# from outside the team: their PR is read on GitHub, where its CI runs once a
+# maintainer approves it, never built here. $Info: the PR's head repository and its
+# owner, its author and author_association, as GitHub's API gives them
+# (repos/<main>/pulls/<n>); names are compared without case, like GitHub's,
+# the association exactly. A field that is missing refuses the PR.
+function Get-PrBuildRefusal([int]$Number, $Info, [string]$MainRepo) {
+    $repo = [string]$Info.repo
+    if (-not $repo) { return "PR #${Number}: its branch is gone (fork deleted), nothing to build." }
+    if ($MainRepo -and $repo -ieq $MainRepo) { return }
+    $owner = [string]$Info.owner
+    $team = 'OWNER', 'MEMBER', 'COLLABORATOR'
+    if ($owner -and $owner -ieq [string]$Info.author -and $team -ccontains [string]$Info.association) { return }
+    "PR #${Number}: its branch is on $repo, neither $MainRepo nor the own fork of a team member, so someone outside the team may have pushed to it. Building it would run its code on this PC: read it on GitHub instead."
 }
 
 # GitHub owners whose copy of the repository may hold the head of a task

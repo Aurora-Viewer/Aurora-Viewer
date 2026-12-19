@@ -142,7 +142,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             );
             let ui = &mut controls;
             let available = ui.available_height().max(0.0);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("physics_parameters")
                 .max_height(available)
                 .auto_shrink([false, false])
@@ -263,7 +263,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         let response = widgets::Modal::new(egui::Id::unique("physics_unsaved")).show(ctx, |ui| {
             ui.set_width(350.0);
             ui.label(RichText::new(aurora_i18n::tr!("physics-close-title")).strong().size(17.0));
-            ui.label(aurora_i18n::tr!("shape-close-message"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("shape-close-message"));
             ui.horizontal(|ui| {
                 discard = widgets::flat_button(ui, p, aurora_i18n::tr!("shape-discard")).clicked();
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();

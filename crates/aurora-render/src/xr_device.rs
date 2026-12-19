@@ -177,6 +177,9 @@ impl Graphics {
             )?
         };
         let instance = unsafe { wgpu::Instance::from_hal::<hal::api::Vulkan>(hi) };
+        if let Some(text) = crate::main_thread::validation_unreached(flags, "the VR runtime's Vulkan instance", "start without VR") {
+            log::warn!("{text}");
+        }
         Ok(Self {
             instance,
             xr,
@@ -187,7 +190,12 @@ impl Graphics {
             with_dlss,
         })
     }
-    pub fn open(&self, adapter: &wgpu::Adapter, descriptor: &wgpu::DeviceDescriptor<'_>) -> Result<(wgpu::Device, wgpu::Queue)> {
+    pub fn open(
+        &self,
+        adapter: &wgpu::Adapter,
+        descriptor: &wgpu::DeviceDescriptor<'_>,
+        fault: &mut crate::gpu_diagnostics::vulkan::Plan,
+    ) -> Result<(wgpu::Device, wgpu::Queue)> {
         let Self {
             xr,
             system,
@@ -211,7 +219,13 @@ impl Graphics {
         }
         // SAFETY: Backend is Vulkan, adapter remains alive throughout bootstrap.
         let ha = unsafe { adapter.as_hal::<hal::api::Vulkan>() }.ok_or("Not Vulkan")?;
-        let device_extensions = ha.required_device_extensions(features);
+        // wgpu's own, and the driver's fault report while it is asked for
+        // (gpu_diagnostics, which finds it in the list wgpu-hal is given)
+        let device_extensions = |fault: &crate::gpu_diagnostics::vulkan::Plan| {
+            let mut names = ha.required_device_extensions(features);
+            fault.extensions(&mut names);
+            names
+        };
         // the DLSS device extensions beside wgpu's (wgpu-hal is told only of
         // its own, as when dlss.rs opens a device); None, the device opens
         // as before and DLSS is not offered in VR
@@ -221,28 +235,35 @@ impl Graphics {
             None
         };
         let with_dlss = dlss_extensions.is_some();
-        let mut enabled = device_extensions.clone();
-        for name in dlss_extensions.into_iter().flatten() {
-            if !enabled.contains(&name) {
-                enabled.push(name);
+        let enabled = |fault: &crate::gpu_diagnostics::vulkan::Plan, dlss: bool| {
+            let mut names = device_extensions(fault);
+            for &name in dlss_extensions.iter().flatten().filter(|_| dlss) {
+                if !names.contains(&name) {
+                    names.push(name);
+                }
             }
-        }
+            names
+        };
         // SAFETY: physical belongs to raw_instance and is valid until wgpu is dropped.
         let family = unsafe { raw_instance.get_physical_device_queue_family_properties(physical) }
             .iter()
             .position(|q| q.queue_flags.contains(vk::QueueFlags::GRAPHICS))
             .ok_or("No graphics queue")? as u32;
-        let create_device = |names: &[&std::ffi::CStr]| -> Result<_> {
+        let create_device = |fault: &crate::gpu_diagnostics::vulkan::Plan, dlss: bool| -> Result<_> {
+            let names = enabled(fault, dlss);
             let names: Vec<_> = names.iter().map(|s| s.as_ptr()).collect();
-            let mut enabled_features = ha.physical_device_features(&device_extensions, features);
+            let mut enabled_features = ha.physical_device_features(&device_extensions(fault), features);
             let queues = [vk::DeviceQueueCreateInfo::default()
                 .queue_family_index(family)
                 .queue_priorities(&[1.0])];
-            let create = enabled_features.add_to_device_create(
-                vk::DeviceCreateInfo::default()
-                    .queue_create_infos(&queues)
-                    .enabled_extension_names(&names),
-            );
+            let mut fault_feature = fault.feature();
+            let mut create = vk::DeviceCreateInfo::default()
+                .queue_create_infos(&queues)
+                .enabled_extension_names(&names);
+            if fault.enabled {
+                create = create.push_next(&mut fault_feature);
+            }
+            let create = enabled_features.add_to_device_create(create);
             // SAFETY: All create-info feature/extension storage lives through the synchronous call.
             let raw = unsafe {
                 xr.create_vulkan_device(
@@ -257,16 +278,21 @@ impl Graphics {
             .map_err(vk::Result::from_raw)?;
             Ok(raw)
         };
-        // refused with the DLSS extensions: opened as before, and DLSS is not
-        // offered in VR (Preferences says why)
-        let (raw, with_dlss) = match create_device(&enabled) {
+        // refused with the driver's fault report: without it first, DLSS
+        // kept; refused with the DLSS extensions: opened as before, the fault
+        // report asked for again, and DLSS is not offered in VR (Preferences
+        // says why)
+        let asked = *fault;
+        let (raw, with_dlss) = match fault.or_without(|fault| create_device(fault, with_dlss)) {
             Ok(raw) => (raw, with_dlss),
             Err(e) if with_dlss => {
                 log::error!("DLSS: the VR runtime refused the device with the DLSS extensions ({e}): opened without them, FSR draws");
-                (create_device(&device_extensions)?, false)
+                *fault = asked;
+                (fault.or_without(|fault| create_device(fault, false))?, false)
             }
             Err(e) => return Err(e),
         };
+        let device_extensions = device_extensions(fault);
         log::info!("OpenXR runtime created Vulkan device");
         // SAFETY: Runtime-created device belongs to the selected adapter and includes HAL features.
         let raw_device = unsafe { ash::Device::load(raw_instance.fp_v1_0(), vk::Device::from_raw(raw as _)) };
