@@ -82,8 +82,9 @@ fn fs_ssr(in: SsrOut) -> @location(0) vec4<f32> {
         discard;
     }
     let k = reflection_weight(p, n, v, r, roughness, g.w, hit.a);
-    // premultiplied: mix the reflection over the lit color
-    return vec4<f32>(hit.rgb * k, k);
+    let safe_rgb = clamp(select(vec3<f32>(0.0), hit.rgb, hit.rgb == hit.rgb), vec3<f32>(0.0), vec3<f32>(65000.0));
+    let out = vec4<f32>(safe_rgb * k, k);
+    return select(vec4<f32>(0.0), out, all(out == out));
 }
 
 // The share of a mirror ray's reflection a surface of this roughness

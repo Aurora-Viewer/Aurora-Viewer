@@ -13568,6 +13568,7 @@ impl App {
             let wanted = self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user);
             self.world.set_reach_for_draw_distance(wanted);
             self.scene.edge_fade.on = crate::scene::edge_fade::on(self.settings.object_fade);
+            self.settings.apply_distant_cull();
             self.scene.draw_distance = if self.demo {
                 crate::demo::edge_fade::distance(self.settings.draw_distance)
             } else {
@@ -25276,6 +25277,7 @@ impl ApplicationHandler for App {
         let egui_state = self.egui_state_for(&window, &renderer);
         self.cursor_shown.forget();
         let layout_watch = crate::keybinds::LayoutWatch::new(&window);
+        self.perf.reset_gpu();
         self.gfx = Some(Gfx {
             window,
             shown: false,

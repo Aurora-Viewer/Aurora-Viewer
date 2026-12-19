@@ -125,7 +125,13 @@ const WHITE_LOC: u32 = 0;
 /// ends in large pages (few array elements), and the free layers of the
 /// newest page stay under a third of the memory of that size. Past 32 MB,
 /// fewer elements gain little while each size could leave that much unused.
+#[cfg(target_os = "macos")]
+const PAGE_FIRST_BYTES: u64 = 16 << 20;
+#[cfg(not(target_os = "macos"))]
 const PAGE_FIRST_BYTES: u64 = 2 << 20;
+#[cfg(target_os = "macos")]
+const PAGE_MAX_BYTES: u64 = 256 << 20;
+#[cfg(not(target_os = "macos"))]
 const PAGE_MAX_BYTES: u64 = 32 << 20;
 /// A location packs the page above `LAYER_BITS` and the layer below
 /// (`sample_tex` in common.wgsl).
@@ -3122,8 +3128,11 @@ mod tests {
             format: TexelFormat::Rgba8,
         }
         .layer_bytes();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(growth(big, 12), vec![1, 1, 1, 1, 2, 3, 4, 6, 6, 6, 6, 6]);
-        // 64² with mips (21 KB a layer): 2 MB pages, then half the total
+        #[cfg(target_os = "macos")]
+        assert_eq!(growth(big, 12), vec![3, 3, 3, 4, 6, 9, 14, 21, 31, 47, 48, 48]);
+        // 64² with mips (21 KB a layer): 2 MB pages (16 MB on macOS), then half the total
         let small = PageKey {
             width: 64,
             height: 64,
@@ -3131,7 +3140,10 @@ mod tests {
             format: TexelFormat::Rgba8,
         }
         .layer_bytes();
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(growth(small, 6), vec![96, 96, 96, 144, 216, 324]);
+        #[cfg(target_os = "macos")]
+        assert_eq!(growth(small, 6), vec![768, 768, 768, 1152, 1728, 2048]);
         // the free layers of a new page stay under a third of the size's memory
         let mut allocated = 0u64;
         for _ in 0..40 {
@@ -3142,9 +3154,12 @@ mod tests {
         // tiny textures are bounded by the layer limit, huge ones get one
         assert_eq!(page_layers(4, 0, 2048), 2048);
         assert_eq!(page_layers(4, 0, 256), 256);
-        assert_eq!(page_layers(small, 1 << 40, 2048), (PAGE_MAX_BYTES / small) as u32);
+        assert_eq!(page_layers(small, 1 << 40, 2048), ((PAGE_MAX_BYTES / small) as u32).min(2048));
         assert_eq!(page_layers(small, 1 << 40, 1024), 1024);
+        #[cfg(not(target_os = "macos"))]
         assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 1);
+        #[cfg(target_os = "macos")]
+        assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 2);
     }
 
     #[test]
@@ -4246,11 +4261,12 @@ mod tests {
         const RESERVED_PAGES: u32 = 2;
         let inline = table.pages_made().inline;
         assert_eq!((table.pages(), table.pages_made().threaded), (RESERVED_PAGES, 0));
-        // 64² with its mips is 21 KB: pages of 96 layers at first
-        const COUNT: u32 = 100;
+        // 64² with its mips is 21 KB: 96 layers on 2 MiB pages, 768 on 16 MiB (macOS)
         let key = PageKey::of_chain(TexelFormat::Rgba8, 64, 64, 7);
+        let per_page = page_layers(21_844, 0, device.limits().max_texture_array_layers);
+        let count: u32 = per_page + 4;
         let chain = |i: u32| -> Vec<Vec<u8>> { (0..7).map(|l| texels(i, 64, 64, l)).collect() };
-        let slots: Vec<u32> = (0..COUNT).map(|_| table.create_placeholder().expect("slot")).collect();
+        let slots: Vec<u32> = (0..count).map(|_| table.create_placeholder().expect("slot")).collect();
         // true once the upload of `slot` can go, as the frames of the streamer ask
         let ready = |table: &mut TextureTable, slot: u32, queued: u32| {
             let t0 = Instant::now();
@@ -4260,12 +4276,12 @@ mod tests {
             }
         };
         // no page of that size yet: the page thread makes it, the upload waits
-        assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), COUNT - 1));
+        assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), count - 1));
         assert_eq!((table.pages(), table.store.free_layers(key)), (RESERVED_PAGES, 0));
         for (i, &slot) in slots.iter().enumerate() {
             // (the second page was asked with the first upload: 99 waited
             // behind it for the 95 layers left)
-            ready(&mut table, slot, COUNT - 1 - i as u32);
+            ready(&mut table, slot, count - 1 - i as u32);
             let levels = chain(i as u32);
             let mips: Vec<MipLevel> = levels
                 .iter()
@@ -4282,7 +4298,7 @@ mod tests {
         }
         let made = table.pages_made();
         assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, RESERVED_PAGES + 2));
-        assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * 96 - COUNT, 0));
+        assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * per_page - count, 0));
         table.maintain(&device, &mut writes, &mut uploads, false);
         writes.replay(&mut QueueSink(&queue));
         for (i, &slot) in slots.iter().enumerate() {

@@ -16,7 +16,7 @@ fn function(source: &str, name: &str) -> String {
 }
 
 fn shader() -> String {
-    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("instance_records[in.instance]", "in.instance").replace("\r\n", "\n");
     let common = crate::common_wgsl();
     let mut source = format!(
         r#"

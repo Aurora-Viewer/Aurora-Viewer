@@ -115,10 +115,10 @@ fn legacy_store(c: vec3<f32>) -> vec3<f32> {
 }
 
 const PI: f32 = 3.1415926536;
-// RenderReflectionProbeResolution 128: mips 128 .. 2, max_probe_lod = log2(128) - 1
-const MAX_PROBE_LOD: f32 = 6.0;
+// RenderReflectionProbeResolution (128 / 256 / 512): mips res .. 2, max_probe_lod = log2(res) - 1
+override MAX_PROBE_LOD: f32 = 7.0;
 // PROBE_RES of probes.rs (the radiance mip being written is known by its size)
-const PROBE_RES: u32 = 128u;
+override PROBE_RES: u32 = 256u;
 // The capture is twice the probe resolution: its mip 1 matches probe mip 0.
 const CAPTURE_LOD_OFFSET: f32 = 1.0;
 // gRadianceGenProgram PROBE_FILTER_SAMPLES

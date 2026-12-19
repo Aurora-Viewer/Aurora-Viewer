@@ -714,7 +714,7 @@ fn terrain_transform_tangent(rec: DrawRecord, n: vec3<f32>, raw: vec4<f32>) -> v
 
 @vertex
 fn vs_terrain(in: VsIn) -> TerrainOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     // The position of vs_depth, operation for operation: the depth prepass
     // draws the terrain with it, and without multisampling the scene pass
     // tests the terrain against that very depth. Computed in region
@@ -732,13 +732,13 @@ fn vs_terrain(in: VsIn) -> TerrainOut {
     // region metres; the composition in uv.x (world/terrain.rs build_chunk)
     out.uv = in.pos.xy;
     out.comp = in.uv.x;
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     return out;
 }
 
 @vertex
 fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     // the position of vs_terrain, operation for operation (same prepass)
     let model = eye_model(rec, in);
     let morph = lip_delta(rec, in);
@@ -757,7 +757,7 @@ fn vs_terrain_pbr(in: VsIn) -> TerrainPbrOut {
     out.region_pos = in.pos;
     out.comp = in.uv.x;
     out.blend_noise = in.uv.y;
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     return out;
 }
 
@@ -1164,12 +1164,12 @@ struct TerrainShadowOut {
 
 @vertex
 fn vs_shadow_terrain(in: VsIn) -> TerrainShadowOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     let morph = lip_delta(rec, in);
     let wp = skinned_model(rec, in) * vec4<f32>(in.pos + morph[0], 1.0);
     var out: TerrainShadowOut;
     out.clip = shadow_params.vp * wp;
-    out.record = in.instance;
+    out.record = instance_records[in.instance];
     out.world_pos = wp.xyz;
     out.normal = vertex_normal(rec, in, morph[1]);
     out.region_pos = in.pos;
@@ -1280,7 +1280,7 @@ fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
     return vec3<f32>(q, cells);
 }
 fn water_vertex(in: VsIn) -> WaterOut {
-    let rec = records[in.instance];
+    let rec = records[instance_records[in.instance]];
     var wp = rec.model * vec4<f32>(in.pos, 1.0);
     // a waves' grid (scene/water.rs `lod_mesh`): its u.y marks it, past 999,
     // with its cells across its patch

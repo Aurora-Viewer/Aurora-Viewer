@@ -2963,7 +2963,7 @@ fn open_device(
     // and their pass over the screen in one draw
     features |= afeat & crate::blend_exact::TWO_SOURCES;
     // and the places of their haze whole in its target
-    features |= afeat & crate::blend_exact::WIDE_RANGE;
+    features |= afeat & (crate::blend_exact::WIDE_RANGE | wgpu::Features::SHADER_F16);
     // Aurora's own pipeline cache on disk (pipeline_cache.rs)
     features |= crate::pipeline_cache::feature(afeat);
     // naga's SampleMask built-in fixed on Vulkan (spirv_fix.rs)

@@ -40,16 +40,20 @@ use std::time::Instant;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// How often the window is tested.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const TICK: Duration = Duration::from_secs(1);
 /// How often `alive.txt` is written.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const ALIVE_EVERY: Duration = Duration::from_secs(5);
 /// While the window stays frozen, the stacks are read again this often: the
 /// last ones show where it stays.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const RECAPTURE: Duration = Duration::from_secs(15);
 /// `IsHungAppWindow` answers after this long without a message taken; on
 /// Linux the main loop is taken for frozen after as long without a pass.
 pub const HUNG_AFTER: u64 = 5;
 /// The threads whose stacks a freeze report shows, after the main one.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const THREADS: &[&str] = &["aurora-render"];
 /// A start that has shown no window for this long has its stacks saved
 /// (`START_STACKS`), then again every `RECAPTURE` while it stays: the
@@ -67,6 +71,7 @@ const START_STACKS_AFTER: Duration = Duration::from_secs(90);
 /// the report gives them only when the window was never shown.
 pub const START_STACKS: &str = "start.txt";
 
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 static WINDOW: AtomicUsize = AtomicUsize::new(0);
 /// Linux: the main loop's last pass, in milliseconds since [`EPOCH`].
 #[cfg(target_os = "linux")]

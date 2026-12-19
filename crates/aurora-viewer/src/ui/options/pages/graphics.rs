@@ -896,6 +896,49 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-object-fade-help"),
             &field!(object_fade),
         );
+        cx.keywords("distant small object subpixel cull performance").toggle(
+            tr!("ui-options-distant-cull"),
+            tr!("ui-options-distant-cull-hint"),
+            &field!(distant_cull),
+        );
+        cx.keywords("distant small object cull start distance meters").row(
+            tr!("ui-options-distant-cull-distance"),
+            tr!("ui-options-distant-cull-distance-hint"),
+            &field!(distant_cull_distance),
+            |ui, s| {
+                ui.add(
+                    egui::Slider::new(&mut s.distant_cull_distance, 5.0..=150.0)
+                        .custom_parser(aurora_i18n::parse_number)
+                        .step_by(1.0)
+                        .suffix(" m")
+                        .trailing_fill(true),
+                )
+                .changed()
+            },
+        );
+        cx.keywords("distant small object cull threshold size ratio").row(
+            tr!("ui-options-distant-cull-ratio"),
+            tr!("ui-options-distant-cull-ratio-hint"),
+            &field!(distant_cull_ratio),
+            |ui, s| {
+                let mut pct = s.distant_cull_ratio * 100.0;
+                if ui
+                    .add(
+                        egui::Slider::new(&mut pct, 0.05..=1.50)
+                            .custom_parser(aurora_i18n::parse_number)
+                            .step_by(0.05)
+                            .suffix("%")
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                {
+                    s.distant_cull_ratio = (pct / 100.0).clamp(0.0005, 0.015);
+                    true
+                } else {
+                    false
+                }
+            },
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,

@@ -518,7 +518,7 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
 /// (fog, the stochastic transparency's): without their tests, as before
 /// the paths (`ShaderPaths::apply`).
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    crate::renderer::common_shader_for(shader_paths::ShaderPaths::ALL)
 }
 
 /// object.wgsl as the device takes it: without the attributes of the early
@@ -530,7 +530,16 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
 /// takes it from here (#3751).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
-    if features.contains(blend_exact::EARLY_TEST) {
+    #[cfg(target_os = "macos")]
+    let source: std::borrow::Cow<'static, str> = std::borrow::Cow::Owned(
+        source
+            .replace("const BLEND_PAGES: u32 = 6u;", "const BLEND_PAGES: u32 = 1u;")
+            .replace("const BLEND_MOST: u32 = 42u;", "const BLEND_MOST: u32 = 12u;"),
+    );
+    #[cfg(not(target_os = "macos"))]
+    let source: std::borrow::Cow<'static, str> =
+        std::borrow::Cow::Owned(source.replace("instance_records[in.instance]", "in.instance"));
+    if features.contains(crate::blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
         source
@@ -546,7 +555,10 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
 /// from env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
     let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
-    if features.contains(blend_exact::EARLY_TEST) {
+    #[cfg(not(target_os = "macos"))]
+    let source: std::borrow::Cow<'static, str> =
+        std::borrow::Cow::Owned(source.replace("instance_records[in.instance]", "in.instance"));
+    if features.contains(crate::blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
         source.replace("@early_depth_test(less_equal)", "")
@@ -568,6 +580,10 @@ pub fn set_fsr_fg_wanted(on: bool) {
 pub fn fsr_fg_rates() -> Option<(f32, f32)> {
     frame_gen_present::rates()
 }
+
+pub static DISTANT_CULL_ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(cfg!(target_os = "macos"));
+pub static DISTANT_CULL_DIST_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(25.0_f32.to_bits());
+pub static DISTANT_CULL_RATIO_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0.0025_f32.to_bits());
 
 #[cfg(test)]
 mod shader_tests {
@@ -1710,7 +1726,12 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             .chain(ShaderPaths::each().map(|path| ShaderPaths::ALL.without(path)));
         for paths in sets {
             let common = crate::renderer::common_shader_for(paths);
-            validate(&format!("{}\n{}\n{}", common, paths.apply(crate::object_wgsl()), crate::env_wgsl()));
+            validate(&format!(
+                "{}\n{}\n{}",
+                common,
+                paths.apply(&crate::object_shader_source(crate::blend_exact::EARLY_TEST)),
+                crate::env_shader_source(crate::blend_exact::EARLY_TEST)
+            ));
             validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
         }
     }
