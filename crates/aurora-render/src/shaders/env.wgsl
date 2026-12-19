@@ -6170,7 +6170,12 @@ fn rain_far_open(cam: vec3<f32>, d: vec3<f32>, scene: f32) -> f32 {
 // grey band across the whole horizon.
 fn rain_veil(scene: f32, flat_len: f32, seen: f32) -> f32 {
     let heavy = frame.rain.x;
-    let from_m = 22.0 / max(flat_len, 0.05);
+    // It grows from the nearest point the shelter test looks at (12 m, `reach`
+    // above), slowly first and then as a straight line, 10 m behind the
+    // distance: it began at one distance with a corner there (22 m along the
+    // ground), a ring around the camera, whiter the more snow
+    let veil_near = max(scene - 12.0, 0.0);
+    let from_m = scene - veil_near * veil_near / (veil_near + 10.0);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
     let reach = select(90.0, 55.0, snow);
@@ -6200,8 +6205,8 @@ fn rain_veiled(col: vec3<f32>, world: vec3<f32>) -> vec3<f32> {
     let cam = frame.camera_pos.xyz;
     let to = world - cam;
     let dist = length(to);
-    // nearer than the veil starts anywhere (22 m along the ground)
-    if (dist < 22.0) { return col; }
+    // nearer than the veil starts (12 m)
+    if (dist < 12.0) { return col; }
     let d = to / dist;
     let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
     if (horizon <= 0.0) { return col; }
