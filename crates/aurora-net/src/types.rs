@@ -2752,11 +2752,11 @@ pub enum NetCommand {
         j2c: Vec<u8>,
     },
     /// Send our appearance with our own bakes (AgentSetAppearance). Report
-    /// whether it went to the intended circuit, before marking it sent.
+    /// the first successful socket write or the reason it never went out.
     SetAppearance {
         destination: std::sync::Weak<crate::local_bakes::Destination>,
         appearance: Box<crate::local_bakes::Appearance>,
-        dispatched: crossbeam_channel::Sender<bool>,
+        dispatched: crossbeam_channel::Sender<crate::local_bakes::Dispatch>,
     },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.

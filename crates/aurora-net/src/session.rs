@@ -2047,7 +2047,9 @@ impl Session<'_> {
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
         for (addr, sim) in self.sims.iter_mut() {
-            sim.circuit.tick(&self.sock, &stats);
+            sim.circuit.tick_with_bakes(&self.sock, &stats, |destination| {
+                self.main == Some(*addr) && sim.bake_destination == destination && crate::local_bakes::supported(&sim.caps)
+            });
             unacked += sim.circuit.unacked_count();
             if now.duration_since(sim.last_ping) > PING_INTERVAL {
                 sim.last_ping = now;
@@ -3693,15 +3695,16 @@ impl Session<'_> {
                 appearance,
                 dispatched,
             } => {
-                let Some(addr) = self.bake_region(&destination) else {
-                    let _ = dispatched.send(false);
+                let agent = self.agent_id();
+                let session = self.session_id();
+                let Some(sim) = self.bake_region(&destination).and_then(|addr| self.sims.get_mut(&addr)) else {
+                    let _ = dispatched.try_send(crate::local_bakes::Dispatch::Stale);
                     return;
                 };
                 // pre-incremented: the first is 1 (LLAgent::sendAgentSetAppearance)
                 self.appearance_serial = self.appearance_serial.wrapping_add(1);
-                let m = crate::local_bakes::agent_set_appearance(self.agent_id(), self.session_id(), self.appearance_serial, &appearance);
-                self.send(addr, &m, true);
-                let _ = dispatched.send(true);
+                let m = crate::local_bakes::agent_set_appearance(agent, session, self.appearance_serial, &appearance);
+                sim.circuit.send_appearance(&self.sock, &self.sh.stats, &m, destination, dispatched);
             }
             NetCommand::QueryCachedBakes { destination, serial, keys } => {
                 let Some(addr) = self.bake_region(&destination) else {
@@ -8029,7 +8032,7 @@ mod event_queue_tests {
 
     #[tokio::test]
     async fn local_bakes_require_the_original_circuit_and_a_live_round_at_dispatch() {
-        use crate::local_bakes::Appearance;
+        use crate::local_bakes::{Appearance, Dispatch};
 
         let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
         sock.writable().await.unwrap();
@@ -8049,7 +8052,7 @@ mod event_queue_tests {
         }
         let round = Arc::new(session.sims[&here].bake_destination);
         let target = Arc::downgrade(&round);
-        let dispatch = |session: &mut Session<'_>| {
+        let queue = |session: &mut Session<'_>| {
             let (dispatched, receipt) = crossbeam_channel::bounded(1);
             session.on_command(NetCommand::SetAppearance {
                 destination: target.clone(),
@@ -8061,28 +8064,36 @@ mod event_queue_tests {
                 }),
                 dispatched,
             });
-            receipt.try_recv().unwrap()
+            receipt
         };
+        let dispatch = |session: &mut Session<'_>| queue(session).try_recv().unwrap();
         let query = NetCommand::QueryCachedBakes {
             destination: target.clone(),
             serial: 7,
             keys: vec![(Uuid::from_u128(42), 11)],
         };
         session.on_command(query.clone());
-        assert!(dispatch(&mut session));
+        assert_eq!(dispatch(&mut session), Dispatch::Sent);
         assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
         session.main = Some(there);
-        assert!(!dispatch(&mut session));
+        assert_eq!(dispatch(&mut session), Dispatch::Stale);
         session.on_command(query);
         session.main = Some(here);
         let caps = session.sims[&here].caps.clone();
         Arc::make_mut(&mut session.sims.get_mut(&here).unwrap().caps)
             .insert("UpdateAvatarAppearance".to_owned(), "https://cap.invalid/".to_owned());
-        assert!(!dispatch(&mut session), "the region now provides central baking");
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the region now provides central baking");
         session.sims.get_mut(&here).unwrap().caps = caps;
+        // The IPv4 socket cannot write to this IPv6 peer. Enqueuing the
+        // reliable packet alone cannot make the viewer mark the outfit sent.
+        session.sims.get_mut(&here).unwrap().circuit.addr = "[::1]:9".parse().unwrap();
+        let pending = queue(&mut session);
+        assert_eq!(pending.try_recv(), Err(crossbeam_channel::TryRecvError::Empty));
         drop(round);
-        assert!(!dispatch(&mut session), "the outfit changed before dispatch");
-        assert_eq!(session.appearance_serial, 1);
+        assert_eq!(dispatch(&mut session), Dispatch::Stale, "the outfit changed before dispatch");
+        session.remove_sim(here);
+        assert_eq!(pending.try_recv(), Ok(Dispatch::Unsent));
+        assert_eq!(session.appearance_serial, 2);
         assert_eq!(sh.stats.packets_out.load(Ordering::Relaxed), 2);
     }
 

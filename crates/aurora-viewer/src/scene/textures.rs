@@ -2256,6 +2256,10 @@ impl TextureStreamer {
         self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
     }
 
+    pub(crate) fn bake_retry_at(&self, id: &Uuid) -> Option<Instant> {
+        self.entries.get(id)?.retry_at
+    }
+
     /// Dropping the handle cancels the watch. A notification only means
     /// to check again: the usual bake source guards still apply.
     pub(crate) fn watch_bake_sources(&mut self, ids: HashSet<Uuid>) -> Arc<BakeWatch> {
@@ -4606,6 +4610,11 @@ impl TextureStreamer {
         let mut e = tests::entry(decoded, 0.0);
         e.refs = refs;
         self.entries.insert(id, e);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_bake_backoff(&mut self, id: Uuid, until: Instant) {
+        self.entries.get_mut(&id).unwrap().retry_at = Some(until);
     }
 
     /// For the tests of its users: an interface image streamed with the

@@ -61,6 +61,17 @@ impl Destination {
     }
 }
 
+/// Local outcome of AgentSetAppearance. A successful socket write does
+/// not imply that the simulator has acknowledged or applied the outfit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dispatch {
+    Sent,
+    /// The round or destination changed. Recheck the region's cache.
+    Stale,
+    /// No write succeeded. The current region's completed faces still apply.
+    Unsent,
+}
+
 /// One bake: its texture-entry face, the id mixed into its cache key, and
 /// the wearable types (`Wearable::kind`) it is made of, in hashing order
 /// (LLAvatarAppearanceDefines, llavatarappearancedefines.cpp).
