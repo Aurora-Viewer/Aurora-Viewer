@@ -133,7 +133,7 @@ struct PendingCopy {
     progress: Arc<TaskMoveProgress>,
     moved_sent: bool,
     moved_batch: Vec<Uuid>,
-    last_source_read: Option<Instant>,
+    source_read: SourceRead,
     active: bool,
     started: Option<Instant>,
     last_read: Option<Instant>,
@@ -144,6 +144,15 @@ struct PendingCopy {
     seen: HashSet<Uuid>,
     counted_dispatches: usize,
     matched: usize,
+}
+
+/// A confirmation read is retried only after its reply (including the
+/// network request's timeout), not while its listing is on the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SourceRead {
+    Ready,
+    Pending,
+    Finished(Instant),
 }
 
 #[derive(Debug, PartialEq)]
@@ -183,7 +192,7 @@ impl PendingCopy {
             progress: Arc::new(TaskMoveProgress::new(count).with_main_region(main_region)),
             moved_sent: false,
             moved_batch: Vec::new(),
-            last_source_read: None,
+            source_read: SourceRead::Ready,
             active: false,
             started: None,
             last_read: None,
@@ -240,7 +249,7 @@ impl PendingCopy {
         self.sent += batch.items.len();
         self.moved_sent |= !batch.transfer.moved.is_empty();
         self.moved_batch.extend(batch.transfer.moved.iter().copied());
-        self.last_source_read = None;
+        self.source_read = SourceRead::Ready;
         self.generation = None;
     }
 
@@ -253,15 +262,24 @@ impl PendingCopy {
         !self.moved_batch.is_empty()
             && self.matched == self.sent
             && self.progress.dispatched() == self.sent
-            && self
-                .last_source_read
-                .is_none_or(|last| now.saturating_duration_since(last) >= COPY_RECONCILE)
+            && match self.source_read {
+                SourceRead::Ready => true,
+                SourceRead::Pending => false,
+                SourceRead::Finished(last) => now.saturating_duration_since(last) >= COPY_RECONCILE,
+            }
+    }
+
+    fn source_read_failed(&mut self, now: Instant) {
+        if self.source_read == SourceRead::Pending {
+            self.source_read = SourceRead::Finished(now);
+        }
     }
 
     fn observe_source_listing(&mut self, items: &[aurora_net::build::TaskItem], now: Instant) {
-        if self.last_source_read.is_none() || self.moved_batch.is_empty() {
+        if self.source_read != SourceRead::Pending {
             return;
         }
+        self.source_read = SourceRead::Finished(now);
         let before = self.moved_batch.len();
         self.moved_batch.retain(|id| items.iter().any(|item| item.item_id == *id));
         if self.moved_batch.len() < before {
@@ -409,10 +427,19 @@ impl ContentsCopies {
         }
     }
 
+    pub(super) fn source_read_failed(&mut self, object: Uuid, now: Instant) {
+        if let Some(copy) = self.copies.first_mut().filter(|copy| copy.source.object == object) {
+            copy.source_read_failed(now);
+        }
+    }
+
     /// A logged-out viewer cannot observe further inventory arrivals. Keep a
     /// final count without calling a fully dispatched transfer interrupted.
-    pub(super) fn end_session(&mut self, inv: &crate::world::inventory::Inventory, now: Instant) {
+    pub(super) fn end_session(&mut self, build: &mut crate::build::BuildTool, inv: &crate::world::inventory::Inventory, now: Instant) {
         for mut copy in self.copies.drain(..) {
+            if build.release_copy_source_read(copy.source.object) {
+                build.contents_changed(copy.source.object);
+            }
             copy.progress.interrupt(TaskMoveInterruption::SessionEnded);
             let state = copy.poll(inv, now);
             copy.progress.cancel();
@@ -504,9 +531,7 @@ fn queue_copied_source_refresh(build: &mut crate::build::BuildTool, world: &crat
     if copy.moved_sent
         && let Some(idx) = world.objects.index_of_uuid(&copy.source.object)
     {
-        build.contents_changed(copy.source.object);
-        build.request_contents(world, idx, true);
-        true
+        build.request_contents_for_copy(world, idx)
     } else {
         false
     }
@@ -747,7 +772,15 @@ impl App {
     }
 
     fn refresh_copied_source(&mut self, copy: &PendingCopy) {
-        if queue_copied_source_refresh(&mut self.build, &self.world, copy) {
+        // A terminal copy no longer owns the read. If one is outstanding,
+        // let its result refresh the contents instead of replacing it.
+        let waiting = self.build.release_copy_source_read(copy.source.object);
+        if copy.moved_sent
+            && !waiting
+            && let Some(idx) = self.world.objects.index_of_uuid(&copy.source.object)
+        {
+            self.build.contents_changed(copy.source.object);
+            self.build.request_contents(&self.world, idx, true);
             self.flush_build();
         }
     }
@@ -789,7 +822,7 @@ impl App {
             }
         }
         if copy.source_read_due(now) && queue_copied_source_refresh(&mut self.build, &self.world, copy) {
-            copy.last_source_read = Some(now);
+            copy.source_read = SourceRead::Pending;
             self.flush_build();
             return;
         }

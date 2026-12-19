@@ -449,17 +449,62 @@ fn contents_copy_requires_a_fresh_source_listing_to_confirm_a_move() {
     assert_eq!(copy.received(), 0);
     copy.observe_source_listing(&[], now);
     assert_eq!(copy.received(), 0, "an earlier listing cannot confirm this batch");
-    copy.last_source_read = Some(now);
-    copy.observe_source_listing(&batch.items, now);
+    copy.source_read = SourceRead::Pending;
+    let response = now + Duration::from_secs(12);
+    assert!(!copy.source_read_due(now + COPY_RECONCILE));
+    assert!(!copy.source_read_due(response));
+    copy.observe_source_listing(&batch.items, response);
     assert_eq!(
-        copy.poll(&inv, now),
+        copy.poll(&inv, response),
         CopyState::Pending,
         "a matching destination entry is only provisional"
     );
-    assert!(!copy.source_read_due(now));
-    assert!(copy.source_read_due(now + COPY_RECONCILE));
-    copy.observe_source_listing(&[], now + COPY_RECONCILE);
-    assert_eq!(copy.poll(&inv, now + COPY_RECONCILE), CopyState::Complete);
+    assert!(!copy.source_read_due(response + COPY_RECONCILE - Duration::from_millis(1)));
+    copy.observe_source_listing(&[], response);
+    assert_eq!(copy.received(), 0, "an unrequested listing cannot confirm the move");
+    let retry = response + COPY_RECONCILE;
+    assert!(copy.source_read_due(retry));
+    copy.source_read = SourceRead::Pending;
+    let complete = retry + Duration::from_secs(12);
+    assert!(!copy.source_read_due(complete));
+    copy.observe_source_listing(&[], complete);
+    assert_eq!(copy.poll(&inv, complete), CopyState::Complete);
+    assert_eq!(copy.progress.dispatched(), 1);
+}
+
+#[test]
+fn contents_copy_retries_source_confirmation_after_timeout_without_resending_moves() {
+    let (mut copy, mut inv, now) = large_copy(32);
+    copy.source.transfer.moved = vec![copy.source.items[0].item_id];
+    let batch = copy.batch().unwrap();
+    record_dispatched(&mut copy, &batch, now);
+    for (i, item) in batch.items.iter().enumerate() {
+        receive(&mut inv, copy.folder, 90000 + i as u128, &item.name, 7, 7);
+    }
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+    assert!(copy.source_read_due(now));
+    copy.source_read = SourceRead::Pending;
+    let object = copy.source.object;
+    let mut copies = ContentsCopies::default();
+    copies.copies.push(copy);
+    let timeout = now + Duration::from_secs(30);
+    copies.source_read_failed(Uuid::from_u128(99999), timeout);
+    assert_eq!(copies.copies[0].source_read, SourceRead::Pending);
+    assert!(!copies.copies[0].source_read_due(timeout));
+    copies.source_read_failed(object, timeout);
+    let copy = &mut copies.copies[0];
+    assert!(!copy.source_read_due(timeout + COPY_RECONCILE - Duration::from_millis(1)));
+    let retry = timeout + COPY_RECONCILE;
+    assert!(copy.source_read_due(retry));
+    assert!(copy.batch().is_none());
+    copy.source_read = SourceRead::Pending;
+    let complete = retry + Duration::from_secs(12);
+    assert!(!copy.source_read_due(complete));
+    copy.observe_source_listing(&batch.items[1..], complete);
+    assert_eq!(copy.poll(&inv, complete), CopyState::Pending);
+    assert_eq!(copy.progress.dispatched(), COPY_WINDOW);
+    assert_eq!(copy.received(), COPY_WINDOW);
+    assert_eq!(copy.batch().unwrap().items[0].item_id, copy.source.items[COPY_WINDOW].item_id);
 }
 
 #[test]
@@ -485,7 +530,7 @@ fn contents_copy_mixed_and_wear_requests_keep_full_batch_confirmation() {
         if !wear {
             assert!(copy.batch().is_none());
             assert!(copy.source_read_due(now));
-            copy.last_source_read = Some(now);
+            copy.source_read = SourceRead::Pending;
             copy.observe_source_listing(&batch.items[1..], now);
         }
         assert_eq!(copy.batch().unwrap().items.len(), COPY_WINDOW);
@@ -749,7 +794,7 @@ fn contents_copy_arrival_confirmed_batches_refill_at_the_next_frame() {
                 };
                 assert_eq!(copy.poll(&inv, time), expected);
                 if copy.source_read_due(time) {
-                    copy.last_source_read = Some(time);
+                    copy.source_read = SourceRead::Pending;
                     copy.observe_source_listing(&batch.items[1..], time);
                 }
                 assert_eq!(copy.received(), (batch_index + 1) * COPY_WINDOW);
@@ -831,5 +876,17 @@ fn contents_copy_can_submit_when_the_first_destination_listing_failed() {
     let batch = copy.batch().unwrap();
     record_dispatched(&mut copy, &batch, now);
     receive(&mut inv, copy.folder, 90001, &batch.items[0].name, 7, 7);
-    assert_eq!(copy.poll(&inv, now), CopyState::Complete);
+    assert_eq!(copy.poll(&inv, now), CopyState::Pending);
+    let retry = now + COPY_RECONCILE;
+    assert!(copy.reconcile_due(retry, true));
+    inv.retry(copy.folder);
+    let item = inv.items[&Uuid::from_u128(90001)].clone();
+    inv.apply(vec![aurora_net::inventory::FolderContents {
+        folder_id: copy.folder,
+        owner_id: Uuid::nil(),
+        version: 1,
+        folders: Vec::new(),
+        items: vec![item],
+    }]);
+    assert_eq!(copy.poll(&inv, retry), CopyState::Complete);
 }

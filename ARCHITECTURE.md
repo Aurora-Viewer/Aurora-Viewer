@@ -4429,8 +4429,11 @@ wear checks the folder's current items before wearing. The acknowledged
 destination can receive transfers during a failed first listing or refresh.
 The viewer retries the read within the same inactivity limit. A no-copy batch
 needs both matching destination records and a fresh source listing without
-those original item IDs. Source listings update both Contents views. Obsolete
-legacy Xfer packets are acknowledged without applying the superseded listing.
+those original item IDs. The source confirmation read waits for its result
+or network timeout before starting the ten-second retry interval; automatic
+Build Contents polling does not replace that outstanding read. Source listings
+update both Contents views. Obsolete legacy Xfer packets are acknowledged
+without applying the superseded listing.
 Ambiguous items are not resent. The Second Life viewer's `move_task_inventory_callback`
 (indra/newview/llinventorybridge.cpp), shared by Firestorm and Alchemy, sends
 an unbounded burst. The measured simulator load rejections and missing items justify

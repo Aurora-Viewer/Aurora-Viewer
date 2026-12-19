@@ -61,6 +61,9 @@ pub struct TaskInventory {
     /// Waiting for (another) listing.
     pub loading: bool,
     pub requested: Option<Instant>,
+    /// A contents copy needs an actual reply or network timeout, rather
+    /// than the ordinary Contents polling retry, before it asks again.
+    pub(super) copy_source_read: bool,
     /// Reset every script once the listing comes ("Reset scripts"
     /// pressed before it was known).
     pub reset_pending: bool,
@@ -132,25 +135,57 @@ impl BuildTool {
     /// (LLPanelObjectInventory::refresh: the ObjectProperties inventory
     /// serial changed, or nothing yet).
     pub fn request_contents(&mut self, world: &World, idx: usize, force: bool) {
-        let Some(o) = world.objects.get(idx) else { return };
+        self.request_contents_inner(world, idx, force, false);
+    }
+
+    /// Request a fresh source listing for move confirmation. An earlier
+    /// outstanding Build Contents read must finish first; its result is not
+    /// the copy's confirmation. Protect both from automatic Contents retries.
+    pub(crate) fn request_contents_for_copy(&mut self, world: &World, idx: usize) -> bool {
+        self.request_contents_inner(world, idx, true, true)
+    }
+
+    fn request_contents_inner(&mut self, world: &World, idx: usize, force: bool, for_copy: bool) -> bool {
+        let Some(o) = world.objects.get(idx) else {
+            return false;
+        };
         let id = o.full_id;
         let serial = self.props.get(&id).map(|p| p.inventory_serial);
         let inv = self.contents.objects.entry(id).or_default();
+        // A copy can wait for an earlier request, but must issue its own read
+        // before treating a listing as confirmation of the move.
+        if for_copy && inv.loading {
+            inv.copy_source_read = true;
+        }
         // asked again when the properties announce another serial (once)
         let stale = (serial.is_some() && serial != inv.asked_serial) || inv.requested.is_none();
         let waiting = inv.loading && inv.requested.is_some_and(|t| t.elapsed() < RETRY);
-        if waiting || !(force || stale) {
-            return;
+        if inv.copy_source_read || waiting || !(force || stale) {
+            return false;
         }
         inv.loading = true;
         inv.requested = Some(Instant::now());
         inv.asked_serial = serial;
+        if for_copy {
+            inv.copy_source_read = true;
+            inv.generation = inv.generation.wrapping_add(1);
+        }
         let (handle, local_id) = (o.key.region, o.key.local_id);
         self.send(BuildCmd::RequestTaskInventory {
             handle,
             local_id,
             object_id: id,
         });
+        true
+    }
+
+    /// Release the copy's protection when it stops waiting for a source.
+    /// Return whether an outstanding listing can refresh the contents.
+    pub(crate) fn release_copy_source_read(&mut self, object: Uuid) -> bool {
+        self.contents
+            .objects
+            .get_mut(&object)
+            .is_some_and(|inv| std::mem::take(&mut inv.copy_source_read))
     }
 
     /// NetEvent::TaskInventory.
@@ -161,6 +196,7 @@ impl BuildTool {
         }
         inv.items = items;
         inv.loading = false;
+        inv.copy_source_read = false;
         inv.generation = inv.generation.wrapping_add(1);
         // A newer successful listing supersedes an earlier request error.
         if let Some(job) = self.replacement.job.as_mut()
@@ -203,7 +239,7 @@ impl BuildTool {
             if let Some(job) = self.ui.bulk.deep.as_ref() {
                 keep.extend(job.objects());
             }
-            self.contents.objects.retain(|k, _| keep.contains(k));
+            self.contents.objects.retain(|k, inv| inv.copy_source_read || keep.contains(k));
         }
     }
 
@@ -553,7 +589,10 @@ impl BuildTool {
     /// (the simulator sends new properties with a new serial).
     pub(crate) fn contents_changed(&mut self, object_id: Uuid) {
         if let Some(inv) = self.contents.objects.get_mut(&object_id) {
-            inv.loading = false;
+            if !inv.copy_source_read {
+                inv.loading = false;
+            }
+            // Remember invalidation even if a copy is holding the read.
             inv.requested = None;
             inv.generation = inv.generation.wrapping_add(1);
         }
@@ -574,6 +613,55 @@ mod tests {
         let before = tool.contents.objects[&object].generation;
         tool.contents_changed(object);
         assert_eq!(tool.contents.objects[&object].generation, before.wrapping_add(1));
+    }
+
+    #[test]
+    fn contents_copy_source_reads_survive_ordinary_polling_until_the_result() {
+        let (world, mut tool, idx) = fixture(false);
+        let object = world.objects.get(idx).unwrap().full_id;
+        // Finish a pre-existing read before asking for the confirmation.
+        tool.request_contents(&world, idx, true);
+        let old = Instant::now() - Duration::from_secs(12);
+        tool.contents.objects.get_mut(&object).unwrap().requested = Some(old);
+        tool.out.clear();
+        assert!(!tool.request_contents_for_copy(&world, idx));
+        tool.request_contents(&world, idx, true);
+        assert_eq!(tool.contents.objects[&object].requested, Some(old));
+        tool.contents_changed(object);
+        tool.request_contents(&world, idx, false);
+        assert!(tool.out.is_empty());
+        assert!(tool.contents.objects[&object].requested.is_none());
+
+        tool.on_task_inventory(&world, object, Some(1), Vec::new());
+        assert!(tool.request_contents_for_copy(&world, idx));
+        assert!(matches!(
+            tool.out.as_slice(),
+            [aurora_net::NetCommand::Build(BuildCmd::RequestTaskInventory { object_id, .. })] if *object_id == object
+        ));
+        tool.out.clear();
+        tool.contents.objects.get_mut(&object).unwrap().requested = Some(old);
+        assert!(!tool.request_contents_for_copy(&world, idx));
+        tool.request_contents(&world, idx, true);
+        assert_eq!(tool.contents.objects[&object].requested, Some(old));
+        tool.contents_changed(object);
+        tool.request_contents(&world, idx, false);
+        assert!(tool.out.is_empty());
+        assert!(tool.contents.objects[&object].loading);
+        assert!(tool.contents.objects[&object].requested.is_none());
+
+        // Network timeout releases the protection, as does a normal reply.
+        tool.replacement_task_inventory_error(object, "timed out".into());
+        assert!(!tool.contents.objects[&object].copy_source_read);
+        assert!(tool.request_contents_for_copy(&world, idx));
+        tool.on_task_inventory(&world, object, Some(2), Vec::new());
+        assert!(!tool.contents.objects[&object].copy_source_read);
+        assert!(tool.request_contents_for_copy(&world, idx));
+        assert!(tool.release_copy_source_read(object));
+        assert!(!tool.release_copy_source_read(object));
+        tool.contents.objects.get_mut(&object).unwrap().requested = Some(old);
+        tool.out.clear();
+        tool.request_contents(&world, idx, true);
+        assert_eq!(tool.out.len(), 1, "ordinary polling resumes once the copy stops");
     }
 
     #[test]

@@ -4423,7 +4423,8 @@ impl App {
         // the last account's residents and sets: a relog as another account
         // must not save them into its sets
         self.contacts_ui = Default::default();
-        self.contents_copies.end_session(&self.world.inventory, Instant::now());
+        self.contents_copies
+            .end_session(&mut self.build, &self.world.inventory, Instant::now());
         self.contents_copies = Default::default();
         self.texture_library.reset();
         self.library_drag = Default::default();
@@ -5138,6 +5139,7 @@ impl App {
                     self.build.on_task_inventory(&self.world, object, serial, items);
                     self.flush_build();
                 } else if let Err(reason) = result {
+                    self.contents_copies.source_read_failed(object, Instant::now());
                     self.build.replacement_task_inventory_error(object, reason);
                 }
             }
