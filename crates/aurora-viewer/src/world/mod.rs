@@ -2200,11 +2200,7 @@ impl World {
     /// stand for the main region's for a while after a crossing (#750), and
     /// a partial one must never make a region that bakes get our own bakes.
     pub fn bakes_locally(&self) -> bool {
-        self.main().is_some_and(|region| {
-            region.caps.contains_key("UploadBakedTexture")
-                && region.caps.contains_key("FetchInventoryDescendents2")
-                && !region.caps.contains_key("UpdateAvatarAppearance")
-        })
+        self.main().is_some_and(|region| aurora_net::local_bakes::supported(&region.caps))
     }
 
     /// `inventory_writable` on a grid with AIS, for what must stay away from
@@ -3867,6 +3863,15 @@ impl World {
                 r.terrain_surface.applied = None;
                 r.info = Some(info);
                 None
+            }
+            NetEvent::BakeDestination { destination, ref caps } => {
+                // A replacement seed starts with an empty map. A retained
+                // circuit may already have its own capabilities. Install
+                // that snapshot before the new round can query the cache.
+                if !caps.is_empty() || self.regions.contains_key(&destination.handle) {
+                    self.ensure_region(destination.handle, (256, 256)).caps = caps.clone();
+                }
+                Some(ev)
             }
             NetEvent::Capabilities { handle, caps } => {
                 self.ensure_region(handle, (256, 256)).caps = caps;

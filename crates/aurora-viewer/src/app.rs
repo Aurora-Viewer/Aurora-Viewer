@@ -4916,6 +4916,10 @@ impl App {
             self.inventory_result(request, result);
             return;
         }
+        if let NetEvent::BakeDestination { destination, .. } = &ev {
+            self.local_bakes.set_destination(*destination, Instant::now());
+            return;
+        }
         if let NetEvent::BakeUploaded { request, result } = &ev {
             self.local_bakes.uploaded(*request, result);
             return;
@@ -4924,8 +4928,8 @@ impl App {
             self.local_bakes.cached_answer(*serial, faces);
             return;
         }
-        if let NetEvent::RebakeRequested(texture) = &ev {
-            if self.local_bakes.rebake(Instant::now()) {
+        if let NetEvent::RebakeRequested { source, texture } = &ev {
+            if self.local_bakes.rebake_from(&self.world, source, Instant::now()) {
                 log::info!("local bake: the region lacks a bake ({texture}), baking again");
             }
             return;

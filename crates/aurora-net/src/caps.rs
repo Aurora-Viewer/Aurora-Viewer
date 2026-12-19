@@ -620,6 +620,12 @@ pub async fn get_llsd_as(http: &reqwest::Client, url: &str, kind: HttpKind) -> R
 /// POST, or PUT (RenderMaterials writes, LLMaterialMgr::processPutQueue), of LLSD XML.
 pub async fn request_llsd(http: &reqwest::Client, url: &str, body: &Llsd, put: bool) -> Result<Llsd, CapsError> {
     let req = if put { http.put(url) } else { http.post(url) };
+    send_cap_body(req, body).await
+}
+
+/// Keep request-specific deadlines inside the HTTP probe, including
+/// failures before the first response headers.
+pub(crate) async fn send_cap_body(req: reqwest::RequestBuilder, body: &Llsd) -> Result<Llsd, CapsError> {
     send_llsd(req.header("Content-Type", "application/llsd+xml").body(to_xml(body)), HttpKind::Cap).await
 }
 
