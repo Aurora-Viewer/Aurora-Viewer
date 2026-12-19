@@ -220,6 +220,10 @@ impl App {
     }
 
     pub(super) fn update_rlva(&mut self) {
+        let progress = (self.world.rlva.enabled() || self.demo)
+            .then(|| self.contents_copies.active_progress())
+            .flatten();
+        let guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
         self.demo_rlva();
         if std::mem::take(&mut self.world.rlva.im.remember) {
             self.settings.rlva.im_queries_auto_share = true;
@@ -230,6 +234,8 @@ impl App {
         self.rlva_follow_switch();
         let phase = self.rlva_phase();
         self.world.rlva_startup(phase, &self.settings.rlva, Instant::now());
+        self.contents_copies.recheck_dispatch_context(&self.world);
+        drop(guard);
         // RLVa not running (a demo's stand-in for the next start) drops the
         // open @list / @except questions; the IM queries option does not: it
         // only stops new ones (RlvHandler::processIMQuery), and a question

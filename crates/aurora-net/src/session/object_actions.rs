@@ -18,6 +18,7 @@ use aurora_msg::{IncomingPacket, Msg, field_str, msgs::*, str_field};
 use std::{
     collections::HashMap,
     net::SocketAddr,
+    sync::Arc,
     time::{Duration, Instant},
 };
 use uuid::Uuid;
@@ -26,9 +27,37 @@ const LAST: u32 = 0x8000_0000;
 const MAX_FILE: usize = 8 * 1024 * 1024;
 #[derive(Default)]
 pub(super) struct TaskRequests {
-    pending: HashMap<Uuid, (SocketAddr, Instant)>,
+    pending: HashMap<Uuid, LegacyTaskRead>,
+    caps: HashMap<Uuid, Arc<parking_lot::Mutex<bool>>>,
     xfers: HashMap<u64, TaskXfer>,
 }
+impl TaskRequests {
+    fn replace_request(&mut self, object: Uuid) {
+        self.caps.retain(|_, request| Arc::strong_count(request) > 1);
+        if let Some(previous) = self.caps.remove(&object) {
+            *previous.lock() = false;
+        }
+        // Finish acknowledging legacy packets, but discard the old result.
+        for xfer in self.xfers.values_mut().filter(|xfer| xfer.object == object) {
+            xfer.superseded = true;
+        }
+    }
+}
+
+/// ReplyTaskInventory identifies the object, not the request. Retain its
+/// original slot until the reply or timeout, with at most one replacement.
+struct LegacyTaskRead {
+    sim: SocketAddr,
+    sent: Instant,
+    replacement: Option<DeferredTaskRead>,
+}
+
+struct DeferredTaskRead {
+    handle: u64,
+    local_id: u32,
+    sim: SocketAddr,
+}
+
 struct TaskXfer {
     object: Uuid,
     /// ReplyTaskInventory serial of the listing.
@@ -38,6 +67,7 @@ struct TaskXfer {
     size: usize,
     data: Vec<u8>,
     last: Instant,
+    superseded: bool,
 }
 
 impl TaskXfer {
@@ -70,8 +100,8 @@ impl TaskXfer {
 impl Session<'_> {
     pub(super) fn expire_task_inventory(&mut self) {
         let mut expired = Vec::new();
-        self.tasks.pending.retain(|id, (_, last)| {
-            let keep = last.elapsed() < Duration::from_secs(30);
+        self.tasks.pending.retain(|id, read| {
+            let keep = read.sent.elapsed() < Duration::from_secs(30);
             if !keep {
                 expired.push(*id);
             }
@@ -79,22 +109,29 @@ impl Session<'_> {
         });
         self.tasks.xfers.retain(|_, x| {
             let keep = x.last.elapsed() < Duration::from_secs(30);
-            if !keep {
+            if !keep && !x.superseded {
                 expired.push(x.object);
             }
             keep
         });
         for object in expired {
-            emit(
-                self.sh,
-                NetEvent::TaskInventory {
-                    object,
-                    serial: None,
-                    result: Err(aurora_i18n::tr!("session-object-actions-the-simulator-did-not-respond-in-time").into()),
-                },
-            );
+            // A deferred read shares the original timeout. Do not open
+            // another slot immediately for a potentially delayed reply.
+            self.task_inventory_timeout(object);
         }
     }
+
+    fn task_inventory_timeout(&self, object: Uuid) {
+        emit(
+            self.sh,
+            NetEvent::TaskInventory {
+                object,
+                serial: None,
+                result: Err(aurora_i18n::tr!("session-object-actions-the-simulator-did-not-respond-in-time").into()),
+            },
+        );
+    }
+
     pub(super) fn on_object_action_command(&mut self, c: &NetCommand) -> bool {
         match c {
             NetCommand::ObjectGrab {
@@ -175,9 +212,23 @@ impl Session<'_> {
 
     pub(super) fn request_task_inventory(&mut self, handle: u64, local_id: u32, object: Uuid) {
         let Some(addr) = self.sim_for_handle(handle) else { return };
+        if let Some(read) = self.tasks.pending.get_mut(&object) {
+            // Do not let an earlier uncorrelated UDP reply satisfy a fresh
+            // read. Coalesce repeated replacements without extending the
+            // original request's lifetime.
+            read.replacement = Some(DeferredTaskRead {
+                handle,
+                local_id,
+                sim: addr,
+            });
+            return;
+        }
+        self.tasks.replace_request(object);
         if let Some(url) = self.sims.get(&addr).and_then(|s| s.caps.get("RequestTaskInventory")).cloned() {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
+            let current = Arc::new(parking_lot::Mutex::new(true));
+            self.tasks.caps.insert(object, Arc::clone(&current));
             tokio::spawn(async move {
                 let result = async {
                     let mut url = reqwest::Url::parse(&url)
@@ -219,7 +270,11 @@ impl Session<'_> {
                     Ok((serial, items)) => (serial, Ok(items)),
                     Err(e) => (None, Err(e)),
                 };
-                let _ = events.send(NetEvent::TaskInventory { object, serial, result });
+                // Order publication against a newer request for this object.
+                let current = current.lock();
+                if *current {
+                    let _ = events.send(NetEvent::TaskInventory { object, serial, result });
+                }
             });
         } else {
             if self.tasks.pending.len() >= 32 {
@@ -233,7 +288,14 @@ impl Session<'_> {
                 );
                 return;
             }
-            self.tasks.pending.insert(object, (addr, Instant::now()));
+            self.tasks.pending.insert(
+                object,
+                LegacyTaskRead {
+                    sim: addr,
+                    sent: Instant::now(),
+                    replacement: None,
+                },
+            );
             let mut m = RequestTaskInventory::default();
             m.agent_data.agent_id = self.agent_id();
             m.agent_data.session_id = self.session_id();
@@ -246,10 +308,22 @@ impl Session<'_> {
         if pkt.id == ReplyTaskInventory::ID {
             let m: ReplyTaskInventory = pkt.decode()?;
             let object = m.inventory_data.task_id;
-            if !self.tasks.pending.get(&object).is_some_and(|(addr, _)| *addr == from) {
+            if !self.tasks.pending.get(&object).is_some_and(|read| read.sim == from) {
                 return Ok(true);
             }
-            self.tasks.pending.remove(&object);
+            let Some(read) = self.tasks.pending.remove(&object) else {
+                return Ok(true);
+            };
+            if let Some(replacement) = read.replacement {
+                // This reply belongs to the superseded request. Do not
+                // publish it or start its Xfer; only now send the fresh read.
+                if self.logout_started.is_none() && self.sim_for_handle(replacement.handle) == Some(replacement.sim) {
+                    self.request_task_inventory(replacement.handle, replacement.local_id, object);
+                } else {
+                    self.task_inventory_timeout(object);
+                }
+                return Ok(true);
+            }
             let filename = field_str(&m.inventory_data.filename);
             let serial = m.inventory_data.serial;
             if filename.is_empty() {
@@ -273,6 +347,7 @@ impl Session<'_> {
                         size: 0,
                         data: Vec::new(),
                         last: Instant::now(),
+                        superseded: false,
                     },
                 );
                 let mut m = RequestXfer::default();
@@ -309,6 +384,7 @@ impl Session<'_> {
             self.send(from, &ack, false);
             if !matches!(result, Ok(false))
                 && let Some(x) = self.tasks.xfers.remove(&m.xfer_id.id)
+                && !x.superseded
             {
                 let result = if result.is_ok() && x.data.len() == x.size {
                     task_inventory::parse_legacy(&x.data)
@@ -330,6 +406,7 @@ impl Session<'_> {
             let m: AbortXfer = pkt.decode()?;
             if self.tasks.xfers.get(&m.xfer_id.id).is_some_and(|x| x.sim == from)
                 && let Some(x) = self.tasks.xfers.remove(&m.xfer_id.id)
+                && !x.superseded
             {
                 emit(
                     self.sh,
@@ -348,7 +425,106 @@ impl Session<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Sim;
+    use super::super::script_dialog_tests::{received, test_session, test_shared};
     use super::*;
+    use tokio::net::UdpSocket;
+
+    fn legacy_reply(object: Uuid, serial: i16, filename: &str) -> IncomingPacket {
+        let mut reply = ReplyTaskInventory::default();
+        reply.inventory_data.task_id = object;
+        reply.inventory_data.serial = serial;
+        reply.inventory_data.filename = str_field(filename);
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 1, true, false, &[], &mut bytes);
+        aurora_msg::parse_packet(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn delayed_legacy_reply_cannot_satisfy_a_replacement_read() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sim.local_addr().unwrap();
+        let (events, results) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let mut session = test_session(&sh, sock.clone(), [(addr, Sim::new(addr, 10))].into(), addr);
+        sock.writable().await.unwrap();
+        let object = Uuid::from_u128(1);
+        let other = Uuid::from_u128(2);
+
+        session.request_task_inventory(10, 11, object);
+        assert_eq!(received::<RequestTaskInventory>(&sim, 1).await[0].inventory_data.local_id, 11);
+        let sent = session.tasks.pending[&object].sent;
+        session.request_task_inventory(10, 12, object);
+        session.request_task_inventory(10, 13, object);
+        session.request_task_inventory(10, 21, other);
+        assert_eq!(received::<RequestTaskInventory>(&sim, 1).await[0].inventory_data.local_id, 21);
+        assert_eq!(session.tasks.pending[&object].sent, sent);
+        let mut packet = [0; 1500];
+        assert!(sim.try_recv_from(&mut packet).is_err());
+
+        // Neither a reply from another circuit nor the obsolete listing
+        // may satisfy the new read. Only the latter releases the old slot.
+        let old_reply = legacy_reply(object, 1, "obsolete-listing");
+        let other_addr = SocketAddr::from(([127, 0, 0, 1], 1));
+        assert!(session.dispatch_object_actions(other_addr, &old_reply).unwrap());
+        assert_eq!(session.tasks.pending[&object].sent, sent);
+        assert!(results.is_empty());
+        assert!(session.dispatch_object_actions(addr, &old_reply).unwrap());
+        assert_eq!(received::<RequestTaskInventory>(&sim, 1).await[0].inventory_data.local_id, 13);
+        assert!(session.tasks.xfers.is_empty());
+        assert!(results.is_empty());
+        assert!(session.tasks.pending.contains_key(&other));
+        assert!(session.tasks.pending[&object].replacement.is_none());
+
+        assert!(session.dispatch_object_actions(addr, &legacy_reply(object, 2, "")).unwrap());
+        assert!(matches!(
+            results.try_recv().unwrap().1,
+            NetEvent::TaskInventory { object: id, serial: Some(2), result: Ok(items) }
+                if id == object && items.is_empty()
+        ));
+        assert!(!session.tasks.pending.contains_key(&object));
+        assert!(results.is_empty());
+        assert!(sim.try_recv_from(&mut packet).is_err());
+    }
+
+    #[tokio::test]
+    async fn expired_legacy_read_fails_the_deferred_read_once_without_sending_it() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let sim = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let addr = sim.local_addr().unwrap();
+        let (events, results) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let mut session = test_session(&sh, sock.clone(), [(addr, Sim::new(addr, 10))].into(), addr);
+        sock.writable().await.unwrap();
+        let object = Uuid::from_u128(1);
+
+        session.request_task_inventory(10, 11, object);
+        assert_eq!(received::<RequestTaskInventory>(&sim, 1).await[0].inventory_data.local_id, 11);
+        session.tasks.pending.get_mut(&object).unwrap().sent = Instant::now() - Duration::from_secs(31);
+        session.request_task_inventory(10, 12, object);
+        session.expire_task_inventory();
+        assert!(matches!(
+            results.try_recv().unwrap().1,
+            NetEvent::TaskInventory { object: id, serial: None, result: Err(_) } if id == object
+        ));
+        assert!(!session.tasks.pending.contains_key(&object));
+        session.expire_task_inventory();
+        assert!(session.dispatch_object_actions(addr, &legacy_reply(object, 1, "")).unwrap());
+        assert!(results.is_empty());
+        let mut packet = [0; 1500];
+        assert!(sim.try_recv_from(&mut packet).is_err());
+
+        session.request_task_inventory(10, 13, object);
+        assert_eq!(received::<RequestTaskInventory>(&sim, 1).await[0].inventory_data.local_id, 13);
+        assert!(session.dispatch_object_actions(addr, &legacy_reply(object, 2, "")).unwrap());
+        assert!(matches!(
+            results.try_recv().unwrap().1,
+            NetEvent::TaskInventory { object: id, serial: Some(2), result: Ok(_) } if id == object
+        ));
+        assert!(results.is_empty());
+    }
+
     fn xfer() -> TaskXfer {
         TaskXfer {
             object: Uuid::nil(),
@@ -358,8 +534,23 @@ mod tests {
             size: 0,
             data: Vec::new(),
             last: Instant::now(),
+            superseded: false,
         }
     }
+    #[test]
+    fn replaced_legacy_listing_can_finish_without_publishing() {
+        let mut requests = TaskRequests::default();
+        let mut old = xfer();
+        let object = Uuid::from_u128(1);
+        old.object = object;
+        assert_eq!(old.append(0, &[2, 0, 0, 0, b'a']), Some(Ok(false)));
+        requests.xfers.insert(42, old);
+        requests.replace_request(object);
+        let old = requests.xfers.get_mut(&42).unwrap();
+        assert!(old.superseded);
+        assert_eq!(old.append(LAST | 1, b"b"), Some(Ok(true)));
+    }
+
     #[test]
     fn inventory_transfer_duplicate_order_last_and_bounds() {
         let mut x = xfer();
@@ -374,4 +565,19 @@ mod tests {
         assert_eq!(xfer().append(LAST, &[1, 0, 0, 0, b'a', b'b']), Some(Err(())));
         assert_eq!(xfer().append(0, &((MAX_FILE + 1) as u32).to_le_bytes()), Some(Err(())));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn replacing_task_inventory_request_retires_only_the_previous_listing_for_that_object() {
+    let mut requests = TaskRequests::default();
+    let object = Uuid::from_u128(1);
+    let other = Uuid::from_u128(2);
+    let previous = Arc::new(parking_lot::Mutex::new(true));
+    let unrelated = Arc::new(parking_lot::Mutex::new(true));
+    requests.caps.insert(object, Arc::clone(&previous));
+    requests.caps.insert(other, Arc::clone(&unrelated));
+    requests.replace_request(object);
+    assert!(!*previous.lock());
+    assert!(*unrelated.lock());
 }

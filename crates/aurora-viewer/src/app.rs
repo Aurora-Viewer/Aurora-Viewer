@@ -4423,6 +4423,8 @@ impl App {
         // the last account's residents and sets: a relog as another account
         // must not save them into its sets
         self.contacts_ui = Default::default();
+        self.contents_copies
+            .end_session(&mut self.build, &self.world.inventory, Instant::now());
         self.contents_copies = Default::default();
         self.texture_library.reset();
         self.library_drag = Default::default();
@@ -5122,6 +5124,12 @@ impl App {
                     self.build_demo.adopt_contents(object, items);
                 }
                 self.interactions.on_purchase_inventory(object, &result);
+                if let Ok(items) = &result {
+                    let progress = self.contents_copies.active_progress();
+                    let _guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
+                    self.contents_copies
+                        .observe_source_listing(&self.build, &self.world, object, items, Instant::now());
+                }
                 let items = result
                     .as_ref()
                     .map(|v| v.iter().filter_map(|i| i.to_inv_item()).collect())
@@ -5131,6 +5139,7 @@ impl App {
                     self.build.on_task_inventory(&self.world, object, serial, items);
                     self.flush_build();
                 } else if let Err(reason) = result {
+                    self.contents_copies.source_read_failed(object, Instant::now());
                     self.build.replacement_task_inventory_error(object, reason);
                 }
             }
@@ -12820,6 +12829,9 @@ impl App {
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
+            // Refill arrival-confirmed contents batches as soon as they are
+            // ready, not on the unrelated half-second social poll.
+            self.contents_copy_tick(Instant::now());
         }
         if self.in_world() && self.last_social_poll.elapsed() > Duration::from_millis(500) {
             self.last_social_poll = Instant::now();
@@ -12979,7 +12991,7 @@ impl App {
                 self.inventory_ui.show_original(&self.world.inventory, id);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
-            self.contents_copy_tick(Instant::now());
+            self.contents_copy_wear_tick(Instant::now());
             self.welcome_wear_tick(Instant::now());
             for change in self.world.take_inventory_edits() {
                 let request = uuid::Uuid::new_v4();
@@ -24774,8 +24786,11 @@ impl App {
                     self.world.land.group_name(&group, &self.world.groups.groups);
                 }
                 if let Some(input) = rlva_actions.input {
+                    let progress = self.contents_copies.active_progress();
+                    let _guard = progress.as_ref().map(|progress| progress.hold_for_policy_update());
                     self.rlva_sync_settings();
                     self.world.rlva_console_input(&input);
+                    self.contents_copies.recheck_dispatch_context(&self.world);
                 }
                 ui::sim_console::show(
                     &ctx,
