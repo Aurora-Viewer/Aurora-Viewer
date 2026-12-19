@@ -448,3 +448,31 @@ fn cascade_reset_windows_returns_open_cascaded_and_nearby_to_default() {
         same(f.rect(n).size(), default_size);
     }
 }
+
+/// #6658: a person's profiles stack like the reference viewers' "profile"
+/// floaters (LLFloaterReg's cascade of floater_profile.xml): each new one a
+/// step down and right from the last one opened, even after the first was
+/// moved or one was closed; apart from the group profiles and from the
+/// other look, whose sizes differ.
+#[test]
+fn person_profiles_stack_from_the_last_one_in_their_own_group() {
+    let mut f = Fixture::default();
+    let person = CascadeGroup::Person { classic: true };
+    let first = f.open(person, egui::vec2(300.0, 250.0));
+    let second = f.open(person, egui::vec2(300.0, 250.0));
+    same(f.rect(second).min - f.rect(first).min, Vec2::splat(32.0));
+    // the first one moved: the next steps from the last one opened
+    f.move_to(first, egui::pos2(500.0, 300.0));
+    let third = f.open(person, egui::vec2(300.0, 250.0));
+    same(f.rect(third).min - f.rect(second).min, Vec2::splat(32.0));
+    // one closed in the middle: the next still follows the last one
+    f.windows[second].open = false;
+    f.settle();
+    let fourth = f.open(person, egui::vec2(300.0, 250.0));
+    same(f.rect(fourth).min - f.rect(third).min, Vec2::splat(32.0));
+    // a group profile and the other look start at their own place
+    let group = f.open(CascadeGroup::Profile { classic: true }, egui::vec2(300.0, 250.0));
+    same(f.rect(group).min.to_vec2(), egui::vec2(100.0, 80.0));
+    let aurora = f.open(CascadeGroup::Person { classic: false }, egui::vec2(300.0, 250.0));
+    same(f.rect(aurora).min.to_vec2(), egui::vec2(100.0, 80.0));
+}

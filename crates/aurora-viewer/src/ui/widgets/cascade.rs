@@ -50,6 +50,13 @@ pub(crate) enum Group {
     /// that the saved rects of the variants above keep their keys
     /// (`saved_id` hashes the variant's position).
     Nearby,
+    /// A person's profile (LLFloaterProfile, floater_profile.xml: one
+    /// "profile" instance per avatar, save_rect="true", in the Second Life
+    /// viewer, Firestorm and Alchemy alike), in the classic or the Aurora
+    /// look: their sizes differ. After Nearby for the same reason (#6658).
+    Person {
+        classic: bool,
+    },
 }
 
 impl Group {
@@ -79,6 +86,7 @@ impl Group {
                 | Self::Conversation
                 | Self::Nearby
                 | Self::Profile { .. }
+                | Self::Person { .. }
         )
     }
 
@@ -87,8 +95,10 @@ impl Group {
     /// instead of being pushed back over the window below (human request,
     /// #4788: the group profiles, taller than most screens' room). Visible
     /// difference: the Legacy Viewer's adjustToFitScreen moves it back.
+    /// A person's profile, as tall as a group's in the Aurora look, stacks
+    /// the same way (#6658).
     fn keeps_step(self) -> bool {
-        matches!(self, Self::Profile { .. })
+        matches!(self, Self::Profile { .. } | Self::Person { .. })
     }
 
     fn saved_id(self) -> Id {
@@ -335,7 +345,12 @@ pub(super) fn forget_reset(ctx: &Context, id: Id, group: Group) {
 pub(super) fn forget_saved(ctx: &Context) {
     use Group::*;
     ctx.data_mut(|data| {
-        let profiles = [Profile { classic: false }, Profile { classic: true }];
+        let profiles = [
+            Profile { classic: false },
+            Profile { classic: true },
+            Person { classic: false },
+            Person { classic: true },
+        ];
         for group in [Notecard, Script, Animation, Sound, Gesture, Conversation, Nearby]
             .into_iter()
             .chain(profiles)
