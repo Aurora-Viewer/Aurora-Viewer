@@ -191,6 +191,9 @@ fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
     if rule.field.is_text() {
         for op in Op::ALL {
             if menu::check(ui, p, "search-filled", op_name(op), rule.op == op, true) {
+                if rule.op != op {
+                    rule.literal_name_spaces = false;
+                }
                 rule.op = op;
                 // an op without a value hides the field: no hidden text may still match
                 if !op.needs_value() {
@@ -200,11 +203,16 @@ fn rule_menu(ui: &mut egui::Ui, p: &Palette, rule: &mut Rule) -> bool {
         }
         if rule.op.needs_value() {
             menu::separator(ui, p);
-            ui.add(
-                egui::TextEdit::singleline(&mut rule.text)
-                    .desired_width(180.0)
-                    .hint_text(field_name(rule.field)),
-            );
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut rule.text)
+                        .desired_width(180.0)
+                        .hint_text(field_name(rule.field)),
+                )
+                .changed()
+            {
+                rule.literal_name_spaces = false;
+            }
             if rule.op == Op::Pattern {
                 menu::info(ui, p, "info-circle", aurora_i18n::tr!("inventory-smart-pattern-tip"));
             }

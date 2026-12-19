@@ -115,6 +115,9 @@ pub struct Rule {
     pub field: Field,
     pub op: Op,
     pub text: String,
+    /// Unquoted Name terms carried over from quick search keep their spaces.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) literal_name_spaces: bool,
     pub bits: u32,
     pub age: Age,
     pub hours: u32,
@@ -127,6 +130,7 @@ impl Default for Rule {
             field: Field::Name,
             op: Op::Contains,
             text: String::new(),
+            literal_name_spaces: false,
             bits: 0,
             age: Age::Newer,
             hours: 24,
@@ -153,10 +157,18 @@ impl Rule {
     /// empty text, no type or right chosen, or Date with no age.
     pub fn is_blank(&self) -> bool {
         match self.field {
-            f if f.is_text() => self.op.needs_value() && self.text.trim().is_empty(),
+            f if f.is_text() => self.op.needs_value() && self.match_text().is_empty(),
             Field::Type | Field::Permissions => self.bits == 0,
             Field::Date => self.age == Age::Any,
             _ => false,
+        }
+    }
+
+    fn match_text(&self) -> &str {
+        if self.literal_name_spaces && self.field == Field::Name && self.op == Op::Contains {
+            &self.text
+        } else {
+            self.text.trim()
         }
     }
 }
@@ -246,16 +258,17 @@ impl SmartQuery {
     /// the All field any of the text fields.
     pub fn from_quick(text: &str, field: super::view::SearchField) -> Self {
         use super::view::SearchField;
-        let text = text.trim();
+        let name = field == SearchField::Name;
+        let text = if name { text.trim_start() } else { text.trim() };
         let mut query = Self::default();
         if text.is_empty() {
             return query;
         }
-        let words: Vec<(Op, &str)> = match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        let words: Vec<(Op, &str)> = match text.trim_end().strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
             Some(exact) => vec![(Op::Is, exact)],
             None => text
                 .split('+')
-                .map(str::trim)
+                .map(|term| if name { term } else { term.trim() })
                 .filter(|t| !t.is_empty())
                 .map(|t| (Op::Contains, t))
                 .collect(),
@@ -269,7 +282,9 @@ impl SmartQuery {
         };
         for (op, word) in words {
             if let [field] = fields {
-                query.root.nodes.push(Node::Rule(Rule::text(*field, op, word)));
+                let mut rule = Rule::text(*field, op, word);
+                rule.literal_name_spaces = name && op == Op::Contains && word != word.trim();
+                query.root.nodes.push(Node::Rule(rule));
             } else {
                 query.root.nodes.push(Node::Group(Group {
                     any: true,
@@ -393,7 +408,7 @@ fn compile_rule(rule: &Rule, names: &[(Uuid, String)], recent: i64, time: i64) -
             Test::Creators(Uuid::parse_str(rule.text.trim()).into_iter().collect())
         }
         field => {
-            let pattern = match pattern(rule.op, &rule.text.trim().to_lowercase()) {
+            let pattern = match pattern(rule.op, &rule.match_text().to_lowercase()) {
                 Ok(pattern) => pattern,
                 Err(err) => {
                     // Escaped values cannot fail; only the size limit can.
@@ -672,6 +687,25 @@ mod tests {
             panic!("All is a group")
         };
         assert!(group.any && group.nodes.len() == 4);
+    }
+
+    #[test]
+    fn converted_name_terms_keep_spaces_without_changing_manual_rules() {
+        use super::super::view::SearchField;
+        for text in ["  TEEGLE ", "teegle + horse", "\"teegle\" "] {
+            let query = SmartQuery::from_quick(text, SearchField::Name);
+            let saved = serde_json::to_string(&query).unwrap();
+            let restored = serde_json::from_str(&saved).unwrap();
+            let matcher = Matcher::new(&restored, &HashMap::new(), 0, 0);
+            assert!(matcher.matches(&subject("teegle horse")), "{text:?}");
+            assert!(!matcher.matches(&subject("teeglepet horse")), "{text:?}");
+        }
+        let spaced = SmartQuery::from_quick("teegle+ +horse", SearchField::Name);
+        let matcher = Matcher::new(&spaced, &HashMap::new(), 0, 0);
+        assert!(matcher.matches(&subject("teegle horse")));
+        assert!(!matcher.matches(&subject("teeglehorse")));
+        let manual = one(Rule::text(Field::Name, Op::Contains, "teegle "));
+        assert!(Matcher::new(&manual, &HashMap::new(), 0, 0).matches(&subject("teeglepet horse")));
     }
 
     #[test]
