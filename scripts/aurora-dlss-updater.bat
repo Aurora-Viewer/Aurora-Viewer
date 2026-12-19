@@ -1310,9 +1310,9 @@ function Invoke-Update {
         $featureText = 'dlss'
     }
     $timings = Read-Timings
-    $duration = if ($firstBuild) { '45 min to 1 h 30 the first time' }
+    $duration = if ($firstBuild) { '20 min to 1 h the first time' }
     elseif ($timings.total) { "about $(Format-Human ([TimeSpan]::FromSeconds($timings.total))) last time" }
-    else { 'usually 10 to 30 min' }
+    else { 'usually 10 to 20 min' }
     # How much of the bar the crates fill before aurora-viewer: from the last
     # build, else a guess (the other crates are cached after the first build).
     if ($timings.total -gt 0 -and $timings.final -gt 0) {

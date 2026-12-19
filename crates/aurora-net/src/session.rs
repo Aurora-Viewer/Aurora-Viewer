@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentlanguage.cpp,
 //   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
 //   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
@@ -55,11 +56,20 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (SL:KB, outfit version sync before a
+//     rebake), Ansariel Hiller (that sync as a coroutine; legacy baking
+//     and region sizes on OpenSim), Cinder Roxley (FS:CR, variable region
+//     sizes, after nhede Core and Revolution Smythe of the Angstrom Viewer)
+//     and PanteraPolnocy (FS:PP, only the agent's region)
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
-//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
-//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
+//   newview/llagent.cpp, newview/llagentlanguage.cpp, newview/llstartup.cpp,
+//   newview/llstatusbar.cpp, newview/llviewercamera.cpp,
+//   newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] newview/llviewerregion.cpp
 //     Copyright (C) 2010-2013, Linden Research, Inc.
@@ -70,9 +80,11 @@
 //   [Second Life viewer] newview/llviewerinventory.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
+//     with changes by Beq Janus (grid status feed) and Christopher Colosi
+//     (COLOSI, OpenSim currency)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -356,6 +368,8 @@ pub(crate) struct Shared {
     pub viewer_stats_posts: Arc<crate::viewer_stats::PostsInFlight>,
     /// The avatars the viewer sees (`NetClient::set_seen_avatars`).
     pub seen_avatars: Arc<Mutex<Vec<crate::render_info::SeenAvatar>>>,
+    /// The cancel of the login in progress (`NetClient::cancel_login`).
+    pub login_cancel: Arc<crate::login_cancel::LoginCancel>,
 }
 
 /// How long one appearance request may hold the queue.
@@ -487,6 +501,9 @@ struct Session<'a> {
     /// LLFloaterPermsDefault for this session: the default object
     /// permissions to post, and whether a post succeeded (sCapSent).
     default_perms: DefaultPerms,
+    /// LLAgentLanguage::update for this session: a post has left and has not
+    /// failed. Shared with the post's task, which clears it on a failure.
+    language_posted: Arc<std::sync::atomic::AtomicBool>,
     logout_started: Option<Instant>,
     finished: bool,
     agent_moved: bool,
@@ -641,7 +658,7 @@ fn ip_from_llsd(v: &Llsd) -> Option<Ipv4Addr> {
 }
 
 /// Run one complete session (login .. logout/disconnect).
-pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
+pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cmd_rx: &mut mpsc::UnboundedReceiver<NetCommand>) {
     emit(
         sh,
         NetEvent::LoginProgress {
@@ -651,14 +668,26 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     );
     // The proxy first (LLStartUp::startLLProxy, before the login): a proxy
     // that cannot be used stops here, before any request leaves.
-    let mut association = match proxy::start(sh).await {
+    // Both waits stop on a cancel by hand (#5035): nothing has been sent to
+    // the grid's simulators yet, and dropping the request ends it.
+    let Some(proxy) = sh.login_cancel.until(attempt, proxy::start(sh)).await else {
+        log::info!("login cancelled while starting the proxy");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let mut association = match proxy {
         Ok(association) => association,
         Err(error) => {
             emit(sh, login_failed(error));
             return;
         }
     };
-    let login = match login::login(&sh.login_http, &req).await {
+    let Some(answer) = sh.login_cancel.until(attempt, login::login(&sh.login_http, &req)).await else {
+        log::info!("login cancelled while waiting for the login server");
+        emit(sh, NetEvent::LoginCanceled);
+        return;
+    };
+    let login = match answer {
         Ok(l) => Arc::new(l),
         Err(e) => {
             let (mfa, tos) = (matches!(e, LoginError::MfaRequired(_)), matches!(e, LoginError::TosRequired(_)));
@@ -764,6 +793,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         interest_list: InterestListMode::Default,
         interest_regions: Vec::new(),
         default_perms: DefaultPerms::default(),
+        language_posted: Arc::default(),
         logout_started: None,
         finished: false,
         agent_moved: false,
@@ -893,15 +923,8 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh.stats.loop_busy(woke);
     }
     s.object_cache.save();
-    // Close every circuit politely.
-    for (addr, sim) in s.sims.iter_mut() {
-        let m = CloseCircuit::default();
-        let _ = sim.circuit.send(&s.sock, &s.sh.stats, &m, false);
-        log::debug!("closed circuit {addr}");
-    }
-    sh.stats.sim_count.store(0, Ordering::Relaxed);
-    *sh.stats.simulator_motion.lock() = Default::default();
-    sh.stats.simulators.lock().clear();
+    sh.stats.connectivity.observe(Instant::now(), None);
+    s.end(Instant::now());
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -987,6 +1010,28 @@ impl Session<'_> {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
         }
+    }
+
+    /// Once the session's loop is over (logout, lost connection, login
+    /// abandoned, arrival timed out): the circuits end here. The Second Life
+    /// viewer never sends CloseCircuit (it only handles one, close_circuit
+    /// in llmessage/message.cpp): its quit relies on LogoutRequest and
+    /// LogoutReply (LLAppViewer::sendLogoutRequest, process_logout_reply's
+    /// forceQuit), and LLMessageSystem::disableCircuit forgets a circuit
+    /// locally. Aurora sent one on every circuit, which made a simulator
+    /// drop the agent or its child presence at once where it would have
+    /// timed them out (#5950). What it still sends is the last ack pass of
+    /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
+    /// the acks that waited past the collection time at `now`, as
+    /// PacketAck.
+    fn end(&mut self, now: Instant) {
+        for (addr, sim) in &mut self.sims {
+            let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
+            log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
+        }
+        self.sh.stats.sim_count.store(0, Ordering::Relaxed);
+        *self.sh.stats.simulator_motion.lock() = Default::default();
+        self.sh.stats.simulators.lock().clear();
     }
 
     /// LLAppViewer::sendLogoutRequest: the region ends this session.
@@ -1080,7 +1125,6 @@ impl Session<'_> {
             }
             // capabilities of a neighbour we already know: no new caps event
             if self.sims.get(&addr).is_some_and(|s| !s.caps.is_empty()) {
-                self.update_agent_language();
                 self.request_environment(None);
             }
         }
@@ -1398,7 +1442,7 @@ impl Session<'_> {
             self.post_interest_list(addr);
         }
         if self.main == Some(addr) {
-            self.update_agent_language();
+            self.post_agent_language_once();
             // LLViewerRegion::setCapabilitiesReceived: sendInitialPerms,
             // until one post has succeeded this session
             if self.default_perms.masks.is_some() && !self.default_perms.sent.load(Ordering::Relaxed) {
@@ -1837,6 +1881,22 @@ impl Session<'_> {
 
     // ----------------------------------------------------------------- tick
 
+    fn observe_connectivity(&self, now: Instant) {
+        // last_recv is initialized when a circuit is created. During a
+        // handoff agent_moved resets, but monitoring continues after the
+        // first login arrival. Only an actual packet ends an interruption.
+        if !self.login_arrival
+            && let Some(last) = self
+                .sims
+                .values()
+                .filter(|sim| sim.packets_in > 0)
+                .map(|sim| sim.circuit.last_recv)
+                .max()
+        {
+            self.sh.stats.connectivity.observe(now, Some(now.saturating_duration_since(last)));
+        }
+    }
+
     fn tick(&mut self) {
         if self.logout_started.is_none() && self.viewer_stats.due(Instant::now(), self.agent_moved) {
             self.send_viewer_stats();
@@ -1972,6 +2032,7 @@ impl Session<'_> {
                 return;
             }
         }
+        self.observe_connectivity(now);
         let mut unacked = 0;
         let mut ping_targets = Vec::new();
         let mut dead = Vec::new();
@@ -2142,7 +2203,10 @@ impl Session<'_> {
             return;
         }
         match c {
-            NetCommand::UpdateAgentLanguage => self.update_agent_language(),
+            NetCommand::UpdateAgentLanguage => {
+                self.language_posted.store(false, Ordering::Relaxed);
+                self.post_agent_language_once();
+            }
             NetCommand::SetHoverHeight { region, request, value } => self.set_hover_height(region, request, value),
             NetCommand::SetDefaultObjectPerms { masks, initial } => {
                 self.default_perms.masks = Some(masks);
@@ -2162,7 +2226,11 @@ impl Session<'_> {
             NetCommand::SimConsole(command) => self.send_sim_console(command),
             NetCommand::ModerateVoice { target, mute } => self.moderate_voice(target, mute),
             NetCommand::FetchLslSyntax { id, cache_dir } => self.fetch_lsl_syntax(id, cache_dir),
-            NetCommand::Login(_) => log::warn!("already logged in"),
+            NetCommand::Login(_) => {
+                // still numbered, so the logins after it keep their cancels
+                self.sh.login_cancel.next_attempt();
+                log::warn!("already logged in");
+            }
             NetCommand::Logout => {
                 if self.logout_started.is_none() {
                     // LLAppViewer::requestQuit: a last report, then the logout
@@ -2177,6 +2245,7 @@ impl Session<'_> {
                 log::warn!("no AgentMovementComplete in time: agent updates resume, session kept");
                 self.agent_moved = true;
                 self.cam_requested_at = None;
+                self.post_agent_language_once();
             }
             NetCommand::Chat {
                 message,
@@ -4114,16 +4183,39 @@ impl Session<'_> {
         });
     }
 
-    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp).
-    /// Repeat after entering a region and after language/privacy changes.
-    fn update_agent_language(&self) {
+    /// LLAgentLanguage::update (indra/newview/llagentlanguage.cpp): the
+    /// interface language and whether scripts may read it, to the agent
+    /// region's UpdateAgentLanguage. The Second Life viewer posts it once a
+    /// session, at login once the region has confirmed the arrival
+    /// (llstartup.cpp, STATE_INVENTORY_SEND), and at no region change: the
+    /// simulator hands it to the next region. Firestorm posts it again when
+    /// LanguageIsPublic changes (LLAgentLanguage::init); here a language or
+    /// privacy change does (`NetCommand::UpdateAgentLanguage`), the language
+    /// changing without a restart.
+    ///
+    /// Called when the arrival is confirmed and when the agent region's
+    /// capabilities come, whichever is last; a change made during a region
+    /// change waits for the arrival the same way. Posted at CrossedRegion or
+    /// TeleportFinish, before AgentMovementComplete, it was refused about
+    /// once in two (grid reading of 2026-12-11: 5 refusals in 12 region
+    /// changes, HTTP 4xx). One difference on purpose: a post that failed is
+    /// tried again at the next arrival, where the Second Life viewer leaves
+    /// the session without a language.
+    fn post_agent_language_once(&self) {
+        if !self.agent_moved || self.language_posted.load(Ordering::Relaxed) {
+            return;
+        }
         let Some(url) = self.main_cap("UpdateAgentLanguage") else { return };
+        self.language_posted.store(true, Ordering::Relaxed);
         let (language, public) = self.sh.agent_language.lock().clone();
         let body = caps::agent_language_body(&language, public);
         let http = self.sh.caps_http.clone();
+        let posted = self.language_posted.clone();
         tokio::spawn(async move {
-            if caps::post_llsd(&http, &url, &body).await.is_err() {
-                log::warn!("Could not update agent language");
+            // (the error never holds the capability URL)
+            if let Err(e) = caps::post_llsd(&http, &url, &body).await {
+                posted.store(false, Ordering::Relaxed);
+                log::warn!("Could not update agent language: {e}");
             }
         });
     }
@@ -4370,17 +4462,27 @@ impl Session<'_> {
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
-            let success = if let (Some(url), Some(body)) = (url, body) {
-                tokio::time::timeout(std::time::Duration::from_secs(20), caps::post_llsd(&http, &url, &body))
-                    .await
-                    .is_ok_and(|result| result.is_ok())
-            } else {
-                false
+            // (neither reason holds the capability URL)
+            let result = match (url, body) {
+                (Some(url), Some(body)) => {
+                    let post = caps::post_llsd(&http, &url, &body);
+                    match tokio::time::timeout(Duration::from_secs(20), post).await {
+                        Ok(Ok(_)) => Ok(()),
+                        Ok(Err(e)) => Err(e.to_string()),
+                        Err(_) => Err("timeout".to_owned()),
+                    }
+                }
+                (None, _) => Err("the agent's region changed, or it has no AgentPreferences capability".to_owned()),
+                (_, None) => Err("not a number".to_owned()),
             };
-            if !success {
-                log::warn!("Could not update avatar hover height");
+            if let Err(reason) = &result {
+                log::warn!("Could not update avatar hover height: {reason}");
             }
-            let _ = events.send(NetEvent::HoverHeightUpdated { region, request, success });
+            let _ = events.send(NetEvent::HoverHeightUpdated {
+                region,
+                request,
+                success: result.is_ok(),
+            });
         });
     }
 
@@ -5760,6 +5862,7 @@ impl Session<'_> {
             if first_arrival {
                 self.send_login_requests(from);
             }
+            self.post_agent_language_once();
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -7878,6 +7981,7 @@ mod event_queue_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -7937,6 +8041,7 @@ mod event_queue_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -7970,6 +8075,32 @@ mod event_queue_tests {
             inventory_merchant_pending: false,
             next_inventory_callback: 0,
         }
+    }
+
+    #[tokio::test]
+    async fn only_live_circuits_can_end_an_outage_during_handoff() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let other = "127.0.0.1:13002".parse().unwrap();
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, other);
+        session.agent_moved = false;
+        session.login_arrival = true;
+        let now = Instant::now();
+        let region = session.sims.get_mut(&main).unwrap();
+        region.packets_in = 1;
+        region.circuit.last_recv = now - Duration::from_secs(12);
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted(), "initial login is still pending");
+        session.login_arrival = false;
+        session.observe_connectivity(now - Duration::from_millis(1));
+        assert!(!sh.stats.connectivity.interrupted());
+        session.observe_connectivity(now);
+        assert!(sh.stats.connectivity.interrupted());
+        session.sims.get_mut(&other).unwrap().packets_in = 1;
+        session.observe_connectivity(now);
+        assert!(!sh.stats.connectivity.interrupted());
     }
 
     #[tokio::test]
@@ -8324,6 +8455,109 @@ mod event_queue_tests {
         assert!(got.contains(&"CompleteAgentMovement"), "{got:?}");
         let sim = &session.sims[&main_addr];
         assert!(sim.caps_requested && !sim.seed_after_cam);
+    }
+
+    /// LLAgentLanguage::update: the language goes to the region once a
+    /// session, when the arrival is confirmed and the capabilities are known
+    /// (llstartup.cpp, STATE_INVENTORY_SEND). A region change posts nothing.
+    /// A language or privacy change posts again, after the arrival when it
+    /// is made during a region change, and a post the region refused is
+    /// tried again at the next arrival.
+    #[tokio::test]
+    async fn the_agent_language_is_posted_at_login_and_on_a_change_not_at_each_region() {
+        /// The next post to the language capability, answered with `status`.
+        async fn language_post(server: &tokio::net::TcpListener, status: &str) {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+                .await
+                .expect("a language post")
+                .expect("connection");
+            let mut request = vec![0; 4096];
+            let size = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut request))
+                .await
+                .expect("request")
+                .expect("request read");
+            assert!(String::from_utf8_lossy(&request[..size]).starts_with("POST /language "));
+            stream
+                .write_all(format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes())
+                .await
+                .expect("answer");
+            crate::test_http::finish(stream);
+        }
+        async fn no_post(server: &tokio::net::TcpListener, why: &str) {
+            assert!(
+                tokio::time::timeout(Duration::from_millis(200), server.accept()).await.is_err(),
+                "{why}"
+            );
+        }
+        /// AgentMovementComplete from `from`.
+        fn arrival(session: &mut Session<'_>, from: SocketAddr, sequence: u32) {
+            let mut complete = AgentMovementComplete::default();
+            complete.data.region_handle = session.sims[&from].handle;
+            let mut bytes = Vec::new();
+            aurora_msg::build_packet(&complete, sequence, true, false, &[], &mut bytes);
+            session.dispatch(from, &parse_packet(&bytes).expect("packet")).expect("dispatch");
+        }
+
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main: SocketAddr = "127.0.0.1:13001".parse().expect("address");
+        let neighbour: SocketAddr = "127.0.0.1:13002".parse().expect("address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock.clone(), main, neighbour);
+        sock.writable().await.expect("socket ready");
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("server");
+        let caps = HashMap::from([(
+            "UpdateAgentLanguage".to_owned(),
+            format!("http://{}/language", server.local_addr().expect("server address")),
+        )]);
+        // (the seed of `region_change`'s events: the regions keep their capabilities)
+        let seed = "http://127.0.0.1:9/seed".to_owned();
+        let posted = session.language_posted.clone();
+
+        // login: the capabilities first, nothing before the arrival is confirmed
+        session.set_seed(main, seed.clone());
+        session.on_caps(main, &seed, Ok(caps.clone()));
+        no_post(&server, "not before AgentMovementComplete").await;
+        assert!(!posted.load(Ordering::Relaxed));
+        arrival(&mut session, main, 1);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
+
+        // a crossing into a neighbour whose capabilities are known: nothing
+        session.set_seed(neighbour, seed.clone());
+        session.on_caps(neighbour, &seed, Ok(caps.clone()));
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        assert_eq!(session.main, Some(neighbour));
+        session.tick();
+        arrival(&mut session, neighbour, 2);
+        no_post(&server, "the simulator hands the language to the next region").await;
+
+        // changed during a teleport: posted once the arrival is confirmed
+        session.on_eq_event(region_change(neighbour, "TeleportFinish", "Info", main, 10));
+        assert_eq!(session.main, Some(main));
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        no_post(&server, "not before AgentMovementComplete").await;
+        session.tick();
+        arrival(&mut session, main, 3);
+        // refused: the next arrival tries again
+        language_post(&server, "403 Forbidden").await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while posted.load(Ordering::Relaxed) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the refusal is taken");
+        session.on_eq_event(region_change(main, "CrossedRegion", "RegionData", neighbour, 20));
+        session.tick();
+        arrival(&mut session, neighbour, 4);
+        language_post(&server, "200 OK").await;
+
+        // a change with the agent in its region: posted at once
+        session.on_command(NetCommand::UpdateAgentLanguage);
+        language_post(&server, "200 OK").await;
+        assert!(posted.load(Ordering::Relaxed));
     }
 
     /// #5740: on Second Life a region entered while it still answers its
@@ -8832,6 +9066,7 @@ mod script_dialog_tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         }
     }
 
@@ -8961,6 +9196,7 @@ mod script_dialog_tests {
             interest_list: InterestListMode::Default,
             interest_regions: Vec::new(),
             default_perms: DefaultPerms::default(),
+            language_posted: Arc::default(),
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -9161,6 +9397,85 @@ mod script_dialog_tests {
                 return packet.decode().expect("LogoutRequest");
             }
         }
+    }
+
+    /// #5950: a logout asks the agent's region with LogoutRequest; once its
+    /// LogoutReply ends the session, no region gets a CloseCircuit. The
+    /// last ack pass sends only the acks that waited past the collection
+    /// time (LLCircuit::sendAcks): the neighbour's old one goes out as a
+    /// PacketAck, the LogoutReply's own, just collected, does not.
+    #[tokio::test]
+    async fn the_end_of_a_session_sends_no_close_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let (main_addr, neighbour_addr) = (main.local_addr().expect("main"), neighbour.local_addr().expect("neighbour"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        /// What a region receives within a short wait: each packet's message
+        /// and the ids a PacketAck acknowledges.
+        async fn received_by(sim: &UdpSocket) -> Vec<(aurora_msg::MsgId, Vec<u32>)> {
+            let mut packets = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                let acked = if packet.id == PacketAck::ID {
+                    packet
+                        .decode::<PacketAck>()
+                        .expect("PacketAck")
+                        .packets
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                packets.push((packet.id, acked));
+            }
+            packets
+        }
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        session.sh.stats.sim_count.store(2, Ordering::Relaxed);
+        // a reliable message from the neighbour, acked long ago by now
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&SimulatorViewerTimeMessage::default(), 41, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, neighbour_addr);
+        let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
+        assert_eq!(neighbour_circuit.pending_ack_count(), 1);
+        // one clock for the whole test: the end reads no time of its own
+        let now = Instant::now();
+        neighbour_circuit.date_acks(now.checked_sub(Duration::from_secs(1)).expect("uptime"));
+
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        let mut reply = LogoutReply::default();
+        reply.agent_data.agent_id = Uuid::from_u128(1);
+        reply.agent_data.session_id = Uuid::from_u128(2);
+        reply.inventory_data.push(Default::default());
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(session.finished);
+        assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
+        let main_circuit = &mut session.sims.get_mut(&main_addr).expect("main").circuit;
+        assert_eq!(main_circuit.pending_ack_count(), 1, "the reply's ack waits");
+        // collected as the session ends, whatever time the test took
+        main_circuit.date_acks(now);
+        session.end(now);
+
+        let to_main = received_by(&main).await;
+        let to_neighbour = received_by(&neighbour).await;
+        for (name, packets) in [("main", &to_main), ("neighbour", &to_neighbour)] {
+            assert!(
+                packets.iter().all(|(id, _)| *id != CloseCircuit::ID && *id != LogoutRequest::ID),
+                "no CloseCircuit, no second LogoutRequest to the {name} region: {packets:?}"
+            );
+        }
+        assert!(to_main.is_empty(), "the LogoutReply's fresh ack goes with the circuit: {to_main:?}");
+        assert_eq!(to_neighbour, [(PacketAck::ID, vec![41])], "the neighbour's waited ack is sent");
+        assert_eq!(sh.stats.sim_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
@@ -9765,5 +10080,77 @@ mod interest_list_tests {
         })
         .await;
         assert_eq!(*log.lock(), vec![InterestListMode::Capture360]);
+    }
+}
+
+#[cfg(test)]
+mod login_cancel_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// A login stuck on a server that never answers ends at once on a
+    /// cancel by hand (#5035): `LoginCanceled`, the request dropped, no
+    /// `LoginFailed` and no 90-second wait.
+    #[tokio::test]
+    async fn a_login_waiting_for_the_server_ends_on_a_cancel() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let sh = super::script_dialog_tests::test_shared(tx);
+        let req = LoginRequest {
+            login_uri: url,
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: login::StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: String::new(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: Default::default(),
+            platform: Default::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let started = Instant::now();
+        let attempt = sh.login_cancel.send();
+        assert_eq!(sh.login_cancel.next_attempt(), attempt);
+        let session = run_session(&sh, req, attempt, &mut cmd_rx);
+        let cancel = async {
+            // the request has reached the server: the session waits for it
+            let mut socket = held_rx.recv().await.expect("the login reached the server");
+            sh.login_cancel.cancel();
+            // the dropped request closes its connection
+            let mut buf = [0u8; 4096];
+            loop {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        };
+        let ((), ()) = tokio::time::timeout(Duration::from_secs(20), async { tokio::join!(session, cancel) })
+            .await
+            .expect("the cancel ends the session and its request");
+        assert!(started.elapsed() < Duration::from_secs(20));
+        let events: Vec<NetEvent> = rx.try_iter().map(|(_, e)| e).collect();
+        assert!(matches!(events.last(), Some(NetEvent::LoginCanceled)), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, NetEvent::LoginFailed { .. } | NetEvent::LoggedIn(_))),
+            "{events:?}"
+        );
     }
 }

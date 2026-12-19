@@ -201,6 +201,29 @@ fn a_failed_row_selected_by_hand_still_blocks_the_price() {
     assert_eq!(imports.total(&prices()), None);
 }
 
+/// A checked draft read again (Refresh noticed a save) holds the price
+/// until it is back: Pay never starts without it.
+#[test]
+fn a_checked_draft_reloading_holds_the_price() {
+    let mut imports = Imports::default();
+    for name in ["a.png", "b.png"] {
+        imports
+            .entries
+            .push(Entry::new(name.into(), Ok(Source::Texture(image(16, 16))), Default::default()));
+    }
+    let priced = imports.total(&prices());
+    assert!(priced.is_some());
+    imports.entries[1].reloading = true;
+    imports.entries[1].status = Status::Preparing;
+    assert_eq!(imports.total(&prices()), None);
+    imports.entries[1].selected = false;
+    assert!(imports.total(&prices()).is_some(), "unchecked: the others are priced");
+    imports.entries[1].selected = true;
+    imports.entries[1].reloading = false;
+    imports.entries[1].status = Status::Ready;
+    assert_eq!(imports.total(&prices()), priced, "back");
+}
+
 /// A default material whose cached options still say 2K follows the shared 1K
 /// limit: failure must find it with the same effective map key as the upload.
 fn failed_map_batch(map_cost: i32) -> (Imports, Uuid, Uuid, Uuid) {
@@ -562,7 +585,7 @@ fn authored_native_animation_opens_the_normal_inspector_without_starting_or_char
         animation,
     );
     assert!(imports.open);
-    assert_eq!(imports.window_choice(), Choice::Bulk);
+    assert_eq!(imports.choice, Choice::Bulk);
     assert_eq!(imports.entries.len(), 1);
     let entry = &imports.entries[0];
     assert_eq!(imports.active, Some(entry.id));
@@ -659,7 +682,7 @@ fn image_size_limit_defaults_to_2k_and_loaded_textures_and_materials_follow_the_
 }
 
 #[test]
-fn individual_image_limits_override_the_shared_choice_in_both_directions_in_every_window() {
+fn individual_image_limits_override_the_shared_choice_in_both_directions_for_every_type() {
     let pixels = image(4096, 2048);
     let material = Source::Material {
         value: PbrMaterial::default(),
@@ -679,8 +702,8 @@ fn individual_image_limits_override_the_shared_choice_in_both_directions_in_ever
             ..Default::default()
         };
         imports.sync_image_limits(&prefs);
-        for window in [Choice::Bulk, Choice::Texture, Choice::Material, Choice::Local] {
-            imports.with_window(window, |imports| {
+        for choice in [Choice::Bulk, Choice::Texture, Choice::Material, Choice::Local] {
+            imports.with_choice(choice, |imports| {
                 for entry in &imports.entries {
                     let expected = match entry.image_size_limit {
                         ImageSizeLimit::Default => {
@@ -690,6 +713,7 @@ fn individual_image_limits_override_the_shared_choice_in_both_directions_in_ever
                                 2048
                             }
                         }
+                        ImageSizeLimit::Size512 => 512,
                         ImageSizeLimit::Size1024 => 1024,
                         ImageSizeLimit::Size2048 => 2048,
                     };
@@ -789,7 +813,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
     let mut mesh = mesh_fixture();
     mesh.options.textures = false;
     let request = Uuid::new_v4();
-    mesh.pending = Some((request, 0));
+    mesh.pending = Some(request);
     let cancelled = mesh.cancel.clone();
     let entry = Entry::new(
         "mesh.dae".into(),
@@ -822,7 +846,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
 
     imports
         .tx
-        .send(Worker::MeshPrepared(id, request, 0, Err("Cancelled old preparation".into())))
+        .send(Worker::MeshPrepared(id, request, Err("Cancelled old preparation".into())))
         .expect("late worker reply");
     assert!(imports.poll(&ctx, &jobs, &world, &Default::default()).is_empty());
     assert!(imports.message.is_empty(), "late work cannot report an error on the current draft");
@@ -831,7 +855,7 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
     let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
         panic!("mesh")
     };
-    draft.pending = Some((next, 1));
+    draft.pending = Some(next);
     let token = Uuid::new_v4();
     imports.mesh_quoted(
         next,
@@ -851,6 +875,74 @@ fn changing_the_image_limit_retires_a_pending_mesh_quote_even_without_texture_up
         imports.discarded_quotes.is_empty(),
         "a completed geometry-only quote remains usable"
     );
+}
+
+#[test]
+fn a_fee_reply_survives_a_change_of_view_and_a_retired_request_still_does_not() {
+    let ctx = egui::Context::default();
+    let (jobs, _) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut mesh = mesh_fixture();
+    let request = Uuid::new_v4();
+    mesh.pending = Some(request);
+    let entry = Entry::new(
+        "mesh.dae".into(),
+        Ok(Source::Mesh(Box::new(mesh))),
+        Preferences::default().texture(),
+    );
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    // another level or the physics shown: the preview rebuilds, nothing
+    // sent changes
+    imports.entries[0].invalidate_preview();
+    imports
+        .tx
+        .send(Worker::MeshPrepared(id, request, Err("no hull".into())))
+        .expect("worker reply");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none(), "the reply is taken, the fee no longer waits");
+    assert_eq!(imports.message, "no hull");
+    assert_eq!(draft.quote_error.as_deref(), Some("no hull"), "the Land impact card says why");
+    // the answer from Second Life likewise
+    let asked = Uuid::new_v4();
+    draft.pending = Some(asked);
+    imports.entries[0].invalidate_preview();
+    let token = Uuid::new_v4();
+    imports.mesh_quoted(
+        asked,
+        Ok(aurora_net::inventory::mesh_upload::Quote {
+            token,
+            cost: 10,
+            data: aurora_llsd::Llsd::Undef,
+        }),
+    );
+    let Some(Source::Mesh(draft)) = &mut imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none());
+    assert_eq!(draft.quote.as_ref().expect("the answer is kept").token, token);
+    // a change to what is sent retires the request: its answer is dropped
+    let retired = Uuid::new_v4();
+    draft.pending = Some(retired);
+    draft.invalidate_quote();
+    imports.mesh_quoted(
+        retired,
+        Ok(aurora_net::inventory::mesh_upload::Quote {
+            token: Uuid::new_v4(),
+            cost: 10,
+            data: aurora_llsd::Llsd::Undef,
+        }),
+    );
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.quote.is_none(), "an answer for what is no longer sent is not shown");
 }
 
 #[test]
@@ -883,7 +975,7 @@ fn material_map_file_results_survive_image_limit_changes_and_prepare_at_the_curr
         assert_ne!(imports.entries[0].preview_generation, 0);
         imports
             .tx
-            .send(Worker::Map(id, request, 0, Ok(Some(map.clone()))))
+            .send(Worker::Map(id, request, 0, Ok(Some(map.clone())), Vec::new()))
             .expect("file decoded");
         assert!(imports.poll(&ctx, &jobs, &world, &Default::default()).is_empty());
         let entry = &imports.entries[0];
@@ -920,18 +1012,21 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         ..Default::default()
     };
     for result in [Ok(Some(map.clone())), Ok(None), Err("Obsolete failure".into())] {
-        imports.tx.send(Worker::Map(id, first, 0, result)).expect("obsolete reply");
+        imports
+            .tx
+            .send(Worker::Map(id, first, 0, result, Vec::new()))
+            .expect("obsolete reply");
     }
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert_eq!(imports.entries[0].material_map_requests[0], Some(latest));
     assert!(imports.message.is_empty());
     imports
         .tx
-        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, other_slot, 1, Ok(Some(map.clone())), Vec::new()))
         .expect("normal map");
     imports
         .tx
-        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone()))))
+        .send(Worker::Map(id, latest, 0, Ok(Some(map.clone())), Vec::new()))
         .expect("base map");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     let Some(Source::Material { images, .. }) = &imports.entries[0].source else {
@@ -945,7 +1040,10 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     for replacement in [Uuid::new_v4(), Uuid::nil()] {
         let old = imports.entries[0].begin_map_file_request(0).expect("pending file");
         imports.select_map(id, 0, replacement);
-        imports.tx.send(Worker::Map(id, old, 0, Ok(Some(map.clone())))).expect("late file");
+        imports
+            .tx
+            .send(Worker::Map(id, old, 0, Ok(Some(map.clone())), Vec::new()))
+            .expect("late file");
         imports.poll(&ctx, &jobs, &world, &Default::default());
         let Some(Source::Material { value, images }) = &imports.entries[0].source else {
             panic!("material")
@@ -968,7 +1066,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
         .expect("reload with the same map contents");
     imports
         .tx
-        .send(Worker::Map(id, old, 0, Ok(Some(map))))
+        .send(Worker::Map(id, old, 0, Ok(Some(map)), Vec::new()))
         .expect("file from before reload");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests.iter().all(Option::is_none));
@@ -980,7 +1078,7 @@ fn material_map_file_requests_are_per_slot_and_stale_results_cannot_replace_late
     let current = imports.entries[0].begin_map_file_request(0).expect("cancelled dialog");
     imports
         .tx
-        .send(Worker::Map(id, current, 0, Ok(None)))
+        .send(Worker::Map(id, current, 0, Ok(None), Vec::new()))
         .expect("cancel current selection");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(imports.entries[0].material_map_requests[0].is_none());
@@ -1280,7 +1378,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
     let mut entry = Entry::new("Track.wav".into(), Ok(Source::Sound(source.clone())), Default::default());
     entry.folder = folder;
     entry.sound.options = sound::Options {
-        gain: 2.0,
+        gain: 0.5,
         start: 0.5,
         end: Some(6.0),
         segment: Some(2.0),
@@ -1307,7 +1405,7 @@ fn sound_split_cost_names_snapshots_and_partial_retry_match_the_real_queue() {
         );
         let rendered = step.sound_options.render(sound).expect("piece");
         assert!(rendered.duration() <= 2.0);
-        assert_eq!(rendered.mono[0], 0.6, "confirmed gain remains frozen");
+        assert_eq!(rendered.mono[0], 0.15, "confirmed gain remains frozen");
     }
     imports.entries[0].sound.options = edit;
     let request = Uuid::new_v4();
@@ -1361,7 +1459,7 @@ fn enlarged_maps_keep_resolution_and_reject_replaced_or_closed_previews() {
     let id = entry.id;
     let mut imports = Imports {
         entries: vec![entry],
-        preview_zoom: Some((id, Some(0))),
+        preview_zoom: Some((id, 0)),
         ..Default::default()
     };
     imports.request_large_map(id, 0, &jobs, &ctx);
@@ -1438,7 +1536,7 @@ fn batch_mesh_quotes_are_required_and_added_to_the_total() {
     assert_eq!(imports.total(&prices()), Some(10));
 }
 
-pub(super) fn mesh_fixture() -> mesh::Draft {
+pub(crate) fn mesh_fixture() -> mesh::Draft {
     let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::DAE.as_bytes(), &skeleton).expect("synthetic mesh");
     mesh::Draft::new(scene, HashMap::new())
@@ -1540,6 +1638,37 @@ fn mesh_physics_invalid_fee_preparation_keeps_geometry_for_repair_without_networ
     }
     assert_eq!(imports.message, "Unrelated warning");
     assert!(imports.queue.is_empty() && imports.current.is_none());
+}
+
+/// The window closed while a LOD bar was held: the next price is made from
+/// the new limits, never from the levels prepared before the drag.
+#[test]
+fn a_price_after_a_drag_never_let_go_is_made_from_the_new_levels() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.prepared = Some(Arc::new(mesh::prepare(&draft).expect("prepared")));
+    let whole = draft.scene.models.iter().map(|model| model.triangles()).sum::<usize>();
+    // mid-drag: the limit moved, the bar never let go
+    draft.set_lod_target(1, whole / 2);
+    draft.lod_moved();
+    assert!(draft.prepared.is_some(), "kept while the bar is held");
+    let entry = Entry::new("drag.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_some(), "a price is asked");
+    assert!(draft.prepared.is_none(), "the old levels are not priced");
+    assert!(!draft.lods_moved);
 }
 
 #[test]
@@ -1686,7 +1815,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
         center: glam::Vec3::ONE,
         radius: 9.0,
     });
-    imports.tx.send(Worker::Model(id, 0, obsolete, None)).expect("obsolete result");
+    imports.tx.send(Worker::Model(id, 0, obsolete, None, 0.0)).expect("obsolete result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(
         imports.entries[0].model.as_ref().expect("previous model retained"),
@@ -1694,7 +1823,7 @@ fn mesh_edits_keep_the_last_preview_debounce_new_jobs_and_replace_only_the_curre
     ));
     imports
         .tx
-        .send(Worker::Model(id, 1, replacement.clone(), None))
+        .send(Worker::Model(id, 1, replacement.clone(), None, 0.0))
         .expect("current result");
     imports.poll(&ctx, &jobs, &world, &Default::default());
     assert!(Arc::ptr_eq(imports.entries[0].model.as_ref().expect("replacement"), &replacement));
@@ -1754,6 +1883,45 @@ fn triangle_budget_ignores_the_inactive_error_threshold_and_reduces_lods() {
     assert_eq!(by_error.lods[0][2].as_ref().expect("medium").triangles(), high);
 }
 
+/// A disk file chosen for High on a Live from Blender row: the row leaves
+/// its object, and Blender's next update no longer replaces the file.
+#[test]
+fn a_high_file_chosen_on_a_live_row_detaches_it_from_blender() {
+    let draft = mesh_fixture();
+    let replacement = draft.scene.clone();
+    let mut entry = Entry::new("Blender object".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    entry.live_source = Some(Uuid::from_u128(77));
+    entry.live_follow = true;
+    entry.from_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            3,
+            1,
+            Ok((replacement, HashMap::new(), "dress.dae".into(), Vec::new())),
+        ))
+        .expect("file result");
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    imports.poll(
+        &egui::Context::default(),
+        &jobs,
+        &world,
+        &crate::ui::inventory::InventoryPreferences::default(),
+    );
+    let entry = &imports.entries[0];
+    assert_eq!(entry.path, std::path::PathBuf::from("dress.dae"));
+    assert_eq!(entry.live_source, None);
+    assert!(!entry.live_follow && !entry.from_live);
+    assert!(imports.live_row(Uuid::from_u128(77)).is_none(), "the object is listed as not added");
+}
+
 #[test]
 fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stale_errors() {
     let mut draft = mesh_fixture();
@@ -1770,7 +1938,12 @@ fn loading_a_valid_lod_recovers_from_a_previous_preview_failure_and_ignores_stal
     };
     imports
         .tx
-        .send(Worker::MeshFile(id, 2, Ok((replacement, HashMap::new(), "replacement.dae".into()))))
+        .send(Worker::MeshFile(
+            id,
+            2,
+            1,
+            Ok((replacement, HashMap::new(), "replacement.dae".into(), Vec::new())),
+        ))
         .expect("file result");
     imports.tx.send(Worker::PreviewFailed(id, 0, error)).expect("stale result");
     let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -1905,6 +2078,7 @@ fn shared_material_maps_are_charged_once_with_equivalent_effective_encoding() {
         pixels,
         asset: None,
         empty_alpha: false,
+        from_group: false,
     };
     let source = Source::Material {
         value: PbrMaterial::default(),
@@ -2242,9 +2416,807 @@ fn a_material_s_maps_are_uploaded_by_what_they_hold() {
         pixels: image(4, 4),
         asset: None,
         empty_alpha: false,
+        from_group: false,
     };
     let key = |slot| map.upload_key(map_options(options, slot));
     assert_eq!(key(0), key(3));
     assert_ne!(key(0), key(1));
     assert_ne!(key(1), key(2));
+}
+
+/// A sound preview that cannot be made (a part kept past the sound's end)
+/// frees Play again instead of leaving it busy.
+#[test]
+fn a_sound_preview_that_cannot_be_made_frees_play() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut entry = Entry::new(
+        "short.wav".into(),
+        Ok(Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
+            source_channels: 1,
+            source_bits: Some(16),
+            mono: vec![0.1; 4410],
+        }))),
+        Default::default(),
+    );
+    entry.sound.options.start = 5.0;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let rig = Arc::new(crate::scene::anim::Rig::new(
+        &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+    ));
+    imports.play(id, &jobs, &ctx, rig);
+    assert!(imports.entries[0].sound.preparing);
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(!imports.entries[0].sound.preparing, "Play is free again");
+    assert_eq!(imports.play_request, None);
+}
+
+/// Refresh automatically turned off while a check of the file runs: its
+/// answer reloads nothing. The jobs run inline, so a reload started by
+/// mistake would read the new version within the same poll: the source
+/// and the stamp left as they were show none started.
+#[test]
+fn a_watch_answer_after_refresh_is_turned_off_reloads_nothing() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let dir = std::env::temp_dir().join(format!("aurora-late-watch-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let path = dir.join("wood.png");
+    let mut bytes = Vec::new();
+    image::RgbaImage::new(8, 8)
+        .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+        .expect("png");
+    // the file on disk is another version than the row's 4 × 4 pixels
+    std::fs::write(&path, bytes).expect("the new version");
+    let source = image(4, 4);
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(source.clone())), Default::default());
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    let mut watch = local::Watch::new(vec![path.clone()], &vec![(path.clone(), Some((read_at, 3)))]);
+    watch.pending = true;
+    entry.watch = Some(watch);
+    entry.local_live = false;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports
+        .tx
+        .send(Worker::Watch(id, local::stamp(std::slice::from_ref(&path))))
+        .expect("answer");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let entry = &imports.entries[0];
+    assert!(!entry.reloading, "nothing reloads");
+    assert!(
+        matches!(&entry.source, Some(Source::Texture(kept)) if Arc::ptr_eq(kept, &source)),
+        "the row's pixels"
+    );
+    let watch = entry.watch.as_ref().expect("watched");
+    assert!(!watch.pending);
+    assert_eq!(watch.stamp, vec![(path.clone(), Some((read_at, 3)))], "its stamp untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A collision file reply for a shape no longer chosen is left, its failure
+/// too: switching to Hull while My preset loads keeps the footer clear. A
+/// failure of the shape still chosen is said.
+#[test]
+fn a_collision_file_failure_for_a_shape_left_is_not_reported() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let shape = |imports: &mut Imports, source: i32| {
+        if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+            draft.options.physics_source = source;
+        }
+    };
+    // Hull chosen while the preset loaded
+    shape(&mut imports, -1);
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, 1, Err("unreadable preset".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(imports.message.is_empty(), "about a shape no longer used: {}", imports.message);
+    // My preset still chosen: its failure is said
+    shape(&mut imports, 8);
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, 2, Err("unreadable preset".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(imports.message, "unreadable preset");
+}
+
+/// My preset's file gone when its load ran: nothing loads, no error line,
+/// and the file kept from before is not My preset's (not priced as it).
+/// A reply to an older request changes nothing.
+#[test]
+fn a_preset_file_gone_loads_nothing_and_retires_the_one_kept() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_preset = true;
+    draft.file_asked[mesh::Draft::file_slot(8)] = 2;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let preset = |imports: &Imports| matches!(&imports.entries[0].source, Some(Source::Mesh(draft)) if draft.physics_preset);
+    imports.tx.send(Worker::PresetMissing(id, 1)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(preset(&imports), "an older request's reply changes nothing");
+    imports.tx.send(Worker::PresetMissing(id, 2)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(!preset(&imports), "the file kept is not My preset's");
+    assert!(imports.message.is_empty(), "no error line");
+}
+
+/// Loading My preset retires the preset loaded before at once, before its
+/// file is even looked for: a load that finds nothing never leaves the old
+/// one priced as the new one.
+#[test]
+fn loading_a_preset_retires_the_one_loaded_before_at_once() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_preset = true;
+    let entry = Entry::new("box.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.mesh_file_path(id, PathBuf::from("/nowhere/preset.dae"), &jobs, &ctx);
+    assert!(
+        matches!(&imports.entries[0].source, Some(Source::Mesh(draft)) if !draft.physics_preset),
+        "retired as the load is asked"
+    );
+}
+
+/// A staged local preview whose row is gone (uploaded) watches what it
+/// shows from the stamps of its read: the version saved after it was given
+/// its source is a change at the next check.
+#[test]
+fn a_staged_preview_left_by_its_row_watches_from_its_read() {
+    let mut row = Entry::new("wood.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    let read_at = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000);
+    row.read_stamp = vec![(row.path.clone(), Some((read_at, 3)))];
+    let id = row.id;
+    let mut imports = Imports {
+        entries: vec![row],
+        ..Default::default()
+    };
+    let twin = imports.ensure_twin(id).expect("twin");
+    if let Some(twin) = imports.entries.iter_mut().find(|entry| entry.id == twin) {
+        twin.staged = true;
+    }
+    imports.entries.retain(|entry| entry.id != id);
+    assert!(imports.sync_twins().is_empty(), "kept as a preview of its own");
+    let twin = imports.entries.iter().find(|entry| entry.id == twin).expect("kept");
+    let watch = twin.watch.as_ref().expect("watched");
+    assert_eq!(
+        watch.stamp,
+        vec![(PathBuf::from("wood.png"), Some((read_at, 3)))],
+        "the stamp of its read"
+    );
+    assert!(!twin.local_live, "Refresh off until turned on");
+}
+
+/// A manual Reload keeps the stamp of the files as it read them: a save
+/// made while it ran is still a change for Refresh. A row reads again with
+/// its own type's loader, whatever category is shown.
+#[test]
+fn a_manual_reload_keeps_the_stamp_of_what_it_read() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let dir = std::env::temp_dir().join(format!("aurora-reload-stamp-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("folder");
+    let path = dir.join("wood.png");
+    let png = |size: u32| {
+        let mut bytes = Vec::new();
+        image::RgbaImage::new(size, size)
+            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .expect("png");
+        bytes
+    };
+    std::fs::write(&path, png(4)).expect("B");
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
+    entry.local_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        choice: Choice::Sound,
+        ..Default::default()
+    };
+    assert_eq!(Choice::of(&imports.entries[0]), Some(Choice::Texture));
+    let read = local::stamp(std::slice::from_ref(&path));
+    // read inline (version B), then C is saved before the reply is handled
+    assert!(imports.reload(id, &jobs, &ctx));
+    std::fs::write(&path, png(8)).expect("C");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let entry = &imports.entries[0];
+    assert!(matches!(entry.status, Status::Ready), "read as a texture, not a sound");
+    assert_eq!(entry.watch.as_ref().map(|watch| &watch.stamp), Some(&read), "C is still a change");
+    assert_ne!(read, local::stamp(std::slice::from_ref(&path)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A level file above that holds fewer triangles than the levels under it
+/// need for their materials is found, from the level that meets it; a file
+/// with enough, or a level under it limited by error or using the one
+/// above, is not a conflict.
+#[test]
+fn a_level_file_too_small_for_the_levels_under_it_is_found() {
+    let mut draft = mesh_fixture();
+    let file: usize = draft.scene.models.iter().map(aurora_assets::import_mesh::Model::triangles).sum();
+    for lod in &mut draft.lods {
+        lod.source = mesh::LodSource::Legacy;
+        lod.error_mode = false;
+    }
+    draft.lods[2].source = mesh::LodSource::File;
+    draft.lods[2].file = Some(draft.scene.clone());
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((1, 2, file)),
+        "Low meets the Medium file"
+    );
+    assert_eq!(mesh::file_floor_conflict(&draft.lods, file), None, "the file has enough");
+    draft.lods[1].source = mesh::LodSource::Above;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        Some((0, 2, file)),
+        "Low uses Medium: Lowest meets the file through it"
+    );
+    draft.lods[0].error_mode = true;
+    assert_eq!(
+        mesh::file_floor_conflict(&draft.lods, file + 1),
+        None,
+        "limited by error: no number to compare"
+    );
+}
+
+fn created(local_id: u32, scale: glam::Vec3, position: glam::Vec3) -> local::Created {
+    local::Created {
+        id: Uuid::new_v4(),
+        local_id,
+        scale,
+        position,
+    }
+}
+
+/// The region's reply names no request: the preview anchor is the prim of
+/// the size sent where it was placed, not another Create click's prim of
+/// the same size arriving first (one the build tools gave up on included),
+/// nor a prim that came while the pointer looked for its place.
+#[test]
+fn the_preview_anchor_is_told_apart_by_its_size_and_place() {
+    let size = glam::Vec3::new(0.3, 0.4, 0.5);
+    let point = glam::Vec3::new(120.0, 80.0, 22.0);
+    let mut rez = local::Rez {
+        entry: Uuid::new_v4(),
+        known: Default::default(),
+        anchor: Some(local::Anchor::Armed),
+        scale: None,
+        point: None,
+    };
+    // came while armed: known once the cube is sent
+    let while_armed = created(10, size, point);
+    rez.sent(std::time::Instant::now(), size, point, [while_armed.id].into_iter().collect());
+    // a same-size Create prim answered late, elsewhere; a default box here
+    let late = created(11, size, point + glam::Vec3::new(12.0, 0.0, 0.0));
+    let other_size = created(12, glam::Vec3::splat(0.5), point);
+    let none = rez.anchor_prim(&HashSet::new(), &[while_armed, late, other_size]);
+    assert_eq!(none, None, "none of them is the anchor");
+    let anchor = created(13, size, point + glam::Vec3::new(0.0, 0.0, 0.25));
+    assert_eq!(
+        rez.anchor_prim(&HashSet::new(), &[late, while_armed, anchor, other_size]),
+        Some(anchor.id)
+    );
+    assert_eq!(
+        rez.anchor_prim(&[anchor.id].into_iter().collect(), &[anchor]),
+        None,
+        "claimed by a dropped anchor"
+    );
+}
+
+/// File (or My preset) chosen for the collision with no file loaded: no
+/// price is asked for the hull shown meanwhile.
+#[test]
+fn no_price_is_asked_while_the_chosen_physics_file_is_missing() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    for source in [5, 8] {
+        let mut draft = mesh_fixture();
+        draft.options.physics_source = source;
+        draft.physics_file = None;
+        let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+        let id = entry.id;
+        let mut imports = Imports {
+            choice: Choice::Mesh,
+            active: Some(id),
+            entries: vec![entry],
+            ..Default::default()
+        };
+        imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+        let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+            panic!("mesh")
+        };
+        assert!(draft.pending.is_none(), "source {source}: nothing asked");
+        assert_eq!(imports.message, aurora_i18n::tr!("import-physics-file-needed"));
+    }
+    // My preset whose file did not load, over a file chosen for File: not
+    // priced with that other file
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 8;
+    draft.physics_file = Some(draft.scene.clone());
+    draft.physics_preset = false;
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.pending.is_none(), "My preset waits for its own file");
+}
+
+/// A dropped anchor's prim, answering after a new placement is armed, is
+/// claimed by that anchor, the oldest first, and never by the new one.
+#[test]
+fn a_dropped_anchor_claims_its_own_prim() {
+    let now = std::time::Instant::now();
+    let size = glam::Vec3::splat(0.5);
+    let (old_prim, new_prim, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let point = glam::Vec3::new(30.0, 40.0, 21.0);
+    let mut dropped = vec![local::Unclaimed {
+        at: now,
+        scale: size,
+        point,
+        known: [other].into_iter().collect(),
+    }];
+    let mut claimed = HashSet::new();
+    // nothing of its size yet
+    assert_eq!(
+        local::claim(
+            &mut dropped,
+            &mut claimed,
+            &[
+                local::Created {
+                    id: other,
+                    ..created(3, size, point)
+                },
+                created(4, glam::Vec3::ONE, point),
+                // its size, far from where it was placed
+                created(5, size, point + glam::Vec3::splat(9.0)),
+            ],
+            now
+        ),
+        0
+    );
+    assert_eq!(dropped.len(), 1);
+    // its prim comes first: claimed; the next one of that size is free
+    assert_eq!(
+        // listed in reused slots' order: the region's order still decides
+        local::claim(
+            &mut dropped,
+            &mut claimed,
+            &[
+                local::Created {
+                    id: new_prim,
+                    ..created(21, size, point)
+                },
+                local::Created {
+                    id: old_prim,
+                    ..created(20, size, point)
+                },
+            ],
+            now
+        ),
+        1
+    );
+    assert!(dropped.is_empty());
+    assert!(claimed.contains(&old_prim) && !claimed.contains(&new_prim));
+    // unanswered for 15 s: forgotten
+    let mut late = vec![local::Unclaimed {
+        at: now,
+        scale: size,
+        point,
+        known: HashSet::new(),
+    }];
+    local::claim(&mut late, &mut claimed, &[], now + std::time::Duration::from_secs(16));
+    assert!(late.is_empty());
+}
+
+/// Closing the window disarms a preview ready to be placed; one already
+/// sent is still awaited.
+#[test]
+fn closing_the_window_disarms_an_unplaced_preview() {
+    for (anchor, kept) in [
+        (local::Anchor::Armed, false),
+        (local::Anchor::Sent(std::time::Instant::now()), true),
+    ] {
+        let mut imports = Imports {
+            local_rez: Some(local::Rez {
+                entry: Uuid::new_v4(),
+                known: Default::default(),
+                anchor: Some(anchor),
+                scale: None,
+                point: None,
+            }),
+            ..Default::default()
+        };
+        imports.window_closed();
+        assert_eq!(imports.local_rez.is_some(), kept);
+    }
+}
+
+/// A collision file that arrives after another shape was chosen (Hull
+/// meanwhile) is left: the shape chosen stays.
+#[test]
+fn a_late_collision_file_leaves_the_shape_chosen_since() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    draft.options.physics_source = 4;
+    let scene = draft.scene.clone();
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    for (request, level) in [(1, 8), (2, 4)] {
+        imports
+            .tx
+            .send(Worker::MeshFile(
+                id,
+                level,
+                request,
+                Ok((scene.clone(), Default::default(), PathBuf::from("preset.dae"), Vec::new())),
+            ))
+            .expect("send");
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+            panic!("mesh")
+        };
+        assert_eq!(draft.options.physics_source, 4, "level {level}: the shape chosen stays");
+        assert!(draft.physics_file.is_none());
+    }
+    // still the shape that asked: taken
+    if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+        draft.options.physics_source = 8;
+    }
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            3,
+            Ok((scene, Default::default(), PathBuf::from("preset.dae"), Vec::new())),
+        ))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let Some(Source::Mesh(draft)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(draft.physics_file.is_some() && draft.physics_preset);
+}
+
+/// An animation bound again for a timing edited while paused goes on from
+/// where it stood, not from its start.
+#[test]
+fn a_rebound_animation_goes_on_from_where_it_stood() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let animation = demo::tail_animation();
+    let rig = crate::scene::anim::Rig::new(
+        &aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton"),
+    );
+    let bound = Arc::new(crate::scene::anim::BoundAnim::bind(animation.clone(), &rig));
+    let mut entry = Entry::new(
+        "tail.anim".into(),
+        Ok(Source::Animation {
+            bytes: Arc::new(Vec::new()),
+            animation: Arc::new(animation),
+            bvh: None,
+        }),
+        Default::default(),
+    );
+    entry.player.resume_at = Some(0.4);
+    let id = entry.id;
+    let request = Uuid::new_v4();
+    let mut imports = Imports {
+        entries: vec![entry],
+        play_request: Some(request),
+        ..Default::default()
+    };
+    imports.tx.send(Worker::Animation(request, id, bound)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let player = &imports.entries[0].player;
+    assert!(player.playing);
+    assert!((player.position - 0.4).abs() < 1e-6, "{}", player.position);
+    assert!(player.resume_at.is_none());
+}
+
+/// Play pressed, then a loop end dragged before the bind came back: the
+/// reply bound with the old timing never plays; the animation is bound
+/// again with the timing it has now, and plays that one.
+#[test]
+fn a_bind_with_a_timing_changed_meanwhile_plays_the_new_timing() {
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let animation = demo::tail_animation();
+    let old = Arc::new(crate::scene::anim::BoundAnim::bind(animation.clone(), &world.avatar_lib.rig));
+    let mut edited = animation.clone();
+    edited.loop_out = (edited.loop_out * 0.5).max(edited.loop_in);
+    edited.ease_in += 0.1;
+    let entry = Entry::new(
+        "tail.anim".into(),
+        Ok(Source::Animation {
+            bytes: Arc::new(Vec::new()),
+            animation: Arc::new(edited.clone()),
+            bvh: None,
+        }),
+        Default::default(),
+    );
+    let id = entry.id;
+    let request = Uuid::new_v4();
+    let mut imports = Imports {
+        entries: vec![entry],
+        play_request: Some(request),
+        ..Default::default()
+    };
+    imports.tx.send(Worker::Animation(request, id, old)).expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_ne!(imports.play_request, Some(request), "the old request is replaced");
+    // the new bind ran inline: its reply comes at the next poll
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let player = &imports.entries[0].player;
+    assert!(player.playing, "it plays");
+    let bound = player.bound.as_ref().expect("bound");
+    assert_eq!(
+        animation::metadata(&bound.anim),
+        animation::metadata(&edited),
+        "with the timing it has now"
+    );
+}
+
+/// Refresh turned on for an ordinary queued texture stays on after the
+/// reload its first save started: the next save is seen too.
+#[test]
+fn refresh_stays_on_after_an_ordinary_row_reloads() {
+    // the reload runs at once: its reply is handled in the same poll
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let root = std::env::temp_dir().join(format!("aurora-refresh-{}", Uuid::new_v4()));
+    demo::fixtures(&root).expect("fixtures");
+    let path = root.join("texture-demo.png");
+    let mut entry = Entry::new(path.clone(), Ok(Source::Texture(image(4, 4))), Default::default());
+    assert!(!entry.local && entry.watch.is_none(), "an ordinary row");
+    entry.watch = Some(local::Watch::stamped(vec![path.clone()]));
+    entry.local_live = true;
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let saved = vec![(path, Some((std::time::SystemTime::UNIX_EPOCH, 1)))];
+    imports.tx.send(Worker::Watch(id, saved.clone())).expect("answer");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert!(!imports.entries[0].reloading);
+    assert!(
+        matches!(&imports.entries[0].source, Some(Source::Texture(image)) if (image.width, image.height) != (4, 4)),
+        "the save reloaded the file"
+    );
+    let watch = imports.entries[0].watch.as_ref().expect("Refresh still watches the file");
+    assert_eq!(watch.stamp, saved, "the save that started the reload, so a later one differs");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// Loading another preset retires My preset's file until the new one
+/// loads: an earlier load's reply is left, its file or its failure, and a
+/// failed load leaves My preset with no file of its own.
+#[test]
+fn a_new_preset_load_retires_the_old_preset_until_it_loads() {
+    let ctx = egui::Context::default();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let mut draft = mesh_fixture();
+    let scene = draft.scene.clone();
+    draft.options.physics_source = 8;
+    draft.physics_file = Some(scene.clone());
+    draft.physics_path = Some(PathBuf::from("B.dae"));
+    draft.physics_preset = true;
+    let entry = Entry::new("chair.dae".into(), Ok(Source::Mesh(Box::new(draft))), Default::default());
+    let id = entry.id;
+    let mut imports = Imports {
+        choice: Choice::Mesh,
+        active: Some(id),
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let missing = std::env::temp_dir().join(format!("aurora-missing-{}.dae", Uuid::new_v4()));
+    imports.mesh_file_path(id, missing, &jobs, &ctx);
+    let draft = |imports: &Imports| match &imports.entries[0].source {
+        Some(Source::Mesh(draft)) => (draft.physics_preset, draft.file_loading(8), draft.physics_file.is_some()),
+        _ => panic!("mesh"),
+    };
+    assert_eq!(draft(&imports), (false, true, true), "B is shown, not priced as My preset");
+    // B's own load, answered late
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            0,
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"), Vec::new())),
+        ))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    // the new file's own reply may already have come in the same poll
+    let after = draft(&imports);
+    assert_eq!((after.0, after.2), (false, true), "the earlier load is left");
+    // the new file fails to load
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while draft(&imports).1 && std::time::Instant::now() < deadline {
+        imports.poll(&ctx, &jobs, &world, &Default::default());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(draft(&imports), (false, false, true));
+    // B's own load succeeds after C failed: still not My preset's
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            0,
+            Ok((scene.clone(), Default::default(), PathBuf::from("B.dae"), Vec::new())),
+        ))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(draft(&imports), (false, false, true), "B's late success is left");
+    imports.quote_mesh(id, &ctx, &jobs, &world, &Default::default(), Permissions::default());
+    let Some(Source::Mesh(mesh)) = &imports.entries[0].source else {
+        panic!("mesh")
+    };
+    assert!(mesh.pending.is_none(), "no price with B for My preset");
+    // two loads asked: the newer loads first, the older fails late
+    if let Some(Source::Mesh(draft)) = &mut imports.entries[0].source {
+        draft.file_asked[4] = draft.file_done[4] + 2;
+    }
+    let (older, newer) = (draft_requests(&imports).1 - 1, draft_requests(&imports).1);
+    imports
+        .tx
+        .send(Worker::MeshFile(
+            id,
+            8,
+            newer,
+            Ok((scene, Default::default(), PathBuf::from("D.dae"), Vec::new())),
+        ))
+        .expect("send");
+    imports
+        .tx
+        .send(Worker::MeshFile(id, 8, older, Err("C is gone".into())))
+        .expect("send");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    assert_eq!(draft(&imports), (true, false, true), "D stays My preset's file");
+}
+
+fn draft_requests(imports: &Imports) -> (u64, u64) {
+    match &imports.entries[0].source {
+        Some(Source::Mesh(draft)) => (draft.file_done[4], draft.file_asked[4]),
+        _ => panic!("mesh"),
+    }
+}
+
+/// Retain thins only a level of detail taken as the collision shape, the
+/// sources its control is shown for: a collision file goes up as made.
+#[test]
+fn retain_thins_a_level_taken_as_the_shape_and_never_a_collision_file() {
+    let mut draft = reducible_mesh_fixture();
+    let whole = draft.scene.models[0].triangles();
+    draft.options.retain = 0.1;
+    draft.options.physics_source = 3;
+    let thinned = mesh::prepare(&draft).expect("prepared").physics[0]
+        .as_ref()
+        .map(|model| model.triangles());
+    assert!(thinned.is_some_and(|count| count < whole), "the High level, thinned");
+    draft.options.physics_source = 5;
+    draft.physics_file = Some(draft.scene.clone());
+    let file = mesh::prepare(&draft).expect("prepared").physics[0]
+        .as_ref()
+        .map(|model| model.triangles());
+    assert_eq!(file, Some(whole), "the file, as made");
+}
+
+/// A refresh turned on for a row of the queue watches the files its
+/// source reads, as a local preview does: a material's maps too.
+#[test]
+fn a_refresh_of_a_queued_row_watches_the_files_its_source_reads() {
+    let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.dependencies = vec!["look.gltf".into(), "look_color.png".into()];
+    let paths = files::watch_paths(&entry);
+    assert!(paths.contains(&std::path::PathBuf::from("look_color.png")), "its map");
+    assert!(paths.contains(&std::path::PathBuf::from("look.gltf")), "its own file");
+    let lone = Entry::new("lone.png".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    assert_eq!(
+        files::watch_paths(&lone),
+        vec![std::path::PathBuf::from("lone.png")],
+        "a texture: its file"
+    );
+}
+
+/// A watched row of the queue reloaded with a source that reads other
+/// files (a map renamed in the document) watches those files after it, and
+/// keeps the stamp of a file it already watched.
+#[test]
+fn a_reloaded_queued_row_watches_the_files_its_new_source_reads() {
+    let ctx = egui::Context::default();
+    let (jobs, _results) = crate::scene::jobs::Jobs::new();
+    let world = crate::world::World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    let mut entry = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    entry.dependencies = vec!["look.gltf".into(), "A.png".into()];
+    entry.watch = Some(local::Watch::stamped(files::watch_paths(&entry)));
+    entry.local_live = true;
+    let kept = (PathBuf::from("look.gltf"), Some((std::time::SystemTime::UNIX_EPOCH, 7)));
+    if let Some(watch) = &mut entry.watch {
+        watch.stamp = vec![kept.clone(), (PathBuf::from("A.png"), None)];
+    }
+    let id = entry.id;
+    let mut imports = Imports {
+        entries: vec![entry],
+        ..Default::default()
+    };
+    let mut reloaded = Entry::new("look.gltf".into(), Ok(Source::Texture(image(4, 4))), Default::default());
+    reloaded.dependencies = vec!["look.gltf".into(), "B.png".into()];
+    imports.tx.send(Worker::Reloaded(id, Ok(vec![reloaded]))).expect("reload");
+    imports.poll(&ctx, &jobs, &world, &Default::default());
+    let watch = imports.entries[0].watch.as_ref().expect("still watched");
+    assert!(watch.paths.contains(&PathBuf::from("B.png")), "the new map");
+    assert!(!watch.paths.contains(&PathBuf::from("A.png")), "not the old one");
+    // the rule a replaced level or collision file goes through
+    let entry = &mut imports.entries[0];
+    entry.watch.as_mut().expect("watched").stamp = vec![kept.clone()];
+    entry.dependencies.push("C.png".into());
+    files::rewatch(entry, &Vec::new());
+    let watch = entry.watch.as_ref().expect("watched");
+    assert!(watch.paths.contains(&PathBuf::from("C.png")));
+    assert!(watch.stamp.contains(&kept), "a file already watched keeps its stamp");
 }

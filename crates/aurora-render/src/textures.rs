@@ -217,6 +217,22 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(1);
 
 type DeadPage = (wgpu::Texture, wgpu::TextureView);
 
+/// Video memory of a page handed over to be destroyed (AURORA_PROFILE):
+/// its levels in its format, times its layers.
+fn dead_page_bytes((texture, _): &DeadPage) -> u64 {
+    let format = texture.format();
+    let (bw, bh) = format.block_dimensions();
+    let block = u64::from(format.block_copy_size(None).unwrap_or(4));
+    let layer: u64 = (0..texture.mip_level_count())
+        .map(|l| {
+            let w = u64::from(level_dim(texture.width(), l).div_ceil(bw));
+            let h = u64::from(level_dim(texture.height(), l).div_ceil(bh));
+            w * h * block
+        })
+        .sum();
+    layer * u64::from(texture.depth_or_array_layers())
+}
+
 /// A page created by the page thread, not in the table yet.
 struct MadePage {
     key: PageKey,
@@ -265,6 +281,18 @@ struct PageWorker {
     /// What the thread answers with, for the tests to answer in its place.
     #[cfg(test)]
     reply_tx: std::sync::mpsc::Sender<PageReply>,
+}
+
+// The worker owns a clone of the device. In tests it must drop that
+// clone before the GPU lock is released and another test starts a device.
+#[cfg(test)]
+impl Drop for PageWorker {
+    fn drop(&mut self) {
+        self.tx = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 impl PageWorker {
@@ -443,6 +471,56 @@ pub struct MipLevel<'a> {
     pub data: &'a [u8],
 }
 
+/// The streamer can give up its large RGBA levels after a successful
+/// placement. Keep the small ones for UI previews and foliage detection.
+enum RgbaChain<'a> {
+    Borrowed(&'a [MipLevel<'a>]),
+    Streamed(&'a mut [(u32, u32, Vec<u8>)], u32),
+}
+
+impl RgbaChain<'_> {
+    fn key(&self, max_dim: u32) -> Option<PageKey> {
+        match self {
+            Self::Borrowed(mips) => page_key(mips, max_dim),
+            Self::Streamed(mips, _) => chain_key(
+                TexelFormat::Rgba8,
+                mips.iter().map(|(w, h, data)| rgba_level(*w, *h, data)),
+                max_dim,
+            ),
+        }
+    }
+
+    fn record(self, writes: &mut GpuWrites, texture: &wgpu::Texture, slot: u32, layer: u32, count: u32) {
+        let dst = |mip, width, height| TexelDst {
+            mip,
+            x: 0,
+            y: 0,
+            layer,
+            width,
+            height,
+        };
+        match self {
+            Self::Borrowed(levels) => {
+                for (i, m) in levels.iter().take(count as usize).enumerate() {
+                    writes.write_slot_texture(texture, dst(i as u32, m.width, m.height), m.data, slot);
+                }
+            }
+            Self::Streamed(levels, keep_side) => {
+                let last = levels.len().saturating_sub(1);
+                for (i, (w, h, data)) in levels.iter_mut().take(count as usize).enumerate() {
+                    let dst = dst(i as u32, *w, *h);
+                    // A chain without a small level uses its last for foliage.
+                    if (*w).max(*h) > keep_side && i != last {
+                        writes.take_slot_texture(texture, dst, data, slot);
+                    } else {
+                        writes.write_slot_texture(texture, dst, data, slot);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What makes textures share a page: level-0 size, mip count and texel
 /// format (RGBA8, or BC7 for the streamed textures that compress well).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -477,6 +555,10 @@ fn level_dim(size: u32, level: u32) -> u32 {
     size.checked_shr(level).unwrap_or(0).max(1)
 }
 
+fn rgba_level(w: u32, h: u32, data: &[u8]) -> (u32, u32, bool) {
+    (w, h, u64::from(w) * u64::from(h) <= (data.len() / 4) as u64)
+}
+
 /// Page key of a mip chain: level 0 must be valid and fit the device; only
 /// the levels that form a chain from it are kept (each half the previous,
 /// data long enough), as the standalone textures did. A short level 0 is
@@ -484,8 +566,7 @@ fn level_dim(size: u32, level: u32) -> u32 {
 fn page_key(mips: &[MipLevel], max_dim: u32) -> Option<PageKey> {
     chain_key(
         TexelFormat::Rgba8,
-        mips.iter()
-            .map(|m| (m.width, m.height, m.data.len() >= m.width as usize * m.height as usize * 4)),
+        mips.iter().map(|m| rgba_level(m.width, m.height, m.data)),
         max_dim,
     )
 }
@@ -711,6 +792,9 @@ struct PageStore {
     refused_for_memory: bool,
     /// Pages created so far, by whom and in how long (AURORA_PROFILE).
     made: PagesMade,
+    /// Video memory work since the frame's last [`TextureTable::take_work`]
+    /// (AURORA_PROFILE): the texture fields of it.
+    work: crate::types::MemoryWork,
     /// Pages the page thread made, waiting for the first texture of their
     /// size (with when they arrived).
     spares: Vec<(MadePage, Instant)>,
@@ -773,6 +857,7 @@ impl PageStore {
             page_backoff: Default::default(),
             refused_for_memory: false,
             made: PagesMade::default(),
+            work: Default::default(),
             spares: Vec::new(),
             retired: Vec::new(),
             integrated,
@@ -968,6 +1053,8 @@ impl PageStore {
             (None, None) => return None,
         };
         self.page_bytes += layers as u64 * key.layer_bytes();
+        self.work.pages_new += 1;
+        self.work.pages_new_bytes += layers as u64 * key.layer_bytes();
         self.pages[index as usize] = Some(Page {
             key,
             texture,
@@ -1023,20 +1110,8 @@ impl PageStore {
     }
 
     fn upload(&self, writes: &mut GpuWrites, slot: u32, page: u32, layer: u32, mips: &[MipLevel], count: u32) {
-        let Some(p) = self.page(page) else {
-            return;
-        };
-        // `page_key` checked every level kept: sizes and data lengths
-        for (i, m) in mips.iter().take(count as usize).enumerate() {
-            let dst = TexelDst {
-                mip: i as u32,
-                x: 0,
-                y: 0,
-                layer,
-                width: m.width,
-                height: m.height,
-            };
-            writes.write_slot_texture(&p.texture, dst, m.data, slot);
+        if let Some(p) = self.page(page) {
+            RgbaChain::Borrowed(mips).record(writes, &p.texture, slot, layer, count);
         }
     }
 
@@ -1154,14 +1229,21 @@ impl PageStore {
     }
 
     fn replace(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: &[MipLevel]) -> bool {
+        self.replace_rgba(device, writes, slot, RgbaChain::Borrowed(mips))
+    }
+
+    fn replace_rgba(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: RgbaChain<'_>) -> bool {
         self.refused_for_memory = false;
-        let Some(key) = page_key(mips, self.max_dim) else {
+        let Some(key) = mips.key(self.max_dim) else {
             return false;
         };
         let Some((page, layer, back)) = self.target(device, slot, key) else {
             return false;
         };
-        self.upload(writes, slot, page, layer, mips, key.mips);
+        let Some(p) = self.page(page) else {
+            return false;
+        };
+        mips.record(writes, &p.texture, slot, layer, key.mips);
         self.touch(slot);
         if let Some(back) = back
             && let Some(Some(s)) = self.slots.get(slot as usize)
@@ -1436,6 +1518,7 @@ impl PageStore {
             origin,
         });
         self.bytes = self.bytes.saturating_sub(key.layer_bytes()) + small.layer_bytes();
+        self.work.moved_bytes += small.layer_bytes();
         self.set_loc(slot, pack(dst, dst_layer));
         // (the last layer of a page drops it; the encoder keeps it alive)
         self.release(page, layer);
@@ -1505,6 +1588,7 @@ impl PageStore {
                 s.page = dst;
                 s.layer = dst_layer;
             }
+            self.work.moved_bytes += key.layer_bytes();
             self.set_loc(slot, pack(dst, dst_layer));
             // the last one drops the page; the encoder keeps it alive
             self.release(src, src_layer);
@@ -1550,6 +1634,12 @@ pub struct TextureTable {
     compacting: bool,
 }
 
+/// Vertex reads of material textures add the location table to the
+/// scene's seven vertex storage buffers (frame and six record bindings).
+pub(crate) fn vertex_textures(limits: &wgpu::Limits) -> bool {
+    limits.max_storage_buffers_per_shader_stage >= 8
+}
+
 impl TextureTable {
     /// `capacity`: slots (textures) of the table; `bindable`: elements the
     /// device lets a shader bind in one array, which bounds the pages.
@@ -1571,12 +1661,18 @@ impl TextureTable {
         let capacity = capacity.max(RESERVED + 1);
         let page_capacity = page_capacity(bindable, partial);
         let max_layers = limits.max_texture_array_layers.clamp(1, MAX_LAYERS);
-        // the ray-traced passes read the textures under their hits
-        // (rt_shadows.rs)
+        // Traced passes read the textures under their hits. Dense
+        // receiver draws also use this table from compute, even on a
+        // device without ray queries (depth_commands.rs).
         let stages = if device.features().contains(crate::rt_shadows::FEATURES) {
             wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE
         } else {
             wgpu::ShaderStages::FRAGMENT
+        };
+        let stages = if vertex_textures(&limits) {
+            stages | wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::COMPUTE
+        } else {
+            stages
         };
         let layout_entries = vec![
             wgpu::BindGroupLayoutEntry {
@@ -1756,6 +1852,13 @@ impl TextureTable {
         self.store.made
     }
 
+    /// The video memory work of the textures since the last call (pages
+    /// in and out, layers moved, bind group made again), once a frame
+    /// (AURORA_PROFILE).
+    pub fn take_work(&mut self) -> crate::types::MemoryWork {
+        std::mem::take(&mut self.store.work)
+    }
+
     /// Before a streamed upload (`replace` / `replace_staged` of a chain of
     /// `levels` levels): true when its texels can be placed now without
     /// creating a page. Otherwise the page is being made by the page thread
@@ -1905,6 +2008,17 @@ impl TextureTable {
     /// Replace the contents of an existing slot (e.g. higher resolution).
     pub fn replace(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, slot: u32, mips: &[MipLevel]) -> bool {
         self.store.replace(device, writes, slot, mips)
+    }
+
+    pub(crate) fn replace_streamed(
+        &mut self,
+        device: &wgpu::Device,
+        writes: &mut GpuWrites,
+        slot: u32,
+        mips: &mut [(u32, u32, Vec<u8>)],
+        keep_side: u32,
+    ) -> bool {
+        self.store.replace_rgba(device, writes, slot, RgbaChain::Streamed(mips, keep_side))
     }
 
     /// Replace the contents of a slot from a staged mip chain (its region
@@ -2066,6 +2180,8 @@ impl TextureTable {
     pub fn maintain(&mut self, device: &wgpu::Device, writes: &mut GpuWrites, uploads: &mut UploadQueue, force: bool) {
         self.receive_pages();
         for page in self.store.expired_spares(Instant::now()) {
+            self.store.work.pages_freed += 1;
+            self.store.work.pages_freed_bytes += dead_page_bytes(&page);
             self.worker.destroy(page);
         }
         // reductions: those that find a layer in a page of their new size
@@ -2114,6 +2230,7 @@ impl TextureTable {
             self.dirty = false;
             self.rebuild_now = false;
             self.last_rebuild = Instant::now();
+            self.store.work.rebuilt = true;
             // the pages emptied before this rebuild are in no bind group now
             self.doomed.extend(self.store.retired.drain(..));
         }
@@ -2121,6 +2238,8 @@ impl TextureTable {
             let n = pages_to_destroy(self.doomed.len(), self.last_destroy.elapsed());
             self.last_destroy = Instant::now();
             for page in self.doomed.drain(..n) {
+                self.store.work.pages_freed += 1;
+                self.store.work.pages_freed_bytes += dead_page_bytes(&page);
                 self.worker.destroy(page);
             }
         }
@@ -2165,17 +2284,31 @@ fn safe_texture_page_index(loc: u32, page_count: u32) -> u32 {
 /// grass bed stayed the colour of its blades and came out much brighter
 /// than in the Legacy Viewer.
 pub fn build_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, false)
+    box_mips(width, height, data, max_levels, plain_mip)
 }
 
 /// The same chain with each colour averaged by the alpha of its texels (the
 /// empty ones leave no trace): what Aurora did before, kept to compare
 /// (`AURORA_MIP_FILTER=weighted`).
 pub fn build_mips_alpha_weighted(width: u32, height: u32, data: Vec<u8>, max_levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
-    box_mips(width, height, data, max_levels, true)
+    box_mips(width, height, data, max_levels, |w, h, prev, next| {
+        scalar_mip(w, h, prev, next, true)
+    })
 }
 
-fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weighted: bool) -> Vec<(u32, u32, Vec<u8>)> {
+fn box_mips(
+    width: u32,
+    height: u32,
+    data: Vec<u8>,
+    max_levels: u32,
+    filter: impl Fn(u32, u32, &[u8], &mut [u8]),
+) -> Vec<(u32, u32, Vec<u8>)> {
+    // A short final row would be silently skipped by the packed filter.
+    assert_eq!(
+        (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)),
+        Some(data.len()),
+        "mip source must contain exactly width * height RGBA texels"
+    );
     let mut out = Vec::new();
     let (mut w, mut h) = (width, height);
     out.push((w, h, data));
@@ -2186,42 +2319,77 @@ fn box_mips(width: u32, height: u32, data: Vec<u8>, max_levels: u32, alpha_weigh
             break;
         };
         let mut next = vec![0u8; (nw * nh * 4) as usize];
-        for y in 0..nh {
-            for x in 0..nw {
-                let x0 = (x * 2).min(w - 1);
-                let x1 = (x * 2 + 1).min(w - 1);
-                let y0 = (y * 2).min(h - 1);
-                let y1 = (y * 2 + 1).min(h - 1);
-                let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
-                let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
-                let wa = prev[a + 3] as u32;
-                let wb = prev[b + 3] as u32;
-                let wc = prev[c + 3] as u32;
-                let wd = prev[d + 3] as u32;
-                let wsum = wa + wb + wc + wd;
-                let o = ((y * nw + x) * 4) as usize;
-                for ch in 0..3 {
-                    let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
-                    let v = if alpha_weighted {
-                        let weighted = prev[a + ch] as u32 * wa
-                            + prev[b + ch] as u32 * wb
-                            + prev[c + ch] as u32 * wc
-                            + prev[d + ch] as u32 * wd
-                            + wsum / 2;
-                        weighted.checked_div(wsum).unwrap_or(plain)
-                    } else {
-                        plain
-                    };
-                    next[o + ch] = v as u8;
-                }
-                next[o + 3] = ((wsum + 2) / 4) as u8;
-            }
-        }
+        filter(w, h, prev, &mut next);
         out.push((nw, nh, next));
         w = nw;
         h = nh;
     }
     out
+}
+
+/// Average R and B together, then G and A by shifting the two rows one
+/// byte. Each sum has a 16-bit lane to itself (at most 4 × 255 + 2).
+/// Add the two columns before rounding, exactly as in the scalar filter.
+fn average_pair(top: u64, bottom: u64) -> u32 {
+    const EVEN: u64 = 0x00ff_00ff_00ff_00ff;
+    let columns = (top & EVEN) + (bottom & EVEN);
+    let rounded = (columns + (columns >> 32) + 0x0002_0002) >> 2;
+    rounded as u32 & 0x00ff_00ff
+}
+
+fn plain_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8]) {
+    if w < 2 || h < 2 {
+        // A single row or column is sampled twice.
+        scalar_mip(w, h, prev, next, false);
+        return;
+    }
+    // Like the floor division that sizes the level, ignore a trailing
+    // unpaired row or column. Never pair texels across a row boundary.
+    let stride = w as usize * 4;
+    for (rows, out) in prev.chunks_exact(2 * stride).zip(next.chunks_exact_mut((w / 2) as usize * 4)) {
+        let (top, bottom) = rows.split_at(stride);
+        let pairs = top.as_chunks::<8>().0.iter().zip(bottom.as_chunks::<8>().0);
+        for ((a, b), pixel) in pairs.zip(out.as_chunks_mut::<4>().0) {
+            let (a, b) = (u64::from_le_bytes(*a), u64::from_le_bytes(*b));
+            *pixel = (average_pair(a, b) | (average_pair(a >> 8, b >> 8) << 8)).to_le_bytes();
+        }
+    }
+}
+
+fn scalar_mip(w: u32, h: u32, prev: &[u8], next: &mut [u8], alpha_weighted: bool) {
+    let nw = (w / 2).max(1);
+    let nh = (h / 2).max(1);
+    for y in 0..nh {
+        for x in 0..nw {
+            let x0 = (x * 2).min(w - 1);
+            let x1 = (x * 2 + 1).min(w - 1);
+            let y0 = (y * 2).min(h - 1);
+            let y1 = (y * 2 + 1).min(h - 1);
+            let idx = |xx: u32, yy: u32| ((yy * w + xx) * 4) as usize;
+            let (a, b, c, d) = (idx(x0, y0), idx(x1, y0), idx(x0, y1), idx(x1, y1));
+            let wa = prev[a + 3] as u32;
+            let wb = prev[b + 3] as u32;
+            let wc = prev[c + 3] as u32;
+            let wd = prev[d + 3] as u32;
+            let wsum = wa + wb + wc + wd;
+            let o = ((y * nw + x) * 4) as usize;
+            for ch in 0..3 {
+                let plain = (prev[a + ch] as u32 + prev[b + ch] as u32 + prev[c + ch] as u32 + prev[d + ch] as u32 + 2) / 4;
+                let v = if alpha_weighted {
+                    let weighted = prev[a + ch] as u32 * wa
+                        + prev[b + ch] as u32 * wb
+                        + prev[c + ch] as u32 * wc
+                        + prev[d + ch] as u32 * wd
+                        + wsum / 2;
+                    weighted.checked_div(wsum).unwrap_or(plain)
+                } else {
+                    plain
+                };
+                next[o + ch] = v as u8;
+            }
+            next[o + 3] = ((wsum + 2) / 4) as u8;
+        }
+    }
 }
 
 /// Alpha of the cutoff an alpha-tested face draws with when nothing else
@@ -2352,6 +2520,87 @@ mod tests {
         assert_eq!(weighted[1].2, vec![200, 220, 100, 128]);
     }
 
+    fn scalar_plain_mips(w: u32, h: u32, pixels: Vec<u8>, levels: u32) -> Vec<(u32, u32, Vec<u8>)> {
+        box_mips(w, h, pixels, levels, |w, h, prev, next| scalar_mip(w, h, prev, next, false))
+    }
+
+    fn varied_rgba(w: u32, h: u32) -> Vec<u8> {
+        let mut state = 17u32;
+        (0..w * h * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "mip source must contain exactly width * height RGBA texels")]
+    fn truncated_rgba_cannot_silently_leave_a_black_mip_row() {
+        let _ = build_mips(4, 4, vec![255; 4 * 4 * 4 - 1], 2);
+    }
+
+    #[test]
+    fn plain_mips_match_the_scalar_filter_byte_for_byte() {
+        for (w, h) in [(1, 1), (1, 23), (36, 1), (2, 2), (3, 5), (17, 16), (12, 31), (65, 33), (512, 256)] {
+            let pixels = varied_rgba(w, h);
+            for levels in [0, 1, 2, 16] {
+                let expected = scalar_plain_mips(w, h, pixels.clone(), levels);
+                assert_eq!(build_mips(w, h, pixels.clone(), levels), expected, "{w}x{h}, {levels} levels");
+            }
+        }
+        // Maximum sums, empty channels between them, and a half rounded up.
+        for pixel in [[255; 4], [255, 0, 255, 0], [0, 255, 0, 255]] {
+            let mips = build_mips(2, 2, pixel.repeat(4), 2);
+            assert_eq!(mips[1].2, pixel);
+        }
+        let mips = build_mips(2, 2, vec![0, 1, 2, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], 2);
+        assert_eq!(mips[1].2, [0, 0, 1, 1]);
+    }
+
+    /// Alternate the two filters on the same input. Exclude preparing level
+    /// zero and freeing the chain from both measurements.
+    #[test]
+    #[ignore = "manual timing of texture preparation"]
+    fn benchmark_plain_texture_mips() {
+        for side in [256, 1024, 2048] {
+            let pixels = varied_rgba(side, side);
+            assert_eq!(
+                build_mips(side, side, pixels.clone(), 16),
+                scalar_plain_mips(side, side, pixels.clone(), 16)
+            );
+            let measure = |packed| {
+                let input = pixels.clone();
+                let start = Instant::now();
+                let chain = if packed {
+                    build_mips(side, side, input, 16)
+                } else {
+                    scalar_plain_mips(side, side, input, 16)
+                };
+                std::hint::black_box(&chain);
+                start.elapsed().as_secs_f64() * 1000.0
+            };
+            let mut scalar = [0.0; 21];
+            let mut packed = [0.0; 21];
+            for (i, (s, p)) in scalar.iter_mut().zip(&mut packed).enumerate() {
+                if i.is_multiple_of(2) {
+                    *s = measure(false);
+                    *p = measure(true);
+                } else {
+                    *p = measure(true);
+                    *s = measure(false);
+                }
+            }
+            scalar.sort_unstable_by(f64::total_cmp);
+            packed.sort_unstable_by(f64::total_cmp);
+            let (before, after) = (scalar[scalar.len() / 2], packed[packed.len() / 2]);
+            println!(
+                "{side}x{side} median of 21 chains: scalar {before:.3} ms, packed {after:.3} ms ({:.2}x)",
+                before / after
+            );
+        }
+    }
+
     #[test]
     fn thin_alpha_fades_under_the_cutoff_without_coverage() {
         let mips = build_mips(64, 64, thin_lines(), 16);
@@ -2471,6 +2720,21 @@ mod tests {
                 data: &data[..(width * height * 4) as usize],
             })
             .collect()
+    }
+
+    #[test]
+    fn streamed_rgba_accepts_the_same_levels_as_borrowed_rgba() {
+        let mut levels = build_mips(512, 16, vec![127; 512 * 16 * 4], 16);
+        for at in (0..levels.len()).rev() {
+            let expected = page_key(&mip_levels(&levels), 1024);
+            assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), expected);
+            levels[at].2.pop();
+        }
+        let original = levels.clone();
+        assert_eq!(RgbaChain::Streamed(&mut levels, 256).key(1024), None);
+        assert_eq!(levels, original);
+        let mut bad = vec![(u32::MAX, u32::MAX, Vec::new())];
+        assert_eq!(RgbaChain::Streamed(&mut bad, 256).key(1024), None);
     }
 
     #[test]
@@ -3174,6 +3438,45 @@ mod tests {
             out.push(level);
         }
         out
+    }
+
+    /// The read-back helper has a 256 byte pitch. Use a tall texture so
+    /// that the largest levels can move while every row fits that pitch.
+    #[test]
+    #[ignore]
+    fn streamed_rgba_keeps_preview_levels_and_round_trips_every_alpha() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let mut store = PageStore::new(4096, 64, device.limits().max_texture_array_layers.min(MAX_LAYERS), 4096);
+        let mut writes = GpuWrites::default();
+        let white = [MipLevel {
+            width: 1,
+            height: 1,
+            data: &[255; 4],
+        }];
+        for _ in 0..RESERVED {
+            store.create(&device, &mut writes, &white).expect("reserved slot");
+        }
+        let slot = store.create_placeholder().expect("placeholder");
+        for (index, side) in [256, 1024].into_iter().enumerate() {
+            let mut levels = build_mips(64, 2048, texels(index as u32, 64, 2048, 0), 16);
+            let expected: Vec<_> = levels.iter().map(|(_, _, px)| px.clone()).collect();
+            assert!(store.replace_rgba(&device, &mut writes, slot, RgbaChain::Streamed(&mut levels, side)));
+            for ((w, h, data), original) in levels.iter().zip(&expected) {
+                if (*w).max(*h) > side {
+                    assert!(data.is_empty());
+                } else {
+                    assert_eq!(data, original);
+                }
+            }
+            writes.replay(&mut QueueSink(&queue));
+            assert_eq!(read_back(&device, &queue, &store, slot), expected);
+        }
     }
 
     /// GPU round trip: textures created, upgraded (in place and to another
@@ -3917,7 +4220,7 @@ mod tests {
     /// The page thread on the GPU: a streamed upload waits for the first
     /// page of its size, the next page is ready before the first is full
     /// while uploads wait behind, and a spare page nothing took is
-    /// destroyed. `cargo test -p aurora-render page_thread -- --ignored`.
+    /// destroyed. `cargo test --workspace pages_come_from_the_page_thread -- --ignored`.
     #[test]
     #[ignore]
     fn pages_come_from_the_page_thread() {
@@ -3939,9 +4242,10 @@ mod tests {
         let mut writes = GpuWrites::default();
         let mut table = TextureTable::new(&device, &mut writes, SLOTS, 512, 8);
         let mut uploads = UploadQueue::new(&device, true);
-        // (the page of the reserved slots was created here)
+        // The one-texel defaults share a page. The terrain ramp needs its own.
+        const RESERVED_PAGES: u32 = 2;
         let inline = table.pages_made().inline;
-        assert_eq!((table.pages(), table.pages_made().threaded), (1, 0));
+        assert_eq!((table.pages(), table.pages_made().threaded), (RESERVED_PAGES, 0));
         // 64² with its mips is 21 KB: pages of 96 layers at first
         const COUNT: u32 = 100;
         let key = PageKey::of_chain(TexelFormat::Rgba8, 64, 64, 7);
@@ -3957,7 +4261,7 @@ mod tests {
         };
         // no page of that size yet: the page thread makes it, the upload waits
         assert!(!table.prepare_page(slots[0], (TexelFormat::Rgba8, 64, 64, 7), COUNT - 1));
-        assert_eq!((table.pages(), table.store.free_layers(key)), (1, 0));
+        assert_eq!((table.pages(), table.store.free_layers(key)), (RESERVED_PAGES, 0));
         for (i, &slot) in slots.iter().enumerate() {
             // (the second page was asked with the first upload: 99 waited
             // behind it for the 95 layers left)
@@ -3977,7 +4281,7 @@ mod tests {
             assert!(table.prepare_page(slot, (TexelFormat::Rgba8, 64, 64, 7), 1000));
         }
         let made = table.pages_made();
-        assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, 3));
+        assert_eq!((made.threaded, made.inline, table.pages()), (2, inline, RESERVED_PAGES + 2));
         assert_eq!((table.store.free_layers(key), table.store.spare_layers(key)), (2 * 96 - COUNT, 0));
         table.maintain(&device, &mut writes, &mut uploads, false);
         writes.replay(&mut QueueSink(&queue));
@@ -3994,10 +4298,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
             table.maintain(&device, &mut writes, &mut uploads, false);
         }
-        assert_eq!((table.pages_made().threaded, table.pages()), (3, 3));
+        assert_eq!((table.pages_made().threaded, table.pages()), (3, RESERVED_PAGES + 2));
         std::thread::sleep(SPARE_TTL);
         table.maintain(&device, &mut writes, &mut uploads, false);
-        assert_eq!((table.store.spare_layers(unused), table.pages()), (0, 3));
+        assert_eq!((table.store.spare_layers(unused), table.pages()), (0, RESERVED_PAGES + 2));
         assert_eq!(table.pages_made().unused, 1);
         // asked again when an upload does come
         assert!(!table.prepare_page(extra, (TexelFormat::Rgba8, 32, 32, 6), 0));
@@ -4156,7 +4460,7 @@ mod tests {
     /// upgrades, frees and compactions between "frames" (`maintain`), then
     /// every live slot is sampled through the bind group and the location
     /// buffer (one pixel per slot) and must give its texture's first texel.
-    /// `cargo test -p aurora-render pages_sampled -- --ignored`.
+    /// `cargo test --workspace pages_sampled -- --ignored`.
     #[test]
     #[ignore]
     fn pages_sampled_through_the_bind_group() {
@@ -4168,13 +4472,20 @@ mod tests {
         };
         let features = wgpu::Features::TEXTURE_BINDING_ARRAY
             | wgpu::Features::SAMPLED_TEXTURE_AND_STORAGE_BUFFER_ARRAY_NON_UNIFORM_INDEXING
-            | (adapter.features() & wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY);
+            | (adapter.features() & (wgpu::Features::PARTIALLY_BOUND_BINDING_ARRAY | wgpu::Features::TEXTURE_COMPRESSION_BC));
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             required_features: features,
             required_limits: adapter.limits(),
             ..Default::default()
         }))
         .expect("GPU device");
+        // Keep checking the fragment reads on smaller devices too.
+        let vertex_reads = vertex_textures(&device.limits());
+        let lookup = if vertex_reads {
+            "texture_last_extent(slot), sample_tex_level(slot, vec2<f32>(0.5), 32.0).a"
+        } else {
+            "vec2<u32>(0u), 0.0"
+        };
         const SLOTS: u32 = 512;
         let writes = RefCell::new(GpuWrites::default());
         let mut table = TextureTable::new(&device, &mut writes.borrow_mut(), SLOTS, SLOTS, 8);
@@ -4193,20 +4504,47 @@ mod tests {
                 }}
                 @group(0) @binding(2) var<storage, read> tex_loc: TextureLocations;
                 {helper}
-                @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
-                    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-                    return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+                {extent}
+                {sample}
+                struct V {{
+                    @builtin(position) clip: vec4<f32>,
+                    @location(0) @interpolate(flat) extent: vec2<u32>,
+                    @location(1) @interpolate(flat) mean: f32,
                 }}
-                @fragment fn fs(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
+                // One column per material, with adjacent vertices indexing
+                // different texture pages in one draw.
+                @vertex fn vs(@builtin(vertex_index) i: u32) -> V {{
+                    let slot = i / 6u;
+                    let corner = array<u32, 6>(0u, 1u, 2u, 2u, 1u, 3u)[i % 6u];
+                    let x = f32(slot + (corner & 1u)) * (2.0 / {SLOTS}.0) - 1.0;
+                    let y = f32(corner & 2u) - 1.0;
+                    return V(vec4<f32>(x, y, 0.0, 1.0), {lookup});
+                }}
+                @fragment fn fs(v: V) -> @location(0) vec4<f32> {{
+                    let p = v.clip;
                     // row 0: level 0, row 1: the last level (first texel of each)
                     let loc = tex_loc.values[u32(p.x)];
                     let levels = textureNumLevels(tex_pages[texture_page_index(loc)]);
                     let level = select(0u, levels - 1u, p.y > 1.0);
                     let dims = textureDimensions(tex_pages[texture_page_index(loc)], level);
                     let uv = vec2<f32>(0.5) / vec2<f32>(dims);
+                    if ({vertex_reads} && p.y > 1.0) {{
+                        let repeated = sample_tex_level(u32(p.x), p.xy * vec2<f32>(-9.17, 0.271), 32.0).a;
+                        // Only the shortened 8x4 fixture can have different alpha at different UVs.
+                        let base = textureDimensions(tex_pages[texture_page_index(loc)], 0u);
+                        let short_chain = levels == 3u && all(base == vec2<u32>(8u, 4u));
+                        let expected = select(vec2<u32>(1u), vec2<u32>(2u, 1u), short_chain);
+                        let mismatch = abs(v.mean - repeated) > 1.5 / 255.0 || (v.mean < 0.85 && repeated >= 0.88);
+                        if (any(v.extent != expected) || any(dims != expected) || (!short_chain && mismatch)) {{
+                            // A first texel always has blue <= 176.
+                            return vec4<f32>(0.0, 0.0, 1.0, 1.0);
+                        }}
+                    }}
                     return textureSampleLevel(tex_pages[texture_page_index(loc)], tex_sampler, uv, loc & 0xffffu, f32(level));
                 }}",
-                    helper = page_helper()
+                    helper = page_helper(),
+                    extent = crate::blend_tests::shader_function(&crate::object_wgsl().replace("\r\n", "\n"), "texture_last_extent", &[]),
+                    sample = crate::blend_tests::shader_function(&crate::common_wgsl().replace("\r\n", "\n"), "sample_tex_level", &[]),
                 )
                 .into(),
             ),
@@ -4279,7 +4617,7 @@ mod tests {
                 });
                 pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &table.bind_group, &[]);
-                pass.draw(0..3, 0..1);
+                pass.draw(0..6 * SLOTS, 0..1);
             }
             enc.copy_texture_to_buffer(
                 target.as_image_copy(),
@@ -4302,6 +4640,36 @@ mod tests {
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             buf.slice(..).get_mapped_range().expect("mapped read-back").to_vec()
         };
+        // Keep the slot and base dimensions fixed while changing its page.
+        // The 2x1 level has a clear and an opaque texel. Only the complete
+        // chain ends with one alpha shared by every UV.
+        let slot = table.create_placeholder().expect("texture slot");
+        let row = [[0u8; 16], [255; 16]].concat();
+        let rgba = build_mips(8, 4, row.repeat(4), 4);
+        let bc7 = table
+            .bc7()
+            .then(|| (TexelFormat::Bc7, crate::bc7::encode_chain(&rgba, true).expect("BC7 fixture")));
+        for (format, chain) in [(TexelFormat::Rgba8, rgba)].into_iter().chain(bc7) {
+            let levels: Vec<_> = chain.iter().map(|(w, h, data)| (*w, *h, data.as_slice())).collect();
+            for count in [4, 3, 4] {
+                let staged = StagedTexture::with_format(uploads.pool(), format, &levels[..count]).expect("staging room");
+                uploads.prepare();
+                assert!(table.replace_staged(&device, &mut uploads, slot, &staged));
+                drop(staged);
+                table.maintain(&device, &mut writes.borrow_mut(), &mut uploads, false);
+                run_frame(&queue, &writes, &mut uploads);
+                let px = sample_all(&table);
+                let (w, h, data) = levels[count - 1];
+                let expected = match format {
+                    TexelFormat::Rgba8 => data.to_vec(),
+                    TexelFormat::Bc7 => crate::bc7::decode_level(data, w, h).expect("BC7 level"),
+                };
+                let at = (SLOTS + slot) as usize * 4;
+                assert_eq!(&px[at..at + 4], &expected[..4], "{format:?} last level {w}x{h}");
+            }
+        }
+        table.free(slot);
+
         let sizes = [
             (1, 1),
             (4, 4),
@@ -4322,8 +4690,13 @@ mod tests {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
+        let fiber_texels = |id: u32, w, h, l| {
+            let mut px = texels(id, w, h, l);
+            px[3] = id.wrapping_mul(151) as u8;
+            px
+        };
         let upload = |table: &mut TextureTable, id: u32, (w, h): (u32, u32), slot: Option<u32>| {
-            let levels: Vec<Vec<u8>> = (0..32 - w.max(h).leading_zeros()).map(|l| texels(id, w, h, l)).collect();
+            let levels: Vec<Vec<u8>> = (0..32 - w.max(h).leading_zeros()).map(|l| fiber_texels(id, w, h, l)).collect();
             let mips: Vec<MipLevel> = levels
                 .iter()
                 .enumerate()
@@ -4398,10 +4771,10 @@ mod tests {
             for (&slot, &(id, (w, h))) in &live {
                 let at = |row: u32| &px[(row * SLOTS + slot) as usize * 4..][..4];
                 let last = 31 - w.max(h).leading_zeros();
-                assert_eq!(at(0), &texels(id, w, h, 0)[..4], "frame {frame} slot {slot} texture {id}");
+                assert_eq!(at(0), &fiber_texels(id, w, h, 0)[..4], "frame {frame} slot {slot} texture {id}");
                 assert_eq!(
                     at(1),
-                    &texels(id, w, h, last)[..4],
+                    &fiber_texels(id, w, h, last)[..4],
                     "frame {frame} slot {slot} texture {id} level {last}"
                 );
             }

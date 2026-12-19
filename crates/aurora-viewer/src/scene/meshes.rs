@@ -89,9 +89,10 @@
 //! version is only built once an object asks for it.
 
 use super::fetch_priority::{self, urgent};
-use super::jobs::{JobResult, Jobs, mesh_to_faces};
+use super::jobs::{JobResult, Jobs, mesh_job_faces};
 use super::level_cache::{self, Kept, Source};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
+use super::tangent_cache;
 use super::{BUDGETS, GeomKey, HIGH_BANDS};
 use crate::fast_hash::FastMap;
 use aurora_assets::material::PbrOverride;
@@ -100,10 +101,11 @@ use aurora_assets::{AssetError, MeshFace, MeshHeader, PbrMaterial, SkinInfo};
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::StagingPool;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -213,6 +215,9 @@ struct MeshEntry {
     /// `wanted_code`: the others are what is shown first
     /// (`MeshStreamer::first_builds`).
     generating: u16,
+    /// The subset started while idle. Keep showing the uploaded level to
+    /// new users of these variants until the generated geometry is placed.
+    early: u16,
     /// Generated levels asked for while the scene loads (`wanted_code`):
     /// neither downloaded for nor built until they are let go
     /// (`MeshStreamer::set_hold`).
@@ -334,8 +339,9 @@ impl MeshEntry {
         id: &Uuid,
         wanted: u8,
         (budgets, worn_budgets): (&[f32; BUDGETS], &[f32; BUDGETS]),
-        cache_dir: &std::path::Path,
+        tangents: &Arc<tangent_cache::Store>,
     ) -> Level {
+        let cache_dir = &tangents.dir;
         let (lod, alt) = (wanted & 3, wanted >> 2);
         let kept_only = self.takes_kept(wanted) || self.kept_tries & (1 << wanted) != 0;
         let max_error = budgets
@@ -348,6 +354,8 @@ impl MeshEntry {
                 .flatten()
         };
         Level {
+            tangents: tangents.clone(),
+            shared_high: None,
             lod,
             alt,
             max_error,
@@ -550,13 +558,13 @@ pub struct MeshStreamer {
     /// told to the fetcher at the next `update`.
     moved: Vec<(u64, f32)>,
     dropped: Vec<u64>,
-    cache_dir: PathBuf,
+    tangents: Arc<tangent_cache::Store>,
     pub fetching: usize,
     /// Failures written to the log (the first ones, then one in 50).
     logged_failures: u32,
-    /// Bumped whenever a mesh's metadata (header, skin) arrives: skeletons
-    /// using worn meshes check their joint offsets again.
-    pub meta_generation: u64,
+    /// Headers and skins that changed since the last skeleton check.
+    /// A mesh may be worn by several avatars, including held impostors.
+    pub(super) changed_meta: HashSet<Uuid>,
     /// The renderer's staging memory, given to the LOD jobs.
     pub staging: Option<Arc<StagingPool>>,
     /// Bytes of mesh assets downloaded, and requests sent (`counts`).
@@ -567,6 +575,7 @@ pub struct MeshStreamer {
     logged_at: Option<Instant>,
     logged_requests: u64,
     logged_levels: u64,
+    logged_tangents: (u64, u64, u64),
     /// The poor levels are replaced by generated ones. The variants of a
     /// level are asked for by the scene (`variant_wanted`).
     pub repair: bool,
@@ -582,6 +591,8 @@ pub struct MeshStreamer {
     /// time its wait began (`MeshEntry::held_since`; an entry that names
     /// another time is of a wait that ended: skipped).
     held: VecDeque<(Uuid, Instant)>,
+    /// Next entry for the idle scan. Releases still start at the oldest.
+    local_cursor: usize,
     /// The time of the frame (`set_hold`): when a wait begins.
     clock: Instant,
     /// The meshes whose generated levels were asked for, or let go, while
@@ -708,16 +719,31 @@ fn keeps_levels(cache_dir: &std::path::Path, id: &Uuid, code: u8) -> bool {
 }
 
 impl MeshStreamer {
+    fn log_tangents(&mut self) {
+        let stats = self.tangents.stats();
+        if stats != self.logged_tangents {
+            self.logged_tangents = stats;
+            log::info!(
+                "mesh tangents: {} faces computed for cache, {} replayed from memory, {} from disk",
+                stats.0,
+                stats.1,
+                stats.2
+            );
+        }
+    }
+
     /// At exit: lets go of the loaded meshes without freeing them, as the
     /// system takes the memory back when the process ends (`ObjectStore::
     /// leak_at_exit`; the mesh data were most of the 29-34 s of #2894 and
     /// #3134). The entries save nothing when dropped: the cache files are
     /// written as the meshes arrive.
     pub(crate) fn leak_at_exit(&mut self) {
+        self.log_tangents();
         std::mem::forget(std::mem::take(&mut self.entries));
         std::mem::forget(std::mem::take(&mut self.by_key));
         self.todo.clear();
         self.held.clear();
+        self.local_cursor = 0;
         self.let_go.clear();
     }
 
@@ -734,20 +760,22 @@ impl MeshStreamer {
             next_key: 1,
             moved: Vec::new(),
             dropped: Vec::new(),
-            cache_dir,
+            tangents: Arc::new(tangent_cache::Store::new(cache_dir)),
             fetching: 0,
             logged_failures: 0,
-            meta_generation: 0,
+            changed_meta: HashSet::new(),
             staging: None,
             downloaded: 0,
             requests: 0,
             logged_at: None,
             logged_requests: 0,
             logged_levels: 0,
+            logged_tangents: (0, 0, 0),
             repair: false,
             after_load: super::lod_hold::longest().is_some(),
             hold: false,
             held: VecDeque::new(),
+            local_cursor: 0,
             clock: Instant::now(),
             let_go: Vec::new(),
             extra_keys: HashSet::new(),
@@ -797,7 +825,7 @@ impl MeshStreamer {
         e.after_load = self.after_load;
         let code = wanted_code(lod, alt);
         if self.after_load && e.generates(code) && !e.wanted_lods.contains(&code) && !e.building.contains(&code) {
-            let kept = keeps_levels(&self.cache_dir, &id, code);
+            let kept = keeps_levels(&self.tangents.dir, &id, code);
             if !self.hold || e.quick(code, kept) {
                 if !std::mem::replace(&mut e.watched, true) {
                     self.let_go.push(id);
@@ -841,11 +869,11 @@ impl MeshStreamer {
                     .wanted_lods
                     .iter()
                     .copied()
-                    .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(&self.cache_dir, &id, code)))
+                    .filter(|&code| e.generates(code) && !e.quick(code, keeps_levels(&self.tangents.dir, &id, code)))
                     .filter(|&code| e.kept_tries & (1 << code) == 0)
                     .collect();
                 for code in back {
-                    if e.tries_kept(code, keeps_levels(&self.cache_dir, &id, code)) {
+                    if e.tries_kept(code, keeps_levels(&self.tangents.dir, &id, code)) {
                         e.kept_tries |= 1 << code;
                         continue;
                     }
@@ -881,9 +909,94 @@ impl MeshStreamer {
         let mut meshes = 0;
         while let Some(&(id, since)) = self.held.front().filter(|(_, since)| *since <= limit) {
             self.held.pop_front();
+            self.local_cursor = self.local_cursor.saturating_sub(1);
             meshes += usize::from(self.let_go_of(id, since, false));
         }
         meshes
+    }
+
+    /// A finished wait can be removed at either end in constant time.
+    /// In the middle, leave the stale timestamp for the usual release
+    /// (as in `unwant`) instead of shifting a long queue on the main thread.
+    fn skip_finished(held: &mut VecDeque<(Uuid, Instant)>, index: usize) -> usize {
+        if index == 0 || index + 1 == held.len() {
+            held.remove(index);
+            index
+        } else {
+            index + 1
+        }
+    }
+
+    /// Start a few generated levels now, without a fetcher or another
+    /// visit through `todo` (new arrivals may take priority next frame).
+    /// Bound both the walk and the jobs. Keep the queue in age order,
+    /// including meshes awaiting a download or a second local batch.
+    pub(super) fn build_held_local(&mut self, jobs: &Jobs, rig: &Arc<super::anim::Rig>, room: usize) -> usize {
+        // After update, todo can still contain unrelated meshes waiting
+        // for a retry or a capability. Exclude queued candidates below.
+        if room == 0 || !self.by_key.is_empty() {
+            return 0;
+        }
+        let mut started = 0;
+        let mut index = self.local_cursor;
+        // Visit each entry at most once, even when wrapping a short queue.
+        for _ in 0..self.held.len().min(super::lod_hold::LOCAL_BATCH) {
+            if index == self.held.len() {
+                index = 0;
+            }
+            let (id, since) = self.held[index];
+            let Some(e) = self.entries.get_mut(&id).filter(|e| e.held_since == Some(since)) else {
+                index = Self::skip_finished(&mut self.held, index);
+                continue;
+            };
+            if e.stage != Stage::Known
+                || e.queued
+                || e.retry_at.is_some()
+                || e.skin.is_some()
+                || !e.ready()
+                || !e.wanted_lods.is_empty()
+                || !e.building.is_empty()
+            {
+                index += 1;
+                continue;
+            }
+            // Even two workers can start one of several levels. The
+            // others keep their original place and maximum wait. A mesh
+            // has at most 16 codes. Pick them in a stable order.
+            while started < room {
+                let Some(code) = e.held.iter().copied().filter(|&c| e.generates(c) && e.holds_level(c)).min() else {
+                    break;
+                };
+                e.held.remove(&code);
+                e.wanted_lods.insert(code);
+                started += 1;
+            }
+            if e.held.is_empty() {
+                e.held_since = None;
+                index = Self::skip_finished(&mut self.held, index);
+            } else {
+                index += 1;
+            }
+            if e.wanted_lods.is_empty() {
+                continue;
+            }
+            Self::build(
+                jobs,
+                id,
+                e,
+                rig,
+                self.staging.as_ref(),
+                (self.budgets, self.worn_budgets),
+                (&self.tangents, &mut self.first_builds),
+            );
+            // No other build was in progress for this mesh.
+            e.early = e.generating;
+            if started == room {
+                break;
+            }
+        }
+        self.local_cursor = index;
+        started
     }
 
     /// The scene is calm: every held level is asked for, and held back
@@ -891,6 +1004,7 @@ impl MeshStreamer {
     /// let go.
     pub fn release_held(&mut self) -> usize {
         let mut meshes = 0;
+        self.local_cursor = 0;
         for (id, since) in std::mem::take(&mut self.held) {
             meshes += usize::from(self.let_go_of(id, since, true));
         }
@@ -931,10 +1045,13 @@ impl MeshStreamer {
         self.held.iter().find(waits).map(|(_, since)| *since)
     }
 
-    /// The geometry of level `lod` of mesh `id`, variant `alt`, is held
-    /// back while the scene loads.
+    /// Keep the uploaded level as a stand-in while the generated one is
+    /// held back, including an early build that has not reached the GPU.
     pub fn held_back(&self, id: &Uuid, lod: u8, alt: u8) -> bool {
-        self.entries.get(id).is_some_and(|e| e.held.contains(&wanted_code(lod, alt)))
+        let code = wanted_code(lod, alt);
+        self.entries
+            .get(id)
+            .is_some_and(|e| e.held.contains(&code) || e.early & (1 << code) != 0)
     }
 
     /// The generated geometry of level `lod` of mesh `id` takes a while:
@@ -947,7 +1064,7 @@ impl MeshStreamer {
             && self
                 .entries
                 .get(id)
-                .is_some_and(|e| e.generates(code) && !e.quick(code, keeps_levels(&self.cache_dir, id, code)))
+                .is_some_and(|e| e.generates(code) && !e.quick(code, keeps_levels(&self.tangents.dir, id, code)))
     }
 
     /// Meshes are arriving: a download under way that what is shown first
@@ -1087,6 +1204,12 @@ impl MeshStreamer {
         })
     }
 
+    /// Read the same skin as `meta` without taking an owning reference
+    /// for each object in an attachment tree.
+    pub(super) fn skin(&self, id: &Uuid) -> Option<&SkinInfo> {
+        self.entries.get(id).filter(|e| e.ready())?.skin.as_deref()
+    }
+
     pub fn meta(&self, id: &Uuid) -> Option<MeshMeta> {
         let e = self.entries.get(id).filter(|e| e.ready())?;
         let h = e.header.as_ref()?;
@@ -1126,7 +1249,7 @@ impl MeshStreamer {
         if let Some(old) = old {
             self.forget_builds(&old);
         }
-        self.meta_generation += 1;
+        self.changed_meta.insert(id);
     }
 
     /// A mesh held in memory has its poor levels replaced like a downloaded
@@ -1194,7 +1317,7 @@ impl MeshStreamer {
     pub fn remove_local(&mut self, id: &Uuid) {
         if let Some(old) = self.entries.remove(id) {
             self.forget_builds(&old);
-            self.meta_generation += 1;
+            self.changed_meta.insert(*id);
         }
     }
 
@@ -1203,13 +1326,13 @@ impl MeshStreamer {
     pub fn retire_local(&mut self, id: &Uuid, jobs: &Jobs) {
         if let Some(entry) = self.entries.remove(id) {
             self.forget_builds(&entry);
-            self.meta_generation += 1;
+            self.changed_meta.insert(*id);
             jobs.discard(entry);
         }
     }
 
     pub fn insert_demo_skin(&mut self, id: Uuid, skin: SkinInfo) {
-        self.meta_generation += 1;
+        self.changed_meta.insert(id);
         let old = self.entries.insert(
             id,
             MeshEntry {
@@ -1376,7 +1499,7 @@ impl MeshStreamer {
                     Stage::New => {
                         e.stage = Stage::Reading;
                         self.parsing += 1;
-                        let path = cache_path(&self.cache_dir, &id);
+                        let path = cache_path(&self.tangents.dir, &id);
                         // (a failed read is a cache miss: the mesh is downloaded)
                         jobs.spawn_or(
                             move || {
@@ -1409,7 +1532,7 @@ impl MeshStreamer {
                             rig,
                             self.staging.as_ref(),
                             (self.budgets, self.worn_budgets),
-                            (&self.cache_dir, &mut self.first_builds),
+                            (&self.tangents, &mut self.first_builds),
                         );
                     }
                     break 'visit;
@@ -1458,7 +1581,7 @@ impl MeshStreamer {
                         rig,
                         self.staging.as_ref(),
                         (self.budgets, self.worn_budgets),
-                        (&self.cache_dir, &mut self.first_builds),
+                        (&self.tangents, &mut self.first_builds),
                     );
                 }
             }
@@ -1484,6 +1607,7 @@ impl MeshStreamer {
             self.logged_at = Some(now);
             self.logged_requests = self.requests;
             self.logged_levels = levels;
+            self.log_tangents();
             let (ready, fetching, failed) = self.counts();
             log::info!(
                 "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed; \
@@ -1529,7 +1653,7 @@ impl MeshStreamer {
         rig: &Arc<super::anim::Rig>,
         staging: Option<&Arc<StagingPool>>,
         (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
-        (cache_dir, first_builds): (&std::path::Path, &mut usize),
+        (tangents, first_builds): (&Arc<tangent_cache::Store>, &mut usize),
     ) {
         if !e.ready() {
             return;
@@ -1538,6 +1662,15 @@ impl MeshStreamer {
             return;
         };
         let lods: Vec<u8> = e.wanted_lods.iter().copied().filter(|&lod| e.holds_level(lod)).collect();
+        let share = (lods.len() > 1
+            && jobs.workers() > 1
+            && e.skin.is_none()
+            && lods
+                .iter()
+                .filter(|&&c| c & 3 == 3 && c >> 2 > 0 && e.generates(c) && !e.building.contains(&c))
+                .nth(1)
+                .is_some())
+        .then(Arc::<SharedHigh>::default);
         for wanted in lods {
             e.wanted_lods.remove(&wanted);
             if !e.building.insert(wanted) {
@@ -1549,7 +1682,10 @@ impl MeshStreamer {
             } else {
                 *first_builds += 1;
             }
-            let level = e.level(&id, wanted, (&budgets, &worn_budgets), cache_dir);
+            let mut level = e.level(&id, wanted, (&budgets, &worn_budgets), tangents);
+            if lod == 3 && alt > 0 && level.max_error.is_some() {
+                level.shared_high = share.clone();
+            }
             let skin = e.skin.clone();
             let header = header.clone();
             let bytes = e.bytes.clone();
@@ -1635,7 +1771,7 @@ impl MeshStreamer {
     pub fn on_part(&mut self, id: Uuid, a: MeshArrival, jobs: &Jobs) {
         self.parsing = self.parsing.saturating_sub(usize::from(!a.extra));
         if self.keep(id, a, true) {
-            let (Some(e), Some(path)) = (self.entries.get(&id), cache_path(&self.cache_dir, &id)) else {
+            let (Some(e), Some(path)) = (self.entries.get(&id), cache_path(&self.tangents.dir, &id)) else {
                 return;
             };
             let bytes = e.bytes.clone();
@@ -1701,7 +1837,7 @@ impl MeshStreamer {
         }
         if let Some(h) = a.header {
             e.header = Some(h);
-            self.meta_generation += 1;
+            self.changed_meta.insert(id);
         }
         if e.header.is_some() && matches!(e.stage, Stage::Reading | Stage::Fetching | Stage::ToFetch | Stage::Failed) {
             e.stage = Stage::Known;
@@ -1709,7 +1845,7 @@ impl MeshStreamer {
         match a.skin {
             Some(Ok(s)) => {
                 e.skin = Some(Arc::new(s));
-                self.meta_generation += 1;
+                self.changed_meta.insert(id);
             }
             Some(Err(why)) => {
                 log::debug!("mesh {id} skin: {why}");
@@ -1773,6 +1909,7 @@ impl MeshStreamer {
         for e in self.entries.values_mut() {
             e.building.clear();
             e.generating = 0;
+            e.early = 0;
             e.kept_tries = 0;
         }
         self.first_builds = 0;
@@ -1785,6 +1922,7 @@ impl MeshStreamer {
         {
             if e.generating & (1 << code) != 0 {
                 e.generating &= !(1 << code);
+                e.early &= !(1 << code);
             } else {
                 self.first_builds = self.first_builds.saturating_sub(1);
             }
@@ -1810,8 +1948,28 @@ impl MeshStreamer {
     }
 }
 
+/// One dispatch of static high variants. Only overlapping jobs keep the
+/// decoded block alive. A late worker can decode again without pinning a
+/// large mesh in the queue. The lock covers just the CPU decode.
+#[derive(Default)]
+struct SharedHigh(Mutex<Weak<Vec<MeshFace>>>);
+
+impl SharedHigh {
+    fn decode(&self, section: &[u8]) -> Result<Arc<Vec<MeshFace>>, AssetError> {
+        let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(faces) = slot.upgrade() {
+            return Ok(faces);
+        }
+        let faces = Arc::new(aurora_assets::decode_mesh_lod(section)?);
+        *slot = Arc::downgrade(&faces);
+        Ok(faces)
+    }
+}
+
 /// One geometry a job builds: level `lod` of a mesh, or another variant.
 struct Level {
+    tangents: Arc<tangent_cache::Store>,
+    shared_high: Option<Arc<SharedHigh>>,
     lod: u8,
     alt: u8,
     /// Generated faces are tried, within this error.
@@ -1905,42 +2063,49 @@ fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, me
     (size.is_finite() && size > 0.0 && metres.is_finite()).then(|| (metres / size).clamp(WORN_FRACTIONS.0, WORN_FRACTIONS.1))
 }
 
+type Faces<'a> = Cow<'a, [MeshFace]>;
+
 /// The faces drawn for level `lod`, built from block `actual`: the uploaded
-/// ones, or generated ones (then true) when the level has one of the faults
+/// ones, or generated ones when the level has one of the faults
 /// `aurora_assets::mesh_lod::repair` looks for and `max_error` allows it.
+/// When generated, also return the original source for the level cache:
+/// it needs the source indices of the drawn vertices. Reusing the buffers
+/// saves a clone of the level or a second decode of the high block.
 /// `count`: the first time this geometry is built, which `Repairs` counts,
 /// apart too for a mesh worn by an avatar (`worn`).
 #[allow(clippy::too_many_arguments)]
-fn repaired(
+fn repaired<'a>(
     id: Uuid,
     lod: u8,
     actual: usize,
     bytes: &MeshBytes,
     header: &MeshHeader,
-    faces: Vec<MeshFace>,
+    faces: impl Into<Faces<'a>>,
     max_error: f32,
     (count, worn): (bool, bool),
-) -> (Vec<MeshFace>, bool) {
+) -> (Faces<'a>, Option<level_cache::Origin<'a>>) {
+    let faces = faces.into();
     let (plan, Some(high_block)) = planned(lod, actual, header) else {
-        return (faces, false);
+        return (faces, None);
     };
     if plan == Plan::Keep {
-        return (faces, false);
+        return (faces, None);
     }
     let start = Instant::now();
     let uploaded: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
     let mut fault = None;
+    let mut high_faces = None;
     let level = if matches!(plan, Plan::Rebuild | Plan::Check) {
         // (the block is held: the level was not built before it came)
-        let high = bytes
+        high_faces = bytes
             .section(high_block)
             .and_then(|section| aurora_assets::decode_mesh_lod(section).ok());
-        high.and_then(|high| {
+        high_faces.as_deref().and_then(|high| {
             // too few triangles for the shape; else, with enough of them,
             // the wrong shape, or the wrong texture on the right one
-            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(&high, uploaded, lod, max_error));
+            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(high, uploaded, lod, max_error));
             sparse.flatten().or_else(|| {
-                let (level, found) = repair::reshape(&high, &faces, lod, max_error)?;
+                let (level, found) = repair::reshape(high, &faces, lod, max_error)?;
                 fault = Some(found);
                 Some(level)
             })
@@ -1960,7 +2125,7 @@ fn repaired(
             let kept = if high { &HIGH_KEPT } else { &KEPT };
             kept.fetch_add(1, Ordering::Relaxed);
         }
-        return (faces, false);
+        return (faces, None);
     };
     if count {
         let (levels, from, to) = match (high, plan) {
@@ -1990,7 +2155,11 @@ fn repaired(
         level.error,
         start.elapsed().as_secs_f64() * 1e3
     );
-    (level.faces, true)
+    let origin = level_cache::Origin {
+        faces: high_faces.map(Cow::Owned).unwrap_or(faces),
+        vertices: level.source_vertices,
+    };
+    (Cow::Owned(level.faces), Some(origin))
 }
 
 fn build_mesh_lod(
@@ -2020,7 +2189,7 @@ fn build_mesh_lod(
     let Some(section) = bytes.section(range) else {
         return JobResult::GeometryFailed { key };
     };
-    let finish = |faces: Vec<MeshFace>| {
+    let finish = |faces: Vec<MeshFace>, freshly_generated| {
         // Rigged meshes are shown in bind pose: apply the bind shape matrix
         // (avatar skeleton space). Static meshes keep normalized object space.
         let xform = skin.as_ref().map(|s| s.bind_shape);
@@ -2030,12 +2199,23 @@ fn build_mesh_lod(
             .as_ref()
             .filter(|s| !s.joint_names.is_empty())
             .map(|s| (0..s.joint_names.len()).map(|i| i.min(255) as u8).collect());
-        JobResult::geometry(key, mesh_to_faces(&faces, xform, map.as_deref()), (1.0, 0.0), pool)
+        let cache = tangent_cache::ForLevel {
+            store: level.tangents.clone(),
+            freshly_generated,
+        };
+        JobResult::geometry(key, mesh_job_faces(faces, xform, map, Some(cache)), (1.0, 0.0), pool)
     };
-    match aurora_assets::decode_mesh_lod(section) {
+    let mut shared = None;
+    let decoded = match level.shared_high.as_ref().map(|high| high.decode(section)) {
+        Some(Ok(source)) => Ok(Cow::Borrowed(shared.insert(source).as_slice())),
+        Some(Err(e)) => Err(e),
+        None => aurora_assets::decode_mesh_lod(section).map(Cow::Owned),
+    };
+    match decoded {
         Ok(faces) => {
             let made = &level.made[made_slot(lod, alt)];
             let mut same = false;
+            let mut freshly_generated = false;
             let faces = match level.max_error {
                 Some(max_error) => {
                     let first = made.load(Ordering::Relaxed) == MADE_NONE;
@@ -2076,7 +2256,7 @@ fn build_mesh_lod(
                                 FROM_CACHE.fetch_add(1, Ordering::Relaxed);
                             }
                             match kept {
-                                Some(made) => (made, true),
+                                Some(made) => (Cow::Owned(made), true),
                                 None => (faces, false),
                             }
                         }
@@ -2086,25 +2266,15 @@ fn build_mesh_lod(
                             // shown as uploaded first: whether the repair
                             // would look at it, as below
                             made.store(if plan != Plan::Keep { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
-                            return finish(faces);
+                            return finish(faces.into_owned(), false);
                         }
                         None => {
-                            let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
-                            let (made, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
-                            match stored {
-                                Some(path) if generated => {
-                                    let from = match source {
-                                        Source::High => high(),
-                                        Source::Level => uploaded,
-                                    };
-                                    if let Some(from) = from {
-                                        level_cache::save(path, max_error, Some((source, &made, &from)));
-                                    }
-                                }
-                                Some(path) => level_cache::save(path, max_error, None),
-                                None => {}
+                            let (made, from) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                            if let Some(path) = stored {
+                                let saved = level_cache::save(path, max_error, from.as_ref().map(|from| (source, made.as_ref(), from)));
+                                freshly_generated = saved && from.is_some();
                             }
-                            (made, generated)
+                            (made, from.is_some())
                         }
                     };
                     made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
@@ -2140,7 +2310,11 @@ fn build_mesh_lod(
             if same {
                 return JobResult::GeometrySame { key };
             }
-            finish(faces)
+            // A shared high level either returned GeometrySame above
+            // or produced its own faces for this variant.
+            let faces = faces.into_owned();
+            drop(shared); // Release the source before welding and staging.
+            finish(faces, freshly_generated)
         }
         Err(e) => {
             invalid_lods.fetch_or(1 << actual, Ordering::Relaxed);
@@ -2605,7 +2779,7 @@ mod tests {
     /// `MeshStreamer::build` starts it, run here on `bytes`.
     fn run_level(s: &MeshStreamer, rig: &crate::scene::anim::Rig, id: Uuid, (lod, alt): (u8, u8), bytes: &MeshBytes) -> JobResult {
         let e = &s.entries[&id];
-        let level = e.level(&id, wanted_code(lod, alt), (&s.budgets, &s.worn_budgets), &s.cache_dir);
+        let level = e.level(&id, wanted_code(lod, alt), (&s.budgets, &s.worn_budgets), &s.tangents);
         build_mesh_lod(
             id,
             &level,
@@ -2768,7 +2942,11 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert!(generated, "level {lod}");
+            assert_eq!(
+                generated.as_ref().map(|origin| origin.faces.as_ref()),
+                Some(top.as_slice()),
+                "level {lod}"
+            );
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             assert!(
                 count(&drawn) > 40 && count(&drawn) <= count(&top) >> (3 - lod),
@@ -2816,7 +2994,7 @@ mod tests {
                     (false, false),
                 );
                 let after = measure(&drawn, &top).expect("measure");
-                assert_eq!(generated, scrambled, "level {lod}: {before:?}");
+                assert_eq!(generated.is_some(), scrambled, "level {lod}: {before:?}");
                 if scrambled {
                     assert_eq!(drawn.len(), 2, "both materials keep their face");
                     assert!(count(&drawn) <= count(&top) >> (3 - lod), "level {lod}: {}", count(&drawn));
@@ -2926,6 +3104,8 @@ mod tests {
         let skin = Arc::new(skin(Mat4::from_scale(scale * (0.0016 / scale.max_element())), hundred));
         let lighter = |worn_error: Option<f32>| {
             let level = Level {
+                tangents: Arc::default(),
+                shared_high: None,
                 lod: 3,
                 alt: 1,
                 max_error: Some(0.00053),
@@ -2991,7 +3171,7 @@ mod tests {
         let build_level = |s: &mut MeshStreamer, id: Uuid, lod: u8, alt: u8| {
             s.want_variant(id, lod, alt);
             let e = &s.entries[&id];
-            let level = e.level(&id, wanted_code(lod, alt), (&s.budgets, &s.worn_budgets), &s.cache_dir);
+            let level = e.level(&id, wanted_code(lod, alt), (&s.budgets, &s.worn_budgets), &s.tangents);
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
         };
         let build = |s: &mut MeshStreamer, id: Uuid, alt: u8| build_level(s, id, 2, alt);
@@ -3402,6 +3582,157 @@ mod tests {
         assert!(!s.held_back(&id, 2, 1) && s.entries[&id].wanted_lods.contains(&generated));
     }
 
+    #[test]
+    fn high_variants_share_only_while_the_source_is_in_use() {
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (start, len) = header.lods[3].expect("high");
+        let section = &asset[start..start + len];
+        let shared = SharedHigh::default();
+        let a = shared.decode(section).expect("first band");
+        let b = shared.decode(section).expect("second band");
+        assert!(Arc::ptr_eq(&a, &b));
+        let weak = Arc::downgrade(&a);
+        drop((a, b));
+        assert!(weak.upgrade().is_none());
+        assert!(shared.decode(&[]).is_err());
+    }
+
+    #[test]
+    fn local_work_resumes_past_skinned_meshes_and_preserves_release_order() {
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let asset = Arc::new(asset);
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let at = Instant::now();
+        let ids = [1, 2, 3, 4, 5, 6].map(Uuid::from_u128);
+        for (i, id) in ids.into_iter().enumerate() {
+            s.set_hold(true, at + Duration::from_millis(i as u64));
+            known_mesh(&mut s, id, &header);
+            let e = s.entries.get_mut(&id).unwrap();
+            e.bytes = MeshBytes::whole(asset.clone());
+            e.made[made_slot(2, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+            s.want_variant(id, 2, 1);
+            if i < 4 {
+                s.entries.get_mut(&id).unwrap().skin = Some(Arc::new(SkinInfo::default()));
+            }
+        }
+        let order = s.held.clone();
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0, "only four checks per batch");
+        assert_eq!(s.held, order);
+        assert_eq!(s.build_held_local(&jobs, &rig, 0), 0);
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1, "resume at the fifth mesh");
+        assert_eq!(s.entries[&ids[4]].building.len(), 1);
+        assert!(s.entries[&ids[5]].building.is_empty());
+        assert_eq!(s.held_since(), Some(at));
+        assert_eq!(s.release_held_since(at), 1);
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1, "the front moved");
+        assert_eq!(s.entries[&ids[5]].building.len(), 1);
+        assert_eq!(s.release_held(), 3);
+        assert_eq!(s.todo, ids[..4]);
+        assert_eq!(s.requests, 0);
+        for _ in 0..2 {
+            assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        }
+    }
+
+    #[test]
+    fn local_work_wraps_past_a_cancelled_wait_and_resets_after_release() {
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let at = Instant::now();
+        s.set_hold(true, at);
+        let ids = [1, 2, 3, 4, 5].map(Uuid::from_u128);
+        for id in ids {
+            known_mesh(&mut s, id, &header);
+            s.entries[&id].made[made_slot(2, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+            s.want_variant(id, 2, 1);
+        }
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
+        // The last wait was cancelled. A block for the oldest mesh
+        // arrived in the meantime, so the scan has to wrap around.
+        s.unwant(&ids[4]);
+        s.entries.get_mut(&ids[0]).unwrap().bytes = MeshBytes::whole(Arc::new(asset));
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
+        assert!(triangles(rx.recv_timeout(Duration::from_secs(10)).expect("geometry")).is_some_and(|n| n > 40));
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 0);
+        assert_eq!(s.release_held(), 3);
+        assert_eq!(s.todo, ids[1..4]);
+        assert_eq!(s.local_cursor, 0);
+        assert_eq!(s.requests, 0);
+    }
+
+    #[test]
+    fn local_work_counts_levels_and_never_asks_for_missing_blocks() {
+        let (jobs, rx) = Jobs::new();
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let at = Instant::now();
+        s.set_hold(true, at);
+        let (missing, ready) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        for id in [missing, ready] {
+            known_mesh(&mut s, id, &header);
+            s.entries[&id].made[made_slot(2, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+            s.want_variant(id, 2, 1);
+        }
+        s.entries.get_mut(&missing).unwrap().bytes = block_of(&asset, header.lods[2].expect("medium"));
+        let e = s.entries.get_mut(&ready).unwrap();
+        e.bytes = MeshBytes::whole(Arc::new(asset));
+        e.made[made_slot(3, 0)].store(MADE_UPLOADED, Ordering::Relaxed);
+        s.want_variant(ready, 3, 1);
+        assert_eq!(s.build_held_local(&jobs, &rig, 0), 0);
+        s.entries.get_mut(&ready).unwrap().retry_at = Some(at + Duration::from_secs(10));
+        assert_eq!(s.build_held_local(&jobs, &rig, 4), 0);
+        let e = s.entries.get_mut(&ready).unwrap();
+        e.retry_at = None;
+        e.skin = Some(Arc::new(SkinInfo::default()));
+        assert_eq!(s.build_held_local(&jobs, &rig, 4), 0, "a skin can recruit helpers");
+        s.entries.get_mut(&ready).unwrap().skin = None;
+        // Backoff on another mesh must not block a local job. Its
+        // pending retry stays in place, without any extra requests.
+        let retry = Uuid::from_u128(3);
+        known_mesh(&mut s, retry, &header);
+        let e = s.entries.get_mut(&retry).unwrap();
+        e.retry_at = Some(at + Duration::from_secs(10));
+        MeshStreamer::attend(&mut s.todo, retry, e);
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
+        assert_eq!(s.entries[&ready].building.len(), 1);
+        assert_eq!(s.entries[&ready].held_since, Some(at));
+        assert_eq!(s.entries[&ready].held.len(), 1);
+        // Objects changing level while these jobs run still get the
+        // uploaded geometry, including while its replacement awaits upload.
+        assert!(s.held_back(&ready, 2, 1) && s.held_back(&ready, 3, 1));
+        assert_eq!(s.todo, [retry]);
+        assert!(s.by_key.is_empty() && !s.loading());
+        assert_eq!(s.held_since(), Some(at));
+        assert!(s.held_back(&missing, 2, 1));
+        assert_eq!(s.build_held_local(&jobs, &rig, 4), 0);
+        assert_eq!(s.requests, 0);
+        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
+        assert!(triangles(level).is_some_and(|n| n > 40));
+        s.on_geometry_done(&ready, 2, 1);
+        assert!(!s.held_back(&ready, 2, 1) && s.held_back(&ready, 3, 1));
+        assert_eq!(s.build_held_local(&jobs, &rig, 1), 1);
+        assert_eq!(s.entries[&ready].held_since, None);
+        let level = rx.recv_timeout(Duration::from_secs(10)).expect("geometry");
+        assert!(triangles(level).is_some_and(|n| n > 40));
+        assert!(s.held_back(&ready, 3, 1));
+        s.gpu_reset();
+        assert!(!s.held_back(&ready, 3, 1));
+        assert_eq!(s.release_held_since(at), 1);
+        assert_eq!(s.todo, [retry, missing]);
+    }
+
     /// A mesh arriving is the scene loading at each of its steps: the disk
     /// cache read, the downloads, the parses, the first build. A mesh that
     /// cannot be asked for yet, or failed and waits for its retry, is not.
@@ -3500,7 +3831,8 @@ mod tests {
                 max_error,
                 (false, false),
             );
-            assert!(generated);
+            let expected = if collapsed { level(3) } else { uploaded.clone() };
+            assert_eq!(generated.as_ref().map(|origin| origin.faces.as_ref()), Some(expected.as_slice()));
             assert_eq!(drawn.len(), 2, "both materials keep their face");
             let (before, after) = (count(&uploaded), count(&drawn));
             if collapsed {
@@ -3513,7 +3845,7 @@ mod tests {
             // the high level: lightened from its own triangles, less than
             // a level drawn smaller
             let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, (false, false));
-            assert!(generated);
+            assert_eq!(generated.as_ref().map(|origin| origin.faces.as_ref()), Some(level(3).as_slice()));
             assert_eq!(top.len(), 2, "both materials keep their face");
             assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }
@@ -3603,6 +3935,8 @@ mod tests {
         let bad_header = e.header.clone().unwrap();
         // level 1 as uploaded
         let level = Level {
+            tangents: Arc::default(),
+            shared_high: None,
             lod: 1,
             alt: 0,
             max_error: None,
