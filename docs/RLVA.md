@@ -453,7 +453,7 @@ one of two issuers, then global disable while a response is pending.
   a start with RLVa off releases every restriction and ignores the next-login
   override.
 
-Keep these checks open in TASKS.md and #687 after integration. No grid
+Keep these checks open in the AV plan and #687 after integration. No grid
 connection or credentials are needed for offline tests.
 
 ## Offline validation

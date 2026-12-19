@@ -5850,7 +5850,7 @@ impl App {
             || self.mouse_mode != MouseMode::None
             || self.camera.mouselook()
             || !(focus_tool || alt)
-            || ctx.is_pointer_over_egui()
+            || self.interface_under_cursor()
             || ctx.egui_wants_pointer_input()
         {
             return None;
@@ -12901,6 +12901,12 @@ impl App {
             {
                 self.world.apply(event);
             }
+            // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
+            if self.demo {
+                for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
+                    self.world.apply(event);
+                }
+            }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
                 && let Some(event) = crate::demo::chatlog::recvim_burst(self.world.agent_id)
@@ -14055,7 +14061,7 @@ impl App {
                 // mouse moves over the focused media
                 self.media_cursor = None;
                 if self.media.focus.is_some()
-                    && !self.egui_ctx.is_pointer_over_egui()
+                    && !self.interface_under_cursor()
                     && let Some(ray) = gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1)
                 {
                     let mods = aurora_media::Modifiers {
@@ -15462,6 +15468,7 @@ impl App {
                 .extend(ui::toolbar::demo_events(&ctx, self.frame_count, &mut self.toolbar_ui));
             raw.events.extend(ui::bars::favorites::demo_events(&ctx, self.frame_count));
             raw.events.extend(ui::chat::demo_events(&ctx, self.frame_count));
+            raw.events.extend(ui::contacts::demo_events(&ctx, self.frame_count));
             raw.events.extend(crate::demo::conv_button::input_events(&ctx, self.frame_count));
             raw.events.extend(crate::demo::chatlog::input_events(self.frame_count));
             raw.events.extend(ui::appearance::demo_events(self.frame_count));
@@ -15690,6 +15697,8 @@ impl App {
                 ui::menu::glaze(ui.ctx(), &self.palette);
             }
             windows_ms += t.elapsed().as_secs_f32() * 1000.0;
+            // last: the room egui's own pointer test reads (#6657)
+            ui::widgets::record_root_room(ui);
         });
         // the layers of tooltips and popups no longer shown, a capture's too
         self.layout_autosave.prune_layers(&ctx);
@@ -15787,7 +15796,7 @@ impl App {
             && self.mouse_mode == MouseMode::None
             && !self.camera.mouselook()
             && self.media_cursor.is_none()
-            && !ctx.is_pointer_over_egui()
+            && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
         {
             let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
@@ -15867,7 +15876,7 @@ impl App {
             full.platform_output.cursor_icon = egui::CursorIcon::PointingHand;
             full.platform_output.cursor_image = self.cursors.image(crate::interaction::Action::Touch, false);
         }
-        if !ctx.is_pointer_over_egui() && !ctx.egui_wants_pointer_input() && self.beacon_hover() {
+        if !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover() {
             full.platform_output.cursor_icon = egui::CursorIcon::PointingHand;
             full.platform_output.cursor_image = self.cursors.image(crate::interaction::Action::Touch, false);
         }
@@ -15893,7 +15902,7 @@ impl App {
                 && matches!(self.screen, Screen::World)
                 && self.mouse_mode == MouseMode::None
                 && !self.camera.mouselook()
-                && !ctx.is_pointer_over_egui()
+                && !self.interface_under_cursor()
                 && !ctx.egui_wants_pointer_input()
                 && self
                     .scene
@@ -15912,7 +15921,7 @@ impl App {
             || self.report_abuse.picking
             || self.particle_editor.picking
             || self.build.capturing_shape())
-            && !ctx.is_pointer_over_egui()
+            && !self.interface_under_cursor()
         {
             full.platform_output.cursor_icon = egui::CursorIcon::Crosshair;
             full.platform_output.cursor_image = self.cursors.pipette();
@@ -21054,7 +21063,7 @@ impl App {
         let island = self.system_island();
         ui::bars::clock::set_chat_format(island.clock_format);
         ui::bars::clock::set_zone(island.clock_zone);
-        let beacon_hovered = !ctx.is_pointer_over_egui() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
+        let beacon_hovered = !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
         self.beacon_hit = None;
         let mut t = Instant::now();
         if self.exit_prompt.open {
@@ -26985,6 +26994,9 @@ impl ApplicationHandler for App {
                 }
                 match mode {
                     Mode::Restore => {
+                        if let Some(dir) = self.world.chat_log.dir() {
+                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                        }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);
                     }

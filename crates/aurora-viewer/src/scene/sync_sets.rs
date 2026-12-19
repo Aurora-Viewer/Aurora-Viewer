@@ -624,7 +624,7 @@ impl SyncSets {
         }
     }
 
-    /// The geometry of `token` is ready or gone: the objects parked for it
+    /// The geometry of `token` is ready, failed or gone: the objects parked for it
     /// go back to the pending round.
     pub fn geometry_changed(&mut self, token: u64) {
         let Some(list) = self.parked_by.remove(&token) else {
@@ -1585,6 +1585,25 @@ mod tests {
             f.frame(&state);
         }
         assert_eq!(f.sets.pending.len(), 0);
+    }
+
+    #[test]
+    fn a_failed_fallback_wakes_only_its_waiters() {
+        use crate::scene::{AvatarLibrary, GeomKey, GeomState, Scene, sync_plan};
+        let mut scene = Scene::new(Default::default(), std::sync::Arc::new(AvatarLibrary::load()));
+        let key = GeomKey::Mesh {
+            id: uuid::Uuid::nil(),
+            lod: 2,
+            alt: 0,
+        };
+        let token = sync_plan::wait_token(&key);
+        scene.geom_insert(key, GeomState::Pending);
+        scene.sets.park(1, token);
+        scene.sets.park(2, token.wrapping_add(1));
+        scene.geometry_failed(key);
+        assert!(scene.sets.pending.contains(1));
+        assert!(!scene.sets.pending.contains(2));
+        assert_eq!(scene.sets.parked_len(), 1);
     }
 
     #[test]

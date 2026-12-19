@@ -713,7 +713,7 @@ impl BuyLandUi {
                     |ui| {
                         ui.allocate_ui_with_layout(Vec2::new(LEFT_W, body_h), egui::Layout::top_down(egui::Align::Min), |ui| {
                             ui.set_width(LEFT_W);
-                            egui::ScrollArea::vertical()
+                            crate::ui::scroll_area::ScrollArea::vertical()
                                 .id_salt("buy_land_left")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
@@ -1166,7 +1166,7 @@ impl BuyLandUi {
                     ui.set_width(ui.available_width());
                     // the text reads from its top, whatever the column's layout
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("buy_land_covenant")
                             .max_height(box_h)
                             .min_scrolled_height(box_h)

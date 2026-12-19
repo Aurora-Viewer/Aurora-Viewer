@@ -562,7 +562,7 @@ fn pieces_card(
             // the rows' spacing is set before the list measures them
             ui.spacing_mut().item_spacing.y = 4.0;
             let shown = PIECE_ROWS.min(count) as f32 * (PIECE_ROW + 4.0) - 4.0;
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt(("sound_piece_rows", id))
                 .max_height(shown)
                 .auto_shrink([false, true])
@@ -1237,7 +1237,7 @@ fn piece_strip(
     let whole = bounds.last().map_or(0.0, |b| b.1) - bounds.first().map_or(0.0, |b| b.0);
     let mut picked: Option<Option<usize>> = None;
     let mut strip = ui.new_child(egui::UiBuilder::new().id_salt(("sound_strip", id)).max_rect(inner));
-    egui::ScrollArea::horizontal()
+    crate::ui::scroll_area::ScrollArea::horizontal()
         .id_salt(("sound_strip_scroll", id))
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .show(&mut strip, |ui| {
