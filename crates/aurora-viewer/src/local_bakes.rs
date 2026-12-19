@@ -60,7 +60,7 @@ const ASKED_AT_ONCE: usize = 4;
 /// the existing upload backoff (4, 8, 16 seconds), like Firestorm's growing
 /// delay for final uploads in LLViewerTexLayerSetBuffer::isReadyToUpload.
 const RETRIES: u32 = 3;
-/// During a retry, allow time for a slow texture fetch (up to 60 s per
+/// On every attempt, allow time for a slow texture fetch (up to 60 s per
 /// request) and a subsequent fetch. Only check again once a second.
 const SOURCE_WAIT: Duration = Duration::from_secs(120);
 const SOURCE_POLL: Duration = Duration::from_secs(1);
@@ -110,7 +110,7 @@ pub struct LocalBakes {
     generation: Arc<AtomicU64>,
     /// Earliest start or next source check. None while running or idle.
     dirty: Option<Instant>,
-    /// Fixed on the first unready source after the backoff and pending uploads.
+    /// Fixed on the first unready source after settling or retry backoff.
     source_deadline: Option<Instant>,
     /// Once the wait expires, release the textures. A matching notification
     /// can wake the round even after its last scheduled reacquisition.
@@ -428,10 +428,10 @@ impl LocalBakes {
         let Some(start) = self.dirty else {
             return commands;
         };
-        // Prefetch during the initial settle. On a retry, wait for the
-        // backoff and outstanding uploads before collecting sources again.
+        // Prefetch during the initial settle. Once waiting on sources,
+        // observe the next poll even if no worker or upload has failed.
         let retrying = self.compose_retries != 0 || self.upload_retries != 0;
-        if retrying && (now < start || !self.uploads.is_empty()) {
+        if (retrying || self.source_deadline.is_some()) && (now < start || !self.uploads.is_empty()) {
             return commands;
         }
         for item in &worn {
@@ -515,7 +515,10 @@ impl LocalBakes {
             ready &= source.bake_ready(texture);
             sources.insert(texture, source);
         }
-        if !ready && retrying {
+        if now < start {
+            return commands;
+        }
+        if !ready {
             // A refresh can still be loading. Keep the textures held, but
             // take fresh snapshots at the next check without spending a retry.
             let deadline = *self.source_deadline.get_or_insert_with(|| now + SOURCE_WAIT);
@@ -541,9 +544,6 @@ impl LocalBakes {
             } else {
                 self.dirty = Some((now + SOURCE_POLL).min(deadline));
             }
-            return commands;
-        }
-        if !ready || now < start {
             return commands;
         }
         self.baked.retain(|te, _| expected.contains(te));
@@ -840,6 +840,47 @@ mod tests {
     }
 
     #[test]
+    fn initial_source_wait_prefetches_without_moving_the_settle_time() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let start = now + SETTLE;
+        let (world, mut scene, mut bakes, texture) = local_outfit(start);
+        scene.textures.test_used(texture, 1, None);
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        assert_eq!(bakes.wanted, HashSet::from([texture]));
+        assert_eq!(bakes.dirty, Some(start));
+        assert!(bakes.source_deadline.is_none());
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, start - Duration::from_millis(1)).is_empty());
+        assert!(bakes.job.is_none());
+        assert!(bakes.update_at(&world, &mut scene, start).is_empty());
+        assert!(bakes.job.is_some() && bakes.source_deadline.is_none());
+    }
+
+    #[test]
+    fn initial_source_wait_polls_once_a_second_without_spending_retries() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let start = now + SETTLE;
+        let (world, mut scene, mut bakes, texture) = local_outfit(start);
+        scene.textures.test_used(texture, 1, None);
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        assert!(bakes.update_at(&world, &mut scene, start).is_empty());
+        assert_eq!(bakes.source_deadline, Some(start + SOURCE_WAIT));
+        let poll = start + SOURCE_POLL;
+        assert_eq!(bakes.dirty, Some(poll));
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, poll - Duration::from_millis(1)).is_empty());
+        assert!(bakes.job.is_none());
+        assert!(bakes.update_at(&world, &mut scene, poll).is_empty());
+        assert!(bakes.job.is_some() && bakes.source_deadline.is_none());
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 0));
+        let request = upload(&bakes.update_at(&world, &mut scene, poll));
+        assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
+        dispatch(&mut bakes, &world, &mut scene, poll, Dispatch::Sent);
+    }
+
+    #[test]
     fn a_failed_worker_retries_the_same_outfit() {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();
         let now = Instant::now();
@@ -995,12 +1036,22 @@ mod tests {
 
     #[test]
     fn late_pixels_wake_the_same_outfit_once_after_bounded_reacquisitions() {
+        check_bounded_reacquisitions(true);
+    }
+
+    #[test]
+    fn initial_source_wait_releases_textures_and_bounds_reacquisitions() {
+        check_bounded_reacquisitions(false);
+    }
+
+    fn check_bounded_reacquisitions(after_upload_failure: bool) {
         let _inline = crate::scene::jobs::execute_inline_on_this_thread();
-        let (world, mut scene, mut bakes, texture) = local_outfit(Instant::now());
-        let retry = fail_eye_upload(&mut bakes);
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, texture) = local_outfit(now);
+        let start = if after_upload_failure { fail_eye_upload(&mut bakes) } else { now };
         scene.textures.test_used(texture, 1, None);
-        let mut deadline = retry + SOURCE_WAIT;
-        assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
+        let mut deadline = start + SOURCE_WAIT;
+        assert!(bakes.update_at(&world, &mut scene, start).is_empty());
         for delay in [30, 60, 120] {
             assert!(bakes.update_at(&world, &mut scene, deadline).is_empty());
             assert!(bakes.dirty.is_none() && bakes.wanted.is_empty());
@@ -1022,7 +1073,7 @@ mod tests {
         supply_pixels(&mut scene, texture);
         assert!(bakes.update_at(&world, &mut scene, late).is_empty());
         assert!(bakes.job.is_some() && bakes.source_watch.is_none());
-        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 1));
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, u32::from(after_upload_failure)));
         let request = upload(&bakes.update_at(&world, &mut scene, late));
         assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
         dispatch(&mut bakes, &world, &mut scene, late, Dispatch::Sent);
