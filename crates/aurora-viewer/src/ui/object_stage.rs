@@ -96,6 +96,10 @@ pub struct StageUi {
     joints: Option<Vec<Mat4>>,
     /// How fast the shown ones follow (0 paused, 1 playing).
     speed: f32,
+    /// The pose comes from a player of its own (the import window's
+    /// transport): always followed, Reduce animations or not, and paused
+    /// or scrubbed there.
+    pub follow_player: bool,
     /// The animesh the joints shown are for.
     own: Vec<Uuid>,
     /// When the animation was last paused or played.
@@ -146,6 +150,7 @@ impl Default for StageUi {
             live: None,
             joints: None,
             speed: 0.0,
+            follow_player: false,
             own: Vec::new(),
             toggled: None,
             bones: Arc::from([]),
@@ -211,7 +216,7 @@ impl StageUi {
     /// The wearer's joints are wanted this frame: while they move in the view,
     /// and once for what does not move.
     pub fn wants_joints(&self) -> bool {
-        self.worn && (self.live.is_none() || (!self.single && (self.speed > 0.0 || self.framed.is_none())))
+        self.worn && (self.follow_player || self.live.is_none() || (!self.single && (self.speed > 0.0 || self.framed.is_none())))
     }
 
     /// The wearer's joints and their animesh's (`shown_joints`); None: not
@@ -347,6 +352,9 @@ impl StageUi {
         let shift = ui.input(|i| i.modifiers.shift);
         let d = resp.drag_delta();
         let moving = resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Middle) || (shift && resp.dragged());
+        // the middle-drag pans: not the auto-scroll of Preferences ›
+        // Accessibility › Scrolling in a list around the stage, from the press
+        crate::ui::scroll_area::claim_middle(ui, resp);
         if moving {
             camera.pan[0] += d.x / rect.width();
             camera.pan[1] += d.y / rect.height();
@@ -458,7 +466,11 @@ impl StageUi {
             (true, true) => 0.5,
             (true, false) => 0.32,
         };
-        self.speed = ui.ctx().animate_bool_with_time(id.with("speed"), playing, time);
+        self.speed = if self.follow_player {
+            1.0
+        } else {
+            ui.ctx().animate_bool_with_time(id.with("speed"), playing, time)
+        };
         // other animesh: theirs are taken again
         if !model.own().map(|(root, _)| root).eq(&self.own) {
             self.own = model.own().map(|(root, _)| *root).collect();
@@ -894,7 +906,7 @@ fn dark(p: &Palette) -> Color32 {
     if a.intensity() < b.intensity() { a } else { b }
 }
 
-fn light_ground(p: &Palette) -> Color32 {
+pub(crate) fn light_ground(p: &Palette) -> Color32 {
     let (a, b) = (p.ink.to_opaque(), p.bar.to_opaque());
     let light = if a.intensity() < b.intensity() { b } else { a };
     // (the studio's glow takes its middle to white)
@@ -921,12 +933,13 @@ fn tag(ui: &egui::Ui, p: &Palette, rect: Rect, at: egui::Pos2, text: &str) {
 }
 
 /// One button of the bar.
-/// A button of the bar; `dark`: drawn dark, on a light ground.
-fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
+/// A button of the bar; `dark`: drawn dark, on a light ground. Shared with
+/// the import window's preview, which wears the same stage.
+pub(crate) fn tool(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str) -> bool {
     tool_lit(ui, p, dark, icon, tip, false)
 }
 
-fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
+pub(crate) fn tool_lit(ui: &mut egui::Ui, p: &Palette, dark: bool, icon: &str, tip: &str, on: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(BUTTON), Sense::click());
     if resp.hovered() {
         let face = if dark { p.navy.gamma_multiply(0.12) } else { p.raised };
@@ -972,6 +985,22 @@ fn shown(c: Color32) -> [f32; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The import window's own-avatar stage takes the pose of the import's
+    /// player every frame, motion reduced or not and paused or not.
+    #[test]
+    fn a_stage_following_its_player_always_wants_the_joints() {
+        let mut stage = StageUi {
+            worn: true,
+            single: false,
+            live: Some(Vec::new()),
+            framed: Some(Default::default()),
+            ..Default::default()
+        };
+        assert!(!stage.wants_joints(), "paused (reduced motion): no more");
+        stage.follow_player = true;
+        assert!(stage.wants_joints());
+    }
 
     /// What the pointer is on stays under it, in and out, off the middle too.
     #[test]

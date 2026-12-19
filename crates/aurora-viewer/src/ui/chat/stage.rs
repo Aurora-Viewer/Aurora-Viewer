@@ -788,3 +788,82 @@ fn flat_icon(ui: &mut egui::Ui, p: &Palette, name: &str, icon: &str, tip: &str) 
     );
     resp.on_hover_text(tip)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::calls::{CallChannel, CallMember};
+
+    fn member(id: Uuid) -> CallMember {
+        CallMember {
+            id,
+            level: 0.0,
+            speaking: false,
+            muted: false,
+        }
+    }
+
+    /// A voice conference with `listed` in its session and `in_voice` in
+    /// its channel (ourselves added to both).
+    fn conference(listed: &[Uuid], in_voice: &[Uuid]) -> (World, Uuid) {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = Uuid::from_u128(1);
+        w.calls.voice_enabled = true;
+        w.start_conference(listed.to_vec());
+        let me = w.agent_id;
+        let call = w.calls.active.as_mut().expect("conference call");
+        let session = call.session;
+        call.channel = Some(CallChannel {
+            id: "demo".into(),
+            credentials: String::new(),
+        });
+        call.state = CallState::Connected;
+        call.members = std::iter::once(me).chain(in_voice.iter().copied()).map(member).collect();
+        let info = w.groups.sessions.entry(session).or_default();
+        info.participants = std::iter::once(me).chain(listed.iter().copied()).collect();
+        w.groups.out.clear();
+        (w, session)
+    }
+
+    /// Who the stage draws, and which of them as still rung.
+    fn drawn(w: &World) -> (Vec<Uuid>, Vec<Uuid>) {
+        let call = w.calls.active.as_ref().expect("conference call");
+        let people = people(w, call);
+        let ids = people.iter().map(|p| p.id).collect();
+        let waiting = people.iter().filter(|p| p.waiting).map(|p| p.id).collect();
+        (ids, waiting)
+    }
+
+    #[test]
+    fn a_resident_invited_again_is_drawn_and_counted_once() {
+        let (a, b) = (Uuid::from_u128(2), Uuid::from_u128(3));
+        // in the call: re-invited (#4047, as Firestorm does), still one
+        // picture each, none rung
+        let (mut w, session) = conference(&[a, b], &[a, b]);
+        w.invite_to_conversation(session, vec![a]);
+        w.invite_to_conversation(session, vec![a]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert!(waiting.is_empty());
+        assert_eq!(w.groups.sessions[&session].participants.len(), 3);
+        // listed after logging out, out of the voice channel: drawn once, as
+        // rung, until they come back
+        let (mut w, session) = conference(&[a, b], &[a]);
+        w.invite_to_conversation(session, vec![b]);
+        w.invite_to_conversation(session, vec![b]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 3, "{ids:?}");
+        assert_eq!(waiting, vec![b]);
+    }
+
+    #[test]
+    fn another_resident_invited_is_a_fourth_on_the_stage() {
+        // someone not in the conference yet: rung, then one more in the call
+        let (a, b, c) = (Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        let (mut w, session) = conference(&[a, b], &[a, b]);
+        w.invite_to_conversation(session, vec![c]);
+        let (ids, waiting) = drawn(&w);
+        assert_eq!(ids.len(), 4);
+        assert_eq!(waiting, vec![c]);
+    }
+}

@@ -663,17 +663,19 @@ fn preview(
             );
             match text {
                 Some(PaneText::Text(text)) => {
-                    egui::ScrollArea::vertical().auto_shrink([false, false]).show(&mut inner, |ui| {
-                        // the embedded items' marks, one character each
-                        let shown: String = text
-                            .chars()
-                            .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
-                            .collect();
-                        #[cfg(test)]
-                        ui.ctx()
-                            .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
-                        ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
-                    });
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(&mut inner, |ui| {
+                            // the embedded items' marks, one character each
+                            let shown: String = text
+                                .chars()
+                                .map(|c| if ('\u{F0000}'..='\u{10FFFF}').contains(&c) { '•' } else { c })
+                                .collect();
+                            #[cfg(test)]
+                            ui.ctx()
+                                .data_mut(|d| d.insert_temp(egui::Id::unique("inventory_preview_text"), shown.clone()));
+                            ui.add(egui::Label::new(egui::RichText::new(shown).size(12.5).color(p.ink)).wrap());
+                        });
                 }
                 Some(PaneText::Unavailable(reason)) => {
                     inner.label(egui::RichText::new(reason).size(12.5).color(p.muted));

@@ -311,6 +311,7 @@ mod tests {
             viewer_stats: Default::default(),
             viewer_stats_posts: Default::default(),
             seen_avatars: Default::default(),
+            login_cancel: Default::default(),
         };
         let login = Arc::new(LoginResponse {
             agent_id: Uuid::from_u128(1),
@@ -341,6 +342,7 @@ mod tests {
         let (object_cache, mut files) = ObjectCaches::new(Some(dir.clone()));
         let mut session = Session {
             default_perms: Default::default(),
+            language_posted: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,

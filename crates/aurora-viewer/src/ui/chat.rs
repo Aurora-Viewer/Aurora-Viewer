@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   llcharacter/llanimationstates.cpp, newview/llavataractions.cpp,
@@ -20,28 +20,36 @@
 //   newview/llviewerwindow.cpp, newview/llviewerwindow.h
 //     Copyright (C) 2009-2018, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fscommon.cpp, newview/fscommon.h,
+//     with changes by Ansariel Hiller (FS:Ansariel, group chat snooze; typing
+//     chevron prefix) and Kitty Barnett (Catznip viewer, group chat snooze)
+//   [Firestorm] newview/fscommon.cpp, newview/fscommon.h,
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     with changes by Satomi Ahn (patch provided, MU* poses and OOC closing)
+//   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
 //   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
 //   newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     with changes by Ansariel Hiller (typing animation during emotes)
+//   [Firestorm] newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
 //     Copyright (c) 2011 Arrehn Oberlander
 //     Copyright (c) 2015 Ansariel Hiller
 //     originally LGPL 2.1 only
-//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//   [Firestorm] newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Alchemy] newview/llchathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -922,6 +930,21 @@ impl ChatUi {
         self.conv_focus_request = true;
     }
 
+    /// Show what follows a closed conversation (`keys::after_close`). The
+    /// nearby chat torn off into its own window is not brought back for it:
+    /// closing an IM leaves a window the user minimized or moved away alone.
+    /// The selection stays on the closed conversation then, and
+    /// `select_main` picks what the window shows next, once it is closed:
+    /// selecting the nearby chat here would draw it in the window for one
+    /// pass and mark its lines read (`mark_read`) while its own window
+    /// stays minimized.
+    fn select_after_close(&mut self, next: Option<uuid::Uuid>) {
+        if next.is_none() && self.popped.contains(None) {
+            return;
+        }
+        self.select_tab(next);
+    }
+
     /// The style of the settings, every frame. A change made in the
     /// preferences shows at once, over a demo scenario's style too.
     pub fn set_style(&mut self, style: crate::settings::ChatStyle) {
@@ -1324,15 +1347,17 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// of its own for `/me`, only the italics (`message_emphasis`).
 /// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
 /// a history line keeps its tone unless its contact set colours it.
+/// A whisper or a shout keeps its sender's colour (an object's whisper in
+/// Preferences' Objects colour, #6040): FSChatHistory::appendMessage
+/// (Firestorm, indra/newview/fschathistory.cpp) and LLChatHistory::appendMessage
+/// (Alchemy, indra/newview/llchathistory.cpp) take the colour of
+/// LLViewerChat::getChatColor, which has none by volume, and mark the volume
+/// with the font only (`message_emphasis`) and the WHISPERS / SHOUTS tag.
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
     let tone = history_tone(p, line.origin);
     super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
         .or(tone)
-        .unwrap_or_else(|| match line.kind.volume() {
-            Some(ChatType::Whisper) => p.muted,
-            Some(ChatType::Shout) => p.ink,
-            _ => super::colors::chat_color(line, world),
-        })
+        .unwrap_or_else(|| super::colors::chat_color(line, world))
 }
 
 /// Time of a chat line, in Second Life time as the Legacy Viewer shows it
@@ -1800,10 +1825,9 @@ fn line_job(
         message_color(line, p, world)
     } else {
         super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
+            // a whisper in its sender's colour too (`message_color`)
             if compact {
                 object_row::text_color(line, p)
-            } else if line.kind.volume() == Some(ChatType::Whisper) {
-                p.muted
             } else {
                 color_for(line.kind, p)
             }
@@ -3656,10 +3680,7 @@ fn select_lines(
 /// last line drawn but two to the middle of the last one.
 fn demo_selection(sel: &mut select::Selection, mode: &str, drawn: &[select::Row], ends: Option<(u64, u64)>) {
     if mode == "part" {
-        let middle = |r: &select::Row| select::Point {
-            seq: r.seq,
-            at: r.text.chars().count() / 2,
-        };
+        let middle = |r: &select::Row| select::Point::text(r.seq, r.text.chars().count() / 2);
         let (Some(a), Some(b)) = (drawn.get(drawn.len().saturating_sub(3)), drawn.last()) else {
             return;
         };
@@ -3778,7 +3799,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     let mut opened_fold = None;
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
-    let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    let area = super::widgets::scroll_offset::show(ui, crate::ui::scroll_area::ScrollArea::vertical(), ("conv", st.selected));
     // our own live line brings the end back; others stay put (#5590)
     let mut follow_own = false;
     let out = area
@@ -3871,7 +3892,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 } else {
                     let seq = clock.first + row.line as u64;
                     line_menu::highlight(ui, menu, seq, line, p, |ui| {
-                        select::row(ui, seq, selection.of_row(seq), painted, draw);
+                        select::row_with_head(ui, seq, selection.of_row(seq), selection.covers_head(seq), painted, draw);
                     });
                 }
                 ui.set_opacity(opacity);
@@ -4033,7 +4054,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         ui.horizontal_top(|ui| {
             let time = hhmm(line.time);
             if !time.is_empty() {
-                ui.label(header_time(ui, p, time));
+                let behind = select::head_begin(ui);
+                let r = ui.label(header_time(ui, p, time));
+                select::head_end(ui, behind, r.rect);
             }
             ui.vertical(|ui| {
                 chat_text_bracketed(
@@ -4110,7 +4133,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     let time = header_time(ui, p, hhmm(line.time));
                     let reserve = time.size().x + ui.spacing().item_spacing.x;
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
+                    let behind = select::head_begin(ui);
                     let r = header_names(ui, p, shown_name(line, &name), username.as_deref(), col, reserve, emphasis);
+                    select::head_end(ui, behind, r.rect);
                     // the inspector in the Legacy Viewer; Aurora opens the
                     // profile (a history line's when its sender is known)
                     let avatar = match (logged, own) {
@@ -4132,7 +4157,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         super::profile::request_open_in(ui.ctx(), env.names, avatar);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(time);
+                        let behind = select::head_begin(ui);
+                        let r = ui.label(time);
+                        select::head_end(ui, behind, r.rect);
                     });
                 });
             });
@@ -4381,7 +4408,7 @@ fn list_entry(
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
 fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
@@ -4839,7 +4866,7 @@ pub fn show(
         && actions.iter().any(|a| matches!(a, ConvAction::Close(id) if *id == closed))
     {
         let next = keys::after_close(order, closed);
-        st.select_tab(next);
+        st.select_after_close(next);
         st.reveal = next;
     }
     select_main(st, open);
@@ -4939,7 +4966,7 @@ fn classic_pane(
                             .color(p.muted),
                     );
                 }
-                egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (id, n, moderator) in names {
                             let t = RichText::new(n).size(12.0).color(if moderator { p.violet_light } else { p.ink });
@@ -7620,6 +7647,45 @@ mod tests {
         }
     }
 
+    /// A whisper and a shout keep their sender's colour, an object's the
+    /// Objects colour of Preferences (#6040), as FSChatHistory::appendMessage:
+    /// only the font tells the volume (italic whisper, bold shout).
+    #[test]
+    fn whispers_and_shouts_keep_their_senders_colour() {
+        let p = crate::theme::Theme::default().palette();
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        type Kind = fn(ChatType) -> ChatKind;
+        let senders: [(Kind, u128); 3] = [(ChatKind::Object, 9), (ChatKind::Local, 7), (ChatKind::Own, 0)];
+        for (sender, source) in senders {
+            let line = |volume| crate::world::ChatLine {
+                time: std::time::UNIX_EPOCH,
+                from: "Jane Doe".into(),
+                text: "psst".into(),
+                kind: sender(volume),
+                source: uuid::Uuid::from_u128(source),
+                origin: Origin::Live,
+                blocked: false,
+                beyond_range: false,
+                speaker: Default::default(),
+                private_history: false,
+            };
+            let said = message_color(&line(ChatType::Normal), &p, &world);
+            assert_eq!(said, crate::ui::colors::chat_color(&line(ChatType::Normal), &world));
+            if source == 9 {
+                assert_eq!(said, crate::ui::colors::text(crate::ui::colors::get().chat_objects));
+                assert_ne!(said, p.muted, "not the fixed grey of before");
+            }
+            for volume in [ChatType::Whisper, ChatType::Shout] {
+                let line = line(volume);
+                assert_eq!(message_color(&line, &p, &world), said, "{:?}", line.kind);
+            }
+            let whisper = message_emphasis(sender(ChatType::Whisper), false);
+            assert!(whisper.italics && !whisper.strong);
+            let shout = message_emphasis(sender(ChatType::Shout), false);
+            assert!(shout.strong && !shout.italics);
+        }
+    }
+
     /// The thread's and the nearby cards' body colour of a contact set's
     /// member: a live keyword line takes the keyword colour, the same line
     /// without the keyword the set's, and the keyword line from the history
@@ -8625,8 +8691,11 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        // a drag copies the texts, never the times and names (#5416)
-        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // a drag from the first message's first letter copies its text
+        // alone (#5416); the second one takes the time and name the drag
+        // crosses to reach it, as in Firestorm's transcript
+        assert_eq!(lines[0], "hello there", "{text:?}");
+        assert!(lines[1].starts_with('[') && lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
         // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,

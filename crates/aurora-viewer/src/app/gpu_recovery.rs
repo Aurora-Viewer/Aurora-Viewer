@@ -11,6 +11,7 @@ pub(super) struct WindowPlan {
     pub position: Option<winit::dpi::PhysicalPosition<i32>>,
     /// Automated captures must not steal the user's keyboard focus.
     pub active: bool,
+    pub maximized: bool,
     pub fullscreen: Option<winit::window::Fullscreen>,
 }
 
@@ -18,13 +19,13 @@ impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
-            // Metal needs a visible layer to present its first drawable.
-            // Other platforms keep the unpainted client area hidden.
-            .with_visible(cfg!(target_os = "macos"))
+            // unpainted yet: not to be seen before its first frame
+            // (window_show.rs)
+            .with_visible(false)
             .with_active(plan.active)
             .with_inner_size(plan.size)
             .with_min_inner_size(winit::dpi::LogicalSize::new(800, 560))
-            .with_fullscreen(plan.fullscreen.clone())
+            .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW))
             // none yet at start (it is decoded in the background)
             .with_window_icon(self.window_icon.clone());
         if let Some(position) = plan.position {
@@ -34,6 +35,11 @@ impl App {
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        #[cfg(target_os = "macos")]
+        {
+            crate::window_show::open_unseen(&window, plan.active, plan.maximized);
+            crate::splash::mac::over(&window);
+        }
         Ok(window)
     }
 
@@ -51,10 +57,16 @@ impl App {
         // the cache folder (aurora-render's pipeline_cache.rs)
         aurora_render::pipeline_cache::configure(crate::settings::cache_dir().join("pipelines"), aurora_version::version());
         // AURORA_GPU_START_FAIL=1: as if no card could draw, to see the
-        // message the user gets then (graphics_start.rs); `lost` is read by
-        // the renderer, which gets as far as a real device loss does
-        if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode != "lost") {
-            return Err(aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into()));
+        // message the user gets then (graphics_start.rs); `lacks`, `dozen`
+        // and `dozen-beside`: as if the card lacked a feature Aurora needs,
+        // with its own driver, only through Dozen, or through Dozen beside
+        // another driver; `lost` is read by the renderer, which gets as far
+        // as a real device loss does
+        if let Ok(mode) = std::env::var("AURORA_GPU_START_FAIL")
+            && mode != "lost"
+        {
+            return Err(super::graphics_start::demo_lacks(mode.trim())
+                .unwrap_or_else(|| aurora_render::RenderError::NoAdapter("AURORA_GPU_START_FAIL".into())));
         }
         // the VR runtime only when VR is wanted from the start: `--vr` (the
         // restart the VR button offers) or Preferences › Camera › VR (#2309);
@@ -68,6 +80,8 @@ impl App {
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
         let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        // AURORA_DEMO_CRASH=start-hang: a start that never shows its window
+        crate::crash::demo_start_hang();
         let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
             self.first_graphics_level(info);
             self.photo_render_settings()
@@ -87,6 +101,12 @@ impl App {
     /// recommended settings; the test overrides still win.
     fn first_graphics_level(&mut self, info: &aurora_render::GpuInfo) {
         if !std::mem::take(&mut self.settings.new_profile) {
+            return;
+        }
+        if crate::cli::get().safe {
+            // `--safe` chose the level already (safe_graphics.rs)
+            log::info!("new profile: the safe graphics of --safe kept");
+            self.settings.save();
             return;
         }
         let system_mb = {
@@ -132,6 +152,7 @@ impl App {
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
+        self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -183,6 +204,15 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
     }
 }
 
+/// Until when one more loss closes the viewer ([`loss_step`]'s third): the
+/// oldest loss `history` counts, plus [`LOSS_SPAN`], once it holds two.
+/// Preferences asks before raising the graphics level until then (#6169).
+pub(super) fn close_risk_until(history: &std::collections::VecDeque<Instant>) -> Option<Instant> {
+    (history.len() >= 2)
+        .then(|| history.front().map(|first| *first + LOSS_SPAN))
+        .flatten()
+}
+
 /// Whether a loss at `now` begins a run of losses: none in the last
 /// [`LOSS_SPAN`], as [`loss_step`] counts them (before it notes this one).
 /// The crash report names the state at that loss (`crash::STATE_AT_LOSS`).
@@ -204,6 +234,21 @@ pub(super) fn enabled(setting: bool) -> bool {
 /// then would miss the textures egui sent before.
 pub(super) fn shadow_kept() -> bool {
     forced() != Some(false)
+}
+
+/// What the crash report says of a renderer that did not start again: the
+/// kind of error, never its text.
+fn restart_failure(error: &aurora_render::RenderError) -> crate::crash::RestartFailure {
+    use crate::crash::RestartFailure;
+    use aurora_render::RenderError;
+    match error {
+        RenderError::NoAdapter(_) => RestartFailure::NoAdapter,
+        RenderError::Device(_) => RestartFailure::Device,
+        RenderError::Surface(_) => RestartFailure::Surface,
+        RenderError::DeviceLost => RestartFailure::DeviceLost,
+        RenderError::VideoMemoryFull => RestartFailure::VideoMemoryFull,
+        RenderError::Lacks { .. } => RestartFailure::Lacks,
+    }
 }
 
 /// `AURORA_GPU_RECOVERY`: `1` on, `0` off, whatever the setting.
@@ -278,6 +323,9 @@ impl App {
             return false;
         };
         crate::crash::gpu_recovered(started.elapsed().as_millis(), safe);
+        // a third loss within minutes closes: Preferences asks before the
+        // level goes up until then (`ui::options::preset_choice`)
+        self.options_ui.gpu_close_risk_until = close_risk_until(&self.gpu_losses);
         log::warn!(
             "GPU recovery: new window and renderer in {} ms{}",
             started.elapsed().as_millis(),
@@ -335,7 +383,7 @@ impl App {
     /// its own: the failed start may have left its configured surface to the
     /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
     /// window keeps one swapchain (the reason the recovery opens a new
-    /// window at all). The failed window was never shown, except on macOS.
+    /// window at all). The failed window was never seen.
     /// None when no renderer could be made: the caller closes as before, and
     /// reports the loss (`crash::gpu_lost`; for the VR reopen, when the new
     /// device was lost).
@@ -343,21 +391,25 @@ impl App {
     /// The wait holds the event loop, as the whole recovery does (it made
     /// the new renderer in up to 11 s in the crash reports): on this path
     /// the viewer used to end. Making the recovery wait in the event loop
-    /// instead is noted in TASKS.md.
+    /// instead is noted in the AV plan.
     fn open_renderer_after_loss(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Option<(Arc<Window>, Renderer)> {
         // AURORA_DEMO_GPU_RESTART_FAIL=1: the first start fails as on a
-        // device lost while it starts, with wgpu's panic (docs/TESTING.md)
-        let demo_fail = self.demo && std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").is_some();
+        // device lost while it starts, with wgpu's panic; =all: every start
+        // does, and the recovery gives up (docs/TESTING.md)
+        let demo_fail = std::env::var_os("AURORA_DEMO_GPU_RESTART_FAIL").filter(|_| self.demo);
+        let demo_fail_all = demo_fail.as_deref().is_some_and(|value| value == "all");
+        let demo_fail = demo_fail.is_some();
         for attempt in 1..=RESTART_ATTEMPTS {
             let window = match self.open_window(event_loop, plan) {
                 Ok(w) => w,
                 Err(e) => {
                     log::error!("GPU recovery: cannot create a window: {e}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Window, true);
                     return None;
                 }
             };
             match aurora_render::start_guarded(|| {
-                if demo_fail && attempt == 1 {
+                if demo_fail && (attempt == 1 || demo_fail_all) {
                     panic!(
                         "Failed to get mapped range for buffer created with mapped_at_creation: Buffer with '' label is invalid (AURORA_DEMO_GPU_RESTART_FAIL)"
                     );
@@ -367,17 +419,26 @@ impl App {
                 Ok(Ok(renderer)) => return Some((window, renderer)),
                 Ok(Err(aurora_render::RenderError::DeviceLost)) => {
                     log::error!("GPU recovery: the new device was lost while the renderer started (attempt {attempt})");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::DeviceLost, attempt == RESTART_ATTEMPTS);
                 }
                 Ok(Err(e)) => {
                     log::error!("GPU recovery: no new renderer: {e}");
+                    crate::crash::gpu_restart_failed(restart_failure(&e), true);
                     return None;
                 }
                 Err(panic) => {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
+                    crate::crash::gpu_restart_failed(crate::crash::RestartFailure::Panicked, attempt == RESTART_ATTEMPTS);
                 }
             }
+            // a start that panicked may have no loss on record, and a reopen
+            // without the VR runtime that then succeeds records no recovery
+            crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
+                // the next start begins: until this line the report says
+                // the session ended before it
+                crate::crash::gpu_restart_retried();
             }
         }
         None
@@ -394,6 +455,7 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
+            maximized: old.window.is_maximized(),
             // (borderless again only on a screen the system still
             // describes, screen_info.rs: winit would panic sizing it; a
             // kept screen it no longer describes gives way to the one the
@@ -414,8 +476,14 @@ impl App {
         if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let maximized = old.window.is_maximized();
-        let Gfx { mut renderer, window, .. } = old;
+        // the layout watch is the connection's keyboard, not the window's:
+        // it carries over
+        let Gfx {
+            mut renderer,
+            window,
+            layout_watch,
+            ..
+        } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
         // (#2997: a scene paged out to the disk once took over 10 s here)
@@ -446,7 +514,10 @@ impl App {
             egui_state,
             window,
             shown: false,
-            maximize_on_show: maximized,
+            maximize_on_show: plan.maximized,
+            fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
+            unpresented: None,
+            layout_watch,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session
@@ -473,7 +544,10 @@ mod tests {
         let t = Instant::now();
         let m = |n: u64| Duration::from_secs(n * 60);
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
+        assert_eq!(close_risk_until(&history), None);
         assert_eq!(loss_step(&mut history, t + m(2)), LossStep::RecoverSafe);
+        // one more loss closes until the first is five minutes old
+        assert_eq!(close_risk_until(&history), Some(t + LOSS_SPAN));
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::Close);
         // losses far apart each recover as the first
         let mut history = std::collections::VecDeque::new();

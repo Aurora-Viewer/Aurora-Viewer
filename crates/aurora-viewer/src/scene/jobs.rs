@@ -6,6 +6,9 @@
 //   newview/app_settings/shaders/class1/deferred/materialV.glsl
 //     Copyright (C) 2007-2015, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/llvovolume.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -69,6 +72,123 @@ pub struct PreparedGeom {
     pub pick_faces: Vec<Option<PickFace>>,
 }
 
+/// A joint is one byte in the parallel stream. Keep each box in two
+/// vectors and use their fourth lanes to mark boxes that received a point.
+fn skin_joint_bounds(faces: &[FaceData]) -> Vec<JointBounds> {
+    use glam::Vec4;
+    if !faces.iter().flatten().any(|f| f.skin.is_some()) {
+        return Vec::new();
+    }
+    let mut boxes = [(Vec4::splat(f32::INFINITY), Vec4::splat(f32::NEG_INFINITY)); 256];
+    for f in faces.iter().flatten() {
+        if let Some(skin) = &f.skin {
+            for (v, s) in f.vertices.iter().zip(skin) {
+                let p = Vec3::from_array(v.pos).extend(1.0);
+                for (&joint, &w) in s.joints.iter().zip(&s.weights) {
+                    if w != 0 {
+                        let (lo, hi) = &mut boxes[joint as usize];
+                        // Vec3 takes the second operand on ties and unordered
+                        // comparisons. SSE does too, other SIMD min/max can differ.
+                        if cfg!(target_feature = "sse2") {
+                            *lo = lo.min(p);
+                            *hi = hi.max(p);
+                        } else {
+                            *lo = Vec4::select(lo.cmplt(p), *lo, p);
+                            *hi = Vec4::select(hi.cmpgt(p), *hi, p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    boxes
+        .into_iter()
+        .enumerate()
+        .filter_map(|(joint, (lo, hi))| {
+            (hi.w == 1.0).then_some(JointBounds {
+                joint: joint as u8,
+                min: lo.truncate(),
+                max: hi.truncate(),
+            })
+        })
+        .collect()
+}
+
+/// A cache-friendly triangle order can still jump between distant parts
+/// of both vertex streams, particularly after welding a scattered asset.
+/// Sample 16 short runs so well-ordered clothes pay no full scan or copy.
+fn scattered_indices(indices: &[u16]) -> bool {
+    if indices.len() < 8192 {
+        return false;
+    }
+    let mut jumps = 0;
+    for run in indices.chunks(indices.len().div_ceil(16)) {
+        jumps += run.windows(2).take(64).filter(|p| p[0].abs_diff(p[1]) > 1024).count();
+    }
+    jumps >= 16 * 64 / 4
+}
+
+/// The two-influence shader reads a pair. A pair spread over three or
+/// four slots can use the same path. Preserve the first slot and the
+/// order of every nonzero term, including for motion and picking.
+fn pack_skin_pairs(skin: &mut [SkinVertex]) {
+    for s in skin {
+        let [_, y, z, w] = s.weights;
+        if y == 0 && (z != 0) != (w != 0) {
+            let other = if z != 0 { 2 } else { 3 };
+            s.weights.swap(1, other);
+            s.joints.swap(1, other);
+        }
+    }
+}
+
+/// Number vertices in order of first use. Never change which corner gets
+/// which attributes, the order of the triangles (including blended ones),
+/// or the split vertices along a seam. The body uses vertex-indexed morph
+/// tables, so only uploaded mesh assets are eligible. Return the original
+/// indices for picking when the GPU needs its own numbering.
+fn localize_skin_vertices(face: &mut FaceGeom) -> Option<Vec<u16>> {
+    let FaceGeom { vertices, indices, skin } = face;
+    let skin = skin.as_mut()?;
+    let n = vertices.len();
+    // On small faces both streams are cheap to fetch even when scattered.
+    // At 6,144 vertices they already occupy 216 KiB between them.
+    if !(6144..=65536).contains(&n)
+        || skin.len() != n
+        || !scattered_indices(indices)
+        || indices.iter().copied().max().is_some_and(|i| usize::from(i) >= n)
+    {
+        return None;
+    }
+    // 65535 is a valid vertex, including in the output.
+    let mut remap = vec![u32::MAX; n];
+    let mut ordered = Vec::with_capacity(n);
+    let mut weights = Vec::with_capacity(n);
+    // Two different index streams are needed here. Copy sequentially and
+    // renumber in place, keeping the scatter loop off freshly allocated pages.
+    let original = indices.clone();
+    for index in indices {
+        let i = usize::from(*index);
+        if remap[i] == u32::MAX {
+            remap[i] = ordered.len() as u32;
+            ordered.push(vertices[i]);
+            weights.push(skin[i]);
+        }
+        *index = remap[i] as u16;
+    }
+    if ordered.len() < n {
+        for (i, &id) in remap.iter().enumerate() {
+            if id == u32::MAX {
+                ordered.push(vertices[i]);
+                weights.push(skin[i]);
+            }
+        }
+    }
+    *vertices = ordered;
+    *skin = weights;
+    Some(original)
+}
+
 impl PreparedGeom {
     /// Every face staged was staged in `pool`: false for data of a GPU
     /// device lost since (app/gpu_recovery.rs); faces kept in memory are
@@ -83,51 +203,60 @@ impl PreparedGeom {
     /// `pick`: keep a copy of the triangles for ray picking (not for the
     /// avatar's own body parts).
     pub fn new(faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>) -> Self {
-        let pick_faces = if pick {
-            faces
-                .iter()
-                .map(|f| {
-                    f.as_ref().map(|f| {
-                        PickFace::new(
-                            f.vertices.iter().map(|v| v.pos).collect(),
-                            f.vertices.iter().map(|v| v.uv).collect(),
-                            f.indices.clone(),
-                        )
-                    })
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let mut boxes = std::collections::HashMap::<u8, (Vec3, Vec3)>::new();
-        for f in faces.iter().flatten() {
-            if let Some(skin) = &f.skin {
-                for (v, s) in f.vertices.iter().zip(skin) {
-                    let p = Vec3::from_array(v.pos);
-                    for (&j, &w) in s.joints.iter().zip(&s.weights) {
-                        if w != 0 {
-                            let b = boxes.entry(j).or_insert((p, p));
-                            b.0 = b.0.min(p);
-                            b.1 = b.1.max(p);
-                        }
-                    }
-                }
-            }
-        }
-        let joint_bounds = boxes
-            .into_iter()
-            .map(|(joint, (min, max))| JointBounds { joint, min, max })
-            .collect();
+        Self::prepare(faces, min, max, pick, pool, false)
+    }
+
+    pub(super) fn mesh(faces: Vec<FaceData>, min: Vec3, max: Vec3, pool: Option<&StagingPool>) -> Self {
+        Self::prepare(faces, min, max, true, pool, true)
+    }
+
+    fn prepare(faces: Vec<FaceData>, min: Vec3, max: Vec3, pick: bool, pool: Option<&StagingPool>, mesh: bool) -> Self {
+        let joint_bounds = skin_joint_bounds(&faces);
+        let mut pick_faces = Vec::with_capacity(if pick { faces.len() } else { 0 });
         let faces = faces
             .into_iter()
             .map(|f| {
-                let f = f?;
-                Some(
-                    match pool.and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices)) {
-                        Some(staged) => FaceUpload::Staged(staged),
-                        None => FaceUpload::Memory(f),
-                    },
-                )
+                let Some(mut f) = f else {
+                    if pick {
+                        pick_faces.push(None);
+                    }
+                    return None;
+                };
+                // Picking, diagnostics and joint reductions keep their
+                // original inputs. Only the GPU copy uses the new numbering.
+                let pick_vertices = pick.then(|| {
+                    (
+                        f.vertices.iter().map(|v| v.pos).collect(),
+                        f.vertices.iter().map(|v| v.uv).collect(),
+                    )
+                });
+                let mut original = None;
+                if mesh && let Some(skin) = &mut f.skin {
+                    pack_skin_pairs(skin);
+                    if legacy_triangle_order() {
+                        original = localize_skin_vertices(&mut f);
+                    }
+                }
+                // After the final save no frames can return staging
+                // chunks. Avoid a separate timeout per remaining face.
+                // Keep the normal backpressure until finish_for_exit.
+                let staged = pool
+                    .filter(|_| !mesh_pool_closing())
+                    .and_then(|pool| StagedMesh::new(pool, &f.vertices, f.skin.as_deref(), &f.indices));
+                if let Some((positions, uvs)) = pick_vertices {
+                    // Only a deferred upload with the same numbering still
+                    // needs this index buffer. Staging has already copied it.
+                    let indices = match original {
+                        Some(indices) => indices,
+                        None if staged.is_some() => std::mem::take(&mut f.indices),
+                        None => f.indices.clone(),
+                    };
+                    pick_faces.push(Some(PickFace::new(positions, uvs, indices)));
+                }
+                Some(match staged {
+                    Some(staged) => FaceUpload::Staged(staged),
+                    None => FaceUpload::Memory(f),
+                })
             })
             .collect();
         PreparedGeom {
@@ -187,6 +316,8 @@ pub enum JobResult {
     },
     TextureFailed {
         id: Uuid,
+        /// A failed retry records the source before the frame gets the result.
+        rejection: Option<super::textures::RejectedSource>,
     },
     /// A derived normal, fully prepared and staged on the worker. Its slot
     /// stays stable across progressive updates; epoch rejects old source jobs.
@@ -207,6 +338,12 @@ pub enum JobResult {
         complete: bool,
         /// The transcoded cache says BC7 would harm this texture.
         keep_rgba: bool,
+    },
+    /// The guarded read skipped a BC7 level already on the GPU and
+    /// found no JPEG. The renderer may have been reset in the meantime.
+    TextureCacheResident {
+        id: Uuid,
+        discard: u8,
     },
     /// A texture read back from the transcoded disk cache
     /// (`texture_cache.rs`), staged as a decode job would have: `texture`
@@ -234,6 +371,14 @@ pub enum JobResult {
     },
     /// Work whose result was delivered through another channel.
     Done,
+}
+
+/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
+/// below normal priority, and off the cores kept for the frame
+/// (sys_probe/cores.rs).
+pub(crate) fn background_pool_thread() {
+    below_normal_priority();
+    crate::sys_probe::cores::register_background_thread();
 }
 
 /// Background jobs give way to the frame: while decodes keep every core
@@ -281,10 +426,14 @@ impl JobResult {
         (area, grid_area): (f32, f32),
         pool: Option<&StagingPool>,
     ) -> Self {
-        let pick = !matches!(key, GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. });
+        let geom = match key {
+            GeomKey::Mesh { .. } => PreparedGeom::mesh(faces, min, max, pool),
+            GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => PreparedGeom::new(faces, min, max, false, pool),
+            _ => PreparedGeom::new(faces, min, max, true, pool),
+        };
         JobResult::Geometry {
             key,
-            geom: PreparedGeom::new(faces, min, max, pick, pool),
+            geom,
             area,
             grid_area,
         }
@@ -326,6 +475,12 @@ pub struct Jobs {
     /// (the parallel loops of frame_par.rs): a frame never waits behind a
     /// JPEG 2000 decode or a disk read.
     pool: Arc<rayon::ThreadPool>,
+    /// Free slots for queued and running picking hierarchies. Shared by
+    /// support and hover rays, including every clone of this pool.
+    pub(super) pick_slots: Arc<AtomicUsize>,
+    /// With just one worker a batch of disk writes would still stop every
+    /// decode. In that case alone give kept batches their own thread.
+    save_pool: Arc<rayon::ThreadPool>,
     /// What the main thread hands over to be freed (`discard`).
     trash: Sender<Box<dyn Send>>,
     /// Every job queued or running, any kind, a batch's dispatcher included:
@@ -434,23 +589,29 @@ fn start_trash_thread() -> Sender<Box<dyn Send>> {
 
 impl Jobs {
     pub fn new() -> (Jobs, Receiver<JobResult>) {
-        let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        Self::with_parallelism(threads)
+    }
+
+    fn with_parallelism(threads: usize) -> (Jobs, Receiver<JobResult>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
-        // with this pool's idle threads: each thread tells it where the pool
-        // counts its jobs)
-        let counted = in_flight.clone();
+        let closing = Arc::new(AtomicBool::new(false));
+        let mesh_pool = MeshPool {
+            in_flight: in_flight.clone(),
+            closing: closing.clone(),
+        };
+        let fallback = mesh_pool.clone();
         // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
         // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
+        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                below_normal_priority();
-                aurora_assets::j2k::pool_thread(counted.clone());
+                background_pool_thread();
+                MESH_POOL.set(Some(mesh_pool.clone()));
             })
             .panic_handler(job_stopped)
             .build()
@@ -461,19 +622,36 @@ impl Jobs {
                 Arc::new(
                     rayon::ThreadPoolBuilder::new()
                         .num_threads(1)
+                        .start_handler(move |_| MESH_POOL.set(Some(fallback.clone())))
                         .panic_handler(job_stopped)
                         .build()
                         .expect("one-thread pool"),
                 )
             });
+        let save_pool = if pool.current_num_threads() == 1 {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .thread_name(|_| "aurora-saves".into())
+                .start_handler(|_| background_pool_thread())
+                .panic_handler(job_stopped)
+                .build()
+                .map(Arc::new)
+                .unwrap_or_else(|_| pool.clone())
+        } else {
+            pool.clone()
+        };
         (
             Jobs {
                 tx,
                 in_flight,
+                // Leave at least half the workers available for assets on
+                // a burst of new faces. Even a one-worker pool can progress.
+                pick_slots: Arc::new(AtomicUsize::new((pool.current_num_threads() / 2).max(1))),
                 pool,
+                save_pool,
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),
-                closing: Arc::new(AtomicBool::new(false)),
+                closing,
                 frames_over: Arc::new(AtomicBool::new(false)),
             },
             rx,
@@ -491,6 +669,20 @@ impl Jobs {
     /// for a result. `in_flight` is given back either way.
     pub fn spawn_or(&self, f: impl FnOnce() -> JobResult + Send + 'static, failed: impl FnOnce() -> JobResult + Send + 'static) {
         self.spawn_job(f, failed, false);
+    }
+
+    pub(super) fn workers(&self) -> usize {
+        self.pool.current_num_threads()
+    }
+
+    /// Optional work also yields to jobs without a result (including
+    /// picking), which `pending` does not count.
+    pub(super) fn idle_workers(&self) -> usize {
+        if self.busy.load(Ordering::Acquire) == 0 && !self.frames_over.load(Ordering::Relaxed) {
+            self.workers()
+        } else {
+            0
+        }
     }
 
     /// The result jobs that write to the disk cache, or remove from it: run
@@ -594,7 +786,8 @@ impl Jobs {
         // dropped its own `f`, which can hold the staging memory; each item
         // is counted before it is queued, so the count never falls to zero
         // in between)
-        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+        let pool = if kept { &self.save_pool } else { &self.pool };
+        pool.spawn(counted(Busy::new(&self.busy), move || {
             for item in items {
                 let (f, tx, n, closing) = (f.clone(), tx.clone(), n.clone(), closing.clone());
                 // (on a pool thread: queued in this pool)
@@ -718,10 +911,14 @@ impl<T: Send + 'static> Trash<T> {
 
 /// Classify texture alpha: fully opaque, binary (mask) or smooth (blend).
 pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
+    classify_texture_alpha(rgba, true).0
+}
+
+#[cfg(test)]
+fn reference_texture_alpha(rgba: &[u8]) -> (AlphaKind, bool) {
     let mut transparent = 0usize;
     let mut partial = 0usize;
     let mut i = 3;
-    let mut n = 0usize;
     while i < rgba.len() {
         let a = rgba[i];
         if a < 250 {
@@ -730,15 +927,57 @@ pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
                 partial += 1;
             }
         }
-        n += 1;
         i += 4;
     }
-    if transparent == 0 || n == 0 {
+    let alpha = if transparent == 0 {
         AlphaKind::Opaque
-    } else if partial * 20 < transparent.max(1) && partial * 50 < n {
+    } else if partial * 20 < transparent && partial * 50 < rgba.len() / 4 {
         AlphaKind::Mask
     } else {
         AlphaKind::Blend
+    };
+    let keep = alpha != AlphaKind::Opaque || rgba.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 255);
+    (alpha, keep)
+}
+
+/// Return the render class and whether BC7 must encode alpha. An alpha of
+/// 250..=254 is classed opaque, but a Mask material with cutoff 255 still
+/// discards it (#2276). Firestorm's LLVolumeGeometryManager::registerFace
+/// (indra/newview/llvovolume.cpp) divides the material cutoff by 255.
+/// The RGB encoder cannot preserve that distinction. Track it in the same pass.
+pub(super) fn classify_texture_alpha(rgba: &[u8], alpha_channel: bool) -> (AlphaKind, bool) {
+    if !alpha_channel {
+        return (AlphaKind::Opaque, false);
+    }
+    let pixels = rgba.as_chunks::<4>().0;
+    let mut transparent = 0usize;
+    let mut partial = 0usize;
+    let mut alpha_and = 255u32;
+    let blend_at = pixels.len().div_ceil(50);
+    // Keep counters in 32-bit lanes and only check for early exit between blocks.
+    for block in pixels.chunks(4096) {
+        let mut block_transparent = 0u32;
+        let mut block_partial = 0u32;
+        for pixel in block {
+            // Load whole RGBA words so the compiler can vectorize across pixels.
+            let a = u32::from_le_bytes(*pixel) >> 24;
+            block_transparent += u32::from(a < 250);
+            block_partial += u32::from((13..243).contains(&a));
+            alpha_and &= a;
+        }
+        transparent += block_transparent as usize;
+        partial += block_partial as usize;
+        // Once at least 2% of the whole image is partial, it cannot be a mask.
+        if partial >= blend_at {
+            return (AlphaKind::Blend, true);
+        }
+    }
+    if transparent == 0 {
+        (AlphaKind::Opaque, alpha_and != 255)
+    } else if partial * 20 < transparent {
+        (AlphaKind::Mask, true)
+    } else {
+        (AlphaKind::Blend, true)
     }
 }
 
@@ -816,8 +1055,8 @@ pub fn foliage_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<(Vec<u8>, u32, u32)
     aurora_render::bc7::decode_level(data, w, h).map(|px| (px, w, h))
 }
 
-/// Expand 1-4 component pixels to RGBA8.
-pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+#[cfg(test)]
+fn reference_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
     let c = components.max(1) as usize;
     let mut out = Vec::with_capacity(pixels * 4);
     for p in 0..pixels {
@@ -832,6 +1071,37 @@ pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
         out.extend_from_slice(&px);
     }
     out
+}
+
+/// Expand 1-4 component pixels to RGBA8.
+pub fn to_rgba(components: u8, data: &[u8], pixels: usize) -> Vec<u8> {
+    // Match the format once, then write whole RGBA pixels. Flattening
+    // the arrays reuses the allocation. A missing pixel stays grey.
+    const MISSING: [u8; 4] = [128, 128, 128, 255];
+    let mut out: Vec<[u8; 4]> = match components {
+        0 | 1 => data.iter().take(pixels).map(|&l| [l, l, l, 255]).collect(),
+        2 => data.as_chunks::<2>().0.iter().take(pixels).map(|&[l, a]| [l, l, l, a]).collect(),
+        3 => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .take(pixels)
+            .map(|&[r, g, b]| [r, g, b, 255])
+            .collect(),
+        4 => data.as_chunks::<4>().0.iter().take(pixels).copied().collect(),
+        // Keep the first four channels even for a short final pixel.
+        n => data
+            .chunks(usize::from(n))
+            .take(pixels)
+            .map(|p| p.first_chunk::<4>().copied().unwrap_or(MISSING))
+            .collect(),
+    };
+    if out.len() < pixels {
+        // A truncated last pixel should not double a large allocation.
+        out.reserve_exact(pixels - out.len());
+        out.resize(pixels, MISSING);
+    }
+    out.into_flattened()
 }
 
 /// Convert prim/sculpt volume faces into GPU vertex data.
@@ -890,88 +1160,240 @@ pub fn mesh_to_faces(
     xform: Option<glam::Mat4>,
     joint_map: Option<&[u8]>,
 ) -> (Vec<FaceData>, Vec3, Vec3) {
+    serial_faces(faces, xform, joint_map, None)
+}
+
+fn serial_faces(
+    faces: &[aurora_assets::MeshFace],
+    xform: Option<glam::Mat4>,
+    joint_map: Option<&[u8]>,
+    cache: Option<&super::tangent_cache::ForLevel>,
+) -> (Vec<FaceData>, Vec3, Vec3) {
     let mut min = Vec3::splat(f32::MAX);
     let mut max = Vec3::splat(f32::MIN);
     let normal_m = xform.map(|m| glam::Mat3::from_mat4(m).inverse().transpose());
     let out = faces
         .iter()
         .map(|f| {
-            if f.positions.is_empty() || f.indices.len() < 3 || f.positions.len() > 65536 {
-                return None;
-            }
-            let mut verts: Vec<Vertex> = f
-                .positions
-                .iter()
-                .enumerate()
-                .map(|(i, p)| {
-                    let mut v = Vec3::from_array(*p);
-                    let mut n = f.normals.get(i).map(|n| Vec3::from_array(*n)).unwrap_or(Vec3::Z);
-                    if let (Some(m), Some(nm)) = (xform, normal_m) {
-                        v = m.transform_point3(v);
-                        n = nm * n;
-                    }
-                    let n = n.normalize_or(Vec3::Z);
-                    min = min.min(v);
-                    max = max.max(v);
-                    let uv = f.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
-                    Vertex::new(v.to_array(), n.to_array(), uv)
-                })
-                .collect();
-            let mut indices = f.indices.clone();
-            // (the vertex each one comes from, when the tangents split some)
-            let mut sources: Option<Vec<u16>> = None;
-            let scale = Vec3::from_array(f.normalized_scale.unwrap_or([1.0; 3]));
-            if let Some(mut corners) = super::tangents::mesh_corner_tangents(&f.positions, &f.normals, &f.uvs, &f.indices, scale) {
-                if let Some(m) = xform {
-                    // a rigged face's tangents go through the bind shape like
-                    // its positions, as the Legacy Viewer's skinning moves them
-                    // (avatarSkinV.glsl matrices, materialV.glsl)
-                    for (t, _) in &mut corners {
-                        *t = m.transform_vector3(Vec3::from_array(*t)).normalize_or(Vec3::X).to_array();
-                    }
-                }
-                match super::tangents::weld(&verts, &f.indices, &corners) {
-                    Some(welded) => {
-                        verts = welded.vertices;
-                        indices = welded.indices;
-                        sources = Some(welded.sources);
-                    }
-                    None => super::tangents::pack_volume_tangents(&mut verts, &f.indices),
-                }
-            }
-            if legacy_triangle_order() {
-                aurora_assets::legacy_triangle_order(&mut indices, verts.len());
-            }
-            let skin: Option<Vec<SkinVertex>> = match joint_map {
-                Some(map) if !map.is_empty() && f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len() => Some(
-                    f.joints
-                        .iter()
-                        .zip(f.weights.iter())
-                        .map(|(j, w)| {
-                            let mut sv = SkinVertex::default();
-                            for k in 0..4 {
-                                // LLSkinningUtil::getPerVertexSkinMatrix:
-                                // clamp in the mesh's palette before remapping.
-                                sv.joints[k] = map[(j[k] as usize).min(map.len() - 1)];
-                                sv.weights[k] = aurora_render::pack_skin_weight(w[k]);
-                            }
-                            sv
-                        })
-                        .collect(),
-                ),
-                _ => None,
-            };
-            let skin = match (skin, &sources) {
-                (Some(skin), Some(sources)) => Some(sources.iter().map(|&s| skin[s as usize]).collect()),
-                (skin, _) => skin,
-            };
-            Some(FaceGeom {
-                vertices: verts,
-                indices,
-                skin,
-            })
+            let verts = mesh_vertices(f, xform, normal_m, &mut min, &mut max)?;
+            Some(finish_face(f, verts, xform, joint_map, cache))
         })
         .collect();
+    if min.x > max.x {
+        min = Vec3::splat(-0.5);
+        max = Vec3::splat(0.5);
+    }
+    (out, min, max)
+}
+
+fn mesh_vertices(
+    f: &aurora_assets::MeshFace,
+    xform: Option<glam::Mat4>,
+    normal_m: Option<glam::Mat3>,
+    min: &mut Vec3,
+    max: &mut Vec3,
+) -> Option<Vec<Vertex>> {
+    if f.positions.is_empty() || f.indices.len() < 3 || f.positions.len() > 65536 {
+        return None;
+    }
+    let verts: Vec<Vertex> = f
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut v = Vec3::from_array(*p);
+            let mut n = f.normals.get(i).map(|n| Vec3::from_array(*n)).unwrap_or(Vec3::Z);
+            if let (Some(m), Some(nm)) = (xform, normal_m) {
+                v = m.transform_point3(v);
+                n = nm * n;
+            }
+            let n = n.normalize_or(Vec3::Z);
+            *min = min.min(v);
+            *max = max.max(v);
+            let uv = f.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+            Vertex::new(v.to_array(), n.to_array(), uv)
+        })
+        .collect();
+
+    Some(verts)
+}
+
+pub(super) fn order_mesh(indices: &mut [u16], count: usize) {
+    if legacy_triangle_order() {
+        aurora_assets::legacy_triangle_order(indices, count);
+    }
+}
+
+fn finish_face(
+    f: &aurora_assets::MeshFace,
+    mut verts: Vec<Vertex>,
+    xform: Option<glam::Mat4>,
+    joint_map: Option<&[u8]>,
+    cache: Option<&super::tangent_cache::ForLevel>,
+) -> FaceGeom {
+    let welded = match cache {
+        Some(store) => store.weld(f, &mut verts, xform),
+        None => super::tangents::generate(f, &mut verts, xform).map(super::tangent_cache::ordered),
+    };
+    let (indices, sources) = if let Some(welded) = welded {
+        verts = welded.vertices;
+        (welded.indices, Some(welded.sources))
+    } else {
+        let mut indices = f.indices.clone();
+        order_mesh(&mut indices, verts.len());
+        (indices, None)
+    };
+    let skin: Option<Vec<SkinVertex>> = match joint_map {
+        Some(map) if !map.is_empty() && f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len() => Some(
+            f.joints
+                .iter()
+                .zip(f.weights.iter())
+                .map(|(j, w)| {
+                    let mut sv = SkinVertex::default();
+                    for k in 0..4 {
+                        // LLSkinningUtil::getPerVertexSkinMatrix:
+                        // clamp in the mesh's palette before remapping.
+                        sv.joints[k] = map[(j[k] as usize).min(map.len() - 1)];
+                        sv.weights[k] = aurora_render::pack_skin_weight(w[k]);
+                    }
+                    sv
+                })
+                .collect(),
+        ),
+        // All the faces of a rigged mesh share the SKINNED flag. A face
+        // with no Weights field must never read a recycled vertex stream.
+        // Match unpack_weights' default for a missing vertex.
+        Some(map) if !map.is_empty() => Some(vec![
+            SkinVertex {
+                joints: [map[0]; 4],
+                weights: [u16::MAX, 0, 0, 0],
+            };
+            f.positions.len()
+        ]),
+        _ => None,
+    };
+    let skin = match (skin, &sources) {
+        (Some(skin), Some(sources)) => Some(sources.iter().map(|&s| skin[s as usize]).collect()),
+        (skin, _) => skin,
+    };
+
+    FaceGeom {
+        vertices: verts,
+        indices,
+        skin,
+    }
+}
+
+#[derive(Clone, Default)]
+struct MeshPool {
+    /// Estimate of worker demand, excluding helpers already lent to a decoder.
+    in_flight: Arc<AtomicUsize>,
+    closing: Arc<AtomicBool>,
+}
+
+thread_local! {
+    static MESH_POOL: std::cell::RefCell<Option<MeshPool>> = const { std::cell::RefCell::new(None) };
+}
+
+fn mesh_pool_closing() -> bool {
+    MESH_POOL.with_borrow(|p| p.as_ref().is_some_and(|p| p.closing.load(Ordering::Relaxed)))
+}
+
+fn mesh_helpers(faces: &[aurora_assets::MeshFace]) -> usize {
+    if faces.len() < 2 {
+        return 0;
+    }
+    let Some(jobs) = MESH_POOL.with_borrow(|p| p.as_ref().map(|p| p.in_flight.load(Ordering::Relaxed))) else {
+        return 0;
+    };
+    let idle = rayon::current_num_threads().saturating_sub(jobs.max(1));
+    mesh_helper_limit(faces, idle)
+}
+
+/// Bound the extra MikkTSpace scratch space per mesh, even when the
+/// asset contains several very large material faces.
+fn mesh_helper_limit(faces: &[aurora_assets::MeshFace], idle: usize) -> usize {
+    const DENSE: usize = 2048;
+    const LARGE: usize = 65536;
+    if idle == 0 || faces.iter().map(|f| f.positions.len()).sum::<usize>() > 131072 {
+        return 0;
+    }
+    let dense = faces
+        .iter()
+        .filter(|f| {
+            let n = f.positions.len();
+            f.indices.len() >= 3 * DENSE && (1..=65536).contains(&n) && f.normals.len() == n && f.uvs.len() == n
+        })
+        .count();
+    // At most one extra MikkTSpace table for the largest meshes,
+    // and never two tables for faces above 65,536 triangles.
+    let cap = if faces.iter().map(|f| f.indices.len()).sum::<usize>() <= 3 * LARGE {
+        3
+    } else if faces.iter().filter(|f| f.indices.len() > 3 * LARGE).count() <= 1 {
+        1
+    } else {
+        0
+    };
+    idle.min(cap).min(dense.saturating_sub(1))
+}
+
+/// The owner can always finish the whole queue. Late helpers see it empty.
+/// Never wait in a Rayon join on this pool, which could nest other asset
+/// jobs on this thread's stack (#1689).
+pub(super) fn mesh_job_faces(
+    faces: Vec<aurora_assets::MeshFace>,
+    xform: Option<glam::Mat4>,
+    joint_map: Option<Vec<u8>>,
+    cache: Option<super::tangent_cache::ForLevel>,
+) -> (Vec<FaceData>, Vec3, Vec3) {
+    let helpers = if xform.is_some() { mesh_helpers(&faces) } else { 0 };
+    if helpers == 0 {
+        return serial_faces(&faces, xform, joint_map.as_deref(), cache.as_ref());
+    }
+
+    let mut min = Vec3::splat(f32::MAX);
+    let mut max = Vec3::splat(f32::MIN);
+    let normal_m = xform.map(|m| glam::Mat3::from_mat4(m).inverse().transpose());
+    let mut out: Vec<FaceData> = (0..faces.len()).map(|_| None).collect();
+    // Reduce positions in the original order, including ties and NaNs.
+    let mut work: Vec<_> = faces
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, f)| {
+            let verts = mesh_vertices(&f, xform, normal_m, &mut min, &mut max)?;
+            Some((i, f, verts))
+        })
+        .collect();
+    // Start the large faces first. The output order is still by face slot.
+    work.sort_unstable_by_key(|(_, f, _)| std::cmp::Reverse(f.indices.len()));
+    let (submit, tasks) = crossbeam_channel::bounded(work.len());
+    let (send, results) = crossbeam_channel::bounded(work.len());
+    for (i, f, v) in work {
+        submit.send((i, f, v, send.clone())).expect("mesh queue open");
+    }
+    drop((submit, send));
+    let run = move || {
+        for (i, f, v, reply) in &tasks {
+            let face = std::panic::catch_unwind(|| finish_face(&f, v, xform, joint_map.as_deref(), cache.as_ref()));
+            let _ = reply.send((i, face));
+        }
+    };
+    for _ in 0..helpers {
+        rayon::spawn(run.clone());
+    }
+    run();
+    // Only the tasks themselves hold senders. A helper still waiting for a
+    // worker holds no result open and no reference to a mesh after the drain.
+    let mut failure = None;
+    for (i, result) in results {
+        match result {
+            Ok(face) => out[i] = Some(face),
+            Err(panic) => failure = Some(panic),
+        }
+    }
+    if let Some(panic) = failure {
+        std::panic::resume_unwind(panic);
+    }
     if min.x > max.x {
         min = Vec3::splat(-0.5);
         max = Vec3::splat(0.5);
@@ -982,6 +1404,363 @@ pub fn mesh_to_faces(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packing_skin_pairs_keeps_the_order_of_every_nonzero_weight() {
+        for mask in 0u8..16 {
+            let mut s = SkinVertex {
+                joints: [3, 5, 7, 11],
+                weights: std::array::from_fn(|i| if mask & (1 << i) == 0 { 0 } else { 100 + i as u16 }),
+            };
+            let pairs = |s: SkinVertex| s.joints.into_iter().zip(s.weights).filter(|(_, w)| *w != 0).collect::<Vec<_>>();
+            let before = s;
+            pack_skin_pairs(std::slice::from_mut(&mut s));
+            assert_eq!(s.joints[0], before.joints[0]);
+            assert_eq!(s.weights[0], before.weights[0]);
+            assert_eq!(pairs(s), pairs(before));
+            if (mask >> 1).count_ones() == 1 {
+                assert_eq!(&s.weights[2..], &[0, 0]);
+            }
+        }
+    }
+
+    #[test]
+    fn deferred_upload_and_pick_keep_their_indices_and_face_slots() {
+        let face = FaceGeom {
+            vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+                .into_iter()
+                .map(|[x, y]| Vertex::new([x, y, 0.0], [0.0, 0.0, 1.0], [y, x]))
+                .collect(),
+            indices: vec![2, 0, 1],
+            skin: None,
+        };
+        let prepared = PreparedGeom::mesh(vec![None, Some(face), None], Vec3::ZERO, Vec3::ONE, None);
+        let [None, Some(pick), None] = prepared.pick_faces.as_slice() else {
+            panic!("pick slots changed")
+        };
+        let [None, Some(FaceUpload::Memory(gpu)), None] = prepared.faces.as_slice() else {
+            panic!("upload slots changed")
+        };
+        assert_eq!(gpu.indices, [2, 0, 1]);
+        assert_eq!(pick.indices, gpu.indices);
+        for &i in &pick.indices {
+            let i = usize::from(i);
+            assert_eq!(pick.positions[i], gpu.vertices[i].pos);
+            assert_eq!(pick.uvs[i], gpu.vertices[i].uv);
+        }
+        // The two-sided collision trace must also hit from below.
+        let accel = pick.accel.get_or_build(&pick.positions, &pick.indices);
+        let origin = Vec3::new(0.25, 0.5, -1.0);
+        let (hit, tri) = accel
+            .nearest_hit(&pick.positions, &pick.indices, origin, Vec3::Z, true, f32::INFINITY)
+            .unwrap();
+        assert_eq!(tri, [2, 0, 1]);
+        assert_eq!((hit.t, hit.u, hit.v), (1.0, 0.25, 0.25));
+    }
+
+    #[test]
+    fn dense_skin_fetch_keeps_every_corner_and_the_original_pick_indices() {
+        let vertex = |i: u16| Vertex {
+            pos: [f32::from(i), -0.0, -1.0],
+            normal: [0, 0, 127, i as i8],
+            uv: [0.25, f32::from(i) / 65535.0],
+        };
+        let skin = |i: u16| SkinVertex {
+            joints: [i as u8, 0, 1, 2],
+            weights: [i, u16::MAX - i, 0, 0],
+        };
+        let mut order: Vec<_> = (0..=u16::MAX).map(|i| i.wrapping_mul(19321)).collect();
+        order.extend([0, u16::MAX]);
+        assert!(scattered_indices(&order));
+        let face = FaceGeom {
+            vertices: (0..=u16::MAX).map(vertex).collect(),
+            skin: Some((0..=u16::MAX).map(skin).collect()),
+            indices: order.clone(),
+        };
+        let prepared = PreparedGeom::mesh(vec![Some(face)], Vec3::ZERO, Vec3::ONE, None);
+        let pick = prepared.pick_faces[0].as_ref().unwrap();
+        assert_eq!(pick.indices, order);
+        let Some(FaceUpload::Memory(gpu)) = &prepared.faces[0] else {
+            panic!("no face")
+        };
+        assert_eq!(gpu.vertices.len(), 65536);
+        assert_eq!(gpu.indices.len(), order.len());
+        if legacy_triangle_order() {
+            assert_eq!(gpu.indices[65535], u16::MAX);
+            assert!(!scattered_indices(&gpu.indices));
+        } else {
+            assert_eq!(gpu.indices, order);
+        }
+        for (&old, &new) in order.iter().zip(&gpu.indices) {
+            let v = gpu.vertices[usize::from(new)];
+            let s = gpu.skin.as_ref().unwrap()[usize::from(new)];
+            assert_eq!(pick.positions[usize::from(old)].map(f32::to_bits), v.pos.map(f32::to_bits));
+            assert_eq!(pick.uvs[usize::from(old)], v.uv);
+            assert_eq!(v.pos.map(f32::to_bits), vertex(old).pos.map(f32::to_bits));
+            assert_eq!(v.normal, vertex(old).normal);
+            assert_eq!(v.uv, vertex(old).uv);
+            assert_eq!(s.joints, skin(old).joints);
+            assert_eq!(s.weights, skin(old).weights);
+        }
+    }
+
+    #[test]
+    fn skin_fetch_keeps_unused_vertices_and_never_partly_remaps_a_bad_face() {
+        let mut face = FaceGeom {
+            vertices: (0..6144)
+                .map(|i| Vertex {
+                    pos: [i as f32; 3],
+                    ..Default::default()
+                })
+                .collect(),
+            skin: Some(vec![SkinVertex::default(); 6144]),
+            indices: [6000, 1, 4000].repeat(3000),
+        };
+        face.indices.push(6144);
+        let before = face.indices.clone();
+        assert!(localize_skin_vertices(&mut face).is_none());
+        assert_eq!(face.indices, before);
+        face.indices.pop();
+        assert_eq!(localize_skin_vertices(&mut face).unwrap(), &before[..before.len() - 1]);
+        assert_eq!(face.indices, [0, 1, 2].repeat(3000));
+        assert_eq!(face.vertices.len(), 6144);
+        assert_eq!(face.vertices[0].pos, [6000.0; 3]);
+        assert_eq!(face.vertices[3].pos, [0.0; 3]);
+        assert_eq!(face.vertices[6143].pos, [6143.0; 3]);
+    }
+
+    #[test]
+    fn body_and_morph_uploads_keep_the_vertex_numbers_of_the_morph_bank() {
+        let indices = [6000, 1, 4000].repeat(3000);
+        assert!(scattered_indices(&indices));
+        let skin = SkinVertex {
+            joints: [3, 5, 7, 11],
+            weights: [32768, 0, 32767, 0],
+        };
+        for key in [GeomKey::AvatarPart(1), GeomKey::AvatarMorph { part: 1, weights: 72 }] {
+            let face = FaceGeom {
+                vertices: (0..6144)
+                    .map(|i| Vertex {
+                        pos: [i as f32; 3],
+                        ..Default::default()
+                    })
+                    .collect(),
+                indices: indices.clone(),
+                skin: Some(vec![skin; 6144]),
+            };
+            let data = (vec![Some(face)], Vec3::ZERO, Vec3::ONE);
+            let JobResult::Geometry { geom, .. } = JobResult::geometry(key, data, (1.0, 0.0), None) else {
+                panic!("body upload missing")
+            };
+            assert!(geom.pick_faces.is_empty());
+            let Some(FaceUpload::Memory(gpu)) = &geom.faces[0] else {
+                panic!("body face missing")
+            };
+            assert_eq!(gpu.indices, indices);
+            assert!(gpu.vertices.iter().enumerate().all(|(i, v)| v.pos == [i as f32; 3]));
+            assert!(
+                gpu.skin
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .all(|s| s.joints == skin.joints && s.weights == skin.weights)
+            );
+        }
+    }
+
+    #[test]
+    fn joint_boxes_keep_vertex_order_on_ties_and_nan() {
+        let positions = [
+            [-0.0, 0.0, f32::NAN],
+            [0.0, -0.0, f32::INFINITY],
+            [-0.0, 0.0, f32::NEG_INFINITY],
+            [0.0, -0.0, f32::NAN],
+        ];
+        for n in 1..=positions.len() {
+            let face = FaceGeom {
+                vertices: positions[..n].iter().map(|&pos| Vertex { pos, ..Vertex::default() }).collect(),
+                indices: Vec::new(),
+                skin: Some(vec![
+                    SkinVertex {
+                        joints: [0, 1, 255, 1],
+                        weights: [0, 0, 1, 0]
+                    };
+                    n
+                ]),
+            };
+            let bounds = skin_joint_bounds(&[Some(face)]);
+            let p = Vec3::from_array(positions[0]);
+            let (lo, hi) = positions[..n]
+                .iter()
+                .copied()
+                .map(Vec3::from_array)
+                .fold((p, p), |(lo, hi), p| (lo.min(p), hi.max(p)));
+            let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+            assert_eq!(bounds.len(), 1);
+            assert_eq!(bounds[0].joint, 255);
+            assert_eq!(bits(bounds[0].min), bits(lo));
+            assert_eq!(bits(bounds[0].max), bits(hi));
+        }
+    }
+
+    #[test]
+    fn joint_boxes_cover_every_weighted_byte_across_faces() {
+        let face = |positions: &[[f32; 3]], skin| {
+            Some(FaceGeom {
+                vertices: positions.iter().map(|&p| Vertex::new(p, [0.0, 0.0, 1.0], [0.0; 2])).collect(),
+                indices: Vec::new(),
+                skin,
+            })
+        };
+        let rigid = face(&[[90.0; 3]], None);
+        assert!(skin_joint_bounds(&[None, rigid]).is_empty());
+        let positions: Vec<_> = (0..=u8::MAX).map(|j| [f32::from(j); 3]).collect();
+        let influences = (0..=u8::MAX)
+            .map(|j| SkinVertex {
+                joints: [j, 0, 255, j],
+                weights: [1, 0, 0, 65534],
+            })
+            .collect();
+        let split = SkinVertex {
+            joints: [0, 255, 254, 1],
+            weights: [0, 1, 0, 65534],
+        };
+        let bounds = skin_joint_bounds(&[
+            face(&positions, Some(influences)),
+            None,
+            face(&[[-2.0, 3.0, 0.0]], Some(vec![split])),
+        ]);
+        assert_eq!(bounds.len(), 256);
+        for b in bounds {
+            let p = Vec3::splat(f32::from(b.joint));
+            let (lo, hi) = if matches!(b.joint, 1 | 255) {
+                let s = Vec3::new(-2.0, 3.0, 0.0);
+                (p.min(s), p.max(s))
+            } else {
+                (p, p)
+            };
+            assert_eq!(b.min, lo);
+            assert_eq!(b.max, hi);
+        }
+    }
+
+    #[test]
+    fn dense_faces_only_share_spare_capacity_within_the_mesh_limits() {
+        let face = |vertices: usize, triangles: usize| aurora_assets::MeshFace {
+            positions: vec![[0.0; 3]; vertices],
+            normals: vec![[0.0; 3]; vertices],
+            uvs: vec![[0.0; 2]; vertices],
+            indices: vec![0; 3 * triangles],
+            ..Default::default()
+        };
+        let mut faces = vec![face(1024, 2048); 5];
+        assert_eq!(mesh_helper_limit(&faces, 0), 0);
+        assert_eq!(mesh_helper_limit(&faces, 2), 2);
+        assert_eq!(mesh_helper_limit(&faces, 8), 3);
+        faces[1] = face(1024, 65537);
+        assert_eq!(mesh_helper_limit(&faces, 8), 1);
+        faces[2] = face(1024, 65537);
+        assert_eq!(mesh_helper_limit(&faces, 8), 0);
+        let mut large = vec![face(65536, 32768); 2];
+        assert_eq!(mesh_helper_limit(&large, 2), 1);
+        large.push(face(1, 0));
+        assert_eq!(mesh_helper_limit(&large, 2), 0);
+    }
+
+    #[test]
+    fn mesh_staging_keeps_backpressure_through_the_last_save() {
+        let (jobs, _rx) = Jobs::new();
+        assert!(!jobs.pool.install(mesh_pool_closing));
+        jobs.no_more_frames();
+        assert!(!jobs.pool.install(mesh_pool_closing));
+        assert!(jobs.finish_for_exit(std::time::Duration::from_secs(5)));
+        assert!(jobs.pool.install(mesh_pool_closing));
+        assert!(!mesh_pool_closing());
+    }
+
+    #[test]
+    fn mesh_job_keeps_the_serial_bounds_slots_and_corner_attributes() {
+        let mut panel = aurora_assets::MeshFace::default();
+        for y in 0..=32u16 {
+            for x in 0..=32u16 {
+                let (u, v) = (f32::from(x) / 32.0, f32::from(y) / 32.0);
+                panel.positions.push([u, v, -0.0]);
+                panel.normals.push([0.0, 0.0, 1.0]);
+                panel.uvs.push([u, v]);
+                panel.joints.push([0, 1, 2, 255]);
+                panel.weights.push([u, 0.0, 1.0 - u, 0.0]);
+                if x != 0 && y != 0 {
+                    let i = y * 33 + x;
+                    panel.indices.extend([i - 34, i - 33, i - 1, i - 1, i - 33, i]);
+                }
+            }
+        }
+        let mut mirrored = panel.clone();
+        for p in &mut mirrored.positions {
+            p[0] = -p[0];
+            p[2] = 0.0;
+        }
+        // Force the last face to start first.
+        mirrored.indices.extend([0, 1, 33]);
+        let faces = vec![panel, aurora_assets::MeshFace::default(), mirrored];
+        let xform = Some(glam::Mat4::from_scale(Vec3::new(0.75, -1.5, 1.0)));
+        let map = vec![1, 9, 7];
+        let (a, lo, hi) = mesh_to_faces(&faces, xform, Some(&map));
+        assert_eq!(mesh_helpers(&faces), 0);
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(2)
+            .start_handler(|_| MESH_POOL.set(Some(MeshPool::default())))
+            .build()
+            .unwrap();
+        let (b, min, max) = pool.install(|| {
+            assert_eq!(mesh_helpers(&faces), 1);
+            let store = Arc::new(super::super::tangent_cache::Store::memory());
+            let access = super::super::tangent_cache::ForLevel {
+                store: store.clone(),
+                freshly_generated: false,
+            };
+            mesh_job_faces(faces.clone(), xform, Some(map.clone()), Some(access.clone()));
+            let replay = mesh_job_faces(faces, xform, Some(map), Some(access));
+            assert_eq!(store.stats(), (2, 2, 0));
+            replay
+        });
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        assert_eq!((bits(lo), bits(hi)), (bits(min), bits(max)));
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.is_some(), b.is_some());
+            if let (Some(a), Some(b)) = (a, b) {
+                assert_eq!(a.indices, b.indices);
+                let vertex = |v: &Vertex| (v.pos.map(f32::to_bits), v.normal, v.uv.map(f32::to_bits));
+                assert!(a.vertices.iter().map(vertex).eq(b.vertices.iter().map(vertex)));
+                let weights = |s: &SkinVertex| (s.joints, s.weights);
+                assert!(
+                    a.skin
+                        .as_ref()
+                        .unwrap()
+                        .iter()
+                        .map(weights)
+                        .eq(b.skin.as_ref().unwrap().iter().map(weights))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_rigged_face_with_missing_weights_initializes_every_vertex() {
+        let face = aurora_assets::MeshFace {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            indices: vec![0, 1, 2],
+            ..Default::default()
+        };
+        let (faces, _, _) = mesh_to_faces(std::slice::from_ref(&face), None, Some(&[7, 3]));
+        let geom = faces[0].as_ref().unwrap();
+        let skin = geom.skin.as_ref().unwrap();
+        assert_eq!(skin.len(), geom.vertices.len());
+        assert!(skin.iter().all(|s| s.joints == [7; 4] && s.weights == [u16::MAX, 0, 0, 0]));
+        let (faces, _, _) = mesh_to_faces(&[face], None, None);
+        assert!(faces[0].as_ref().unwrap().skin.is_none());
+    }
 
     #[test]
     fn rigged_skin_parity_bounds_indices_before_mapping_and_keeps_weights() {
@@ -1070,6 +1849,60 @@ mod tests {
     }
 
     #[test]
+    fn alpha_class_thresholds_are_strict_across_blocks() {
+        let classify = |total, transparent, partial| {
+            let mut px = [0, 0, 0, 255u8].repeat(total);
+            for (i, p) in px.as_chunks_mut::<4>().0.iter_mut().rev().take(transparent).enumerate() {
+                p[3] = if i < partial { 13 } else { 12 };
+            }
+            classify_alpha(&px)
+        };
+        // At least 2% of all pixels, or at least 5% of the transparent ones.
+        assert_eq!(classify(50, 21, 1), AlphaKind::Blend);
+        assert_eq!(classify(51, 21, 1), AlphaKind::Mask);
+        assert_eq!(classify(51, 20, 1), AlphaKind::Blend);
+        assert_eq!(classify(8193, 8193, 163), AlphaKind::Mask);
+        assert_eq!(classify(8193, 8193, 164), AlphaKind::Blend);
+        for (a, class) in [(242, AlphaKind::Blend), (243, AlphaKind::Mask), (249, AlphaKind::Mask)] {
+            assert_eq!(classify_alpha(&[0, 0, 0, a]), class);
+        }
+        let mut px = [0, 0, 0, 255u8].repeat(4097);
+        *px.last_mut().unwrap() = 254;
+        assert_eq!(classify_texture_alpha(&px, true), (AlphaKind::Opaque, true));
+    }
+
+    #[test]
+    fn channel_expansion_and_alpha_match_the_scalar_reference() {
+        let bytes: Vec<u8> = (0..=255).collect();
+        for channels in 0..=6 {
+            for len in 0..=bytes.len() {
+                let src = &bytes[..len];
+                assert_eq!(to_rgba(channels, src, 31), reference_rgba(channels, src, 31));
+            }
+        }
+        for alpha in 0..=255 {
+            let mut px = [0, 0, 0, 255u8].repeat(4097);
+            px[3] = alpha;
+            assert_eq!(classify_texture_alpha(&px, true), reference_texture_alpha(&px));
+            assert_eq!(classify_texture_alpha(&px[..7], true), reference_texture_alpha(&px[..7]));
+        }
+    }
+
+    #[test]
+    fn rgb_expansion_handles_short_and_extra_pixels() {
+        let data = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+        assert!(to_rgba(3, &data, 0).is_empty());
+        assert_eq!(to_rgba(3, &data, 2), [1, 2, 3, 255, 4, 5, 6, 255]);
+        for len in 3..6 {
+            assert_eq!(to_rgba(3, &data[..len], 2), [1, 2, 3, 255, 128, 128, 128, 255]);
+        }
+        assert_eq!(to_rgba(0, &data, 1), [1, 1, 1, 255]);
+        assert_eq!(to_rgba(2, &data[..3], 2), [1, 1, 1, 2, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(4, &data[..7], 2), [1, 2, 3, 4, 128, 128, 128, 255]);
+        assert_eq!(to_rgba(5, &data, 2), [1, 2, 3, 4, 6, 7, 8, 9]);
+    }
+
+    #[test]
     fn rgba_expand() {
         assert_eq!(to_rgba(1, &[10, 20], 2), vec![10, 10, 10, 255, 20, 20, 20, 255]);
         assert_eq!(to_rgba(3, &[1, 2, 3], 1), vec![1, 2, 3, 255]);
@@ -1113,6 +1946,40 @@ mod tests {
         assert_eq!(elsewhere.load(Ordering::Relaxed), 0, "jobs ran outside the background pool");
     }
 
+    #[test]
+    fn optional_jobs_yield_even_to_work_without_a_result_and_to_quit() {
+        let (jobs, _) = Jobs::with_parallelism(4);
+        assert_eq!(jobs.idle_workers(), 2);
+        let busy = Busy::new(&jobs.busy);
+        assert_eq!(jobs.pending(), 0);
+        assert_eq!(jobs.idle_workers(), 0);
+        drop(busy);
+        assert_eq!(jobs.idle_workers(), 2);
+        jobs.no_more_frames();
+        assert_eq!(jobs.idle_workers(), 0);
+    }
+
+    #[test]
+    fn one_decode_worker_can_make_progress_while_a_kept_save_waits() {
+        let (jobs, results) = Jobs::with_parallelism(2);
+        assert_eq!(jobs.workers(), 1);
+        let wait = std::time::Duration::from_secs(10);
+        let (started, ready) = crossbeam_channel::bounded(1);
+        let (resume, paused) = crossbeam_channel::bounded(1);
+        jobs.kept().spawn_many(vec![()], move |()| {
+            started.send(()).unwrap();
+            let _ = paused.recv();
+            JobResult::Done
+        });
+        ready.recv_timeout(wait).unwrap();
+        let id = Uuid::from_u128(42);
+        jobs.spawn(move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
+        resume.send(()).unwrap();
+        assert!(jobs.finish_for_exit(wait));
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
+    }
+
     /// A job that panics leaves the viewer running: its result is its
     /// failure (or `Done`), `in_flight` is given back, and the pool goes on
     /// with the next jobs.
@@ -1121,8 +1988,8 @@ mod tests {
         let (jobs, results) = Jobs::new();
         let id = Uuid::from_u128(7);
         let wait = std::time::Duration::from_secs(30);
-        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id });
-        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got }) if got == id));
+        jobs.spawn_or(|| panic!("decoder bug"), move || JobResult::TextureFailed { id, rejection: None });
+        assert!(matches!(results.recv_timeout(wait), Ok(JobResult::TextureFailed { id: got, .. }) if got == id));
         jobs.spawn(|| panic!("decoder bug"));
         assert!(matches!(results.recv_timeout(wait), Ok(JobResult::Done)));
         // in a batch: the item that panics comes back as `Done`, the others
@@ -1133,6 +2000,7 @@ mod tests {
             }
             JobResult::TextureFailed {
                 id: Uuid::from_u128(i.into()),
+                rejection: None,
             }
         });
         let (mut done, mut others) = (0, 0);

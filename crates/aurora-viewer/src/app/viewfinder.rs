@@ -85,8 +85,8 @@ impl App {
     /// for a place preset), nor once the avatar has moved away from where
     /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`), nor when a vehicle or
     /// script locks the camera (#5098). Ordinary camera movement does not
-    /// discard kept framing (#6239, #6185). Whether the
-    /// view came back (its tilt follows it: `vf::tilt_back`).
+    /// discard kept framing (#6239, #6185). Returns whether the
+    /// view was restored (its tilt follows it: `vf::tilt_back`).
     fn vf_view_back(&mut self) -> bool {
         let Some(kept) = self.snapshots.view_kept else {
             return false;
@@ -277,7 +277,7 @@ impl App {
                 self.snapshots.vf.af.manual(d);
             }
             PhotoFocus::Pointer => {
-                let over_ui = self.egui_ctx.is_pointer_over_egui();
+                let over_ui = self.interface_under_cursor();
                 let (x, y) = if self.camera.mouselook() {
                     let (w, h) = renderer.size();
                     (w as f32 * 0.5, h as f32 * 0.5)
