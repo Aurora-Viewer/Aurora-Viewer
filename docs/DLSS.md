@@ -107,9 +107,11 @@ bash aurora-dlss-updater.sh
   use the clean option). The tools, and the `.cargo` and `.rustup` folders
   Rust keeps in your account, come on top.
 - **The install:** the viewer goes in a `viewer` folder next to the script;
-  the version before stays in `viewer-previous`. Windows gets a shortcut,
-  Linux an entry in the desktop's menu, **Aurora Viewer (DLSS)**. Run the
-  script again to update, and decline the viewer's own update.
+  the version before stays in `viewer-previous`. Keep no files of yours in
+  these two: an update replaces them, and carries over a `skins` folder
+  only. Windows gets a shortcut, Linux an entry in the desktop's menu,
+  **Aurora Viewer (DLSS)**. Run the script again to update, and decline the
+  viewer's own update.
 - **NVIDIA's files** come from the viewer, as for any build (*Install*,
   below): the script never touches them.
 - **Share the script, never the viewer it builds** (above).

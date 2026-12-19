@@ -316,7 +316,8 @@ show_tools() {
 }
 # install_packages <package...>: with the distribution's manager.
 install_packages() {
-    local command=(apt-get install -y)
+    # (-y alone would also remove what is in the way)
+    local command=(apt-get install -y --no-remove)
     [[ $MANAGER == pacman ]] && command=(pacman -S --needed --noconfirm)
     has sudo || die 'These packages are missing, and sudo, which would install them, is too.' \
         "As root: ${command[*]} $*" 'Then run this again, as yourself.'
@@ -504,13 +505,15 @@ viewer_running() {
     done
     return 1
 }
-# The version before, set aside as viewer-old, becomes the backup.
+# The version before, set aside as viewer-update-old, becomes the backup.
 save_backup() { rm -rf "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"; }
 # An install cut short between two names is undone or finished.
 SWAPPING=
 complete_swap() {
     SWAPPING=
     [[ -e $OLD || -L $OLD ]] || return 0
+    # (an empty folder is no version before: the backup stays)
+    rmdir "$OLD" 2>/dev/null && return
     if [[ -e $VIEWER || -L $VIEWER ]]; then save_backup; else mv -T "$OLD" "$VIEWER"; fi
 }
 # The entry of the desktop's menu. Its own name, so that the entry of another
@@ -716,7 +719,7 @@ main() {
     DEST=$(dirname "$SELF")
     VIEWER=$DEST/viewer PREVIOUS=$DEST/viewer-previous BUILD=$DEST/build
     # (the two sides of an install while it swaps them: complete_swap)
-    NEW=$DEST/viewer-new OLD=$DEST/viewer-old
+    NEW=$DEST/viewer-update-new OLD=$DEST/viewer-update-old
     SRC=$BUILD/source CACHE=$BUILD/cache LOGS=$BUILD/logs
     trap 'clear_live; [[ ! $SWAPPING ]] || complete_swap' EXIT
     trap 'exit 130' INT
@@ -738,10 +741,7 @@ main() {
     export GIT_CEILING_DIRECTORIES=$BUILD
 
     # --check in a folder where nothing was built writes nothing at all.
-    if [[ ! $check || -d $BUILD ]]; then
-        take_lock
-        complete_swap || die "An install was cut short, and $OLD could not be put back (above)."
-    fi
+    [[ $check && ! -d $BUILD ]] || take_lock
     if [[ $clean ]]; then
         # (the lock last: a run started meanwhile waits for another time)
         find "$BUILD/" -mindepth 1 -maxdepth 1 ! -name run.lock -exec rm -rf {} + \
@@ -752,6 +752,7 @@ main() {
         say '     The viewer is untouched; the next update rebuilds everything.'
         return
     fi
+    [[ $check ]] || complete_swap || die "An install was cut short, and $OLD could not be put back (above)."
     [[ -d $BUILD ]] && { mkdir -p "$LOGS" || die "$DEST cannot be written to."; }
     [[ $check ]] || cat >"$BUILD/README.txt" <<'EOF'
 The DLSS Compiler/Updater's work folder: the viewer's source, the build
@@ -786,8 +787,9 @@ EOF
     read_github
     local have_source='' info='' subject='' target=$REF up_to_date=''
     NEW_COUNT=0 NEWS=''
-    # (a download cut short, or half deleted, starts again)
-    if [[ -d $SRC/.git && $(git -C "$SRC" config --get remote.origin.url 2>/dev/null) == "$REPO_URL" ]]; then
+    # (a download cut short, or half deleted, starts again, and a link to a
+    # copy of yours is not touched)
+    if [[ ! -L $SRC && -d $SRC/.git && $(git -C "$SRC" config --get remote.origin.url 2>/dev/null) == "$REPO_URL" ]]; then
         have_source=1
         live Checking git-fetch parse_git git -C "$SRC" fetch --progress --force --tags origin \
             '+refs/heads/main:refs/remotes/origin/main' || stop_step 'Reading GitHub failed. If the internet works, run this once with --clean.'
@@ -820,7 +822,7 @@ EOF
     # tagged has not the release's version. From there on, the other channel.
     if [[ $up_to_date && $CHANNEL != "$INSTALLED_CHANNEL" ]]; then
         if [[ $CHANNEL == stable && $INSTALLED != "${REF#v}" ]]; then up_to_date=
-        elif [[ ! $check ]]; then sed -i "s/^channel: .*/channel: $CHANNEL/" "$VIEWER/version.txt"; fi
+        elif [[ ! $check && ! $force ]]; then sed -i "s/^channel: .*/channel: $CHANNEL/" "$VIEWER/version.txt"; fi
     fi
     if [[ $up_to_date && ! $force ]]; then
         printf '\n   %s%s%s %sUp to date%s  %s  nothing to do\n' "$GREEN" "$OK" "$C0" "$BOLD" "$C0" "$MID"
@@ -951,7 +953,7 @@ EOF
     fi
     row ok Viewer "Aurora $version"
     if ! complete_swap; then
-        row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-old.'
+        row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-update-old.'
         had_viewer=
     fi
     [[ $had_viewer ]] && row ok Backup "viewer-previous $MID the version before"
