@@ -45,6 +45,8 @@ static ASSETS: AssetProbes = AssetProbes {
     mesh_parse: Hist::new(),
 };
 
+/// Mesh disk cache reads found, missed: cumulative, never reset, so the
+/// monitor and the profiler each read them against their own baseline.
 #[derive(Default)]
 struct MeshCacheReads([AtomicU64; 2]);
 
@@ -103,6 +105,7 @@ pub fn mesh_cache_counts() -> [u64; 2] {
     MESH_CACHE.totals()
 }
 
+/// The reads counted between two [`mesh_cache_counts`] readings.
 pub fn mesh_cache_delta(before: [u64; 2], after: [u64; 2]) -> [u64; 2] {
     std::array::from_fn(|i| after[i].saturating_sub(before[i]))
 }
@@ -257,6 +260,7 @@ pub struct DeepProfile {
     last_second: Option<ProbeTotals>,
     /// A shared profiling interval is visible only if it starts after the monitor opened.
     monitor_opened: Option<Instant>,
+    /// The mesh cache reads at the last logged period (with AURORA_PROFILE).
     mesh_cache_base: [u64; 2],
 }
 
