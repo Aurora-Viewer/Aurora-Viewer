@@ -693,6 +693,21 @@ impl Editor {
             rotation: self.orient.then(|| self.rotation()),
         };
         let mirrored = self.symmetry.then(|| self.mirrors.goal(&goal)).flatten();
+        // an ordinary symmetric edit gives the mirror joint this mode: its
+        // remembered FK choice says the same, as `set_chain_ik` does, so that
+        // picked again after a key it shows the mode its keyed pose was made
+        // in (#5358). Location keying's FK is forced, not chosen
+        // (`free_joint`): the mirror joint keeps its own choice then.
+        if let Some(mirror) = &mirrored
+            && mirror.bone != bone
+            && !self.clip.frees_joints()
+        {
+            if mirror.mode == Mode::Direct {
+                self.chosen_fk.insert(mirror.bone);
+            } else {
+                self.chosen_fk.remove(&mirror.bone);
+            }
+        }
         for goal in std::iter::once(goal).chain(mirrored) {
             // An explicit pose edit starts a new correction. Merely selecting,
             // refreshing or adjusting a row's strength never reactivates it.

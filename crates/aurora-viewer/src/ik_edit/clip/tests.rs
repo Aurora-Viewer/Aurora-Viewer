@@ -2963,6 +2963,101 @@ fn a_joint_picked_with_the_selected_one_remembers_the_mode_it_was_edited_in() {
 }
 
 #[test]
+fn a_symmetric_edit_gives_the_mirror_joint_the_fk_choice() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (left, right) = (rig.names["mWristLeft"], rig.names["mWristRight"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    // FK chosen on the left wrist with symmetry off, then keyed
+    editor.select(left, &rig, &original);
+    editor.set_chain_ik(false, &rig, &original);
+    editor.goals.clear();
+    // symmetry turned on, the left wrist edited again in its FK
+    editor.symmetry = true;
+    editor.select(left, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct);
+    editor.orient = true;
+    editor.degrees.x += 30.0;
+    editor.commit();
+    assert!(
+        editor.goals.iter().any(|g| g.bone == right && g.mode == Mode::Direct),
+        "symmetry gives the mirror wrist the FK goal"
+    );
+    // a key bakes both goals: the mirror wrist picked again shows the mode
+    // its keyed pose was made in (#5358)
+    editor.goals.clear();
+    editor.select(right, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "the edit remembered FK for the mirror wrist");
+
+    // an IK edit with symmetry on ends the mirror's FK choice the same way
+    editor.select(left, &rig, &original);
+    editor.set_chain_ik(true, &rig, &original);
+    editor.select(right, &rig, &original);
+    editor.symmetry = false;
+    editor.set_chain_ik(false, &rig, &original);
+    editor.goals.clear();
+    editor.symmetry = true;
+    editor.select(left, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik);
+    editor.position += Vec3::new(0.02, 0.0, 0.0);
+    editor.commit();
+    editor.goals.clear();
+    editor.select(right, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the symmetric IK edit ended the mirror wrist's FK choice");
+}
+
+#[test]
+fn location_keying_leaves_the_fk_choices_of_the_mirror_and_the_followers_alone() {
+    let lib = Arc::new(AvatarLibrary::load());
+    let rig = lib.rig.clone();
+    let original = frame(&lib, &rig.local_rot, &rig.local_pos, &rig.scale);
+    let (left, right) = (rig.names["mShoulderLeft"], rig.names["mShoulderRight"]);
+    let mut editor = Editor::default();
+    editor.toggle();
+    editor.clip.active = true;
+    editor.clip.rig = Some(rig.clone());
+    editor.clip.document = Some(Arc::new(Document::new()));
+    editor.clip.keying = document::Keying::LocationRotation;
+
+    // symmetry on: Location keying forces the left shoulder to FK and the
+    // commit mirrors that goal, but no one chose FK on the right
+    editor.symmetry = true;
+    editor.select(left, &rig, &original);
+    assert_eq!(editor.mode, Mode::Direct, "Location keying moves the joint alone");
+    editor.orient = true;
+    editor.degrees.x += 30.0;
+    editor.commit();
+    assert!(editor.goals.iter().any(|g| g.bone == right && g.mode == Mode::Direct));
+    editor.goals.clear();
+    editor.clip.keying = document::Keying::Auto;
+    editor.select(right, &rig, &original);
+    assert_eq!(editor.mode, Mode::Ik, "the forced FK of the mirror is not remembered");
+
+    // the right shoulder picked with the left one under Location keying
+    editor.symmetry = false;
+    editor.authoring = Default::default();
+    editor.clip.keying = document::Keying::LocationRotation;
+    editor.clip_click_bone(left, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Direct);
+    editor.clip_click_bone(right, &rig, &original, true);
+    editor.orient = true;
+    editor.degrees.x += 40.0;
+    editor.commit_manipulation(&rig, &original, true);
+    // the keys bake the goals; back in Auto, both return to their chains
+    editor.goals.clear();
+    editor.clip.keying = document::Keying::Auto;
+    editor.clip_click_bone(left, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Ik, "the leader is back in its chain");
+    editor.clip_click_bone(right, &rig, &original, false);
+    assert_eq!(editor.mode, Mode::Ik, "the follower's forced FK is not remembered");
+}
+
+#[test]
 fn ik_turned_on_by_the_limb_checkbox_ends_the_fk_choice() {
     let lib = Arc::new(AvatarLibrary::load());
     let rig = lib.rig.clone();
