@@ -125,14 +125,22 @@ pub fn facts(
         }
         None => Shape::Prim,
     };
-    Some(Ok(PrimFacts {
+    let facts = PrimFacts {
         creator: p.creator_id,
         owner: p.owner_id,
         owner_mask: p.owner_mask,
         everyone_mask: p.everyone_mask,
         group_owned: !p.owner_id.is_nil() && p.owner_id == p.group_id,
         shape,
-    }))
+    };
+    if cx.needs_mesh_header(&facts)
+        && let Some(s) = o.volume.sculpt
+        && !s.texture.is_nil()
+        && !scene.meshes.failed(&s.texture)
+    {
+        return Some(Err(Waiting::Mesh));
+    }
+    Some(Ok(facts))
 }
 
 /// A prim's geometry as held, to make on a worker.
@@ -170,12 +178,14 @@ pub struct Selection {
     // Keep the shape that determined face_count alongside those entries.
     volume: VolumeParams,
     uploaded: Option<Arc<UploadedSculpt>>,
+    // On Second Life the creator must also match the view actually used.
+    mesh_creator: Option<Uuid>,
     te: Option<Arc<TextureEntry>>,
     face_count: usize,
 }
 
 impl Selection {
-    pub fn new(o: &Object, uploaded: Option<Arc<UploadedSculpt>>) -> Self {
+    pub fn new(o: &Object, uploaded: Option<Arc<UploadedSculpt>>, mesh_creator: Option<Uuid>) -> Self {
         let face_count = match o.volume.sculpt {
             Some(s) if s.is_mesh() => aurora_prim::te::MAX_TES,
             _ => aurora_prim::volume::num_faces(&o.volume).max(1),
@@ -185,6 +195,7 @@ impl Selection {
             object: o.full_id,
             volume: o.volume,
             uploaded,
+            mesh_creator,
             te: o.te.clone(),
             face_count,
         }
@@ -213,6 +224,9 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
         Some(s) if s.is_mesh() => {
             scene.meshes.want(s.texture, 3);
             let view = scene.meshes.view(&s.texture).ok_or(Waiting::Mesh)?;
+            if selected.mesh_creator.is_some_and(|creator| view.header.creator != creator) {
+                return Err(Waiting::Mesh);
+            }
             let best = view.header.actual_lod(3).and_then(|l| view.header.lods[l]);
             if !best.is_some_and(|range| view.bytes.holds(range)) {
                 return Err(Waiting::Mesh);
@@ -237,9 +251,10 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
     })
 }
 
+/// Return one result per input in selection order, including failed reads.
 /// Keep disk-backed sculpts on the dedicated export thread. Never queue
 /// disk reads on the global Rayon pool that also helps render frames.
-pub fn generate_all(inputs: Vec<PrimInput>) -> std::io::Result<Vec<SourcePrim>> {
+pub fn generate_all(inputs: Vec<PrimInput>) -> Vec<std::io::Result<SourcePrim>> {
     use rayon::prelude::*;
     if inputs
         .iter()
@@ -267,8 +282,10 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
             let mesh = aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &pixels);
             volume_faces(mesh, &te)
         }
-        Geometry::Mesh(view) => match view.lod_section(3).map(aurora_assets::mesh::decode_mesh_lod) {
-            Some(Ok(faces)) => faces
+        Geometry::Mesh(view) => {
+            let lod = view.lod_section(3).ok_or_else(|| std::io::Error::other("mesh LOD missing"))?;
+            aurora_assets::mesh::decode_mesh_lod(lod)
+                .map_err(|e| std::io::Error::other(format!("mesh LOD unreadable: {e}")))?
                 .into_iter()
                 .enumerate()
                 .map(|(i, f)| SourceFace {
@@ -278,13 +295,8 @@ fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
                     indices: f.indices.into_iter().map(u32::from).collect(),
                     te: te(i),
                 })
-                .collect(),
-            Some(Err(e)) => {
-                log::warn!("object export: mesh LOD unreadable: {e}");
-                Vec::new()
-            }
-            None => Vec::new(),
-        },
+                .collect()
+        }
     };
     Ok(SourcePrim {
         position: input.position,
@@ -337,10 +349,94 @@ fn a_reused_local_key_cannot_replace_the_object_offered_before_save() {
 }
 
 #[test]
+fn a_mesh_waits_for_its_header_and_checks_the_creator_again_when_gathered() {
+    use crate::world::inventory::actions::ExportGrid;
+    use aurora_prim::params::{LL_SCULPT_TYPE_MESH, SculptParams};
+
+    let (mut world, mut scene, idx) = lamp_root();
+    let (me, id) = (Uuid::new_v4(), Uuid::new_v4());
+    world.objects.get_mut(idx).unwrap().volume.sculpt = Some(SculptParams {
+        texture: id,
+        sculpt_type: LL_SCULPT_TYPE_MESH,
+    });
+    let prim = world.objects.get(idx).unwrap();
+    let props = |object_id| {
+        Some(ObjectProps {
+            object_id,
+            full: true,
+            creator_id: me,
+            owner_id: me,
+            ..Default::default()
+        })
+    };
+    let sl = Context::new(me, ExportGrid::SecondLife, &world.inventory, &Default::default());
+    let os = Context::new(
+        me,
+        ExportGrid::OpenSim { export_supported: false },
+        &world.inventory,
+        &Default::default(),
+    );
+    let check = |scene: &Scene, cx: &Context| facts(prim, scene, &props, cx, |_| unreachable!()).unwrap();
+    assert_eq!(check(&scene, &sl), Err(Waiting::Mesh));
+    assert!(super::rights::prim(&os, &check(&scene, &os).unwrap()));
+    scene.meshes.insert_demo_unavailable(id);
+    assert!(!super::rights::prim(&sl, &check(&scene, &sl).unwrap()));
+
+    // The local mesh fixture lets us replace the header under the same id.
+    scene.meshes.insert_demo_static(id);
+    let install = |scene: &mut Scene, creator| {
+        let mut header = scene.meshes.view(&id).unwrap().header;
+        header.creator = creator;
+        scene.meshes.insert_local(id, Arc::new(vec![0]), header, None);
+    };
+    install(&mut scene, me);
+    assert!(super::rights::prim(&sl, &check(&scene, &sl).unwrap()));
+    let selected = Selection::new(prim, None, Some(me));
+    let now = Instant::now();
+    assert!(input(&world, &mut scene, &selected, now).is_ok());
+    install(&mut scene, Uuid::new_v4());
+    assert!(matches!(input(&world, &mut scene, &selected, now), Err(Waiting::Mesh)));
+    assert!(input(&world, &mut scene, &Selection::new(prim, None, None), now).is_ok());
+}
+
+#[test]
+fn an_unreadable_mesh_or_spilled_sculpt_fails_only_its_own_input() {
+    let (world, mut scene, idx) = lamp_root();
+    let selected = Selection::new(world.objects.get(idx).unwrap(), None, None);
+    let id = Uuid::new_v4();
+    scene.meshes.insert_demo_static(id);
+    let header = scene.meshes.view(&id).unwrap().header;
+    scene.meshes.insert_local(id, Arc::new(vec![0]), header, None);
+    let mesh = Geometry::Mesh(scene.meshes.view(&id).unwrap());
+    let storage = super::storage::Storage::disk_only();
+    let map = Arc::new(UploadedSculpt {
+        width: 2,
+        height: 2,
+        components: 3,
+        pixels: storage.store(Arc::new(vec![42; 12])).unwrap(),
+    });
+    storage.truncate_spill();
+
+    // Both the parallel and the dedicated disk path must preserve the order.
+    let mut prim = || input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    for geometry in [mesh, Geometry::Uploaded(selected.volume, map)] {
+        let first = prim();
+        let broken = PrimInput { geometry, ..prim() };
+        let mut last = prim();
+        last.position += Vec3::X;
+        let results = generate_all(vec![first, broken, last]);
+        let [Ok(first), Err(_), Ok(last)] = results.as_slice() else {
+            panic!("expected one error in input order");
+        };
+        assert_eq!(last.position, first.position + Vec3::X);
+    }
+}
+
+#[test]
 fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() {
     let (mut world, mut scene, idx) = lamp_root();
     let prim = world.objects.get_mut(idx).unwrap();
-    let selected = Selection::new(prim, None);
+    let selected = Selection::new(prim, None, None);
     let checked: Vec<_> = selected.faces().copied().collect();
     assert_eq!(checked.len(), 6);
     let live = &mut Arc::make_mut(prim.te.as_mut().unwrap()).faces[0];
@@ -361,7 +457,7 @@ fn hollowing_or_filling_a_verified_box_keeps_its_shape_and_face_entries_together
     for (before, after, count) in [(0.0, 0.5, 6), (0.5, 0.0, 7)] {
         let prim = world.objects.get_mut(idx).unwrap();
         prim.volume.profile.hollow = before;
-        let selected = Selection::new(prim, None);
+        let selected = Selection::new(prim, None, None);
         assert_eq!(selected.faces().count(), count);
 
         prim.volume.profile.hollow = after;
@@ -378,7 +474,7 @@ fn a_face_arriving_after_verification_cannot_supply_a_new_texture() {
     let (mut world, mut scene, idx) = lamp_root();
     let prim = world.objects.get_mut(idx).unwrap();
     let live = prim.te.take().unwrap();
-    let selected = Selection::new(prim, None);
+    let selected = Selection::new(prim, None, None);
     assert!(selected.faces().next().is_none());
     prim.te = Some(live);
 
@@ -413,7 +509,7 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         components: 3,
         pixels: storage.store(Arc::new(vec![42; 12])).unwrap(),
     });
-    let selected = Selection::new(prim, Some(checked.clone()));
+    let selected = Selection::new(prim, Some(checked.clone()), None);
 
     // The renderer holds different pixels for the same asset.
     scene.textures.test_used(map.texture, 1, Some(0));
@@ -428,7 +524,7 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
     let now = Instant::now();
     let gathered = input(&world, &mut scene, &selected, now).unwrap();
     assert!(matches!(&gathered.geometry, Geometry::Uploaded(_, pixels) if Arc::ptr_eq(pixels, &checked)));
-    assert_eq!(generate_all(vec![gathered]).unwrap().len(), 1);
+    assert!(matches!(generate_all(vec![gathered]).as_slice(), [Ok(_)]));
 
     world.objects.get_mut(idx).unwrap().volume.sculpt = Some(SculptParams {
         texture: Uuid::from_u128(18),

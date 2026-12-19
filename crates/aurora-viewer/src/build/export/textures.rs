@@ -61,9 +61,8 @@ pub struct TextureSaver {
     queue: VecDeque<(Uuid, PathBuf, TexturePermit)>,
     active: Vec<Job>,
     pub total: usize,
-    pub written: usize,
-    /// The textures left out, by file name.
-    pub failed: Vec<String>,
+    /// Only successful writes from this run may be named by the model.
+    pub written: HashSet<Uuid>,
     /// To keep resident while they are written (drained by the app).
     pub wanted_images: HashSet<Uuid>,
 }
@@ -83,14 +82,13 @@ impl TextureSaver {
             total: queue.len(),
             queue: queue.into(),
             active: Vec::new(),
-            written: 0,
-            failed: Vec::new(),
+            written: HashSet::new(),
             wanted_images: HashSet::new(),
         }
     }
 
-    pub fn done(&self) -> bool {
-        self.queue.is_empty() && self.active.is_empty()
+    pub fn left(&self) -> usize {
+        self.queue.len() + self.active.len()
     }
 
     /// One frame of work: start, watch and finish the textures.
@@ -144,12 +142,13 @@ impl TextureSaver {
         for (n, result) in finished.into_iter().rev() {
             let job = self.active.swap_remove(n);
             match result {
-                Ok(()) => self.written += 1,
-                Err(reason) => {
-                    log::warn!("object export: a texture was not saved: {reason}");
-                    let name = job.path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-                    self.failed.push(name);
+                Ok(()) => {
+                    self.written.insert(job.id);
                 }
+                Err(reason) => log::warn!("object export: a texture was not saved: {reason}"),
+            }
+            if matches!(job.permit, TexturePermit::Upload(_)) {
+                scene.jobs.discard(job);
             }
         }
     }
@@ -240,7 +239,10 @@ fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() 
         let mut saver = TextureSaver::new(&files, &dir.join("model.obj"), format, permits);
         saver.poll(&ctx, &mut scene, now);
         saver.poll(&ctx, &mut scene, now);
-        assert!(saver.done() && saver.written == 1 && saver.wanted_images.is_empty(), "{format:?}");
+        assert!(
+            saver.left() == 0 && saver.written == HashSet::from([id]) && saver.wanted_images.is_empty(),
+            "{format:?}"
+        );
         let path = dir.join("wood").with_extension(format.extension());
         if format == ImageFormat::J2c {
             assert_eq!(std::fs::read(path).unwrap(), *checked);

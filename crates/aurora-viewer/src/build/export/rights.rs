@@ -128,17 +128,21 @@ impl<'a> Context<'a> {
             && (sculpt || (id != aurora_prim::te::BLANK_TEXTURE && !self.items_of(id).is_empty()))
             && !self.some_item_allows(id)
     }
+
+    /// Only Second Life consults the mesh header, and only after the
+    /// object itself passes FSExportPermsCheck::canExportNode.
+    pub(super) fn needs_mesh_header(&self, p: &PrimFacts) -> bool {
+        self.grid == ExportGrid::SecondLife && matches!(p.shape, Shape::Mesh { creator: None }) && object(self, p)
+    }
 }
 
-/// Whether the prim may be exported (canExportNode with `dae`: a mesh may
-/// go to a Collada file, never to a backup).
-pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
+fn object(cx: &Context, p: &PrimFacts) -> bool {
     let agent = cx.agent;
     if agent.is_nil() {
         return false;
     }
     let ours = p.owner == agent && !p.group_owned;
-    let object = match cx.grid {
+    match cx.grid {
         // no megaprim case, unlike canExportNode (the module's note)
         ExportGrid::SecondLife | ExportGrid::OpenSim { export_supported: false } => ours && p.creator == agent,
         // allowOpenSimExportBy: allowOperationBy(PERM_EXPORT, agent, no group)
@@ -146,10 +150,16 @@ pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
             let mask = if ours { p.owner_mask } else { p.everyone_mask };
             p.creator == agent || mask & aurora_net::build::perm::EXPORT != 0
         }
-    };
-    if !object {
+    }
+}
+
+/// Whether the prim may be exported (canExportNode with `dae`: a mesh may
+/// go to a Collada file, never to a backup).
+pub fn prim(cx: &Context, p: &PrimFacts) -> bool {
+    if !object(cx, p) {
         return false;
     }
+    let agent = cx.agent;
     match (&p.shape, cx.grid) {
         (Shape::Prim, _) => true,
         (Shape::Mesh { creator }, ExportGrid::SecondLife) => *creator == Some(agent),
@@ -303,6 +313,27 @@ mod tests {
             prim(&cx(OS_EXPORT, &inv), &facts(ME, ME, Shape::Mesh { creator: None })),
             "OpenSim: no mesh check"
         );
+    }
+
+    #[test]
+    fn only_a_missing_header_that_could_allow_export_holds_up_the_mesh() {
+        let inv = inventory(vec![]);
+        let mesh = Shape::Mesh { creator: None };
+        let ours = facts(ME, ME, mesh.clone());
+        let sl = cx(SL, &inv);
+        assert!(sl.needs_mesh_header(&ours));
+        assert!(!sl.needs_mesh_header(&facts(ME, OTHER, mesh.clone())));
+        assert!(!sl.needs_mesh_header(&facts(OTHER, ME, mesh)));
+        assert!(!sl.needs_mesh_header(&facts(
+            ME,
+            ME,
+            Shape::Mesh {
+                creator: Some(Uuid::nil())
+            }
+        )));
+        for grid in [OS_EXPORT, OS_DENIED] {
+            assert!(!cx(grid, &inv).needs_mesh_header(&ours));
+        }
     }
 
     #[test]

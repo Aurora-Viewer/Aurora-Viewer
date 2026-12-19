@@ -90,8 +90,8 @@ impl ExportOriginals {
         Some((request, rx))
     }
 
-    /// Queued requests get a cancellation reply. Transfers already on the
-    /// wire run to completion, possibly after retries. Count both until
+    /// Queued requests get a cancellation reply. An attempt already on the
+    /// wire finishes without further retries. Count both until
     /// on_fetch receives the final result, even after the window closes.
     pub(crate) fn cancel_unused(&mut self, needed: impl Fn(u64) -> bool, mut cancel: impl FnMut(u64)) {
         for (&key, recipient) in &mut self.pending {
@@ -102,17 +102,20 @@ impl ExportOriginals {
         }
     }
 
-    pub(super) fn on_fetch(&mut self, r: FetchResult) {
-        if let Some(Some(tx)) = self.pending.remove(&r.key)
+    /// Return rejected or abandoned data for disposal off the frame thread.
+    pub(super) fn on_fetch(&mut self, r: FetchResult) -> Option<Vec<u8>> {
+        let recipient = self.pending.remove(&r.key).flatten();
+        let data = r.data.ok()?;
+        if let Some(tx) = recipient
             && r.complete
             && r.offset == 0
             && r.status == 200
             && !r.cancelled
-            && let Ok(data) = r.data
             && !data.is_empty()
         {
-            let _ = tx.try_send(data);
+            return tx.try_send(data).err().map(|error| error.into_inner());
         }
+        Some(data)
     }
 }
 
@@ -8876,7 +8879,7 @@ mod tests {
         let (save, result) = originals.request(base, id).unwrap();
         assert_ne!(save.key, stale.key);
         assert!(originals.request(base, id).is_none());
-        originals.on_fetch(FetchResult {
+        let rejected = originals.on_fetch(FetchResult {
             key: stale.key,
             status: 200,
             offset: 0,
@@ -8884,6 +8887,7 @@ mod tests {
             data: Ok(vec![1]),
             cancelled: false,
         });
+        assert_eq!(rejected, Some(vec![1]));
         assert!(rx.is_empty() && result.is_empty());
         assert!(originals.request(base, id).is_some());
         assert!(originals.request(base, id).is_none());
@@ -8935,9 +8939,9 @@ mod tests {
             data: Ok(vec![value]),
             cancelled: false,
         };
-        originals.on_fetch(answer(old.key, 1));
+        assert_eq!(originals.on_fetch(answer(old.key, 1)), Some(vec![1]));
         assert!(reply.is_empty());
-        originals.on_fetch(answer(new.key, 2));
+        assert_eq!(originals.on_fetch(answer(new.key, 2)), None);
         assert_eq!(reply.try_recv().unwrap(), vec![2]);
         assert!(originals.pending.is_empty());
     }
@@ -8962,7 +8966,7 @@ mod tests {
             let (_, other) = originals.request(base, id).unwrap();
             let (fresh, ready) = originals.request(base, id).unwrap();
             assert!(originals.request(base, id).is_none());
-            originals.on_fetch(answer);
+            assert_eq!(originals.on_fetch(answer), Some(vec![1]));
             assert!(rx.try_recv().is_err());
             originals.on_fetch(FetchResult {
                 key: fresh.key,

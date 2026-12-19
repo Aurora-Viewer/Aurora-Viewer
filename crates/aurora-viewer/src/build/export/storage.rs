@@ -10,8 +10,14 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-type Spill = Arc<Mutex<Option<File>>>;
+type Spill = Arc<Mutex<SpillFile>>;
 const DISK_LIMIT: u64 = 2 << 30;
+
+#[derive(Default)]
+struct SpillFile {
+    handle: Option<File>,
+    read_only: bool,
+}
 
 pub(crate) struct Storage {
     used: Arc<AtomicU64>,
@@ -39,6 +45,11 @@ impl Storage {
         Self::with_limits(0, DISK_LIMIT)
     }
 
+    #[cfg(test)]
+    pub(super) fn truncate_spill(&self) {
+        self.file.lock().handle.as_ref().unwrap().set_len(0).unwrap();
+    }
+
     fn with_limits(memory_limit: u64, disk_limit: u64) -> Self {
         Self {
             used: Arc::default(),
@@ -59,22 +70,43 @@ impl Storage {
         // records in the same file. Only the snapshot carries its key.
         let key = Key::random().ok_or_else(|| io::Error::other("no random source for object export"))?;
         let length = sealed_len(bytes.len() as u64);
-        let mut slot = self.file.lock();
-        let file = match slot.as_mut() {
-            Some(file) => file,
-            None => slot.insert(temporary()?),
-        };
-        let offset = file.seek(SeekFrom::End(0))?;
-        if offset.checked_add(length).is_none_or(|end| end > self.disk_limit) {
-            return Err(io::Error::other("object export temporary storage limit reached"));
-        }
-        key.seal_to(&bytes, file)?;
+        let offset = self.append(length, |file| key.seal_to(&bytes, file), File::set_len)?;
         Ok(Arc::new(Stored(Backing::Disk {
             file: self.file.clone(),
             key,
             offset,
             length: length as usize,
         })))
+    }
+
+    fn append(
+        &self,
+        length: u64,
+        write: impl FnOnce(&mut File) -> io::Result<()>,
+        truncate: impl FnOnce(&File, u64) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        let mut spill = self.file.lock();
+        if spill.read_only {
+            return Err(io::Error::other("object export temporary storage is read-only"));
+        }
+        let file = match spill.handle.as_mut() {
+            Some(file) => file,
+            None => spill.handle.insert(temporary()?),
+        };
+        let offset = file.seek(SeekFrom::End(0))?;
+        if offset.checked_add(length).is_none_or(|end| end > self.disk_limit) {
+            return Err(io::Error::other("object export temporary storage limit reached"));
+        }
+        if let Err(error) = write(file) {
+            // A partial record must not consume the next writer's budget.
+            // If rollback fails, earlier ranges are still safe to read.
+            if let Err(rollback) = truncate(file, offset) {
+                spill.read_only = true;
+                log::warn!("object export: could not discard a partial temporary record: {rollback}");
+            }
+            return Err(error);
+        }
+        Ok(offset)
     }
 }
 
@@ -89,7 +121,7 @@ impl Stored {
             Backing::Memory { bytes, .. } => Ok(bytes.clone()),
             Backing::Disk { file, key, offset, length } => {
                 let mut slot = file.lock();
-                let file = slot.as_mut().expect("a stored range keeps the file open");
+                let file = slot.handle.as_mut().expect("a stored range keeps the file open");
                 let mut record = vec![0; *length];
                 file.seek(SeekFrom::Start(*offset))?;
                 file.read_exact(&mut record)?;
@@ -138,7 +170,7 @@ mod tests {
         let storage = Storage::with_limits(limit, 0);
         let first = storage.store(bytes.clone()).unwrap();
         assert!(Arc::ptr_eq(&bytes, &first.read().unwrap()));
-        assert!(storage.file.lock().is_none());
+        assert!(storage.file.lock().handle.is_none());
         let writer = first.clone();
         drop(first);
         assert_eq!(storage.used.load(Ordering::Relaxed), limit);
@@ -162,6 +194,47 @@ mod tests {
         assert!(file.upgrade().is_none());
     }
 
+    // Let seal_to exhaust a short writer partway through its first chunk.
+    // Leave that exact prefix in the real file before returning the error.
+    fn short_write(file: &mut File) -> io::Result<()> {
+        let mut prefix = [0; aurora_assets::sealed::HEADER + 1];
+        let result = Key::random().unwrap().seal_to(&[2; 3], &mut prefix.as_mut_slice());
+        file.write_all(&prefix)?;
+        result
+    }
+
+    #[test]
+    fn a_partial_record_returns_its_entire_disk_budget() {
+        let length = sealed_len(3);
+        let storage = Storage::with_limits(0, 2 * length);
+        let first = storage.store(Arc::new(vec![1; 3])).unwrap();
+        let error = storage.append(length, short_write, File::set_len).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        let next = storage.store(Arc::new(vec![3; 3])).unwrap();
+        assert_eq!(*first.read().unwrap(), [1; 3]);
+        assert_eq!(*next.read().unwrap(), [3; 3]);
+    }
+
+    #[test]
+    fn failed_rollback_stops_only_future_disk_writes() {
+        let length = sealed_len(3);
+        let storage = Storage::with_limits(1, 3 * length);
+        let first = storage.store(Arc::new(vec![1; 3])).unwrap();
+        let error = storage
+            .append(length, short_write, |file, offset| {
+                assert!(storage.file.try_lock().is_none());
+                assert_eq!(offset, length);
+                assert!(file.metadata()?.len() > offset);
+                Err(io::ErrorKind::PermissionDenied.into())
+            })
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert!(storage.store(Arc::new(vec![3; 3])).is_err());
+        let resident = storage.store(Arc::new(vec![4])).unwrap();
+        assert_eq!(*resident.read().unwrap(), [4]);
+        assert_eq!(*first.read().unwrap(), [1; 3]);
+    }
+
     #[test]
     fn a_sculpt_and_an_original_share_the_same_memory_limit() {
         let storage = Storage::with_limits(3, sealed_len(3));
@@ -181,7 +254,7 @@ mod tests {
         let second = storage.store(Arc::new(vec![2; 3])).unwrap();
         {
             let mut slot = storage.file.lock();
-            let file = slot.as_mut().unwrap();
+            let file = slot.handle.as_mut().unwrap();
             let mut record = vec![0; length as usize];
             file.rewind().unwrap();
             file.read_exact(&mut record).unwrap();

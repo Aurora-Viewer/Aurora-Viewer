@@ -2906,8 +2906,10 @@ impl Scene {
                 self.settings.on_fetch(r, &self.jobs);
             } else if kind == crate::world::landmarks::FETCH_KIND_LANDMARK {
                 self.landmark_results.push(r);
-            } else if kind == textures::FETCH_KIND_EXPORT {
-                self.export_originals.on_fetch(r);
+            } else if kind == textures::FETCH_KIND_EXPORT
+                && let Some(unused) = self.export_originals.on_fetch(r)
+            {
+                self.jobs.discard(unused);
             }
         }
         let mut t = self.parts.lap(Part::Fetched, t);
