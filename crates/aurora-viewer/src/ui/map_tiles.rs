@@ -127,6 +127,8 @@ pub struct MapTiles {
     /// stays pending rather than missing, so that the made-up coarse tiles
     /// keep showing under the finer levels.
     demo_pending: bool,
+    /// The viewer's own pictures drawn over the tiles (map_surveys.rs).
+    pub surveys: super::map_surveys::MapSurveys,
 }
 
 impl MapTiles {
@@ -148,6 +150,7 @@ impl MapTiles {
             composed_rx,
             disk: disk_dir(),
             demo_pending: false,
+            surveys: Default::default(),
         }
     }
 
@@ -165,6 +168,8 @@ impl MapTiles {
             self.tiles.clear();
             self.pictures.clear();
             self.queue.clear();
+            // (the pictures are of the last grid's cells)
+            self.surveys.clear();
             self.base_url = url;
         }
         self.rt = Some(rt.clone());
@@ -311,6 +316,7 @@ impl MapTiles {
 
     /// Receive downloads, start queued ones, drop unused tiles. Once a frame.
     pub fn update(&mut self, ctx: &egui::Context) {
+        self.surveys.update(ctx);
         while let Ok((key, img)) = self.rx.try_recv() {
             self.in_flight = self.in_flight.saturating_sub(1);
             let Some(e) = self.tiles.get_mut(&key) else {

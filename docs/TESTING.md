@@ -8231,7 +8231,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,prims,surround`, `mini,zoom:<px>` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,prims,surround`, `mini,zoom:<px>`, `mini,show-menu[:no-objects]` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -11974,6 +11974,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   point per metre) for this launch. The wheel, the buttons and the menu
   still zoom; the saved zoom, which every viewer of the PC shares, is
   never changed while the word is there.
+- **`AURORA_DEMO_MAP=mini,show-menu`** or **`mini,show-menu:no-objects`**
+  (with the other `mini` words): the rows of the mini-map menu's Show
+  sub-menu stay open under the map, for a capture, with "Objects" on or
+  off. They are drawn from a copy of the options, so nothing is saved, and
+  as a menu of their own, without the parent menu beside them. Look for the
+  see-through slider after the object switches, greyed out with "Objects"
+  off.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:
@@ -15916,6 +15923,9 @@ What the inventory must show with these scenarios:
 | `AURORA_FAR_OBJECTS=1` or `0` | The light objects on the far terrain shown or not for this launch, whatever the setting says (the far terrain has to be on) |
 | `AURORA_FAR_OBJECTS_TIER=low`, `medium` or `high` | How much of the light objects is drawn, for this launch, instead of what the machine is given (its video memory and its processor's threads) |
 | `AURORA_FAR_TERRAIN=<km>` or `0` | Far terrain on at that distance (0.25 to 16), or off, for this launch, whatever the setting says (the setting stays as it is) |
+| `AURORA_MAP_SURVEYS=1` or `0` | The minimap's and the world map's own region pictures on or off for this launch; the minimap switch then changes this launch only, not the saved option |
+| `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>` | How see-through the minimap's object marks are for this launch (a percentage), over the server tiles and the pictures alike; the saved values untouched (the menu's slider moves it for this launch) |
+| `AURORA_DEMO_POND=<percent>[,metal]` | A flat blue pane lying over the demo land north-east of the start, that much opaque (30 by default), or with `metal` a grey blended glTF metal: a lake made of an object, for the maps' pictures, which lay see-through faces and blended metal over what is under them |
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |

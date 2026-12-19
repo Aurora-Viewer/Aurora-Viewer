@@ -16450,17 +16450,13 @@ impl Backend {
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
-        // the far terrain's survey: straight down, without light nor haze
-        let survey_now = f
-            .far_terrain
-            .as_ref()
-            .and_then(|far| far.survey.clone())
-            .filter(|_| f.photo_job.is_none())
-            .filter(|survey| {
-                self.far_survey
-                    .as_mut()
-                    .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
-            });
+        // a survey (the far terrain, the maps): straight down, without light
+        // nor haze
+        let survey_now = f.survey.clone().filter(|_| f.surveying && f.photo_job.is_none()).filter(|survey| {
+            self.far_survey
+                .as_mut()
+                .is_some_and(|s| s.ready(&self.device, [&self.frame_layout, &self.records_layout, &self.tex_layout], survey))
+        });
         if let Some(survey) = &survey_now {
             let half = survey.size * 0.5;
             let top = survey.range[1] + 2.0;
@@ -19406,13 +19402,13 @@ impl Backend {
                         f.photo_job.is_some(),
                     );
             }
-            None => {
-                self.far_terrain = None;
-                self.far_survey = None;
-            }
+            None => self.far_terrain = None,
+        }
+        if !f.surveying {
+            self.far_survey = None;
         }
         // ---- a square of the land around, from above (not on a photo)
-        if f.far_terrain.is_some() && f.photo_job.is_none() {
+        if f.surveying && f.photo_job.is_none() {
             let surveyor = self
                 .far_survey
                 .get_or_insert_with(|| crate::far_survey::Surveyor::new(&self.device));

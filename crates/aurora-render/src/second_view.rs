@@ -262,6 +262,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.dof = None;
     // (the window's alone: another copy of its pictures is not worth it)
     params.far_terrain = None;
+    params.survey = None;
+    params.surveying = false;
     // the probes are the window's (`Probes::share_cubes`): its renderer
     // captures them
     params.probes.capture = None;

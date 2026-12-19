@@ -107,6 +107,8 @@ fn forced_km(value: &str) -> Option<f32> {
 /// What a frame needs to know.
 pub struct Input<'a> {
     pub eye: Vec3,
+    /// The land's height under the eye (m), None where there is none.
+    pub ground: Option<f32>,
     /// The setting (m).
     pub distance: f32,
     /// The draw distance now, while it is still stepping up too (m).
@@ -128,7 +130,19 @@ pub struct Input<'a> {
     pub objects_lead: f32,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
+    /// A photo job has the renderer, which draws no survey then: no square
+    /// is asked for, and the range is still followed (`survey::Around::hold`).
+    pub survey_held: bool,
     pub quiet: bool,
+    /// Whether the far land is drawn. Off, only the land around is surveyed,
+    /// for the maps' pictures (`MapSettings::mini_surveyed`): what of each
+    /// square lies within the draw distance, whatever is building elsewhere,
+    /// each part again only after `survey::MAPS_AGAIN`.
+    pub land: bool,
+    /// Whether the maps show the pictures (`MapSettings::mini_surveyed`).
+    /// With the far land on too, the parts within the draw distance are
+    /// still surveyed for them, besides the whole squares.
+    pub maps: bool,
 }
 
 /// What the region we are on has said of its grid, on OpenSim.
@@ -151,6 +165,30 @@ pub struct GridSaid {
 /// grid reached by Hypergrid that does not say so.
 pub fn grid_sure(said: Option<GridSaid>) -> bool {
     said.is_none_or(|s| s.features && (s.named || !s.named_before))
+}
+
+/// Whether the squares' objects are compared with their saved prints now
+/// (`FarTerrain::square_prints`): the grid's name is sure (`keep`,
+/// `grid_sure`) and everything is drawn (`whole`: no kind of thing hidden,
+/// no photo isolation, or what is hidden would be taken for removed). While
+/// they are not, the visits start again (`FarTerrain::prints_off`).
+pub fn prints_followed(keep: bool, whole: bool) -> bool {
+    keep && whole
+}
+
+/// The grid's name the maps show their pictures under (`MapSurveys::
+/// set_grid`), None to leave them as they are for now. Its name once that is
+/// sure (`grid_sure`). On OpenSim, before the region's features come, the
+/// name is still the login grid's: the pictures shown stay a moment and
+/// none is read under it. A region that has spoken and names no grid after
+/// one that did (a Hypergrid visit) gets no name, so no picture: neither
+/// the last grid's nor the login grid's.
+pub fn maps_grid(said: Option<GridSaid>, grid: Option<&str>) -> Option<&str> {
+    match said {
+        s if grid_sure(s) => Some(grid.unwrap_or_default()),
+        Some(s) if s.features => Some(""),
+        _ => None,
+    }
 }
 
 /// How far the far terrain goes (m): the setting, and on a curved planet no
@@ -205,20 +243,36 @@ enum Objects {
 }
 
 pub struct FarTerrain {
+    /// Made for the far land (else for the maps' pictures alone,
+    /// `Input::land`): the other is made anew.
+    pub draws_land: bool,
     store: Store<RegionHeights>,
     /// What was seen of the regions from above, and the rounds made for it.
     surveys: Store<RegionSurvey>,
     rounds: Rounds,
+    /// The squares' objects, as `square_prints` last gave them, and since
+    /// when; those pictured this session; those compared this visit; those
+    /// changed, to be surveyed again.
+    prints: HashMap<Place, (u64, Instant)>,
+    /// The print of the objects of each survey taken, by its request,
+    /// until its picture is kept (`survey_taken`).
+    taken: HashMap<u64, u64>,
+    next_prints: Option<Instant>,
+    pictured: HashSet<Place>,
+    checked: HashSet<Place>,
+    changed: HashSet<Place>,
     /// The square to survey with the next frame, where its pictures come,
     /// and those that came.
     to_survey: Option<(u64, Place)>,
     pictures: (std::sync::mpsc::Sender<Picture>, std::sync::mpsc::Receiver<Picture>),
-    came: Vec<(Place, Picture)>,
+    came: Vec<(Place, u16, bool, Picture)>,
     added: (
-        crossbeam_channel::Sender<(u64, Place, Option<RegionSurvey>)>,
-        crossbeam_channel::Receiver<(u64, Place, Option<RegionSurvey>)>,
+        crossbeam_channel::Sender<(u64, Place, u16, Option<RegionSurvey>)>,
+        crossbeam_channel::Receiver<(u64, Place, u16, Option<RegionSurvey>)>,
     ),
-    adding: bool,
+    /// The region whose addition is on the way, and whether it was
+    /// forgotten meanwhile (its result is then let go, not put off).
+    adding: Option<(Cell, bool)>,
     /// The regions' objects (objects.rs): whether they are shown, what is
     /// kept of them, those drawn.
     with_objects: bool,
@@ -231,6 +285,10 @@ pub struct FarTerrain {
     marks: HashMap<Cell, u64>,
     pace: f32,
     looking: bool,
+    /// The region whose objects are being made into what is kept (`looked`),
+    /// and whether it was forgotten meanwhile: what comes was made with
+    /// what was kept before, and is let go.
+    making: Option<(Cell, bool)>,
     worker: Worker,
     shown: HashMap<Cell, Shown>,
     models: Arc<Vec<FarModelDraw>>,
@@ -310,6 +368,7 @@ impl FarTerrain {
     pub fn new(dir: Option<std::path::PathBuf>) -> FarTerrain {
         let (tx, rx) = crossbeam_channel::unbounded();
         FarTerrain {
+            draws_land: true,
             store: Store::new(dir.clone()),
             surveys: Store::new(dir.clone()),
             with_objects: false,
@@ -320,6 +379,7 @@ impl FarTerrain {
             marks: HashMap::new(),
             pace: 0.0,
             looking: false,
+            making: None,
             worker: Worker::default(),
             shown: HashMap::new(),
             models: Arc::default(),
@@ -327,11 +387,17 @@ impl FarTerrain {
             models_at: None,
             objects_made: crossbeam_channel::unbounded(),
             rounds: Rounds::default(),
+            prints: HashMap::new(),
+            taken: HashMap::new(),
+            next_prints: None,
+            pictured: HashSet::new(),
+            checked: HashSet::new(),
+            changed: Default::default(),
             to_survey: None,
             pictures: std::sync::mpsc::channel(),
             came: Vec::new(),
             added: crossbeam_channel::unbounded(),
-            adding: false,
+            adding: None,
             tiles: None,
             server: String::new(),
             nodes: HashMap::new(),
@@ -386,6 +452,24 @@ impl FarTerrain {
         self.store.put(cell, heights);
     }
 
+    /// What was seen of a region from above, None while it is read or when
+    /// nothing is kept of it. Asks for it to be read.
+    pub fn survey_of(&mut self, cell: Cell) -> Option<Arc<RegionSurvey>> {
+        self.surveys.get(cell).flatten()
+    }
+
+    /// The square asked for could not be surveyed now: its objects are
+    /// still loading (`Scene::survey`).
+    pub fn survey_not_ready(&mut self, tag: u64, now: Instant) {
+        self.rounds.not_ready(tag, now);
+    }
+
+    /// Whether the survey of a square waits for the shapes of its objects
+    /// still to come (not once it was put off too often).
+    pub fn survey_waits(&self, place: Place) -> bool {
+        self.rounds.waits(place)
+    }
+
     /// Seed what was seen of a region (the demo's).
     pub fn put_survey(&mut self, cell: Cell, survey: RegionSurvey) {
         self.surveys.put(cell, survey);
@@ -433,6 +517,7 @@ impl FarTerrain {
             let kept = found.keep(old.as_deref(), seen);
             let _ = tx.send((epoch, Objects::Kept(cell, mark, kept)));
         });
+        self.making = self.looking.then_some((cell, false));
     }
 
     /// The look under way, to go on with it; none of a region that left.
@@ -465,10 +550,18 @@ impl FarTerrain {
     /// at again now and then.
     fn follow_objects(&mut self, input: &Input, origin: (u32, u32), global: (f64, f64), now: Instant) {
         while let Ok((epoch, made)) = self.objects_made.1.try_recv() {
-            if let Objects::Kept(..) = made {
+            let mut forgotten = false;
+            if let Objects::Kept(cell, ..) = &made {
                 self.looking = false;
+                forgotten = self.making.take().is_some_and(|(c, gone)| gone && c == *cell);
             }
             if epoch != self.epoch {
+                continue;
+            }
+            if let (true, Objects::Kept(cell, ..)) = (forgotten, &made) {
+                // (forgotten while it was made, with what was kept of it
+                // before: not kept, the next look starts from nothing)
+                self.looks.later(*cell);
                 continue;
             }
             match made {
@@ -511,7 +604,7 @@ impl FarTerrain {
         }
         // (the frames' length over the last second or so)
         self.pace += (input.dt.min(0.5) - self.pace) * (input.dt.min(0.5) * 1.5).min(1.0);
-        if input.survey && !self.looking && self.to_look.is_none() && self.look.is_none() {
+        if input.survey && !input.survey_held && !self.looking && self.to_look.is_none() && self.look.is_none() {
             self.to_look = self
                 .looks
                 .next(
@@ -588,44 +681,109 @@ impl FarTerrain {
     /// the squares asked before.
     fn survey(&mut self, input: &Input, global: (f64, f64), water: f32, now: Instant) {
         while let Ok(picture) = self.pictures.1.try_recv() {
-            if let Some(place) = self.rounds.back(picture.tag, now) {
-                self.came.push((place, picture));
+            if let Some((place, parts, spent)) = self.rounds.back(picture.tag, now) {
+                self.came.push((place, parts, spent, picture));
+            } else {
+                self.taken.remove(&picture.tag);
             }
         }
-        while let Ok((epoch, place, survey)) = self.added.1.try_recv() {
-            self.adding = false;
-            match survey.filter(|_| epoch == self.epoch) {
+        // (a request that ended without a picture, or whose picture was let
+        // go: its print goes with it)
+        let asked = self.rounds.asked();
+        let came = &self.came;
+        self.taken
+            .retain(|tag, _| Some(*tag) == asked || came.iter().any(|(.., picture)| picture.tag == *tag));
+        while let Ok((epoch, place, parts, survey)) = self.added.1.try_recv() {
+            // (one let go: everything started over, or its region was
+            // forgotten; nothing to try again, `forget` and `start_over`
+            // reset the rounds)
+            let gone = self.adding.take().is_some_and(|(_, gone)| gone) || epoch != self.epoch;
+            if gone {
+                continue;
+            }
+            match survey {
                 Some(survey) => {
+                    let at = (place.1.1 * survey::SQUARES + place.1.0) as usize;
+                    let has = survey.parts.get(at).copied().unwrap_or(0);
+                    self.rounds.kept(place, has);
+                    self.changed.remove(&place);
+                    self.pictured.insert(place);
                     crate::demo::far_terrain::dump(place.0, &survey);
                     self.surveys.put(place.0, survey);
                 }
-                None => self.rounds.put_off(place, now),
+                None => self.rounds.put_off(place, parts, now),
             }
         }
         // (one at a time: each adds to what the one before kept)
-        if !self.adding
-            && let Some((cell, _)) = self.came.first().map(|(place, _)| *place)
+        if self.adding.is_none()
+            && let Some((cell, _)) = self.came.first().map(|(place, ..)| *place)
             && let Some(old) = self.surveys.get(cell)
         {
-            let ((cell, square), picture) = self.came.remove(0);
+            let ((cell, square), parts, spent, picture) = self.came.remove(0);
             let (tx, epoch, seen) = (self.added.0.clone(), self.epoch, unix_now());
-            self.adding = self.worker.run(move || {
-                let survey = Square::of(&picture).and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &new));
-                let _ = tx.send((epoch, (cell, square), survey));
-            });
+            // (kept with it, to tell on the next visit whether its objects
+            // changed: `square_prints`; the print of when it was taken, not
+            // a later one, `survey_taken`)
+            let print = self.taken.remove(&picture.tag).unwrap_or(0);
+            // a square whose objects changed: its parts not pictured again
+            // now are pictured again when they come in range
+            let fresh = self.changed.contains(&(cell, square));
+            // (for the maps alone, a region's survey older than
+            // `MAPS_AGAIN` starts over: its parts are surveyed anew)
+            let keep = self.draws_land
+                || old
+                    .as_ref()
+                    .is_some_and(|o| seen.saturating_sub(o.seen) < survey::MAPS_AGAIN.as_secs());
+            if self.worker.run(move || {
+                let survey = Square::of(&picture, parts, spent)
+                    .and_then(|new| RegionSurvey::with(old.as_deref(), square, seen, &Square { print, ..new }, keep, fresh));
+                let _ = tx.send((epoch, (cell, square), parts, survey));
+            }) {
+                self.adding = Some((cell, false));
+            } else {
+                // (`Rounds::back` counted its parts done: asked again)
+                self.rounds.put_off((cell, square), parts, now);
+            }
         }
-        if !input.survey {
+        if !input.survey || !self.rounds.due(now) {
             return;
         }
+        // for the maps alone, what is kept of the regions around (read now,
+        // for when their pictures come); what builds elsewhere, other
+        // avatars coming and going, does not hold a square back: only its
+        // own objects loading do (`Scene::survey`)
+        let kept: Option<HashMap<Cell, Option<[u16; 16]>>> = (input.maps || !input.land).then(|| {
+            let unix = unix_now();
+            let cells: Vec<Cell> = self.land.keys().copied().collect();
+            cells
+                .into_iter()
+                .map(|cell| {
+                    let mut parts = self
+                        .surveys
+                        .get(cell)
+                        .map(|s| s.map_or([0; 16], |s| s.fresh_parts(unix, survey::MAPS_AGAIN)));
+                    // (a square whose objects changed: as if never kept)
+                    for (c, (sx, sy)) in &self.changed {
+                        if let Some(parts) = parts.as_mut().filter(|_| *c == cell) {
+                            parts[(sy * survey::SQUARES + sx) as usize] = 0;
+                        }
+                    }
+                    (cell, parts)
+                })
+                .collect()
+        });
         let next = self.rounds.next(&survey::Around {
             now,
             eye: global,
-            over_sea: (input.eye.z - water).max(0.0),
+            over_sea: survey::over(input.eye.z, water, input.ground),
             draw_distance: input.draw_distance,
             land: &self.land,
-            quiet: input.quiet,
+            quiet: input.quiet || !input.land,
+            kept: kept.as_ref(),
+            whole: input.land,
+            hold: input.survey_held,
         });
-        if let Some((tag, place)) = next {
+        if let Some((tag, place, _)) = next {
             // (read now, for when its pictures come)
             let _ = self.surveys.get(place.0);
             self.to_survey = Some((tag, place));
@@ -653,7 +811,14 @@ impl FarTerrain {
         self.draws = Arc::default();
         self.chosen = None;
         self.seen.clear();
-        self.rounds = Rounds::default();
+        // (its request numbers go on: a late picture of the other grid
+        // answers none of this one's)
+        self.rounds.reset();
+        self.prints.clear();
+        self.taken.clear();
+        self.pictured.clear();
+        self.checked.clear();
+        self.changed.clear();
         self.to_survey = None;
         self.came.clear();
         self.looks = Looks::default();
@@ -666,18 +831,145 @@ impl FarTerrain {
         self.epoch += 1;
     }
 
-    /// Once a frame while on. None: nothing to draw yet.
-    /// A region forgotten (Saved regions › Forget): its files are being
-    /// deleted, and what was read of them goes too.
-    pub fn forget(&mut self, cell: Cell) {
+    /// A square's survey taken this frame (request `tag`): the print of
+    /// its objects as drawn in it goes with its picture.
+    pub fn survey_taken(&mut self, tag: u64, print: u64) {
+        self.taken.insert(tag, print);
+    }
+
+    /// Whether the squares' objects are to be compared now: every
+    /// `survey::PRINTS_EVERY`, while squares are surveyed.
+    pub fn prints_due(&mut self, now: Instant) -> bool {
+        if self.next_prints.is_some_and(|t| now < t) {
+            return false;
+        }
+        self.next_prints = Some(now + survey::PRINTS_EVERY);
+        true
+    }
+
+    /// The squares' objects are not compared for now (the grid's name is
+    /// not sure, `grid_sure`): every visit starts again, so that a square
+    /// that left and came back meanwhile, which `square_prints` did not see
+    /// leave, is compared once they are.
+    pub fn prints_off(&mut self) {
+        self.prints.clear();
+        self.checked.clear();
+    }
+
+    /// Whether the squares in range (`places`) need their objects' prints
+    /// now: one of them is still to be compared this visit, or they are not
+    /// those of the last prints (one came in range, one left it).
+    pub fn prints_needed(&self, places: &HashSet<Place>) -> bool {
+        places.len() != self.prints.len()
+            || places
+                .iter()
+                .any(|p| !self.prints.contains_key(p) || !self.checked.contains(p) && !self.changed.contains(p))
+    }
+
+    /// The objects of the squares around now, a print of each
+    /// (`app/far_terrain.rs`, every few seconds). Once a visit (from the
+    /// moment a square comes in range: a teleport, a login, the user coming
+    /// back), once its objects stayed as they are for
+    /// `survey::CHANGED_STILL`, a square kept is compared with the print
+    /// saved with it (`RegionSurvey::prints`), and surveyed again if they
+    /// differ. No other limit: a change is pictured on the next visit.
+    pub fn square_prints(&mut self, prints: HashMap<Place, u64>, now: Instant) {
+        let old = std::mem::take(&mut self.prints);
+        self.prints = prints
+            .into_iter()
+            .map(|(place, print)| {
+                let since = old.get(&place).filter(|(was, _)| *was == print).map_or(now, |(_, since)| *since);
+                (place, (print, since))
+            })
+            .collect();
+        // a square out of range ends its visit
+        let prints = &self.prints;
+        self.checked.retain(|place| prints.contains_key(place));
+        let ready: Vec<(Place, u64)> = self
+            .prints
+            .iter()
+            .filter(|(place, (_, since))| {
+                now.duration_since(*since) >= survey::CHANGED_STILL && !self.checked.contains(place) && !self.changed.contains(place)
+            })
+            .map(|(place, (print, _))| (*place, *print))
+            .collect();
+        let at = |place: &Place| (place.1.1 * survey::SQUARES + place.1.0) as usize;
+        let mut adopt: HashMap<Cell, (Arc<RegionSurvey>, Vec<(usize, u64)>)> = HashMap::new();
+        for (place, print) in ready {
+            // (a region still being read, or one a square is being added
+            // to, is compared on a later round: what that addition started
+            // from would put back a print taken meanwhile)
+            if self.adding.is_some_and(|(cell, _)| cell == place.0) {
+                continue;
+            }
+            let Some(kept) = self.surveys.get(place.0) else { continue };
+            self.checked.insert(place);
+            let Some(kept) = kept else { continue };
+            let (Some(&was), Some(&parts)) = (kept.prints.get(at(&place)), kept.parts.get(at(&place))) else {
+                continue;
+            };
+            if parts == 0 || was == print {
+                continue;
+            }
+            // one pictured without a print (from afar, out of range) this
+            // session shows what stands there: it takes the print now
+            if was == 0 && self.pictured.contains(&place) {
+                adopt
+                    .entry(place.0)
+                    .or_insert_with(|| (kept.clone(), Vec::new()))
+                    .1
+                    .push((at(&place), print));
+                continue;
+            }
+            // (one with no print from an earlier session: pictured again,
+            // to have one)
+            log::info!("map pictures: the objects of {place:?} changed (print {was} -> {print}), pictured again");
+            self.changed.insert(place);
+            self.rounds.changed(place);
+        }
+        for (cell, (old, prints)) in adopt {
+            let mut survey = RegionSurvey::clone(&old);
+            for (at, print) in prints {
+                survey.prints[at] = print;
+            }
+            self.surveys.put(cell, survey);
+        }
+    }
+
+    /// A region of `grid` forgotten (Saved regions › Forget): its files are
+    /// being deleted, and what was read of them goes too. Not while what is
+    /// held is another grid's (the far terrain is not updated with the
+    /// terrain hidden, and may still be on the last grid while the window
+    /// lists the new one): the same cell there is another region.
+    pub fn forget(&mut self, grid: &str, cell: Cell) {
+        if self.store.grid() != grid {
+            return;
+        }
         self.store.forget(cell);
         self.surveys.forget(cell);
         self.objects.forget(cell);
+        if let Some((c, gone)) = self.making.as_mut()
+            && *c == cell
+        {
+            *gone = true;
+        }
         // (kept again at the next look and the next land, even unchanged)
         self.marks.remove(&cell);
         self.seen.remove(&cell);
+        // its pictures start over: nothing on the way adds to what went
+        self.rounds.forget(cell);
+        self.came.retain(|((c, _), ..)| *c != cell);
+        self.pictured.retain(|(c, _)| *c != cell);
+        self.checked.retain(|(c, _)| *c != cell);
+        self.changed.retain(|(c, _)| *c != cell);
+        if let Some((c, gone)) = self.adding.as_mut()
+            && *c == cell
+        {
+            *gone = true;
+        }
     }
 
+    /// Once a frame while on. None: nothing to draw yet.
     pub fn update(&mut self, world: &mut World, input: &Input) -> Option<FarFrame> {
         let origin = world.main_origin()?;
         let now = Instant::now();
@@ -692,6 +984,16 @@ impl FarTerrain {
         self.store.update();
         self.surveys.update();
         self.objects.update();
+        if !input.land {
+            // the maps' pictures alone: nothing of the far land is made
+            let global = (
+                (f64::from(origin.0) + f64::from(input.eye.x)).max(0.0),
+                (f64::from(origin.1) + f64::from(input.eye.y)).max(0.0),
+            );
+            self.survey(input, global, world.main_water_height(), now);
+            self.log(now);
+            return None;
+        }
         if input.grid.is_some() && input.keep {
             self.keep_land(world, now);
         }
@@ -760,7 +1062,6 @@ impl FarTerrain {
             fade: reach * 0.12,
             water,
             floor: water - 10.0,
-            survey: None,
         })
     }
 
@@ -1224,6 +1525,111 @@ pub fn chunk_masks(corner: Cell, across: u32, chunks: impl Iterator<Item = u32>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_square_changed_is_pictured_again_once_a_visit_once_quiet() {
+        let mut far = FarTerrain::new(None);
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let square = Square {
+            colors: vec![0; 64 * 64 * 3],
+            tops: vec![0; 32 * 32],
+            parts: survey::ALL,
+            print: 7,
+        };
+        // a region pictured on an earlier visit, its first square with print 7
+        far.surveys
+            .put((6, 6), RegionSurvey::with(None, (0, 0), 1, &square, true, false).expect("survey"));
+        let (same, other) = (((6, 6), (0, 0)), ((6, 6), (1, 0)));
+        // unchanged since its saved print: nothing
+        far.square_prints(HashMap::from([(same, 7)]), at(0));
+        far.square_prints(HashMap::from([(same, 7)]), at(60));
+        assert!(far.changed.is_empty(), "unchanged since its saved print");
+        // changed while there: not this visit (it was compared already)
+        far.square_prints(HashMap::from([(same, 8)]), at(100));
+        far.square_prints(HashMap::from([(same, 8)]), at(200));
+        assert!(far.changed.is_empty(), "compared once a visit");
+        // out of range, then back: changed, still loading, not yet
+        far.square_prints(HashMap::new(), at(300));
+        far.square_prints(HashMap::from([(same, 8)]), at(400));
+        far.square_prints(HashMap::from([(same, 9)]), at(430));
+        far.square_prints(HashMap::from([(same, 9)]), at(470));
+        assert!(far.changed.is_empty(), "not quiet for a minute yet");
+        // quiet a minute on: pictured again, no other wait
+        far.square_prints(HashMap::from([(same, 9)]), at(490));
+        assert_eq!(far.changed, HashSet::from([same]));
+        // pictured with print 9, compared this visit; then the grid's name
+        // is not sure for a while, during which it left and came back: no
+        // print was taken, so nothing saw it leave, and it is compared again
+        far.changed.clear();
+        far.surveys.put(
+            (6, 6),
+            RegionSurvey::with(
+                None,
+                (0, 0),
+                1,
+                &Square {
+                    print: 9,
+                    ..square.clone()
+                },
+                true,
+                false,
+            )
+            .expect("survey"),
+        );
+        far.square_prints(HashMap::from([(same, 9)]), at(500));
+        far.square_prints(HashMap::from([(same, 9)]), at(560));
+        assert!(far.changed.is_empty() && far.checked.contains(&same));
+        // (the same while something is hidden: the prints are not followed)
+        assert!(prints_followed(true, true));
+        assert!(!prints_followed(false, true) && !prints_followed(true, false));
+        far.prints_off();
+        assert!(far.prints_needed(&HashSet::from([same])), "its visit starts again");
+        far.square_prints(HashMap::from([(same, 10)]), at(600));
+        far.square_prints(HashMap::from([(same, 10)]), at(660));
+        assert_eq!(far.changed, HashSet::from([same]), "compared once the name is sure again");
+        // (a square of it with nothing kept: nothing to compare)
+        far.changed.clear();
+        far.square_prints(HashMap::from([(other, 3)]), at(1000));
+        far.square_prints(HashMap::from([(other, 3)]), at(1100));
+        assert!(far.changed.is_empty());
+        // pictured without a print (from afar): this session, it takes the
+        // one there now; from an earlier session, it is pictured again once
+        let unprinted = Square { print: 0, ..square };
+        far.surveys.put(
+            (7, 7),
+            RegionSurvey::with(None, (0, 0), 1, &unprinted, true, false).expect("survey"),
+        );
+        far.surveys.put(
+            (8, 8),
+            RegionSurvey::with(None, (0, 0), 1, &unprinted, true, false).expect("survey"),
+        );
+        let (now, before) = (((7, 7), (0, 0)), ((8, 8), (0, 0)));
+        far.pictured.insert(now);
+        far.square_prints(HashMap::from([(now, 4), (before, 6)]), at(2000));
+        far.square_prints(HashMap::from([(now, 4), (before, 6)]), at(2100));
+        assert_eq!(far.surveys.get((7, 7)).flatten().map(|s| s.prints[0]), Some(4));
+        assert_eq!(far.changed, HashSet::from([before]));
+    }
+
+    #[test]
+    fn the_objects_are_walked_only_while_a_square_in_range_is_to_be_compared() {
+        let mut far = FarTerrain::new(None);
+        let t0 = Instant::now();
+        let (a, b) = (((3, 3), (0, 0)), ((3, 3), (1, 0)));
+        let both = HashSet::from([a, b]);
+        assert!(far.prints_needed(&both), "nothing printed yet");
+        far.square_prints(HashMap::from([(a, 1), (b, 1)]), t0);
+        assert!(far.prints_needed(&both), "not compared yet");
+        far.checked.extend([a, b]);
+        assert!(!far.prints_needed(&both), "both compared this visit");
+        assert!(far.prints_needed(&HashSet::from([a])), "one left the range");
+        assert!(far.prints_needed(&HashSet::from([a, b, ((3, 3), (2, 0))])), "one came in range");
+        // (one waiting for its picture again needs nothing more)
+        far.checked.remove(&b);
+        far.changed.insert(b);
+        assert!(!far.prints_needed(&both));
+    }
     use aurora_render::far_terrain::PICTURE;
 
     #[test]
@@ -1246,6 +1652,14 @@ mod tests {
         assert!(grid_sure(said(true, false, false)));
         // a Hypergrid visit to a grid that names none, after one that did
         assert!(!grid_sure(said(true, false, true)));
+        // the maps' pictures: under the grid's name once sure, left as they
+        // are before the region has spoken, none for a grid that names none
+        // after one that did
+        assert_eq!(maps_grid(None, Some("agni")), Some("agni"));
+        assert_eq!(maps_grid(None, None), Some(""));
+        assert_eq!(maps_grid(said(true, true, true), Some("there:8002")), Some("there:8002"));
+        assert_eq!(maps_grid(said(false, false, true), Some("home:8002")), None);
+        assert_eq!(maps_grid(said(true, false, true), Some("home:8002")), Some(""));
     }
 
     #[test]
@@ -1275,6 +1689,17 @@ mod tests {
         let small = reach(16_000.0, 30.0, 20.0, Some(1_000_000.0));
         assert!((small - (4472.1 + 8944.3)).abs() < 1.0, "{small}");
         assert!(reach(16_000.0, 20.0, 20.0, Some(1_000_000.0)) < small);
+    }
+
+    #[test]
+    fn a_forget_of_another_grid_leaves_what_is_held() {
+        let mut far = FarTerrain::new(None);
+        far.store.set_grid("one");
+        far.marks.insert((1000, 1000), 7);
+        far.forget("two", (1000, 1000));
+        assert_eq!(far.marks.len(), 1);
+        far.forget("one", (1000, 1000));
+        assert!(far.marks.is_empty());
     }
 
     #[test]
@@ -1436,6 +1861,7 @@ mod tests {
         far.set_land(1, HashMap::from([((1000, 1000), [u32::MAX; 2])]));
         let input = Input {
             eye: Vec3::new(128.0, 128.0, 400.0),
+            ground: None,
             distance: 2000.0,
             draw_distance: 64.0,
             radius: None,
@@ -1446,7 +1872,10 @@ mod tests {
             dt: 0.016,
             objects_lead: 0.0,
             survey: false,
+            survey_held: false,
             quiet: true,
+            land: true,
+            maps: false,
         };
         let frame = far.update(&mut world, &input).expect("a frame");
         assert!(frame.draws.is_empty());

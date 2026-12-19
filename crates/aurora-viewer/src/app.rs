@@ -14912,7 +14912,7 @@ impl App {
                 }
             }
         }
-        let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        let far = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
@@ -15177,7 +15177,9 @@ impl App {
             hide_sky: self.settings.debug.hidden_types.sky,
             hide_water: self.settings.debug.hidden_types.water,
             curvature: self.settings.planet_radius(),
-            far_terrain,
+            far_terrain: far.frame,
+            survey: far.survey,
+            surveying: far.surveying,
             look: None,
             look_thumbs: None,
             debris: {
@@ -26542,6 +26544,13 @@ impl ApplicationHandler for App {
                         .split(',')
                         .find_map(|word| word.trim().strip_prefix("zoom:")?.parse::<f32>().ok());
                     self.minimap_ui.demo_zoom = zoom;
+                    // mini,show-menu[:no-objects]: the Show rows open
+                    // beside the mini-map, "Objects" on or off
+                    self.minimap_ui.demo_show = scenario.split(',').find_map(|word| match word.trim() {
+                        "show-menu" => Some(true),
+                        "show-menu:no-objects" => Some(false),
+                        _ => None,
+                    });
                     self.people_map_ui.demo_zoom = zoom;
                 }
                 self.panels.perf = false;

@@ -821,13 +821,16 @@ struct Key {
     /// The water heights of the regions.
     water: u64,
     feather: u32,
+    /// What the prims keep of their opacity (0 to 255): the minimap's
+    /// see-through slider (`MapSettings::mini_marks_see_through`).
+    kept: u8,
     /// The largest side a prim can be built with on our region, past which
     /// a prim is scenery (`scenery`).
     largest: u32,
 }
 
 impl Key {
-    fn of(world: &World, opts: &MapSettings, anchor: (u32, u32), feather: f32) -> Key {
+    fn of(world: &World, opts: &MapSettings, anchor: (u32, u32), feather: f32, see_through: f32) -> Key {
         let mut water = 0u64;
         for (handle, region) in &world.regions {
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -841,8 +844,29 @@ impl Key {
             cut: (world.agent.position.z / CUT_STEP).round() as i32,
             water,
             feather: feather.to_bits(),
+            kept: kept_of(see_through),
             largest: world.prim_limits().max.to_bits(),
         }
+    }
+}
+
+/// What the prims keep of their opacity for the share of them that is to
+/// be see-through (0 solid, 1 gone), from 0 to 255.
+fn kept_of(see_through: f32) -> u8 {
+    ((1.0 - see_through.clamp(0.0, 1.0)) * 255.0).round() as u8
+}
+
+/// The colours of `vertices` with `kept` of their opacity (premultiplied:
+/// all four channels).
+fn fade(vertices: &mut [egui::epaint::Vertex], kept: u8) {
+    if kept == u8::MAX {
+        return;
+    }
+    let k = u16::from(kept);
+    let scale = |c: u8| ((u16::from(c) * k + 127) / 255) as u8;
+    for v in vertices {
+        let [r, g, b, a] = v.color.to_array();
+        v.color = Color32::from_rgba_premultiplied(scale(r), scale(g), scale(b), scale(a));
     }
 }
 
@@ -1074,6 +1098,8 @@ impl Outlines {
                 }
             })
             .collect();
+        // as see-through as asked (shadows and rims too)
+        fade(&mut canvas.vertices, key.kept);
         Outlines {
             key,
             revision,
@@ -1207,14 +1233,16 @@ pub struct Prims {
 
 impl Prims {
     /// Draw the prims of the map under `view` in `rect` of `ui`.
-    pub fn draw(&mut self, ui: &egui::Ui, rect: Rect, view: &View, world: &World, opts: &MapSettings, now: Instant) {
+    /// `see_through`: how see-through the prims are (0 solid, 1 gone).
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw(&mut self, ui: &egui::Ui, rect: Rect, view: &View, world: &World, opts: &MapSettings, see_through: f32, now: Instant) {
         let Some(anchor) = world.main_origin() else {
             *self = Prims::default();
             return;
         };
         let painter = ui.painter_at(rect);
         let feather = 1.0 / painter.pixels_per_point();
-        let mut key = Key::of(world, opts, anchor, feather);
+        let mut key = Key::of(world, opts, anchor, feather, see_through);
         key.cut = cut_of(world.agent.position.z, self.outlines.as_ref().map(|o| o.key.cut));
         let revision = Revision::of(world);
         let middle = view.to_global(rect.center());
@@ -1307,6 +1335,26 @@ impl Prims {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_see_through_slider_fades_fills_rims_and_shadows_alike() {
+        assert_eq!((kept_of(0.0), kept_of(0.5), kept_of(1.0), kept_of(2.0)), (255, 128, 0, 0));
+        let vertex = |c: Color32| egui::epaint::Vertex {
+            pos: pos2(0.0, 0.0),
+            uv: pos2(0.0, 0.0),
+            color: c,
+        };
+        let mut v = [vertex(tint([200, 100, 50], 1.0)), vertex(SHADOW)];
+        let solid = v;
+        fade(&mut v, u8::MAX);
+        assert_eq!(v, solid, "solid: as they are");
+        fade(&mut v, 128);
+        assert_eq!(v[0].color.a(), 128);
+        let colour = v[0].color.to_srgba_unmultiplied();
+        let near = colour.iter().zip([200u8, 100, 50]).all(|(a, b)| a.abs_diff(b) <= 1);
+        assert!(near, "the same colour, but for rounding: {colour:?}");
+        assert_eq!(v[1].color.a(), 39, "the shadow too");
+    }
     use std::f32::consts::FRAC_PI_2;
 
     fn near(a: Vec2, b: Vec2) -> bool {
@@ -1629,6 +1677,7 @@ mod tests {
                 cut: (world.agent.position.z / CUT_STEP).round() as i32,
                 water: 0,
                 feather: 1.0f32.to_bits(),
+                kept: u8::MAX,
                 largest: world.prim_limits().max.to_bits(),
             };
             Outlines::of(world, key, Revision::of(world), around, reach, 2.0, 1.0, Instant::now())
@@ -1731,6 +1780,7 @@ mod tests {
                 cut: 44,
                 water: 0,
                 feather: 1.0f32.to_bits(),
+                kept: u8::MAX,
                 largest: crate::build::MAX_PRIM_SCALE.to_bits(),
             };
             let far_out = Outlines::of(&world, key, Revision::default(), around, 60.0, 0.125, 1.0, Instant::now());

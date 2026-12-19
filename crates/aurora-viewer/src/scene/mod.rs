@@ -233,6 +233,38 @@ pub enum GeomKey {
 }
 
 impl GeomKey {
+    /// Whether two keys are of one shape, whatever their level of detail
+    /// and its variant: false for a shape that replaces another (a mesh
+    /// changed for another asset, a prim reshaped).
+    pub fn same_shape(self, other: GeomKey) -> bool {
+        use GeomKey::*;
+        match (self, other) {
+            (Prim { hash: a, .. }, Prim { hash: b, .. }) => a == b,
+            (Flexible { id: a, hash: ha, .. }, Flexible { id: b, hash: hb, .. }) => a == b && ha == hb,
+            (Sculpt { hash: a, .. } | SculptPlaceholder { hash: a, .. }, Sculpt { hash: b, .. } | SculptPlaceholder { hash: b, .. }) => {
+                a == b
+            }
+            (Mesh { id: a, .. }, Mesh { id: b, .. }) => a == b,
+            (Tree { species: a, .. }, Tree { species: b, .. }) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
+    /// Whether an object drawn with `shown` still waits for the shape it
+    /// wants (`Scene::survey`): nothing is drawn yet, the shape shown is
+    /// another one's (not another level of the same), or it is the sphere
+    /// shown in place of a sculpt (`same_shape` holds the two for one
+    /// shape, which they are for the level of detail's fade, not for a
+    /// picture).
+    pub fn shape_to_come(shown: Option<GeomKey>, wanted: Option<GeomKey>) -> bool {
+        match (shown, wanted) {
+            (None, _) => true,
+            (Some(GeomKey::SculptPlaceholder { .. }), Some(GeomKey::Sculpt { .. })) => true,
+            (Some(shown), Some(wanted)) => !shown.same_shape(wanted),
+            (Some(_), None) => false,
+        }
+    }
+
     /// Its level of detail (0 the coarsest), None for what has none (grass,
     /// avatar body parts).
     pub fn level(self) -> Option<u8> {
@@ -5660,6 +5692,28 @@ impl Scene {
     /// rotation a script steps carries no motion). The map is drawn from
     /// what stands still: what moves in it lays its old shape under the
     /// snow and the rain, in the map's squares (#3642).
+    /// Whether an object `moves_for_shelter` only because it, or a prim it
+    /// is linked to, was moved by its own data a while ago
+    /// (`ShelterPose::held`), nothing of it physical or drawn moving: it
+    /// stands where the squares' print counts it (`Scene::survey`).
+    pub(super) fn moved_and_still(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
+        let mut held = false;
+        for _ in 0..sync_sets::MAX_DEPTH {
+            let Some(o) = world.objects.get(idx) else {
+                break;
+            };
+            if o.update_flags & 1 != 0 || o.has_motion() {
+                return false;
+            }
+            held |= gpu.get(idx).is_some_and(|g| g.shelter.held(now));
+            let Some(parent) = world.objects.parent_of(o) else {
+                break;
+            };
+            idx = parent;
+        }
+        held
+    }
+
     pub(super) fn moves_for_shelter(world: &World, gpu: &[ObjGpu], mut idx: usize, now: Instant) -> bool {
         for _ in 0..sync_sets::MAX_DEPTH {
             let Some(o) = world.objects.get(idx) else {
@@ -6133,15 +6187,22 @@ impl Scene {
 
     /// What to draw of a square of land to survey it from above: its terrain
     /// and the solid faces of what stands on it. Not what moves, the avatars
-    /// nor what they wear.
+    /// nor what they wear. None while the shape of one of its objects is
+    /// still to come, if it `wait`s for them. With it, whether the picture
+    /// lacks something not waited for any longer: an object still to sync,
+    /// one whose shape is still to come, or one drawn with the shape it had
+    /// before while the one that replaces it is made. The picture is not
+    /// kept under the objects' print then (`survey::print_taken`).
     pub fn survey(
         &self,
         world: &World,
         ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        wait: bool,
         tag: u64,
         reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
-    ) -> Option<aurora_render::far_survey::Survey> {
+    ) -> Option<(aurora_render::far_survey::Survey, bool)> {
         use crate::far_terrain::survey::SQUARE;
+        let mut old_shape = false;
         let (ox, oy) = world.main_origin()?;
         let corner = glam::Vec2::new(
             (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
@@ -6164,6 +6225,8 @@ impl Scene {
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
+            see_through: Vec::new(),
+            cuts: aurora_render::far_survey::FIRST_CUT,
             tag,
             reply,
         };
@@ -6192,20 +6255,138 @@ impl Scene {
         if survey.range[0] > survey.range[1] {
             return None;
         }
+        // (how low and how high the ground, or the sea, may be under an
+        // object: which cuts it adds to, `cuts_reached`)
+        let base = [survey.range[0].max(survey.water), survey.range[1].max(survey.water)];
         // the highest cut goes that far over the ground, and no farther
         let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
         survey.range[0] = survey.range[0].min(survey.water);
         survey.range[1] = highest;
-        for g in &self.gpu {
+        // an object of the square come but not synced yet (its first sync
+        // waits its turn, `sync_arrivals`) has no bounds below, and one
+        // whose full sync is put off may still show what it was: where the
+        // world puts them decides (the maps survey before the backlog is
+        // empty)
+        if self.arriving_over(world, |center, radius| center.z - radius <= highest && over(center, radius)) {
+            if wait {
+                return None;
+            }
+            // (taken without waiting any longer: the picture is not what
+            // the objects' print tells, and is taken again)
+            old_shape = true;
+        }
+        let now = self.held_at.unwrap_or_else(Instant::now);
+        for (idx, g) in self.gpu.iter().enumerate() {
             let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
-            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden;
             if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
                 continue;
             }
-            let solid = |p: Pass| matches!(p, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided);
-            survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
+            // (an object the simulator removed, its faces still drawn while
+            // its derez lasts, `Scene::derez_blended`: the squares' print no
+            // longer counts it, so pictured it would stay on the map)
+            let Some(object) = world.objects.get(idx) else {
+                continue;
+            };
+            // (a temporary object, which the squares' print leaves out,
+            // `App::square_prints`: pictured, it would stay on the map after
+            // it is gone, its square's print unchanged; before the wait
+            // below, which it must not start)
+            if crate::far_terrain::survey::left_out(object.update_flags) {
+                continue;
+            }
+            // what moves is left out, but for what only moved a while ago (a
+            // door a script stepped): the squares' print counts it where it
+            // stands now, so a picture taken without it would be kept under
+            // that print, and lack it once it is still. Waited for like a
+            // shape still to come, then taken with it, to be pictured again
+            if g.physical {
+                if !Self::moved_and_still(world, &self.gpu, idx, now) {
+                    continue;
+                }
+                if wait {
+                    return None;
+                }
+                old_shape = true;
+            }
+            // an object of the square whose shape is not made yet: the
+            // square is tried again later, not kept without it (avatars and
+            // what they wear, left out above, hold nothing back); not for a
+            // shape that will never come (a mesh that failed to download, a
+            // sculpt map that is unavailable: the same tests as the avatars'
+            // loading, scene/loading.rs); the uploaded level shown until a
+            // generated one is made (`stand_in`) holds it back too while it
+            // is still to be built or bound, like `sync_plan`'s wait
+            // (nor with the shape it had before, while the one that replaces
+            // it is made: that picture would be kept under the new shape's
+            // print, and not taken again; another level of the same shape
+            // is the shape)
+            // (a sculpt's placeholder is not its shape either: while its map
+            // is unavailable it is all there will be, taken as it is below,
+            // but once the map has come the real shape is on its way, and
+            // binding it changes nothing in the square's print)
+            if GeomKey::shape_to_come(g.geom, g.wanted_geom) {
+                let held = g
+                    .stand_in
+                    .is_some_and(|s| matches!(self.geoms.get(&s).map(|e| &e.state), Some(GeomState::Ready(_) | GeomState::Pending)));
+                let coming = held
+                    || match g.wanted_geom {
+                        None => false,
+                        Some(k) if self.geom_failed(&k) => false,
+                        Some(GeomKey::Mesh { id, .. }) => !self.meshes.failed(&id),
+                        Some(GeomKey::Sculpt { .. }) => !g.sculpt_wait.is_some_and(|t| self.textures.is_unavailable(&t)),
+                        Some(_) => true,
+                    };
+                if coming && wait {
+                    return None;
+                }
+                old_shape |= coming;
+            }
+            // (blended faces too, their see-through parts left out by the
+            // survey's shader: roads and decals are often blended; those
+            // parts drawn again apart, laid over what is under them: a
+            // lake's water)
+            survey.cuts |= aurora_render::far_survey::cuts_reached(base, g.center.z - g.radius, g.center.z + g.radius);
+            survey
+                .objects
+                .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
+            survey
+                .see_through
+                .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
-        Some(survey)
+        Some((survey, old_shape))
+    }
+
+    /// Whether an object waiting for its first sync, or for a full sync put
+    /// off to a frame with time left (the shape it is drawn with may be the
+    /// one it had before: `wanted_geom` is not the new one yet), stands
+    /// `over` a place (its centre and radius in the scene); not those
+    /// `survey` leaves out (worn, physical, temporary).
+    fn arriving_over(&self, world: &World, over: impl Fn(Vec3, f32) -> bool) -> bool {
+        use crate::build::edits::FLAGS_USE_PHYSICS;
+        self.sets.arrivals.iter().chain(self.sets.backlog.iter()).any(|idx| {
+            let Some(o) = world.objects.get(idx) else {
+                return false;
+            };
+            if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || crate::far_terrain::survey::left_out(o.update_flags) {
+                return false;
+            }
+            let mut at = o.position;
+            if o.parent_id != 0 {
+                let Some(par) = world.objects.parent_of(o).and_then(|i| world.objects.get(i)) else {
+                    return false;
+                };
+                // (a physical root's children are left out of the survey
+                // too: not waited for)
+                if par.is_avatar() || par.parent_id != 0 || par.update_flags & FLAGS_USE_PHYSICS != 0 {
+                    return false;
+                }
+                at = par.position + par.rotation * o.position;
+            }
+            world
+                .region_offset(o.key.region)
+                .is_some_and(|off| over(off + at, o.scale.length() * 0.5))
+        })
     }
 
     /// Starts to look at the objects of a 256 m square of the grid, to be
@@ -8821,6 +9002,31 @@ mod layer_rank_tests {
 mod tests {
     use super::*;
     use aurora_net::NetEvent;
+
+    #[test]
+    fn another_level_is_the_same_shape_and_another_asset_is_not() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mesh = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        assert!(mesh(a, 3, 0).same_shape(mesh(a, 1, 2)));
+        assert!(!mesh(a, 3, 0).same_shape(mesh(b, 3, 0)));
+        assert!(GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 7, lod: 3 }));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(GeomKey::Prim { hash: 8, lod: 0 }));
+        // (the sphere shown while a sculpt's map is missing is that sculpt)
+        assert!(GeomKey::SculptPlaceholder { hash: 7, lod: 0 }.same_shape(GeomKey::Sculpt { hash: 7, lod: 2 }));
+        // for a picture, a shape is still to come while nothing is drawn,
+        // another shape is, or the sphere stands in for a sculpt
+        let sculpt = GeomKey::Sculpt { hash: 7, lod: 2 };
+        assert!(GeomKey::shape_to_come(None, Some(sculpt)));
+        assert!(GeomKey::shape_to_come(
+            Some(GeomKey::SculptPlaceholder { hash: 7, lod: 0 }),
+            Some(sculpt)
+        ));
+        assert!(!GeomKey::shape_to_come(Some(GeomKey::Sculpt { hash: 7, lod: 0 }), Some(sculpt)));
+        assert!(GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(b, 3, 0))));
+        assert!(!GeomKey::shape_to_come(Some(mesh(a, 3, 0)), Some(mesh(a, 1, 2))));
+        assert!(!GeomKey::shape_to_come(Some(sculpt), None));
+        assert!(!GeomKey::Prim { hash: 7, lod: 0 }.same_shape(mesh(a, 0, 0)));
+    }
 
     /// The generated levels of a mesh are given the error that is
     /// `LOD_REPAIR_PIXELS` on screen where `lod_for` starts to draw them.

@@ -113,6 +113,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod map_surveys;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;

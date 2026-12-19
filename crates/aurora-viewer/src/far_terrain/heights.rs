@@ -223,6 +223,118 @@ fn hash(data: &[u8], seed: u64) -> u64 {
     })
 }
 
+/// How many times each kept file was forgotten (Saved regions › Forget).
+/// A write queued before a Forget and run after it would bring the file
+/// back: `Store::put` reads the count, `write_kept` writes only if it has
+/// not moved. With it, whether the file was written since its last Forget:
+/// that Forget's deletion, run late, leaves such a file (`remove_kept`).
+static FORGOTTEN: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, bool)>>> = std::sync::LazyLock::new(Default::default);
+/// The forgotten files whose deletion failed: still there, and listed again
+/// (`deleting`) so that they can be forgotten once more.
+static UNDELETED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> = std::sync::LazyLock::new(Default::default);
+/// Held while a kept file is written or deleted, so that the two never
+/// cross (background threads only: the frame never waits for it).
+static KEPT_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The writes of each kept file: how many were queued, and the number of
+/// the last one written. Each write is a whole file made on its own thread:
+/// one queued earlier and run later would put the older file back over the
+/// newer (`write_kept` leaves it).
+static WRITES: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, (u64, u64)>>> = std::sync::LazyLock::new(Default::default);
+
+/// A write of a kept file, as it was queued (`queue`).
+#[derive(Clone, Copy)]
+pub(super) struct Queued {
+    /// How many times the file was forgotten then.
+    forgotten: u64,
+    /// Its place among the file's writes.
+    order: u64,
+}
+
+/// How many times a kept file was forgotten so far.
+fn forgotten(file: &Path) -> u64 {
+    let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    counts.get(file).map_or(0, |c| c.0)
+}
+
+/// A write of a kept file queued now, for `write_kept`.
+pub(super) fn queue(file: &Path) -> Queued {
+    let forgotten = forgotten(file);
+    let mut writes = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+    let write = writes.entry(file.to_owned()).or_default();
+    write.0 += 1;
+    Queued { forgotten, order: write.0 }
+}
+
+/// Whether a kept file was forgotten and not written since: nothing is
+/// read of it, even before its deletion has run (a far terrain started
+/// meanwhile would take the forgotten file, and write it back with its
+/// next picture).
+pub(super) fn gone(file: &Path) -> bool {
+    let counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    counts.get(file).is_some_and(|c| c.0 > 0 && !c.1)
+}
+
+/// A kept file is forgotten from now on: what was queued for it before is
+/// not written. Its deletion follows, in the background (`remove_kept`,
+/// with the count returned here).
+pub(super) fn forget_file(file: &Path) -> u64 {
+    UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).remove(file);
+    let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    let count = counts.entry(file.to_owned()).or_default();
+    *count = (count.0 + 1, false);
+    count.0
+}
+
+/// Writes a kept file, unless it was forgotten since the write was queued
+/// (`queue`), or a write queued after it has been written already. Whether
+/// it was written.
+pub(super) fn write_kept(file: &Path, queued: Queued, data: &[u8]) -> std::io::Result<bool> {
+    let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let was = queued.forgotten;
+    if forgotten(file) != was {
+        return Ok(false);
+    }
+    let newer = |writes: &HashMap<PathBuf, (u64, u64)>| writes.get(file).is_some_and(|w| w.1 > queued.order);
+    if newer(&WRITES.lock().unwrap_or_else(|e| e.into_inner())) {
+        return Ok(false);
+    }
+    crate::cache::write(file, data)?;
+    if let Some(write) = WRITES.lock().unwrap_or_else(|e| e.into_inner()).get_mut(file) {
+        write.1 = queued.order;
+    }
+    let mut counts = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(count) = counts.get_mut(file).filter(|c| c.0 == was) {
+        count.1 = true;
+    }
+    Ok(true)
+}
+
+/// Deletes a kept file for the Forget numbered `at` (`forget_file`), after
+/// any write of it under way. Not if it was written since that Forget (the
+/// region pictured again before this ran: that file is the new one), nor
+/// if it was forgotten again since (that Forget's own deletion follows).
+pub(super) fn remove_kept(file: &Path, at: u64) -> std::io::Result<()> {
+    let _files = KEPT_FILES.lock().unwrap_or_else(|e| e.into_inner());
+    let now = FORGOTTEN.lock().unwrap_or_else(|e| e.into_inner()).get(file).copied();
+    if now != Some((at, false)) {
+        return Ok(());
+    }
+    let removed = crate::cache::remove(file);
+    if removed.is_err() {
+        UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).insert(file.to_owned());
+    }
+    removed
+}
+
+/// Whether a kept file is forgotten and its deletion still to run: the
+/// Saved regions window does not list it. Not once the deletion failed:
+/// nothing is read of the file (`gone`), but it is there, and listed, to be
+/// forgotten again.
+pub(super) fn deleting(file: &Path) -> bool {
+    gone(file) && !UNDELETED.lock().unwrap_or_else(|e| e.into_inner()).contains(file)
+}
+
 /// The cache file of a region: the store's names come from ids, so grid and
 /// region make one.
 pub(super) fn path(dir: &Path, grid: &str, cell: Cell, extension: &str) -> PathBuf {
@@ -268,6 +380,11 @@ impl<T: Kept> Store<T> {
             tx,
             rx,
         }
+    }
+
+    /// The grid whose regions are held.
+    pub fn grid(&self) -> &str {
+        &self.grid
     }
 
     /// The grid we are on; another one starts empty. Whether it changed.
@@ -326,8 +443,11 @@ impl<T: Kept> Store<T> {
             let read = batch
                 .into_iter()
                 .map(|cell| {
-                    let kept = crate::cache::read_touch(path(&dir, &grid, cell, T::EXTENSION))
-                        .ok()
+                    // (not a file forgotten whose deletion has not run yet)
+                    let file = path(&dir, &grid, cell, T::EXTENSION);
+                    let kept = (!gone(&file))
+                        .then(|| crate::cache::read_touch(file).ok())
+                        .flatten()
                         .and_then(|data| T::decode(&data, key, handle(cell)));
                     (cell, kept)
                 })
@@ -345,14 +465,16 @@ impl<T: Kept> Store<T> {
         }
     }
 
-    /// A region as it is now: kept, and written in the background.
+    /// A region as it is now: kept, and written in the background (not
+    /// once the region was forgotten meanwhile: `write_kept`).
     pub fn put(&mut self, cell: Cell, kept: T) {
         let kept = Arc::new(kept);
         if let Some(dir) = &self.dir {
             let file = path(dir, &self.grid, cell, T::EXTENSION);
             let (key, kept) = (hash(self.grid.as_bytes(), 0), kept.clone());
+            let queued = queue(&file);
             rayon::spawn(move || {
-                if let Err(e) = crate::cache::write(&file, &kept.encode(key, handle(cell))) {
+                if let Err(e) = write_kept(&file, queued, &kept.encode(key, handle(cell))) {
                     log::debug!("far terrain: {} not kept: {e}", T::EXTENSION);
                 }
             });

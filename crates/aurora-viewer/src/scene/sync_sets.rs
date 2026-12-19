@@ -405,6 +405,14 @@ impl Backlog {
         self.queued.get(idx).copied().unwrap_or(false)
     }
 
+    /// The objects waiting, in no order (one may come up twice).
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.heap
+            .iter()
+            .map(|std::cmp::Reverse((_, idx))| *idx as usize)
+            .filter(|idx| self.contains(*idx))
+    }
+
     /// The object was synced another way, or removed.
     pub fn remove(&mut self, idx: usize) {
         if let Some(q) = self.queued.get_mut(idx)
@@ -508,6 +516,11 @@ impl Arrivals {
 
     pub fn is_empty(&self) -> bool {
         self.len == 0
+    }
+
+    /// The objects waiting, oldest first.
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.queue.iter().map(|idx| *idx as usize).filter(|idx| self.contains(*idx))
     }
 }
 
@@ -986,11 +999,21 @@ mod tests {
         assert!(!gpu[root].shelter.note(p, r, now));
         assert!(gpu[root].shelter.note(p, r * Quat::from_rotation_z(0.26), now));
         assert!(moving(&f, &gpu, child, now + Duration::from_secs(1)));
+        // (moved a while ago and still: a map picture waits for it, where
+        // it leaves out what is physical or drawn moving)
+        let still = |f: &Fixture, gpu: &[ObjGpu], idx: usize, at: Instant| Scene::moved_and_still(&f.world, gpu, idx, at);
+        assert!(still(&f, &gpu, root, now + Duration::from_secs(1)) && still(&f, &gpu, child, now + Duration::from_secs(1)));
+        assert!(!still(&f, &gpu, other, now + Duration::from_secs(1)), "never moved");
+        f.update(root, |u| u.angular_velocity = Vec3::Z * 0.005);
+        assert!(!still(&f, &gpu, child, now + Duration::from_secs(1)), "drawn turning");
+        f.update(root, |u| u.angular_velocity = Vec3::ZERO);
         let end = gpu[root].shelter.end().expect("held");
         assert!(!moving(&f, &gpu, child, end));
+        assert!(!still(&f, &gpu, child, end), "its hold over");
         // physical
         f.update(other, |u| u.update_flags |= 1);
         assert!(moving(&f, &gpu, other, now));
+        assert!(!still(&f, &gpu, other, now));
     }
 
     #[test]
@@ -1719,6 +1742,20 @@ mod tests {
             done += 1;
         }
         assert_eq!(done, 1000);
+    }
+
+    #[test]
+    fn backlog_lists_what_still_waits() {
+        let mut b = Backlog::default();
+        b.push(10, 40.0);
+        b.push(11, 2.5);
+        b.push(12, 150.0);
+        b.remove(11);
+        let mut waiting: Vec<usize> = b.iter().collect();
+        waiting.sort_unstable();
+        assert_eq!(waiting, vec![10, 12]);
+        assert_eq!(b.pop(), Some(10));
+        assert_eq!(b.iter().collect::<Vec<_>>(), vec![12]);
     }
 
     #[test]

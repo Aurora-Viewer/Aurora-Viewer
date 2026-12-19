@@ -39,12 +39,27 @@ fn column(ui: &mut egui::Ui, width: f32, label: egui::Label) {
 pub struct FarRegionsUi {
     pub listing: Listing,
     filter: String,
-    /// The region whose Forget was pressed once: a second press deletes it.
-    confirm: Option<Cell>,
+    /// The region whose Forget was pressed once, and the grid listed then:
+    /// a second press deletes it (not the region at the same place of
+    /// another grid, listed since).
+    confirm: Option<(String, Cell)>,
+}
+
+/// What the Saved regions window lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed<'a> {
+    /// Not logged in: nothing.
+    Offline,
+    /// The region we are on has not said which grid it is on (OpenSim,
+    /// `far_terrain::grid_sure`): nothing, as the name would be the login
+    /// grid's.
+    Unsure,
+    /// The regions saved for this grid.
+    Grid(&'a str),
 }
 
 /// `names`: the world map's regions, by their place on the grid; `place`:
-/// the grid's name, None when not logged in; `restricted`: RLVa hides the
+/// what is listed; `restricted`: RLVa hides the
 /// location or the maps (`@showloc`, `@showworldmap`, `@showminimap`), and
 /// the list, which names the places visited, the latest first, is not shown
 /// (stricter than the far terrain itself, which only the maps hide).
@@ -55,16 +70,23 @@ pub fn show(
     open: &mut bool,
     state: &mut FarRegionsUi,
     names: &HashMap<(u32, u32), SimInfo>,
-    place: Option<&str>,
+    place: Listed<'_>,
     restricted: bool,
 ) -> Vec<Cell> {
     let mut forgot = Vec::new();
     widgets::Floater::new(WINDOW, tr!("far-regions-title"), egui::pos2(480.0, 120.0), Vec2::new(520.0, 560.0))
         .help(tr!("far-regions-help"))
         .show(ctx, p, open, |ui| {
-            let Some(grid) = place else {
-                ui.label(RichText::new(tr!("far-regions-offline")).color(p.muted));
-                return;
+            let grid = match place {
+                Listed::Grid(grid) => grid,
+                Listed::Offline => {
+                    ui.label(RichText::new(tr!("far-regions-offline")).color(p.muted));
+                    return;
+                }
+                Listed::Unsure => {
+                    ui.label(RichText::new(tr!("far-regions-unsure")).color(p.muted));
+                    return;
+                }
             };
             if restricted {
                 ui.label(RichText::new(tr!("rlva-blocked")).color(p.muted));
@@ -116,7 +138,7 @@ pub fn show(
                                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
                         );
                         let ui = &mut row;
-                        let sure = state.confirm == Some(region.cell);
+                        let sure = state.confirm.as_ref().is_some_and(|(g, c)| g == grid && *c == region.cell);
                         let (label, kind) = if sure {
                             (tr!("far-regions-forget-sure"), widgets::ActionKind::Danger)
                         } else {
@@ -126,7 +148,7 @@ pub fn show(
                             if sure {
                                 forget = Some(region.cell);
                             } else {
-                                state.confirm = Some(region.cell);
+                                state.confirm = Some((grid.to_owned(), region.cell));
                             }
                         }
                         let kept = if region.objects {
