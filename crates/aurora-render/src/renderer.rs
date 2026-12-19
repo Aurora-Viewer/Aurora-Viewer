@@ -7322,7 +7322,7 @@ impl Backend {
             mk_frame_buffer("probe irradiance capture uniforms"),
             mk_frame_buffer("far survey uniforms"),
         ];
-        let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots, RenderSettings::default().probe_resolution);
+        let probes = crate::probes::Probes::new(&device, RenderSettings::default().probe_slots);
 
         let shadow_size = 2048u32;
         let shadow_view = Self::make_shadow_atlas(&device, shadow_size, crate::projector_shadows::atlas_maps(2, 2));
@@ -12218,10 +12218,9 @@ impl Backend {
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
-        let probe_res = crate::probes::Probes::normalize_resolution(s.probe_resolution);
-        let probes_dirty = slots != self.probes.slots || probe_res != self.probes.res();
+        let probes_dirty = slots != self.probes.slots;
         if probes_dirty {
-            self.probes = crate::probes::Probes::new(&self.device, slots, probe_res);
+            self.probes = crate::probes::Probes::new(&self.device, slots);
         }
         // the atlas is two tiles wide
         // (off, only the weather's shelter map is drawn in it)
@@ -16548,7 +16547,7 @@ impl Backend {
                 u.cascade_splits = [range, range, range, 1.0];
                 u.params[2] = 1.0;
             }
-            let r = self.probes.capture_res() as f32;
+            let r = crate::probes::CAPTURE_RES as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
@@ -16558,7 +16557,7 @@ impl Backend {
             if irr_capture && c.pass.irradiance() {
                 irradiance_pass_uniforms(&mut u, c.light_scale, f.lights.len().min(MAX_LIGHTS));
                 u.light_sets.mode[2] |= irradiance_bits;
-                let r = self.probes.irr_capture_res() as f32;
+                let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
                 paths |= paths_used(&u);
                 self.queue.write_buffer(&self.refl_buffers[8], 0, bytemuck::bytes_of(&u));

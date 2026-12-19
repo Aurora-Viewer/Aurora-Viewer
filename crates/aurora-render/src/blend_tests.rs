@@ -1783,15 +1783,7 @@ fn impostor_sample(v:SpriteOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,0.0,v.alph
 /// solid depth), the others against the solid depth.
 #[test]
 fn the_lighting_depth_passes_leave_out_the_lying_texels() {
-    let common = crate::common_wgsl().replace("\r\n", "\n");
-    let object = crate::object_wgsl().replace("\r\n", "\n");
     let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
-    let body = |source: &str, name: &str| {
-        let from = source
-            .find(&format!("fn {name}("))
-            .unwrap_or_else(|| panic!("production function {name}"));
-        source[from..from + source[from..].find("\n}").expect("function end")].to_owned()
-    };
     assert_eq!(renderer.matches("(\"LAYER_BEHIND\",").count(), 0, "LAYER_BEHIND removed");
     // the group of each: the prepass's depth for the solid texels, which
     // must not read the solid depth they are drawn into
