@@ -16304,14 +16304,24 @@ impl App {
             // a recovery's old window goes once its successor is on screen;
             // hidden first, as a render thread left behind in the driver
             // keeps it (`Renderer::new`)
+            let retired_present = !self.retired_windows.is_empty();
             for old in self.retired_windows.drain(..) {
                 old.set_visible(false);
             }
-            let (focused, focus_heard, wanted) =
-                crate::keep_awake::retired_focus_update(gfx.window.has_focus(), false, self.exit_windows_hidden, self.outside.focused());
-            self.focused = focused;
-            self.focus_heard = focus_heard;
-            self.keep_awake.update(wanted, Instant::now());
+            // Only a recovery recomputes focus here. At initial startup, keep
+            // the sentinel: the first real focus event is not a return and must
+            // not trigger the login form's account refresh.
+            if let Some((focused, focus_heard, wanted)) = crate::keep_awake::retired_focus_update_if_present(
+                retired_present,
+                gfx.window.has_focus(),
+                false,
+                self.exit_windows_hidden,
+                self.outside.focused(),
+            ) {
+                self.focused = focused;
+                self.focus_heard = focus_heard;
+                self.keep_awake.update(wanted, Instant::now());
+            }
             crate::splash::shown();
             crate::crash::watch_window(&gfx.window);
             crate::crash::demo_freeze();

@@ -713,6 +713,12 @@ mod tests {
     }
 
     #[test]
+    fn startup_without_retired_windows_keeps_the_focus_sentinel() {
+        assert_eq!(retired_focus_update_if_present(false, false, true, false, false), None);
+        assert_eq!(retired_focus_update_if_present(false, true, true, false, false), None);
+    }
+
+    #[test]
     fn late_retired_events_are_ignored_after_the_window_is_gone() {
         let mut present = true;
         assert_eq!(
