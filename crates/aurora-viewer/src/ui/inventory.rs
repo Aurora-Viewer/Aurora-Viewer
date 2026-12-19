@@ -1171,6 +1171,9 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// The pending change moves entries into the folder it creates (Create
+    /// folder from selection): the tree opens it (`finish_created`).
+    created_open: bool,
     /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
     /// copied or linked by a drop is not selected once it exists, where a
     /// paste's is (`expect_created`). Selecting it took the explorer into
@@ -1979,6 +1982,7 @@ impl InventoryUi {
         self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
+        self.created_open = self.created_selection.is_some_and(|folder| moves_into(change, folder));
     }
 
     /// The change `expect_created` saw was accepted (`created`: the
@@ -1999,6 +2003,13 @@ impl InventoryUi {
             return;
         }
         self.show_created(inv, id);
+        // the moved entries stay in sight while the folder is named (#6829):
+        // Firestorm opens it too (move_items_to_folder,
+        // indra/newview/llinventoryfunctions.cpp). The tree's folders only,
+        // the explorer's list never opens one in place
+        if self.created_open {
+            self.plain.set_open(id, true);
+        }
         if self.created_rename {
             self.begin_rename(inv, id);
         }
@@ -3023,6 +3034,14 @@ fn created_folder(change: &Mutation) -> Option<Uuid> {
     change.operations.iter().find_map(|op| match op {
         aurora_net::inventory::operations::Operation::Folder { id, .. } => Some(*id),
         _ => None,
+    })
+}
+
+/// Whether `change` moves an entry into `folder`.
+fn moves_into(change: &Mutation, folder: Uuid) -> bool {
+    change.operations.iter().any(|op| {
+        matches!(op, aurora_net::inventory::operations::Operation::Patch { body, .. }
+            if body.has("parent_id") && body["parent_id"].as_uuid() == folder)
     })
 }
 
@@ -7790,6 +7809,9 @@ mod tests {
             assert_eq!(st.selected, Some(id));
             assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "group: {group}");
             assert!(st.new_folders.is_empty(), "used once");
+            // the folder made from the selection opens, so that what moved
+            // into it stays listed; an empty New Folder stays closed (#6829)
+            assert_eq!(st.plain.is_open(id), group, "group: {group}");
         }
     }
 
