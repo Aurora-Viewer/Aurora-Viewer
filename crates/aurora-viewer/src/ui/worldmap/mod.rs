@@ -517,7 +517,7 @@ impl WorldMapUi {
                         ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                         let footer_height = side_footer_height(ui.ctx());
                         let scroll_height = (avail.y - footer_height - ui.spacing().item_spacing.y).max(0.0);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt("worldmap-side")
                             .auto_shrink([false, false])
                             .max_height(scroll_height)
@@ -1384,7 +1384,7 @@ impl WorldMapUi {
                     self.select_region(world, cam, r.0);
                 }
             }
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("worldmap-results")
                 .max_height(120.0)
                 .show(ui, |ui| {

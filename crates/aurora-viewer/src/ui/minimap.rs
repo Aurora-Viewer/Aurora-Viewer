@@ -10,6 +10,11 @@
 //   newview/llworldmapview.h
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liny Odell (FS:LO, minimap chat range rings), Ansariel
+//     Hiller (FS:Ansariel, mini-map dragging, avatar markers, mini-map opacity,
+//     pick radius and double-click action), Kitty Barnett (SL:KB, mini-map
+//     avatar menus), Cinder Roxley (FS:CR, contact set dot colours) and
+//     Hecklezz (FIRE-35147, map tiles of regions over 256 m)
 //   [Firestorm] newview/fspanelradar.cpp, newview/fspanelradar.h
 //     Copyright (c) 2013 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only

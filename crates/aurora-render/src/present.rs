@@ -427,6 +427,25 @@ static MAIN_RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// render thread configures it again (`take_main_outdated`).
 static MAIN_OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The main window is wholly covered or on no screen, as its own thread
+/// last read it (`set_main_covered`).
+static MAIN_COVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Says whether the main window is wholly covered or on no screen: the
+/// window's thread reads it (on a Mac AppKit's `occlusionState`, which is
+/// to be read on the main thread) for the presents made on another thread.
+pub fn set_main_covered(covered: bool) {
+    MAIN_COVERED.store(covered, Ordering::Relaxed);
+}
+
+/// Whether the main window was last said covered: a Mac gives back no
+/// drawable of such a window, and the next one would be waited for (frame
+/// generation's pacing thread presents none then, as wgpu-hal's acquire
+/// skips the frame, gfx-rs/wgpu#8309).
+pub fn main_covered() -> bool {
+    MAIN_COVERED.load(Ordering::Relaxed)
+}
+
 /// The main window's size as last configured.
 pub(crate) fn main_size() -> (u32, u32) {
     let v = MAIN_SIZE.load(Ordering::Relaxed);
@@ -469,6 +488,15 @@ pub fn name(mode: PresentMode) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_main_windows_cover_is_what_its_thread_last_said() {
+        assert!(!main_covered(), "a window is taken as seen until said otherwise");
+        set_main_covered(true);
+        assert!(main_covered());
+        set_main_covered(false);
+        assert!(!main_covered());
+    }
     use PresentMode::{Fifo, FifoRelaxed, Immediate, Mailbox};
 
     const ALL: [PresentMode; 4] = [Fifo, FifoRelaxed, Mailbox, Immediate];

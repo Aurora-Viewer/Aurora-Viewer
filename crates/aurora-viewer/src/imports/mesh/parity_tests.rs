@@ -330,6 +330,98 @@ fn mesh_adaptive_default_uses_lowest_but_preserves_explicit_collision() {
     );
 }
 
+fn generated(triangles: usize) -> Lod {
+    Lod {
+        source: LodSource::Legacy,
+        file: None,
+        path: None,
+        triangles,
+        error: 0.01,
+        error_mode: false,
+    }
+}
+
+/// Lowest, Low, Medium generated; High the model's own file.
+fn levels() -> [Lod; 4] {
+    let mut high = generated(0);
+    high.source = LodSource::File;
+    [generated(1_000), generated(3_000), generated(9_000), high]
+}
+
+#[test]
+fn moving_a_level_down_pulls_the_levels_under_it_down_with_it() {
+    let mut lods = levels();
+    assert!(set_lod_target(&mut lods, 2, 2_000, 27_000, 10));
+    assert_eq!(lods.each_ref().map(|lod| lod.triangles)[..3], [1_000, 2_000, 2_000]);
+    assert!(set_lod_target(&mut lods, 2, 500, 27_000, 10));
+    assert_eq!(lods.each_ref().map(|lod| lod.triangles)[..3], [500, 500, 500]);
+}
+
+#[test]
+fn a_level_stops_at_the_one_above_it_and_at_the_least_a_mesh_keeps() {
+    let mut lods = levels();
+    set_lod_target(&mut lods, 1, 50_000, 27_000, 10);
+    assert_eq!(lods[1].triangles, 9_000, "Low stops at Medium");
+    set_lod_target(&mut lods, 2, 50_000, 27_000, 10);
+    assert_eq!(lods[2].triangles, 27_000, "Medium stops at the model's own triangles");
+    set_lod_target(&mut lods, 0, 1, 27_000, 10);
+    assert_eq!(lods[0].triangles, 10, "the least is one triangle per face");
+    assert!(!set_lod_target(&mut lods, 0, 10, 27_000, 10), "nothing moved");
+}
+
+#[test]
+fn a_level_using_the_one_above_or_limited_by_error_is_passed_over() {
+    let mut lods = levels();
+    lods[1].source = LodSource::Above;
+    assert_eq!(lod_ceiling(&lods, 0, 27_000), 9_000, "Lowest looks past Low to Medium");
+    set_lod_target(&mut lods, 2, 600, 27_000, 10);
+    assert_eq!(lods[0].triangles, 600);
+    assert_eq!(lods[1].triangles, 3_000, "a level using the one above keeps its own number");
+    let mut lods = levels();
+    lods[2].error_mode = true;
+    assert_eq!(lod_ceiling(&lods, 1, 27_000), 27_000, "an error limit has no triangles to compare");
+    set_lod_target(&mut lods, 2, 100, 27_000, 10);
+    assert!(lods[2].error_mode);
+    assert_eq!(lods[1].triangles, 3_000);
+}
+
+#[test]
+fn a_level_under_a_file_stops_at_the_file_s_triangles() {
+    let file = crate::imports::tests::mesh_fixture().scene;
+    let in_file: usize = file.models.iter().map(Model::triangles).sum();
+    let mut lods = levels();
+    lods[2].source = LodSource::File;
+    lods[2].file = Some(file);
+    assert_eq!(lod_ceiling(&lods, 1, 27_000), in_file);
+    set_lod_target(&mut lods, 1, 27_000, 27_000, 1);
+    assert_eq!(lods[1].triangles, in_file);
+}
+
+/// A level that starts imposing a ceiling (back to triangles from an error
+/// limit, or to a generated source) pulls the levels under it down to it;
+/// a level under one limited by error is passed over to the next above.
+#[test]
+fn a_level_limited_by_triangles_again_pulls_the_levels_under_it_down() {
+    let mut lods = levels();
+    lods[1].triangles = 5_000;
+    lods[2].error_mode = true;
+    lods[2].triangles = 2_000;
+    assert!(
+        !fit_lod_targets(&mut lods, 27_000),
+        "Low under High while Medium is limited by error"
+    );
+    lods[2].error_mode = false;
+    assert!(fit_lod_targets(&mut lods, 27_000));
+    assert_eq!(lods[1].triangles, 2_000, "Low under Medium");
+    assert_eq!(lods[0].triangles, 1_000, "Lowest already under it");
+    lods[1].error_mode = true;
+    lods[1].triangles = 50_000;
+    assert!(
+        !fit_lod_targets(&mut lods, 27_000),
+        "a level limited by error keeps its saved target"
+    );
+}
+
 /// The demo cube's corners mapped into `min..max`, as a separate collision
 /// file would place them with its own origin, size and units.
 fn collision_file(min: [f32; 3], max: [f32; 3], meters: f32) -> Scene {

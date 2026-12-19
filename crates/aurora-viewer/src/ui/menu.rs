@@ -6,6 +6,7 @@
 //   llui/llresizebar.cpp, llui/llresizebar.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, translucent menus)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -210,7 +211,7 @@ fn fitted<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
     if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
         return body(ui);
     }
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(window_room(ui.ctx()).y)
         .show(ui, body)
         .inner
@@ -2044,7 +2045,7 @@ pub fn searchable(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui)) {
     // and the field stays in place (the popup, sized on the last frame,
     // would otherwise hold them to the height of the unfiltered menu)
     let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 12.0).max(120.0);
-    egui::ScrollArea::vertical()
+    crate::ui::scroll_area::ScrollArea::vertical()
         .max_height(room)
         .min_scrolled_height(room)
         .show(ui, body);
@@ -2629,7 +2630,7 @@ mod tests {
                         heading(ui, &p, "Recent");
                         item_keys(ui, &p, "history", long, "A region");
                         info_colored(ui, "history", long, p.muted, p.ink);
-                        egui::ScrollArea::vertical()
+                        crate::ui::scroll_area::ScrollArea::vertical()
                             .id_salt(("set_width_rows", fixed))
                             .auto_shrink([false, true])
                             .show(ui, |ui| suggestion_row(ui, &p, "history", long, "", false));

@@ -40,9 +40,17 @@
 //   newview/pipeline.h, llmath/xform.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, selection filters; grass
+//     and tree selection from Cinder Roxley, Alchemy viewer, after McCabe
+//     Maxsted, InWorldz viewer), Kadah Coba (FS:KC, Copy Keys, toolbox
+//     expander, new prim defaults), Zi Ree (FS:Zi, attachment spinners),
+//     Cinder Roxley (FS:CR, decimal precision), Beq Janus (FS:Beq, physics
+//     shape in edit) and Alexie Birman (patch, rez under land group)
 //   newview/qtoolalign.cpp, newview/qtoolalign.h
 //     no copyright line in its header: the sources' authors
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Qarl Fizz (Qarl's align tool) and Liny Odell (FS:LO,
+//     Firestorm port)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
@@ -50,9 +58,12 @@
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Techwolf Lupindo (FS:Techwolf Lupindo, default build
+//     preferences of new objects)
 //   [Alchemy] newview/llpanelobject.cpp, newview/llviewerobject.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kadah Coba (Alchemy commit, worn child spinners)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
 // Viewer Project. Translated to Rust and modified by the Aurora Viewer
@@ -101,6 +112,7 @@ pub mod mesh_physics;
 use material_preview::MaterialTabKey;
 pub mod materials;
 mod new_defaults;
+pub use new_defaults::{FrameMove, created_fits, follow_origin};
 mod object_snap;
 pub mod particle_editor;
 pub mod place;
@@ -1329,9 +1341,6 @@ pub struct BuildTool {
     /// the shape of the prim under it (`capture_shape`); Escape, the
     /// window closed or the picker's button again put it down.
     pub shape_capture: bool,
-    /// Prims the Create tool asked for whose new objects' look is still to
-    /// be given (new_defaults.rs).
-    new_defaults_pending: u32,
     /// The Objects default permissions a new prim is given itself
     /// (FSCommon::applyDefaultBuildPreferences): while the region was not
     /// told them this session (LLFloaterPermsDefault::getCapSent), and on
@@ -1340,11 +1349,39 @@ pub struct BuildTool {
     /// A post of them succeeded this session (sCapSent): a later failure
     /// is told (the DefaultObjectPermissions alert).
     pub default_object_perms_posted: bool,
-    /// For each of those, the place and rotation it is put at once it
-    /// arrives, when the Aurora window's Center or Rotate chose them (the
-    /// region's own placement is not exact: FSFloaterImport::
-    /// processPrimCreated sends the position again the same way).
-    new_poses: std::collections::VecDeque<Option<(RegionHandle, Vec3, Quat)>>,
+    /// Prims asked of the region still awaited, oldest first: when, the
+    /// place and rotation each is put at once it arrives when the Aurora
+    /// window's Center or Rotate chose them (the region's own placement is
+    /// not exact: FSFloaterImport::processPrimCreated sends the position
+    /// again the same way), and whether it is the import window's preview
+    /// anchor (new_defaults.rs).
+    new_asked: std::collections::VecDeque<new_defaults::Asked>,
+    /// Prims asked that the build tools stopped waiting for, which may still
+    /// come (`take_late`).
+    late: std::collections::VecDeque<new_defaults::Late>,
+    /// The sizes of late requests no longer remembered (`LATE_KEPT`
+    /// exceeded): their place is gone, so an anchor of such a size asks the
+    /// person first wherever it goes (`late_unsure_near`).
+    late_evicted: Vec<Vec3>,
+    /// When the copies and rezzes the build tools stopped waiting for were
+    /// asked (`expire`): their prims can still come, anywhere.
+    late_copies: std::collections::VecDeque<std::time::Instant>,
+    /// A copy or a rez was asked while a preview anchor was on its way: the
+    /// anchor was given up (`expect_copies`), for the import window to say
+    /// so (`take_anchor_abandoned`).
+    anchor_abandoned: bool,
+    /// The world frame's origin the places above are in (`follow_frame`).
+    frame: Option<(u32, u32)>,
+    /// Copies selected as they come (Ctrl+D) and inventory rezzes still
+    /// awaited: they arrive created-selected too (`creating`).
+    copies_asked: std::collections::VecDeque<std::time::Instant>,
+    /// The created-selected prims already seen when those were asked for
+    /// or since: a new one answers one of them.
+    copies_known: std::collections::HashSet<Uuid>,
+    /// A prim the import window took as an anchor's while a copy or a rez
+    /// was also on its way: it may have been the copy, so the anchor is
+    /// still held until its own wait ends.
+    held_until: Option<std::time::Instant>,
     /// What is under the Create tool's click (`place::creation_hit`), given
     /// by the app with the click.
     pub creation_hit: Option<CreationHit>,
@@ -1428,10 +1465,17 @@ impl Default for BuildTool {
             land: land::LandTool::default(),
             pending_create: None,
             shape_capture: false,
-            new_defaults_pending: 0,
             default_object_perms: None,
             default_object_perms_posted: false,
-            new_poses: Default::default(),
+            new_asked: Default::default(),
+            late: Default::default(),
+            late_evicted: Vec::new(),
+            late_copies: Default::default(),
+            anchor_abandoned: false,
+            frame: None,
+            copies_asked: Default::default(),
+            copies_known: Default::default(),
+            held_until: None,
             creation_hit: None,
             rect: None,
             press: None,
@@ -2645,6 +2689,7 @@ impl BuildTool {
         if select_copy {
             self.expect_created(world);
             self.deselect_all(world);
+            self.expect_copies(world, roots.len());
         }
         let flags = if select_copy { FLAGS_CREATE_SELECTED } else { 0 };
         for (handle, ids) in self.group_by_region(world, &roots) {
@@ -2779,7 +2824,21 @@ impl BuildTool {
         }
         self.selection_linked = s.edit_linked;
         for i in new {
-            self.apply_new_defaults(world, i, s);
+            // the import window's preview anchor: its own, neither selected
+            // nor a copy's reply (`awaited_anchor`)
+            if self.awaited_anchor(world, i) {
+                if let Some(o) = world.objects.get(i) {
+                    self.copies_known.insert(o.full_id);
+                }
+                continue;
+            }
+            // a prim the Create tool asked for, else a copy or a rez
+            if !self.apply_new_defaults(world, i, s, false) {
+                self.copies_asked.pop_front();
+            }
+            if let Some(o) = world.objects.get(i) {
+                self.copies_known.insert(o.full_id);
+            }
             if let Some(unit) = Self::unit_of(world, i, false) {
                 self.add(world, unit);
             }
@@ -2952,6 +3011,7 @@ impl BuildTool {
             .unwrap_or(0.016)
             .clamp(0.001, 0.25);
         self.last_frame = Some(now);
+        self.follow_frame(world.main_origin());
         let rekeys = world.take_rekeyed();
         self.follow_rekeyed(world, &rekeys);
         self.update_replacement(world, now);
@@ -2964,6 +3024,7 @@ impl BuildTool {
             self.place.stop();
         }
         if !self.open || self.replacement_active() {
+            self.settle_copies(world, s);
             self.sync_hud_zoom(world);
             return;
         }
@@ -3360,6 +3421,51 @@ impl BuildTool {
         }
     }
 
+    /// The settings of an import preview's anchor: the new prims' material
+    /// and look, but always the plain cube, the tool kept, never a copy of
+    /// the selection, and the mesh's own size when it is known (a local mesh
+    /// fills its prim: a cube of another shape would stretch it).
+    pub fn anchor_settings(s: &BuildSettings, size: Option<Vec3>) -> BuildSettings {
+        let mut out = BuildSettings {
+            create_shape: 0,
+            keep_tool: true,
+            copy_selection: false,
+            ..s.clone()
+        };
+        if let Some(size) = size.filter(|v| v.is_finite() && v.min_element() > 0.0) {
+            out.new_prim_size = size.to_array();
+        }
+        out
+    }
+
+    /// The import window's "Preview" click (human design,
+    /// 2026-12-04): a Create tool click with a plain cube
+    /// (LLToolPlacer::placeObject), on the surface under the pointer, but
+    /// with the build tools closed. The same limits as a Create click
+    /// apply (RLVa's @rez, the selection distance, the region's refusal).
+    /// Whether an ObjectAdd was sent.
+    #[allow(clippy::too_many_arguments)]
+    pub fn place_anchor(
+        &mut self,
+        world: &mut World,
+        s: &BuildSettings,
+        size: Option<Vec3>,
+        hit: Option<Vec3>,
+        target: Option<usize>,
+        cursor: (f32, f32),
+    ) -> bool {
+        if !world.rlva_can_rez(None) {
+            return false;
+        }
+        let before = self.out.len();
+        self.place(world, &Self::anchor_settings(s, size), hit, target, cursor);
+        let sent = self.out.len() > before;
+        if sent {
+            self.mark_anchor();
+        }
+        sent
+    }
+
     /// Create tool click: ObjectAdd (LLToolPlacer::addObject).
     fn place(&mut self, world: &mut World, s: &BuildSettings, hit: Option<Vec3>, target: Option<usize>, cursor: (f32, f32)) {
         let Some(point) = hit else {
@@ -3447,6 +3553,7 @@ impl BuildTool {
             self.expect_created(world);
             // (trees and grass are not created selected: no look of their own)
             self.expect_new_defaults(exact);
+            self.note_placed(scale, point);
         }
         // LLToolPlacer::addObject
         world.ui_sounds.push(crate::ui_sound::UiSound::ObjectCreate);

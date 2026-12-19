@@ -6,6 +6,8 @@
 //   newview/tests/llworldmipmap_test.cpp
 //     Copyright (C) 2001-2013, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Liru Færs and Shyotl Kuhr (Singularity Viewer,
+//     map tiles of variable size regions) and Cinder Roxley (their port)
 //   newview/llnetmap.cpp, newview/llviewerregion.cpp
 //     [SL:KB] World-MinimapOverlay patch by Kitty Barnett (Catznip)
 //     originally LGPL 2.1 only

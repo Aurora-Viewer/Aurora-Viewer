@@ -12,12 +12,15 @@
 //   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
 //     (C) 2013 Cinder Roxley @ Second Life
 //     Boost Software License 1.0
+//     with changes by PanteraPolnocy (contact set icons option)
 //   [Firestorm] newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
 //     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (friend list name options)
 //   [Firestorm] newview/lggcontactsets.cpp, newview/lggcontactsets.h
 //     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
 //     originally LGPL 2.1 or later
+//     with changes by PanteraPolnocy (friend colours by contact set)
 //   [Firestorm] newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
 //   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
 //   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
@@ -29,6 +32,8 @@
 //   newview/roles_constants.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by PanteraPolnocy (FS:PP, group pinning and teleport offer
+//     rejection)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1134,7 +1139,7 @@ fn friend_table(
     let list_h = fill_height(ui, DEFAULT_TAB_H - 50.0).max(60.0);
     egui::Frame::new().fill(p.field.gamma_multiply(0.6)).show(ui, |ui| {
         ui.set_width(width);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("friend_list")
             .auto_shrink([false, false])
             .max_height(list_h)
@@ -1599,7 +1604,7 @@ fn group_list(
             ui.set_width(list_w);
             // the rows leave the scroll bar its strip
             let rows_w = list_w - widgets::scroll_strip(ui);
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("group_list")
                 .auto_shrink([false, false])
                 .max_height(list_h)
@@ -2005,7 +2010,7 @@ fn sets_tab(
             let list_h = (fill_height(ui, DEFAULT_TAB_H - 60.0) - footer_or_default(st.sets_footer)).max(60.0);
             let list = egui::Frame::new().fill(p.field.gamma_multiply(0.6)).show(ui, |ui| {
                 ui.set_width(list_w);
-                egui::ScrollArea::vertical()
+                crate::ui::scroll_area::ScrollArea::vertical()
                     .id_salt("contact_set_list")
                     .auto_shrink([false, false])
                     .max_height(list_h)

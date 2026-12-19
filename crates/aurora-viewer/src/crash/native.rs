@@ -15,6 +15,9 @@
 
 #[cfg(windows)]
 mod platform {
+    use super::WalkEnd;
+    #[cfg(target_arch = "x86_64")]
+    use super::{frame_end, step_end};
     use std::ffi::c_void;
     use std::io::Write;
     use std::path::Path;
@@ -210,6 +213,7 @@ mod platform {
     pub fn write_thread_stack(out: &mut impl Write, thread: HANDLE) -> bool {
         let mut addresses = [std::ptr::null_mut::<c_void>(); FRAMES];
         let mut count = 0;
+        let mut end = WalkEnd::Finished;
         // SAFETY: the thread is a live thread of this process whose handle
         // has the suspend and context rights; it is resumed on every path
         // below, and its stack does not change while it is suspended.
@@ -220,10 +224,12 @@ mod platform {
             let mut context = Aligned(std::mem::zeroed());
             context.0.ContextFlags = CONTEXT_FULL_AMD64;
             if GetThreadContext(thread, &mut context.0) != 0 {
-                for (slot, address) in addresses.iter_mut().zip(Walk::new(&mut context.0, false)) {
+                let mut walk = Walk::new(&mut context.0, false);
+                for (slot, address) in addresses.iter_mut().zip(walk.by_ref()) {
                     *slot = address;
                     count += 1;
                 }
+                end = walk.end();
             }
             ResumeThread(thread);
         }
@@ -231,6 +237,7 @@ mod platform {
             return false;
         }
         write_modules(out, &addresses[..count], None);
+        let _ = writeln!(out, "{}", end.line());
         true
     }
 
@@ -264,7 +271,8 @@ mod platform {
         top: u64,
         count: usize,
         from_fault: bool,
-        ended: bool,
+        /// Why the walk ended, once it has.
+        end: Option<WalkEnd>,
     }
 
     #[cfg(target_arch = "x86_64")]
@@ -292,13 +300,19 @@ mod platform {
                 top,
                 count: 0,
                 from_fault,
-                ended: false,
+                end: None,
             }
         }
 
-        /// Leaves the frame last given for its caller's; false when the
-        /// stack did not move up.
-        fn step(&mut self) -> bool {
+        /// How the walk ended, once it gave its frames into an array:
+        /// still going means the array is full.
+        fn end(&self) -> WalkEnd {
+            self.end.unwrap_or(WalkEnd::Limit)
+        }
+
+        /// Leaves the frame last given for its caller's, or says why the
+        /// walk ends there.
+        fn step(&mut self) -> Option<WalkEnd> {
             let rsp = self.context.Rsp;
             // SAFETY: the contract of `new`: the stack is mapped and
             // unchanged. Its top is read only where `next` checked it lies
@@ -319,7 +333,7 @@ mod platform {
                     self.context.Rsp += 8;
                 } else {
                     if !self.frame_bases_inside(base, entry) {
-                        return false;
+                        return Some(WalkEnd::FrameCheck);
                     }
                     let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
                     RtlVirtualUnwind(
@@ -334,7 +348,7 @@ mod platform {
                     );
                 }
             }
-            self.context.Rsp > rsp
+            step_end(rsp, self.context.Rsp)
         }
 
         /// Whether every frame base the unwind of `entry` can start from
@@ -412,8 +426,13 @@ mod platform {
         type Item = *mut c_void;
 
         fn next(&mut self) -> Option<*mut c_void> {
-            if self.ended || (self.count > 0 && !self.step()) {
-                self.ended = true;
+            if self.end.is_some() {
+                return None;
+            }
+            if self.count > 0
+                && let Some(end) = self.step()
+            {
+                self.end = Some(end);
                 return None;
             }
             let (rip, rsp) = (self.context.Rip, self.context.Rsp);
@@ -425,8 +444,8 @@ mod platform {
                 (true, _) => module_base(address) != 0,
                 (false, _) => rip != 0,
             };
-            if !inside || !frame {
-                self.ended = true;
+            if let Some(end) = frame_end(self.from_fault, self.count, rip, frame, inside) {
+                self.end = Some(end);
                 return None;
             }
             self.count += 1;
@@ -639,10 +658,14 @@ mod platform {
                 // SAFETY: checked above; formatting only writes to a File and
                 // uses fixed stack storage, with no application/logger locks.
                 let record = unsafe { &*record };
+                // The line that says the walk began goes first: should
+                // this filter stop before the end line, the report tells.
                 let _ = writeln!(
                     file,
-                    "Native exception 0x{:08X}\nFault address: {:p}\nNative stack (addresses):",
-                    record.ExceptionCode as u32, record.ExceptionAddress
+                    "Native exception 0x{:08X}\nFault address: {:p}\n{}\nNative stack (addresses):",
+                    record.ExceptionCode as u32,
+                    record.ExceptionAddress,
+                    super::WALK_STARTED
                 );
                 let mut addresses = [std::ptr::null_mut(); FRAMES];
                 let fault = record.ExceptionAddress;
@@ -650,7 +673,7 @@ mod platform {
                 // the walk read on: the fault and its caller, or none.
                 let mut early = 0;
                 // SAFETY: the records Windows gave this filter, checked above.
-                let count = unsafe {
+                let (count, end) = unsafe {
                     exception_stack(info, fault, &mut addresses, &mut |frames| {
                         write_stack_part(file, frames, 0, Some(fault));
                         early = frames.len();
@@ -659,6 +682,8 @@ mod platform {
                 if early == 0 || count > early {
                     write_stack_part(file, &addresses[..count], early, (early == 0).then_some(fault));
                 }
+                let _ = writeln!(file, "{}", end.line());
+                let _ = file.sync_all();
             }
         }
     }
@@ -690,7 +715,8 @@ mod platform {
     /// handler names the caller (crash/linux.rs, `caller`). The fault and
     /// its caller go to `written` before the walk reads further: an unwind
     /// table read against a damaged stack can fault here, which then loses
-    /// only the frames below.
+    /// only the frames below. Returns how many frames are in `addresses`,
+    /// and how the walk ended.
     ///
     /// # Safety
     /// `info` is the live, non-null record Windows passes an exception
@@ -700,26 +726,27 @@ mod platform {
         fault: *mut c_void,
         addresses: &mut [*mut c_void; FRAMES],
         written: &mut dyn FnMut(&[*mut c_void]),
-    ) -> usize {
+    ) -> (usize, WalkEnd) {
         #[cfg(target_arch = "x86_64")]
         if module_base(fault) == 0 && !runnable(fault) {
             // SAFETY: the contract of this function; the context record is
             // checked for null, and the faulting frames lie above this
             // filter's on the same stack, unchanged while it runs.
-            let count = unsafe {
+            let walked = unsafe {
                 (*info)
                     .ContextRecord
                     .as_ref()
-                    .map_or(0, |context| unwind_from_fault(context, addresses, written))
+                    .map(|context| unwind_from_fault(context, addresses, written))
             };
-            if count > 0 {
-                return count;
+            if let Some(walked @ (1.., _)) = walked {
+                return walked;
             }
         }
         let _ = (info, fault, written);
         // SAFETY: addresses has room for all 64 frames; hash is optional.
-        let count = unsafe { RtlCaptureStackBackTrace(0, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) };
-        usize::from(count)
+        let count =
+            usize::from(unsafe { RtlCaptureStackBackTrace(0, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) });
+        (count, system_walk_end(&addresses[..count]))
     }
 
     /// `exception_stack`'s walk from the fault, apart so that its copy of
@@ -734,7 +761,7 @@ mod platform {
     /// tail call) leaves that call's return address on top: the function
     /// that made that call is then named as the caller, as on Linux.
     /// With a caller, the fault and the caller go to `written` before the
-    /// caller is unwound.
+    /// caller is unwound. Returns the frame count and how the walk ended.
     ///
     /// # Safety
     /// As `Walk::new`, for the thread whose registers `context` holds.
@@ -744,7 +771,7 @@ mod platform {
         context: &CONTEXT,
         addresses: &mut [*mut c_void; FRAMES],
         written: &mut dyn FnMut(&[*mut c_void]),
-    ) -> usize {
+    ) -> (usize, WalkEnd) {
         let mut copy = Aligned(*context);
         // SAFETY: the contract of this function.
         let mut walk = unsafe { Walk::new(&mut copy.0, true) };
@@ -754,14 +781,14 @@ mod platform {
             count += 1;
         }
         if count < 2 {
-            return 0;
+            return (0, walk.end());
         }
         written(&addresses[..2]);
-        for (slot, address) in addresses[2..].iter_mut().zip(walk) {
+        for (slot, address) in addresses[2..].iter_mut().zip(walk.by_ref()) {
             *slot = address;
             count += 1;
         }
-        count
+        (count, walk.end())
     }
 
     /// Whether code can run at `address`: committed memory that may be
@@ -800,8 +827,18 @@ mod platform {
     pub fn write_stack(out: &mut impl Write) {
         let mut addresses = [std::ptr::null_mut(); FRAMES];
         // SAFETY: addresses has room for all 64 frames; hash is optional.
-        let count = unsafe { RtlCaptureStackBackTrace(1, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) };
-        write_modules(out, &addresses[..usize::from(count)], None);
+        let count =
+            usize::from(unsafe { RtlCaptureStackBackTrace(1, addresses.len() as u32, addresses.as_mut_ptr(), std::ptr::null_mut()) });
+        // Begun before the frames: a process ended while writing them
+        // leaves a stack cut short, not one from a build without the lines.
+        let _ = writeln!(out, "{}", super::WALK_STARTED);
+        write_modules(out, &addresses[..count], None);
+        let _ = writeln!(out, "{}", system_walk_end(&addresses[..count]).line());
+    }
+
+    /// How a walk of `RtlCaptureStackBackTrace` that gave `frames` ended.
+    fn system_walk_end(frames: &[*mut c_void]) -> WalkEnd {
+        super::captured_end(frames.len(), FRAMES, frames.last().is_none_or(|&last| module_base(last) != 0))
     }
 
     /// Raw addresses change with ASLR at every launch: only module + offset,
@@ -1201,7 +1238,7 @@ mod platform {
             // SAFETY: the stack is this thread's own, unchanged meanwhile.
             assert_eq!(
                 unsafe { unwind_from_fault(&context, &mut addresses, &mut |_| panic!("written")) },
-                0
+                (0, super::super::WalkEnd::NoCaller)
             );
             assert_eq!(addresses[0], 0x1000 as *mut c_void);
             std::hint::black_box(stack);
@@ -1224,9 +1261,71 @@ mod platform {
             // SAFETY: the stack is this thread's own, unchanged meanwhile.
             assert_eq!(
                 unsafe { unwind_from_fault(&context, &mut addresses, &mut |_| panic!("written")) },
-                0
+                (0, super::super::WalkEnd::NoCaller)
             );
             std::hint::black_box(stack);
+        }
+
+        /// The walk from a fault says it began before the stack, and how
+        /// it ended after it: down to the thread's start, here.
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn a_crash_s_stack_walk_is_written_as_begun_then_finished() {
+            const TEST: &str = "a_crash_s_stack_walk_is_written_as_begun_then_finished";
+            if let Some(dir) = std::env::var_os(ALONE) {
+                install(Path::new(&dir)).unwrap();
+                // SAFETY: the first 64 KB of the address space are never mapped.
+                unsafe { crate::crash::call_nowhere(0) };
+            }
+            let (code, printed, native) = crash_alone(TEST);
+            assert_eq!(code, Some(0xC000_0005), "{printed}");
+            let walk: Vec<_> = native.lines().filter(|line| line.starts_with("Stack walk: ")).collect();
+            assert_eq!(walk, [super::super::WALK_STARTED, WalkEnd::Finished.line()], "{native}");
+            assert!(native.contains("\nStack walk: started\nNative stack (addresses):\n"), "{native}");
+            assert!(native.ends_with("\nStack walk: finished\n"), "{native}");
+            assert_eq!(crate::crash::summary::published_walk(&native), Some("finished"));
+            // The same file, had the filter stopped before its end line.
+            let cut = &native[..native.rfind("Stack walk: finished").unwrap()];
+            assert_eq!(
+                crate::crash::summary::published_walk(cut),
+                Some("cut short: the crash handler stopped while writing it")
+            );
+        }
+
+        /// A panic's stack, from Windows' own walk, says it began, then how it ended:
+        /// a test thread is less than 64 frames deep.
+        #[test]
+        fn a_panic_s_stack_says_its_walk_began_and_ended() {
+            let mut out = Vec::new();
+            write_stack(&mut out);
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.starts_with("Stack walk: started\nNative stack (modules):\n"), "{text}");
+            assert!(text.ends_with("\nStack walk: finished\n"), "{text}");
+            assert_eq!(text.matches("Stack walk: ").count(), 2, "{text}");
+        }
+
+        /// A thread's sample ends with the line that says its walk went
+        /// down to the thread's start.
+        #[test]
+        #[cfg(target_arch = "x86_64")]
+        fn a_blocked_thread_s_walk_is_written_as_finished() {
+            let (ids, id) = std::sync::mpsc::channel();
+            let (release, wait) = std::sync::mpsc::channel::<()>();
+            let blocked = std::thread::spawn(move || {
+                // SAFETY: no argument.
+                ids.send(unsafe { GetCurrentThreadId() }).unwrap();
+                let _ = wait.recv();
+            });
+            let id = id.recv().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let thread = Thread::open(id).expect("thread handle");
+            let mut out = Vec::new();
+            assert!(thread.write_stack(&mut out));
+            release.send(()).unwrap();
+            blocked.join().unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.ends_with("\nStack walk: finished\n"), "{text}");
+            assert_eq!(text.matches("Stack walk: ").count(), 1, "{text}");
         }
 
         #[test]
@@ -1540,6 +1639,111 @@ fn in_an_epilog_tail(code: &[u8], before: u64) -> bool {
     }
 }
 
+/// Written before a stack the crash handler writes in parts, the first
+/// put on disk before the walk reads on: with no end line after it
+/// ([`WalkEnd::line`]), the handler stopped while writing the stack, which
+/// then holds only what came before. A file without either line comes from
+/// a build that did not write them.
+pub(super) const WALK_STARTED: &str = "Stack walk: started";
+
+/// How a stack walk ended, written on the line after the stack, so that a
+/// stack that ends early is never read as a whole one (summary.rs).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WalkEnd {
+    /// Down to the thread's first frame, whose return address is 0, or as
+    /// far as the system's own walk went.
+    Finished,
+    /// The frames filled the fixed array: those below are not written.
+    Limit,
+    /// The next frame is unwound from a frame register that points
+    /// outside the stack.
+    FrameCheck,
+    /// Unwinding did not move the stack up.
+    Stuck,
+    /// The next frame lies outside the stack.
+    LeftStack,
+    /// The next frame lies in no module, which has no unwind table to go
+    /// on from: a caller below the fault's, or the frame where the
+    /// system's own walk stopped.
+    NoModule,
+    /// The top of the stack at the fault holds no return address.
+    NoCaller,
+    /// A fault where nothing is mapped, not unwound past its caller
+    /// (crash/linux.rs).
+    NotUnwound,
+}
+
+impl WalkEnd {
+    pub(super) const ALL: [WalkEnd; 8] = [
+        WalkEnd::Finished,
+        WalkEnd::Limit,
+        WalkEnd::FrameCheck,
+        WalkEnd::Stuck,
+        WalkEnd::LeftStack,
+        WalkEnd::NoModule,
+        WalkEnd::NoCaller,
+        WalkEnd::NotUnwound,
+    ];
+
+    /// The line written after the stack.
+    pub(super) fn line(self) -> &'static str {
+        match self {
+            WalkEnd::Finished => "Stack walk: finished",
+            WalkEnd::Limit => "Stack walk: stopped early (frame limit)",
+            WalkEnd::FrameCheck => "Stack walk: stopped early (frame base outside the stack)",
+            WalkEnd::Stuck => "Stack walk: stopped early (stack did not move)",
+            WalkEnd::LeftStack => "Stack walk: stopped early (frame outside the stack)",
+            WalkEnd::NoModule => "Stack walk: stopped early (frame in no module)",
+            WalkEnd::NoCaller => "Stack walk: stopped early (no return address)",
+            WalkEnd::NotUnwound => "Stack walk: stopped early (not unwound)",
+        }
+    }
+
+    /// The end a line of [`WalkEnd::line`] names.
+    pub(super) fn from_line(line: &str) -> Option<WalkEnd> {
+        WalkEnd::ALL.into_iter().find(|end| end.line() == line)
+    }
+}
+
+/// The end of a walk the system made into an array of `capacity` frames
+/// (`RtlCaptureStackBackTrace`, `_Unwind_Backtrace`), which gave `count`,
+/// the last one in a module or not: a full array may have frames left
+/// below it, and a walk that ends in no module stopped there for want of
+/// an unwind table (a fault there, #4397), where a whole thread's stack
+/// ends in the system's thread start.
+#[cfg(any(windows, target_os = "linux", test))]
+pub(super) fn captured_end(count: usize, capacity: usize, last_in_module: bool) -> WalkEnd {
+    if count >= capacity {
+        WalkEnd::Limit
+    } else if count > 0 && !last_in_module {
+        WalkEnd::NoModule
+    } else {
+        WalkEnd::Finished
+    }
+}
+
+/// Why the walk from registers stops at the frame it reached, at `rip`
+/// with the stack at `inside` or not, or `None` to give it. `frame`: the
+/// address is one to give for the `count` given before it (the fault, a
+/// return address, an address in a module; any address but 0 for a
+/// sample). A return address of 0 is the end of every thread's stack.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn frame_end(from_fault: bool, count: usize, rip: u64, frame: bool, inside: bool) -> Option<WalkEnd> {
+    match (frame, from_fault, count) {
+        (true, ..) => (!inside).then_some(WalkEnd::LeftStack),
+        (false, true, 1) => Some(WalkEnd::NoCaller),
+        (false, ..) if rip == 0 => Some(WalkEnd::Finished),
+        (false, ..) => Some(WalkEnd::NoModule),
+    }
+}
+
+/// Whether unwinding a frame, which moved the stack from `before` to
+/// `after`, ends the walk: a caller's frame lies above its callee's.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn step_end(before: u64, after: u64) -> Option<WalkEnd> {
+    (after <= before).then_some(WalkEnd::Stuck)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Stat, parse_stat};
@@ -1641,6 +1845,74 @@ mod tests {
         assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x48, 0x89, 0xC8]));
         assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x90, 0xFF, 0xE0]));
         assert!(!ends_a_call([0x90, 0x90, 0x90, 0x90, 0x90, 0xFF, 0x15]));
+    }
+
+    #[test]
+    fn each_end_of_a_walk_is_read_back_from_its_line() {
+        use super::{WALK_STARTED, WalkEnd};
+        for end in WalkEnd::ALL {
+            assert!(end.line().starts_with("Stack walk: "), "{end:?}");
+            assert_eq!(WalkEnd::from_line(end.line()), Some(end));
+        }
+        let mut lines: Vec<_> = WalkEnd::ALL.iter().map(|end| end.line()).collect();
+        lines.push(WALK_STARTED);
+        let count = lines.len();
+        lines.sort_unstable();
+        lines.dedup();
+        assert_eq!(lines.len(), count);
+        assert_eq!(WalkEnd::from_line(WALK_STARTED), None);
+        assert_eq!(WalkEnd::from_line("Stack walk: finished "), None);
+        assert_eq!(WalkEnd::from_line("Stack walk: stopped early (something else)"), None);
+    }
+
+    #[test]
+    fn a_walk_into_a_full_array_may_have_frames_left() {
+        use super::{WalkEnd, captured_end};
+        assert_eq!(captured_end(0, 64, true), WalkEnd::Finished);
+        assert_eq!(captured_end(63, 64, true), WalkEnd::Finished);
+        assert_eq!(captured_end(64, 64, true), WalkEnd::Limit);
+    }
+
+    #[test]
+    fn a_walk_the_system_ended_in_no_module_stopped_there() {
+        use super::{WalkEnd, captured_end};
+        // The filter's frames, Windows' dispatch, then the fault: nothing
+        // under it was read.
+        assert_eq!(captured_end(9, 64, false), WalkEnd::NoModule);
+        assert_eq!(captured_end(1, 64, false), WalkEnd::NoModule);
+        // A full array says so first: frames are left either way.
+        assert_eq!(captured_end(64, 64, false), WalkEnd::Limit);
+        assert_eq!(captured_end(0, 64, false), WalkEnd::Finished);
+    }
+
+    #[test]
+    fn a_return_address_of_0_ends_a_walk_as_finished_and_nothing_else_does() {
+        use super::{WalkEnd, frame_end};
+        // A sample: any address but 0 is given while its stack is inside.
+        assert_eq!(frame_end(false, 0, 0x1000, true, true), None);
+        assert_eq!(frame_end(false, 5, 0x1000, true, false), Some(WalkEnd::LeftStack));
+        assert_eq!(frame_end(false, 5, 0, false, true), Some(WalkEnd::Finished));
+        assert_eq!(frame_end(false, 5, 0, false, false), Some(WalkEnd::Finished));
+        // The fault, 0 for a call through a null pointer, is always given
+        // while the stack is inside.
+        assert_eq!(frame_end(true, 0, 0, true, true), None);
+        assert_eq!(frame_end(true, 0, 0x1000, true, false), Some(WalkEnd::LeftStack));
+        // Its caller must be a return address, 0 included.
+        assert_eq!(frame_end(true, 1, 0x7ff6_0000_1000, true, true), None);
+        assert_eq!(frame_end(true, 1, 0x7ff6_0000_1000, false, true), Some(WalkEnd::NoCaller));
+        assert_eq!(frame_end(true, 1, 0, false, true), Some(WalkEnd::NoCaller));
+        // Below it: an address in no module stops the walk, 0 ends it.
+        assert_eq!(frame_end(true, 2, 0x7ff6_0000_1000, true, true), None);
+        assert_eq!(frame_end(true, 2, 0x1000, false, true), Some(WalkEnd::NoModule));
+        assert_eq!(frame_end(true, 9, 0, false, true), Some(WalkEnd::Finished));
+    }
+
+    #[test]
+    fn a_step_that_does_not_move_the_stack_up_stops_the_walk() {
+        use super::{WalkEnd, step_end};
+        assert_eq!(step_end(0x1000, 0x1008), None);
+        assert_eq!(step_end(0x1000, 0x1000), Some(WalkEnd::Stuck));
+        assert_eq!(step_end(0x1000, 0x0ff8), Some(WalkEnd::Stuck));
     }
 
     #[cfg(target_os = "linux")]
