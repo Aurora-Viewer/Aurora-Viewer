@@ -3178,15 +3178,20 @@ tests compare the complete physical trajectories at 30–500 fps, variable
 rates, the smoothing between steps, the anchoring, the change of origin and
 the catch-up after a long frame.
 
-**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|both|save|object-save|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
+**`AURORA_DEMO_SCRIPTS=inventory|object|object-readonly|object-running|both|save|object-save|save-status|error|readonly|syntax|object-syntax|syntax-readonly|indent|object-indent|tabstops|object-tabstops|close-brace|object-close-brace|colors|color-picker|color-accept|color-cancel|comment-lines|comment-block|multiline-indent|multiline-outdent|folding|object-folding|word-wrap|no-word-wrap|word-wrap-preferences|experience|experience-save|workbench|object-workbench|insert-filter|insert-empty|insert-docs|hover-docs|search|search-left|search-inline|search-overlay|search-outside|preferences|help|preprocessor|object-preprocessor|processed|preprocessor-error|lua|slua`**:
 `slua` opens an SLua script (the SLua subtype in its item flags, on a demo region with SLua enabled): Lua colors, `ll.` names and Lua help, the compile target on Lua.
 `object-readonly` opens an object script without Modify permission: its source
 and save controls stay unavailable, but Reset remains usable without waiting
 for running-state information. The demo does not execute LSL or prove a simulator reset.
+`object-running` opens an object script with a simulated running reply: the
+toolbar's pause and reset icons are enabled and the status bar reads the
+running state with its dot, a middot and the runtime.
 The other modes open a script editor from the inventory, the contents of an object or both
 at frame 280. `save` and `object-save` save a modified source then close and
 reopen the editor at frame 360 with a masked asset UUID, to check the
-read-back; `error` simulates a compile diagnostic; `readonly` refuses the
+read-back; `save-status` saves like `save` but leaves the editor open with
+the saved status on its own row, for screenshots of the moved
+status text; `error` simulates a compile diagnostic; `readonly` refuses the
 reading of a personal script without the Modify right. Saved sources can be
 closed then reopened in the same session. Typing `AURORA_DEMO_SYNTAX_ERROR`
 simulates a server error; the demo does not run a local LSL compiler.
@@ -3249,7 +3254,10 @@ offer an experience association, like Firestorm.
 toolbar, the line numbers, the cursor and the function selector.
 `insert-filter` opens Insert, scrolls the results then types `color`: the
 filter must stay visible and the source unchanged. `insert-empty` types a
-missing name and shows "No matching functions".
+missing name and shows "No matching functions". `insert-docs` types `say`
+then rests the pointer on the first match: its docs popover opens beside
+the menu after half a second. `hover-docs` rests the pointer on the
+`llSay` of the source: the same popover follows the cursor.
 `search`, `preferences` and `help` open respectively the find/replace, the
 colours/options with preview and the local help of `llSay` with its
 signature. The typing commands use the native history; the settings are
