@@ -13,10 +13,120 @@
 //! refused at the start still makes the renderer again.
 
 use super::{PipeDesc, make_pipeline_folded};
-use std::cell::RefCell;
-use std::sync::OnceLock;
+use std::cell::{Cell, RefCell};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
+
+/// Pipelines made since the last drain, for the profile timeline:
+/// (when the make started, when it finished, its label, worker slot).
+/// Collected only while the viewer asks (a recording is active), so
+/// compiles from before one never enter it; drained every frame
+/// regardless, and capped so a viewer that never asks cannot grow it.
+static COMPILES: Mutex<Vec<(Instant, Instant, String, u32)>> = Mutex::new(Vec::new());
+static COLLECT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether pipeline makes are noted for the profile timeline (the
+/// viewer sets this with its recording state).
+pub fn set_compile_collect(on: bool) {
+    COLLECT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the viewer is recording (the same flag [`set_compile_collect`]
+/// sets): the gate for the other recording-only timers in this crate
+/// (the staging sink's write times, a direct make's span), which the
+/// launch-only `AURORA_PROFILE` log flag must not decide — a recording
+/// switched on in the viewer (`P7`) has that flag off.
+pub(crate) fn collecting() -> bool {
+    COLLECT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn note_compile(started: Instant, ended: Instant, label: &str, worker: u32) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut compiles = COMPILES.lock().unwrap_or_else(|e| e.into_inner());
+    if compiles.len() > 16_384 {
+        compiles.drain(..8_192);
+    }
+    compiles.push((started, ended, label.to_owned(), worker));
+}
+
+/// Every compile noted since the last drain: (when its make started,
+/// when it finished, its label, worker slot; `u32::MAX` on the making
+/// thread). The viewer drains this each frame for the profile timeline.
+pub fn drain_compiles() -> Vec<(Instant, Instant, String, u32)> {
+    std::mem::take(&mut COMPILES.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
+thread_local! {
+    /// This thread is inside a batch job's make (which notes its
+    /// compile itself): a direct make must not note twice.
+    static IN_BATCH: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether this thread is making a batch job's pipeline.
+pub(super) fn in_batch() -> bool {
+    IN_BATCH.with(Cell::get)
+}
+
+/// The next direct-compile lane index, handed out per producing
+/// thread (see [`note_direct_compile`]).
+static NEXT_DIRECT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+thread_local! {
+    /// This thread's direct-compile index (`u32::MAX` until its first
+    /// direct make).
+    static DIRECT_ID: Cell<u32> = const { Cell::new(u32::MAX) };
+}
+
+/// Note a pipeline made outside the batch (a feature's, made lazily
+/// on the thread that first draws with it): its make takes the
+/// producing thread's own compile lane when the viewer is recording,
+/// so a stall it causes inside a frame is visible as a compile span
+/// and two producing threads (the render thread rebuilding on a
+/// resize, the main thread reloading shaders) never cross on one
+/// lane. The lane index is `100 +` a per-thread counter encoded in
+/// the worker slot (the exporter maps it to its own track ids).
+pub(super) fn note_direct_compile(started: Instant, label: &str) {
+    if in_batch() {
+        return;
+    }
+    let worker = DIRECT_ID.with(|id| {
+        let known = id.get();
+        if known != u32::MAX {
+            known
+        } else {
+            let fresh = NEXT_DIRECT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            id.set(fresh);
+            fresh
+        }
+    });
+    note_compile(started, Instant::now(), label, 100 + worker);
+}
+
+/// Instant marks of render-thread events worth a place in the
+/// trace (a texture page given back, the staging pool growing):
+/// (when, label). Collected and drained like [`COMPILES`].
+static MARKERS: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+
+/// Note such a mark (only while the viewer is recording).
+pub(crate) fn note_marker(label: String) {
+    if !COLLECT.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let mut markers = MARKERS.lock().unwrap_or_else(|e| e.into_inner());
+    if markers.len() > 4096 {
+        markers.drain(..2048);
+    }
+    markers.push((Instant::now(), label));
+}
+
+/// Every mark noted since the last drain. The viewer drains this
+/// each frame for the profile timeline.
+pub fn drain_markers() -> Vec<(Instant, String)> {
+    std::mem::take(&mut MARKERS.lock().unwrap_or_else(|e| e.into_inner()))
+}
 
 /// At most this many workers: drivers compile in parallel, but each
 /// compile holds memory of its own.
@@ -114,7 +224,8 @@ impl Job<'_> {
             c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
         }
         let constants = borrowed(&d.constants);
-        make_pipeline_folded(
+        let was = IN_BATCH.with(|c| c.replace(true));
+        let made = make_pipeline_folded(
             device,
             self.module,
             self.fragment,
@@ -127,7 +238,9 @@ impl Job<'_> {
                 ..d.rest
             },
             &borrowed(&d.fold),
-        )
+        );
+        IN_BATCH.with(|c| c.set(was));
+        made
     }
 }
 
@@ -204,7 +317,10 @@ impl<'a> Batch<'a> {
                         crate::gpu_alloc::on_worker(device, parent, || {
                             while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
                                 let (job, slot) = (&jobs[i], &made[i]);
-                                let _ = slot.set(job.make(device));
+                                let started = Instant::now();
+                                let pipeline = job.make(device);
+                                note_compile(started, Instant::now(), &job.desc.label, n as u32);
+                                let _ = slot.set(pipeline);
                             }
                         });
                     });
@@ -219,7 +335,10 @@ impl<'a> Batch<'a> {
         });
         for (job, slot) in jobs.iter().zip(&made) {
             if slot.get().is_none() {
-                let _ = slot.set(job.make(device));
+                let started = Instant::now();
+                let pipeline = job.make(device);
+                note_compile(started, Instant::now(), &job.desc.label, u32::MAX);
+                let _ = slot.set(pipeline);
             }
         }
         log::info!(

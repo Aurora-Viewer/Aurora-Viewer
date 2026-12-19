@@ -585,6 +585,12 @@ fn emit(sh: &Shared, ev: NetEvent) {
     let _ = sh.events.send(ev);
 }
 
+/// A login / network milestone for the viewer's profile timeline (see
+/// [`NetMilestone`]): observed here, on the session thread.
+fn milestone(sh: &Shared, kind: NetMilestoneKind, status: Option<u16>, ms: Option<u32>, main: bool) {
+    emit(sh, NetEvent::NetworkMilestone(NetMilestone { kind, status, ms, main }));
+}
+
 /// A folder made without AIS, known to the viewer before anything goes in
 /// it (createNewCategoryCoro's updateCategory): the server's own updates
 /// for the items then find their folder instead of Lost And Found.
@@ -911,7 +917,10 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, attempt: u64, cm
                 woke = Instant::now();
                 match m {
                     EqMessage::Event(e) => s.on_eq_event(e),
-                    EqMessage::Lost(sim) => s.on_eq_lost(sim),
+                    EqMessage::Started(sim) => s.eq_milestone(NetMilestoneKind::EventQueueStarted, sim, None),
+                    EqMessage::FirstReply(sim) => s.eq_milestone(NetMilestoneKind::EventQueueFirstReply, sim, Some(200)),
+                    EqMessage::Closed(sim, status) => s.eq_milestone(NetMilestoneKind::EventQueueClosed, sim, status),
+                    EqMessage::Lost(sim, status) => s.on_eq_lost(sim, status),
                 }
             }
             Some((addr, seed, caps)) = caps_rx.recv() => {
@@ -1092,6 +1101,7 @@ impl Session<'_> {
             sim.ucc_login = login;
         }
         transition::link(|| format!("UseCircuitCode sent to region {} ({addr})", transition::grid(handle)));
+        milestone(self.sh, NetMilestoneKind::CircuitStarted, None, None, login);
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
     }
 
@@ -1230,6 +1240,13 @@ impl Session<'_> {
     fn send_complete_agent_movement(&mut self, addr: SocketAddr) {
         self.last_run_sent = None;
         transition::step(|| format!("CompleteAgentMovement sent to region {}", transition::grid(self.handle_of(addr))));
+        milestone(
+            self.sh,
+            NetMilestoneKind::CompleteAgentMovementSent,
+            None,
+            None,
+            self.main == Some(addr),
+        );
         let mut m = CompleteAgentMovement::default();
         m.agent_data.agent_id = self.agent_id();
         m.agent_data.session_id = self.session_id();
@@ -1412,6 +1429,7 @@ impl Session<'_> {
             Err(e) => {
                 log::warn!("capabilities for {addr} failed for good: {e}");
                 transition::step(|| format!("seed capability of region {} failed: {e}", transition::grid(self.handle_of(addr))));
+                milestone(self.sh, NetMilestoneKind::CapabilitiesFailed, None, None, self.main == Some(addr));
                 // asked again when the region is entered again
                 // (set_main), not before: every attempt was made
                 if let Some(sim) = self.sims.get_mut(&addr) {
@@ -2012,6 +2030,17 @@ impl Session<'_> {
                             format!("circuit to region {region} ({addr}) up: UseCircuitCode acknowledged after {ms:.0} ms")
                         }
                     });
+                    milestone(
+                        self.sh,
+                        if given_up {
+                            NetMilestoneKind::CircuitGivenUp
+                        } else {
+                            NetMilestoneKind::CircuitAcknowledged
+                        },
+                        None,
+                        Some(ms.round().max(0.0) as u32),
+                        self.main == Some(*addr),
+                    );
                 }
             }
             if !s.pending_cam {
@@ -4886,6 +4915,12 @@ impl Session<'_> {
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)
     }
 
+    /// An event-queue milestone for the profile timeline, marked with
+    /// whether the queue belongs to the agent's main region.
+    fn eq_milestone(&self, kind: NetMilestoneKind, addr: SocketAddr, status: Option<u16>) {
+        milestone(self.sh, kind, status, None, self.main == Some(addr));
+    }
+
     /// The event queue of a simulator gave up. Like LLEventPollImpl (the end
     /// of eventPollCoro): without the queue of the agent's region teleports,
     /// IM sessions, parcel events and region crossings all fail and nothing
@@ -4899,7 +4934,7 @@ impl Session<'_> {
     /// place (#2748). The silent region of `tick` gets none: its circuit is
     /// dead, and LLMessageSystem::sendMessage drops what is sent to a dead
     /// circuit.
-    fn on_eq_lost(&mut self, addr: SocketAddr) {
+    fn on_eq_lost(&mut self, addr: SocketAddr, status: Option<u16>) {
         transition::link(|| format!("event queue of region {} gave up", transition::grid(self.handle_of(addr))));
         // (a queue replaced since, after a new seed capability, is not lost)
         if !self
@@ -4909,6 +4944,7 @@ impl Session<'_> {
         {
             return;
         }
+        self.eq_milestone(NetMilestoneKind::EventQueueLost, addr, status);
         if self.main != Some(addr) {
             log::warn!("event queue of neighbour {addr} lost: it stays without its events");
             return;
@@ -8592,15 +8628,21 @@ mod event_queue_tests {
         };
 
         // a neighbour that lost its queue only loses its own events
+        // (the timeline milestone for it is the one event it sends)
         set_queue(&mut session, neighbour_addr, finished_task().await);
-        session.on_eq_lost(neighbour_addr);
+        session.on_eq_lost(neighbour_addr, None);
         assert!(!session.finished);
+        let (_, event) = received.try_recv().expect("timeline milestone");
+        assert!(
+            matches!(&event, NetEvent::NetworkMilestone(m) if m.kind == NetMilestoneKind::EventQueueLost && !m.main),
+            "{event:?}"
+        );
         assert!(received.is_empty());
 
         // the agent's region asked for a new queue since (new seed
         // capability): the old one giving up is not a loss
         set_queue(&mut session, main_addr, tokio::spawn(std::future::pending()));
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, None);
         assert!(!session.finished);
         assert!(received.is_empty());
 
@@ -8618,16 +8660,33 @@ mod event_queue_tests {
         assert!(received.is_empty());
         session.on_caps(neighbour_addr, "https://sim.example/new", Err("status 503".into()));
         assert!(!session.sims[&neighbour_addr].caps_requested);
+        // a neighbour's failed seed is a timeline milestone only
+        let (_, event) = received.try_recv().expect("timeline milestone");
+        assert!(
+            matches!(&event, NetEvent::NetworkMilestone(m) if m.kind == NetMilestoneKind::CapabilitiesFailed && !m.main),
+            "{event:?}"
+        );
         assert!(received.is_empty());
         session.on_caps(main_addr, "https://sim.example/new", Err("status 503".into()));
         assert!(!session.sims[&main_addr].caps_requested);
+        // the main region's failure: its milestone, then the alert
+        let (_, event) = received.try_recv().expect("timeline milestone");
+        assert!(
+            matches!(&event, NetEvent::NetworkMilestone(m) if m.kind == NetMilestoneKind::CapabilitiesFailed && m.main),
+            "{event:?}"
+        );
         let (_, event) = received.try_recv().expect("alert");
         assert!(matches!(event, NetEvent::Alert { .. }), "{event:?}");
 
         // its queue really stopped: the session ends, as in Firestorm
         set_queue(&mut session, main_addr, finished_task().await);
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, None);
         assert!(session.finished);
+        let (_, event) = received.try_recv().expect("timeline milestone");
+        assert!(
+            matches!(&event, NetEvent::NetworkMilestone(m) if m.kind == NetMilestoneKind::EventQueueLost && m.main),
+            "{event:?}"
+        );
         let (_, event) = received.try_recv().expect("disconnection");
         // a lost link, not a kick: the viewer offers to reconnect
         assert!(matches!(event, NetEvent::Disconnected { lost: true, .. }), "{event:?}");
@@ -9960,7 +10019,7 @@ mod script_dialog_tests {
 
         // A started session: one reliable LogoutRequest, then "connection lost".
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, None);
         let request = logout_request_from(&main).await;
         assert_eq!(
             (request.agent_data.agent_id, request.agent_data.session_id),
@@ -9973,7 +10032,7 @@ mod script_dialog_tests {
         // one, as forceDisconnect before STATE_STARTED.
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.login_arrival = true;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, None);
         no_logout_request(&main).await;
         assert!(session.finished);
         assert!(disconnected(&received));
@@ -9983,7 +10042,7 @@ mod script_dialog_tests {
         let mut session = lost_queue(&sh, sock.clone(), main_addr).await;
         session.on_command(NetCommand::Logout);
         logout_request_from(&main).await;
-        session.on_eq_lost(main_addr);
+        session.on_eq_lost(main_addr, None);
         no_logout_request(&main).await;
         assert!(session.finished);
         assert!(disconnected(&received));

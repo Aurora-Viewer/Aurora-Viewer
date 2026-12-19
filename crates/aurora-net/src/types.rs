@@ -550,6 +550,46 @@ impl OpenSimExtras {
     }
 }
 
+/// One milestone of a login or a region arrival, for the viewer's
+/// profile timeline (its `login / network` lane): what the viewer
+/// observed, and when its session thread observed it. It carries no
+/// capability URL, credential or address — a status, a count of
+/// milliseconds and whether the region is the agent's own are all it
+/// says about a circuit or a queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NetMilestone {
+    pub kind: NetMilestoneKind,
+    /// The HTTP status of an event-queue poll, where one ended it.
+    pub status: Option<u16>,
+    /// How long a circuit took to be acknowledged (or given up).
+    pub ms: Option<u32>,
+    /// The region is the agent's main one (not a neighbour).
+    pub main: bool,
+}
+
+/// Which milestone of a login or a region arrival a [`NetMilestone`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetMilestoneKind {
+    /// UseCircuitCode went to a simulator whose circuit is new.
+    CircuitStarted,
+    /// The simulator acknowledged it: the circuit is up.
+    CircuitAcknowledged,
+    /// It was never acknowledged and the resend policy gave up.
+    CircuitGivenUp,
+    /// CompleteAgentMovement went to the region.
+    CompleteAgentMovementSent,
+    /// The seed capability could not be resolved for good.
+    CapabilitiesFailed,
+    /// The EventQueueGet long-poll loop started for a region.
+    EventQueueStarted,
+    /// Its first poll got a successful (200) reply.
+    EventQueueFirstReply,
+    /// The simulator closed the queue (404 or 410).
+    EventQueueClosed,
+    /// The poll loop gave up after too many errors in a row.
+    EventQueueLost,
+}
+
 #[derive(Debug, Clone)]
 pub enum NetEvent {
     /// GrantGodlikePowers: the god level the region gives us (0: none,
@@ -693,6 +733,9 @@ pub enum NetEvent {
     /// (`NetClient::cancel_login`): nothing was sent, the session is over.
     LoginCanceled,
     LoggedIn(Arc<LoginResponse>),
+    /// A login / region-arrival milestone of the session thread, for
+    /// the viewer's profile timeline (see [`NetMilestone`]).
+    NetworkMilestone(NetMilestone),
     /// A simulator circuit was established (main or neighbor).
     RegionHandshake(Arc<RegionInfo>),
     /// The agent's main region changed (login, teleport, crossing).

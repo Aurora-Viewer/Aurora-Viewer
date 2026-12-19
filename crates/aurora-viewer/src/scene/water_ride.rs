@@ -10,6 +10,7 @@
 
 use super::Scene;
 use crate::frame_par::Grain;
+use crate::frame_profile::{Part, Parts};
 use crate::movement::water_ride::{
     HULL_POINTS, Hull, HullBox, HullSea, box_reach, fit_hull, footprint, hull_box, hull_points, waterline_pivot,
 };
@@ -48,11 +49,22 @@ struct Afloat {
 /// and once more at rest. `held`: the linksets selected in Edit (their
 /// roots' indices), which ease back to flat while they are, so the edit
 /// tools stay on what they move.
-pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &WaterGround, time: f32, eye: Vec3, held: &[usize]) {
+pub fn update(
+    world: &mut World,
+    settings: WaterEffects,
+    sea: &Sea,
+    ground: &WaterGround,
+    time: f32,
+    eye: Vec3,
+    held: &[usize],
+    parts: &mut Parts,
+) {
+    let t = Instant::now();
     if !settings.enabled || !settings.waves {
         for id in world.water_ride.clear() {
             set_riding(world, &id, false);
         }
+        parts.lap(Part::ParamsWaterRide, t);
         return;
     }
     // (every SCAN, found or not: with no physical object near, the usual
@@ -84,6 +96,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             })
             .collect();
     }
+    let t = parts.lap(Part::ParamsWaterScan, t);
     let now = Instant::now();
     let mut afloat = Vec::new();
     for &(id, hull) in &world.water_ride.candidates {
@@ -168,6 +181,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     }
     let on = standing_on_decks(world, &hulls, now);
     world.water_ride.stand(&on, time);
+    parts.lap(Part::ParamsWaterRide, t);
 }
 
 /// The riding hulls for `standing_on_decks`: id, root position and

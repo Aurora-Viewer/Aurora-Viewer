@@ -3244,6 +3244,42 @@ pub struct RenderStats {
     /// inside a pass): the terrain and sky are in the objects' time, the
     /// water surface, glow and wet ground in the blended faces'.
     pub gpu_by_pass: bool,
+    /// Packet index (`FramePacket::index`) of the frame `cpu_phases` and
+    /// `render_started` below belong to: the profile timeline's frame
+    /// number for the render lane.
+    pub frame_index: u64,
+    /// The backend packet generation `frame_index` belongs to (the
+    /// profile timeline keys packets by generation and index together:
+    /// a recreated renderer starts its index at 0 again).
+    pub generation: u64,
+    /// Generation and index of the packet the main thread built most
+    /// recently: the identity of the main-side fields of these stats
+    /// (`packet_ms`, `wait_render_ms`, `pace_ms`, the memory-work
+    /// bytes), which in threaded mode arrive with the previous
+    /// packet's result. The profile timeline keys them by this pair.
+    pub packet_generation: u64,
+    pub packet_index: u64,
+    /// When this result's renderer began its acquire step, on the same
+    /// monotonic clock as the viewer's instants (the profile timeline's
+    /// render lane start); None when no frame was drawn for this result.
+    pub render_started: Option<std::time::Instant>,
+    /// Packet index the GPU times belong to (`gpu_elements`, `gpu_spans`):
+    /// a timestamp readback comes back frames after its frame was drawn.
+    pub gpu_frame_index: Option<u64>,
+    /// The spans `gpu_elements` are summed from: (element in
+    /// [`GpuElement::ALL`] order, start from the frame's first GPU
+    /// timestamp and duration, both ms). For the profile timeline; only
+    /// made with the timestamps (the frame timer runs).
+    pub gpu_spans: Option<GpuSpans>,
+    /// Every harvested GPU sample not yet reported, oldest first
+    /// (packet index, spans): one harvest can ready two readback
+    /// slots at once, and reporting only the latest (`gpu_spans`)
+    /// would lose the earlier packet's GPU lane for good. At most
+    /// three ride one snapshot (one harvest's slots); in threaded
+    /// mode the rest wait in the main thread's pending queue.
+    pub gpu_samples: [(u64, GpuSpans); 3],
+    /// How many of `gpu_samples` are valid.
+    pub gpu_samples_len: u8,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
@@ -3291,8 +3327,19 @@ pub struct RenderStats {
     /// GPU time of DLSS frame generation's work (ms): its copies, the
     /// generation, the interface mix and the copies for sl-ngx's
     /// presenter, after the frame's own GPU time and not in it (None in a
-    /// frame without it, or without timestamps between passes)
+    /// frame without it, or without timestamps between passes). The last
+    /// harvested duration, credited once: it can belong to the packet
+    /// just before this one when frame generation was switched off
+    /// between the harvest and this packet.
     pub gpu_fg: Option<f32>,
+    /// This packet's own frame generation work was timestamped (its
+    /// slots were timed): the per-packet FG state, unlike `gpu_fg`'s
+    /// duration, which is the last harvest's.
+    pub fg_timed: bool,
+    /// How many packets' harvests `gpu_fg` sums: more than one only
+    /// when a call returned several results and the main thread
+    /// merged them (the summary average's divisor).
+    pub gpu_fg_samples: u32,
     /// GPU time of the rest of [`GpuElement::Effects`] (ms): the planar
     /// reflections (with the refracted water light), the reflection probe,
     /// the scene copy (with the cut-out pass and the submerged water
@@ -3455,10 +3502,21 @@ impl MemoryWork {
 /// (AURORA_PROFILE). `poll` is the device's poll after the present, where
 /// wgpu cleans up the frames the GPU finished: the texture pages emptied
 /// meanwhile give their memory back to the driver there (dedicated.rs).
-pub const RENDER_PHASES: [&str; 18] = [
+/// `finish` is the parent of `finish_own` (the calling thread's own
+/// encoder finish) and `finish_wait` (the wait for the helper threads
+/// and the assembly after them): its time is their sum. So are the
+/// other parents with `_` parts after them: `resources` (the journal
+/// replay's buffer writes, texture writes and the rest of the
+/// replay), `egui` (the work before the interface draws, and the
+/// draws) and `submit` (the submit call, and the bookkeeping after
+/// it).
+pub const RENDER_PHASES: [&str; 27] = [
     "acquire",
     "tessellate",
     "resources",
+    "resources_buffer",
+    "resources_texture",
+    "resources_rest",
     "lists",
     "setup",
     "shadows",
@@ -3470,11 +3528,48 @@ pub const RENDER_PHASES: [&str; 18] = [
     "scene_b",
     "post",
     "egui",
+    "egui_rest",
+    "egui_draw",
     "finish",
+    "finish_own",
+    "finish_wait",
     "submit",
+    "submit_call",
+    "submit_after",
     "present",
     "poll",
 ];
+
+/// One span of a GPU element's time in a frame: the element (in
+/// [`GpuElement::ALL`] order), its start from the frame's first GPU
+/// timestamp and its duration (both ms). One element may take several
+/// spans in a frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuSpan {
+    pub element: u16,
+    pub start_ms: f32,
+    pub dur_ms: f32,
+}
+
+/// The spans of one frame's GPU time, in frame order (the profile
+/// timeline's GPU lane): the first `len` entries of `spans`. At most one
+/// span per timestamp interval of a frame (49 timestamps), under the
+/// capacity; a span past the capacity is left out.
+#[derive(Clone, Copy, Debug)]
+pub struct GpuSpans {
+    pub spans: [GpuSpan; 64],
+    pub len: u8,
+}
+
+// by hand: the standard library stops at arrays of 32
+impl Default for GpuSpans {
+    fn default() -> Self {
+        GpuSpans {
+            spans: [GpuSpan::default(); 64],
+            len: 0,
+        }
+    }
+}
 
 /// What the GPU time of a frame goes to (performance panel). Each one
 /// gathers the passes and draw groups that render it.

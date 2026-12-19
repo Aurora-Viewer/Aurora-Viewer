@@ -3045,6 +3045,7 @@ impl App {
         match reply {
             crate::demo::experience::Reply::Events(events) => {
                 for ev in events {
+                    self.frame_profile.note_network_event(&ev);
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
                     }
@@ -3390,11 +3391,13 @@ impl App {
                                     && !crate::demo::friend_join_late_flight_scenario()
                                     && !crate::demo::friend_join_custom_flight_scenario()),
                         });
-                        if let Some(ev) = self.world.apply(NetEvent::AgentMovementComplete {
+                        let movement_complete = NetEvent::AgentMovementComplete {
                             handle: *handle,
                             position: *position,
                             look_at: *look_at,
-                        }) {
+                        };
+                        self.frame_profile.note_network_event(&movement_complete);
+                        if let Some(ev) = self.world.apply(movement_complete) {
                             self.on_app_event(ev);
                         }
                     } else {
@@ -4136,6 +4139,7 @@ impl App {
             return;
         }
         if self.demo {
+            self.frame_profile.note_network("login started", "demo");
             let mode = std::env::var("AURORA_DEMO_LOGIN").unwrap_or_default();
             // Which identity the offline server received: the account being
             // added, or a saved card (never the name itself).
@@ -4296,6 +4300,7 @@ impl App {
         self.settings.save();
         // the grid's clock of an earlier session no longer counts (#4233)
         ui::bars::clock::begin_login();
+        self.frame_profile.note_network("login started", "");
         self.net.login(req);
     }
 
@@ -7554,6 +7559,7 @@ impl App {
     }
 
     fn update_sounds(&mut self) {
+        let t_route = Instant::now();
         self.flush_object_sounds();
         let ui = &self.settings.audio.ui;
         // (in front in any of the viewer's windows: Conversations may be
@@ -7709,6 +7715,8 @@ impl App {
                 self.scene.sounds.trigger(id, pos.0, Some(av), 1.0);
             }
         }
+        self.scene.parts.add(Part::AgentRoute, t_route.elapsed().as_secs_f32() * 1000.0);
+        let t_placed = Instant::now();
         let engine = self.audio_engine.as_ref();
         let sounds = &mut self.scene.sounds;
         // the 3D sound for headphones (Aurora's own; off: panned)
@@ -7755,6 +7763,7 @@ impl App {
         };
         self.rain_sound.update(engine, &input, self.rain_sound_dt.elapsed().as_secs_f32());
         self.rain_sound_dt = Instant::now();
+        self.scene.parts.add(Part::AgentSounds, t_placed.elapsed().as_secs_f32() * 1000.0);
     }
 
     // ----------------------------------------------------------------------------
@@ -8464,7 +8473,15 @@ impl App {
 
     fn pump_network_events(&mut self, t_ev: Instant) {
         let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-        while let Ok((sent, ev)) = self.net.events.try_recv() {
+        let mut processed = 0usize;
+        let mut oldest_ms = 0usize;
+        loop {
+            let drained = Instant::now();
+            let Ok((sent, ev)) = self.net.events.try_recv() else {
+                break;
+            };
+            self.scene.parts.add(Part::EventsDrain, drained.elapsed().as_secs_f32() * 1000.0);
+            let applied = Instant::now();
             // Bind this account's transcript folder before `world.apply_received`
             // opens `chat_log` or runs auto-import: the account on this grid,
             // the grid of its folders (`sync_chat_log` gives the same one to
@@ -8483,8 +8500,11 @@ impl App {
             );
             // (`sent`: when the session read the datagram, the time its
             // motion starts from)
-            self.receive_event(ev, self.director_render_stamp(sent));
+            self.receive_event(ev, self.director_render_stamp(sent), sent);
+            self.scene.parts.add(Part::EventsApply, applied.elapsed().as_secs_f32() * 1000.0);
+            let mut followed = None;
             if folder_reply {
+                followed = Some(Instant::now());
                 let items = self.world.inventory.take_accepted_snapshot_items();
                 if !items.is_empty() {
                     self.net.send(NetCommand::InventoryItemsKnown {
@@ -8493,7 +8513,14 @@ impl App {
                     });
                 }
             }
+            if let Some(followed) = followed {
+                self.scene
+                    .parts
+                    .add(Part::EventsInventory, followed.elapsed().as_secs_f32() * 1000.0);
+            }
             let now = Instant::now();
+            processed += 1;
+            oldest_ms = oldest_ms.max(now.saturating_duration_since(sent).as_millis() as usize);
             self.net_profile.event_applied(sent, now);
             // (more per frame in gaming mode's slow loop, app/gaming_mode.rs;
             // less while everything around arrives, app/interest_list.rs)
@@ -8503,6 +8530,8 @@ impl App {
                 break;
             }
         }
+        self.scene.stats.net_processed = processed;
+        self.scene.stats.net_oldest_ms = oldest_ms;
     }
 
     /// Before a logout: the rights choices still waiting behind a grant in
@@ -8545,6 +8574,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // the profile timeline's file, if recording is on
+        self.frame_profile.dump_trace_on_exit();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -10448,6 +10479,7 @@ impl App {
             self.on_left_release();
         }
         self.release_object_hold();
+        self.frame_profile.note_mark("teleport", &dest);
         self.tp_dest = Some(dest);
         self.media.on_teleport();
         self.world.begin_teleport(show_progress);
@@ -12250,6 +12282,7 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        let t_frame_start = Instant::now();
         if self.demo_shirts.is_some()
             && let Some(g) = &mut self.gfx
         {
@@ -12548,6 +12581,9 @@ impl App {
         // a click whose depth is back already (the render thread finished
         // the last frame while this thread waited for its next one)
         self.resolve_clicks();
+        self.scene
+            .parts
+            .add(Part::BetweenPolls, t_frame_start.elapsed().as_secs_f32() * 1000.0);
         self.frame_profile.lap(Lap::Between);
         let now = Instant::now();
         if let Some(action) = self.exit_prompt.finish(!self.in_world() || self.demo, now) {
@@ -12630,6 +12666,8 @@ impl App {
         // ---- network events (time-boxed)
         let t_ev = Instant::now();
         self.world.events_this_frame = 0;
+        self.scene.stats.net_processed = 0;
+        self.scene.stats.net_oldest_ms = 0;
         self.sync_script_debug();
         self.world.received_items.enabled = self.settings.sort_received_items;
         // FSMarkObjects, before the frame's events: the first lines after
@@ -12691,8 +12729,13 @@ impl App {
         if !still {
             self.pump_network_events(t_ev);
         }
+        let inv_started = Instant::now();
         self.poll_inventory_offers();
         self.world.inventory.trash_origins.poll();
+        self.scene
+            .parts
+            .add(Part::EventsInventory, inv_started.elapsed().as_secs_f32() * 1000.0);
+        self.scene.stats.net_queue = self.net.events.len();
         self.net_profile.events_left(self.net.events.len());
         let corrections = self.world.agent.take_corrections();
         if corrections.count > 0 {
@@ -12723,6 +12766,7 @@ impl App {
                 gfx.renderer.shift_world(shift);
             }
         }
+        let inv_started = Instant::now();
         self.world.poll_inventory_cache();
         let receipts = std::mem::take(&mut self.world.received_items.receipts);
         let deliveries = self.inventory_ui.update_received(&mut self.world.inventory, receipts);
@@ -12730,6 +12774,9 @@ impl App {
         if !deliveries.is_empty() && self.settings.notify_deliveries && (!self.demo || crate::demo::delivery::mode().is_some()) {
             self.world.notify_deliveries(&deliveries);
         }
+        self.scene
+            .parts
+            .add(Part::EventsInventory, inv_started.elapsed().as_secs_f32() * 1000.0);
         self.world.poll_transcripts();
         self.poll_chat_import();
         self.poll_legacy_lists();
@@ -12823,7 +12870,11 @@ impl App {
                 chat_type: aurora_net::ChatType::Normal,
             });
         }
+        let skeleton_started = Instant::now();
         self.apply_skeleton_resets();
+        self.scene
+            .parts
+            .add(Part::EventsSkeleton, skeleton_started.elapsed().as_secs_f32() * 1000.0);
         self.frame_profile.lap(Lap::Events);
         self.poll_ao();
         self.sync_static_eyes();
@@ -13041,6 +13092,7 @@ impl App {
         }
 
         self.frame_profile.lap(Lap::Social);
+        let mut t_part = Instant::now();
         // Coalesce OS pointer moves before taking the renderer for this frame.
         if self.left_down && self.texture_pipette() && !self.egui_ctx.is_pointer_over_egui() {
             self.sample_texture();
@@ -13123,6 +13175,7 @@ impl App {
             Some(f) => photo_tile * camera.photo_proj(f.aspect, window_aspect),
             None => camera.proj(aspect),
         };
+        t_part = self.scene.parts.lap(Part::AgentSetup, t_part);
 
         // ---- agent / camera
         let typing = self.egui_ctx.egui_wants_keyboard_input();
@@ -13163,15 +13216,23 @@ impl App {
             log::info!("weather: main switch off, ground cleaned up");
             self.env_ui.weather_clean = true;
         }
+        t_part = self.scene.parts.lap(Part::AgentInput, t_part);
         self.update_audio();
         self.update_wind_sound(dt, world_now());
         self.update_thunder();
+        self.scene.parts.lap(Part::AgentAudio, t_part);
         let mut late_camera_frame = None;
         let mut late_camera_settings = None;
         let mut late_poser_auto_moves = true;
         let mut late_controls = None;
         if self.in_world() {
             self.update_sounds();
+        }
+        // AgentMove below starts after the placement: the routing
+        // before it is AgentRoute, the placement AgentSounds (both
+        // added in update_sounds)
+        t_part = Instant::now();
+        if self.in_world() {
             self.update_attention();
         }
         if self.in_world() {
@@ -13508,6 +13569,7 @@ impl App {
             self.release_cursor(false);
             gfx.renderer.cut_motion_history();
         }
+        t_part = self.scene.parts.lap(Part::AgentMove, t_part);
         let studio_view = self.studio_view(aspect);
         // (both follow `view` when the late camera update rebuilds it, below)
         let mut render_eye = studio_view.map_or(self.camera.position, |v| v.eye);
@@ -13528,6 +13590,7 @@ impl App {
         };
         let mut vp = proj * view;
         let camera_fast = self.texture_motion.update(self.camera.position, self.camera.forward(), dt);
+        t_part = self.scene.parts.lap(Part::AgentMatrices, t_part);
         // the photo window in 360°: every direction counts as in view for the
         // textures, so that the faces behind the camera are as sharp as the
         // one it looks at (within the same texture budget)
@@ -13557,6 +13620,7 @@ impl App {
             self.frozen_cull = None;
         }
 
+        t_part = self.scene.parts.lap(Part::AgentCull, t_part);
         if let Some(still) = &mut self.scene.still {
             still.frame(crate::scene::still_check::View {
                 camera: self.camera.position,
@@ -13565,6 +13629,7 @@ impl App {
                 agent: self.world.agent.position,
             });
         }
+        self.scene.parts.lap(Part::AgentStill, t_part);
         self.frame_profile.lap(Lap::AgentCamera);
         // ---- scene
         let in_world = self.in_world();
@@ -14184,6 +14249,7 @@ impl App {
             self.spinning_cat_frame(&mut gfx.renderer, dt);
             self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
+            let mut t_part = Instant::now();
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
             // and no draw lists, nor what the build tools and the weather add
             // to them: the frame draws the empty lists (`empty_lists`, below)
@@ -14204,11 +14270,16 @@ impl App {
                 } else {
                     world_clock()
                 };
+                self.scene.parts.lap(Part::ListsOverlays, t_part);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
                 self.ik_editor
                     .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
+                // (the build's own stages are parts inside `build_lists`;
+                // the timer restarts here so the next part does not
+                // absorb the whole build)
+                t_part = Instant::now();
                 // (the keyboard in any of the viewer's windows: the Create tool is
                 // chosen in the build tools' window, which may be outside)
                 let anchor_armed = self.anchor_armed();
@@ -14286,6 +14357,7 @@ impl App {
                     .physics_shapes
                     .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
                 self.scene.physics_shapes.append(&mut self.scene.lists);
+                t_part = self.scene.parts.lap(Part::ListsPreview, t_part);
                 // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
                 {
                     let wind = self
@@ -14306,13 +14378,19 @@ impl App {
                     weeds.append(&mut self.scene.lists);
                     self.scene.tumbleweeds = weeds;
                 }
+                t_part = self.scene.parts.lap(Part::ListsWeeds, t_part);
             } else {
                 // nothing of the last lists is kept (what a view adds to
                 // them each frame, the Avatar Studio's podium, would pile
                 // up), and the textures' wants go on without them: gaming
                 // mode and the pause behind give their memory back there
                 self.scene.lists.clear();
+                // no lists built this frame: the trace's list
+                // counters read zero, not the last active frame's
+                self.scene.stats.list_candidates = 0;
+                self.scene.stats.list_draws = 0;
                 self.scene.paused_texture_wants();
+                t_part = self.scene.parts.lap(Part::ListsPaused, t_part);
             }
             // after the display, which may release a mesh the Features tab
             // still needs (and while it is paused: the tab is still shown)
@@ -14322,6 +14400,7 @@ impl App {
                 .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
                     gfx.renderer.records.get(id).map(|r| Mat4::from_cols_array_2d(&r.model))
                 });
+            self.scene.parts.lap(Part::ListsHuds, t_part);
             self.frame_profile.lap(Lap::Lists);
             if self.demo && std::env::var_os("AURORA_DEMO_ANIMESH").is_some() && self.frame_count.is_multiple_of(120) {
                 self.scene.log_demo_animesh(&self.world);
@@ -14377,6 +14456,7 @@ impl App {
             let terrain = self.world.terrain_progress();
             if self.world.movement_complete && since.elapsed() > Duration::from_millis(1500) && (terrain > 0.97 || moved > 6.0) {
                 self.screen = Screen::World;
+                self.frame_profile.note_network("loading screen dismissed", "login");
                 self.world.notifications.started = true;
                 self.camera.snap();
                 // the loading screen fades out over the world
@@ -14467,6 +14547,7 @@ impl App {
                         position,
                         look_at: Vec3::X,
                     };
+                    self.frame_profile.note_network_event(&ev);
                     if let Some(e) = self.world.apply(ev) {
                         self.on_app_event(e);
                     }
@@ -14717,6 +14798,10 @@ impl App {
             }
             let wind = self.sea_wind();
             let tune = self.settings.sea.tune();
+            self.scene.parts.lap(Part::ParamsWater, t_part);
+            // the effects measured their own parts inside; the parts
+            // travel apart for the call and merge back after it
+            let mut water_parts = std::mem::take(&mut self.scene.parts);
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
@@ -14728,7 +14813,10 @@ impl App {
                 tune,
                 // the sea grid's shore maps made since (water_shore.rs)
                 std::mem::take(&mut gfx.renderer.shore_maps),
+                &mut water_parts,
             );
+            self.scene.parts.merge(&water_parts);
+            t_part = Instant::now();
             // the avatars get wet in it (scene/avatar_wet.rs, run as the
             // anchors are written)
             self.scene.avatar_wet.settings = Some(self.settings.water_effects.render());
@@ -14738,6 +14826,7 @@ impl App {
             self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
             // floating objects ride the same sea (scene/water_ride.rs)
             let held = self.held_for_water();
+            self.scene.parts.lap(Part::ParamsWaterHeld, t_part);
             crate::scene::water_ride::update(
                 &mut self.world,
                 self.settings.water_effects.render(),
@@ -14746,7 +14835,13 @@ impl App {
                 world_clock(),
                 self.camera.position,
                 &held,
+                &mut self.scene.parts,
             );
+            // the ride measured its own parts inside (the scan, the
+            // carrying); the app's chain resumes here
+            t_part = Instant::now();
+        } else {
+            t_part = self.scene.parts.lap(Part::ParamsWater, t_part);
         }
         // particles
         if in_world {
@@ -14776,6 +14871,9 @@ impl App {
                 &mut scene.parts,
             );
             self.scene.lists.particles = out;
+            // the particles measured their own parts inside `update`;
+            // the app's chain resumes here, over what follows (below)
+            t_part = Instant::now();
             // AURORA_DEMO_PARTICLES=crowd: the aura's particles amid more
             // fountains than the limit allows, every 5 s (#4558)
             if self.demo && self.frame_count.is_multiple_of(300) && std::env::var("AURORA_DEMO_PARTICLES").is_ok_and(|mode| mode == "crowd")
@@ -14801,7 +14899,7 @@ impl App {
                     &mut self.scene.lists.particles,
                 );
             }
-            t_part = Instant::now();
+            t_part = self.scene.parts.lap(Part::ParamsParticlesTail, t_part);
         }
         let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
@@ -15276,13 +15374,23 @@ impl App {
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
+        self.scene.parts.add(Part::UiPrepLabels, t_ui.elapsed().as_secs_f32() * 1000.0);
         // the footprints the maps asked for, made away from the frame
+        let t_footprints = Instant::now();
         let scene = &self.scene;
         self.world
             .footprints
             .refresh(t_ui, |mesh| scene.meshes.finest_held(mesh), |job| scene.jobs.run(job));
+        self.scene
+            .parts
+            .add(Part::UiPrepFootprints, t_footprints.elapsed().as_secs_f32() * 1000.0);
         if self.system_fonts_pending && ui::fonts::fallback::ready().is_some() {
+            let t_fonts = Instant::now();
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
+            let fonts_ms = t_fonts.elapsed().as_secs_f32() * 1000.0;
+            if fonts_ms >= 1.0 {
+                self.frame_profile.note_mark("fonts applied", &format!("{fonts_ms:.1} ms"));
+            }
         }
         ui::fonts::preview::release_unused(&self.egui_ctx);
         let tearoff_release = self.outside_frame_start(event_loop, &gfx.window, &mut gfx.renderer);
@@ -15819,6 +15927,7 @@ impl App {
             && !self.interface_under_cursor()
             && !ctx.egui_wants_pointer_input()
         {
+            let t_pick = Instant::now();
             let hud = self.scene.hover_hud(&self.world, self.cursor_pos);
             if hud.is_some() {
                 self.hover_drawn.cancel(&mut gfx.renderer);
@@ -15847,6 +15956,7 @@ impl App {
                 }
                 idx
             });
+            self.scene.parts.add(Part::HoverPick, t_pick.elapsed().as_secs_f32() * 1000.0);
             if self.demo
                 && ((self.frame_count == 650 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some())
                     || (self.frame_count == 699 && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_some()))
@@ -16033,7 +16143,12 @@ impl App {
 
         // apply UI actions
         if actions.font_changed {
+            let t_fonts = Instant::now();
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
+            let fonts_ms = t_fonts.elapsed().as_secs_f32() * 1000.0;
+            if fonts_ms >= 1.0 {
+                self.frame_profile.note_mark("fonts applied", &format!("{fonts_ms:.1} ms"));
+            }
         }
         if actions.ui_scale_changed {
             // Zoom changes no render/network setting or crash record field.
@@ -16051,9 +16166,15 @@ impl App {
         // outside while their code does not run (`outside::keep`)
         let closed_outside = self.outside.closed_while_kept(egui::Id::unique(ui::options::WINDOW));
         if self.options_close_save.closed(&self.egui_ctx, self.panels.settings, closed_outside) {
+            let t_save = Instant::now();
             self.settings.save();
+            let save_ms = t_save.elapsed().as_secs_f32() * 1000.0;
+            if save_ms >= 1.0 {
+                self.frame_profile.note_mark("settings saved", &format!("{save_ms:.1} ms"));
+            }
         }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
+            self.frame_profile.note_mark("settings changed", "");
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
             // a new language: its Preferences link table built ahead
             crate::ui::options::prepare_setting_links();
@@ -16255,6 +16376,7 @@ impl App {
         // film's is due
         self.director_record_frame(&mut gfx.renderer);
         self.frame_profile.lap(Lap::Actions);
+        let t_render = Instant::now();
         // ---- render: the frame is closed and leaves as a packet for the
         // render thread (aurora-render, main_thread.rs), which draws it
         // while this thread goes on with the next frame. The statistics
@@ -16294,11 +16416,27 @@ impl App {
         }
         // the second camera's view, drawn after this frame
         gfx.renderer.second_view = self.second_camera_job;
+        self.scene.parts.lap(Part::RenderPre, t_render);
+        let t_call = Instant::now();
         let stats = if self.demo && gfx.renderer.capture_request && std::env::var_os("AURORA_DEMO_RENDER_TEXTURE").is_some() {
             gfx.renderer.render_world_texture_capture(fp, lists)
         } else {
             gfx.renderer.render(fp, lists, Some(egui_frame))
         };
+        // with no render thread the call draws inline: what it
+        // spent beyond the packet build and the wait (their own
+        // parts) is the inline draw, which the timer reset below
+        // would otherwise drop from every part
+        if !stats.render_thread {
+            let inline = t_call.elapsed().as_secs_f32() * 1000.0 - stats.packet_ms - stats.wait_render_ms;
+            if inline > 0.0 {
+                self.scene.parts.add(Part::RenderInline, inline);
+            }
+        }
+        // the post-render part starts here, after the call returns:
+        // the packet build and handoff wait inside it are their own
+        // parts, amended from the statistics at the frame's end
+        let t_render = Instant::now();
         self.window_hidden.presented(stats.presented);
         self.photo_gpu_time(&stats);
         self.capture_360_drawn(&mut gfx.renderer);
@@ -16356,6 +16494,7 @@ impl App {
             self.shutdown(event_loop);
             return;
         }
+        self.scene.parts.lap(Part::RenderPost, t_render);
         self.frame_profile.lap(Lap::Render);
         // frame limiter; vsync already paces at the rate of the screen the
         // window is on now (it may have moved, the screen may have changed
@@ -16412,7 +16551,12 @@ impl App {
             // pace, the next frame reads its input once the GPU has finished
             // the frame before this one, instead of waiting behind it with
             // stale input; then the frame limiter
+            let t_gpu_wait = Instant::now();
             gfx.renderer.wait_for_gpu();
+            let gpu_wait_ms = t_gpu_wait.elapsed().as_secs_f32() * 1000.0;
+            if gpu_wait_ms >= 0.05 {
+                self.scene.parts.add(Part::GpuWait, gpu_wait_ms);
+            }
             work = Some(self.frame_start.elapsed());
             if let Some(target) = target {
                 wait_until(self.frame_start + target);
@@ -16438,6 +16582,34 @@ impl App {
         self.frame_start = Instant::now();
         self.frame_count += 1;
         self.note_viewer_stats(paced, &gfx.renderer.info);
+        // the trace header names the GPU and frame generation of the
+        // packets being recorded (the last packet's own FG timing
+        // says so; a harvested FG duration alone could be the tail
+        // of a packet that ran before frame generation was turned off)
+        self.frame_profile
+            .set_trace_header(&gfx.renderer.info.name, self.last_render.fg_timed);
+        self.frame_profile.set_trace_context("region", &self.world.region_name());
+        // the header also names what the timers give, how frames are
+        // presented and at what screen rate, and (on macOS) the Metal
+        // working set: a shared trace explains its own baseline
+        if self.frame_profile.trace_on() {
+            self.frame_profile
+                .set_trace_context("gpu_timestamps", gfx.renderer.info.timestamp_granularity);
+            self.frame_profile
+                .set_trace_context("present_mode", present_mode_name(gfx.renderer.present_mode()));
+            let screen_hz = self.screen_rate.hz();
+            self.frame_profile.set_trace_context("screen_hz", &format!("{screen_hz:.0}"));
+            if let Some((recommended, allocated)) = gfx.renderer.info.metal_working_set {
+                self.frame_profile
+                    .set_trace_context("metal_recommended_mb", &(recommended >> 20).to_string());
+                // sampled at renderer construction, not per frame:
+                // the key says so, or a capture started after a
+                // scene loaded would read it as the capture-time
+                // memory baseline
+                self.frame_profile
+                    .set_trace_context("metal_allocated_at_renderer_start_mb", &(allocated >> 20).to_string());
+            }
+        }
         if self.demo
             && self.frame_count == 1500
             && std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|v| matches!(v.as_str(), "image-photo" | "image-photo-save"))
@@ -17096,9 +17268,15 @@ impl App {
             {
                 self.inventory_images.auto_capture_pending = false;
                 let (at, file) = files.remove(0);
-                match image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8) {
+                let t_capture = Instant::now();
+                let saved = image::save_buffer(&file, &px, w, h, image::ExtendedColorType::Rgba8);
+                let capture_ms = t_capture.elapsed().as_secs_f32() * 1000.0;
+                match &saved {
                     Ok(()) => log::info!("frame {at} captured to {}", file.display()),
                     Err(e) => log::warn!("capture failed: {e}"),
+                }
+                if saved.is_ok() && capture_ms >= 1.0 {
+                    self.frame_profile.note_mark("screenshot saved", &format!("{capture_ms:.1} ms"));
                 }
                 if *exit && files.is_empty() {
                     self.quit_at = Some(Instant::now());
@@ -17111,6 +17289,7 @@ impl App {
         }
         self.perf
             .frame(paced.as_secs_f32().min(0.1) * 1000.0, net, &self.last_render, &self.scene.stats);
+        let t_tail = Instant::now();
         self.frame_profile.lap(Lap::Tail);
         self.end_profile_frame(w, h);
         // before the deep profile, which takes the frame's upload bytes
@@ -17119,6 +17298,10 @@ impl App {
         self.monitor_frame(&gfx.renderer);
         self.crash_state(&gfx.renderer, &gfx.window);
         self.gpu_stall_frame(&gfx.renderer);
+        // the work after the Tail lap: the parts were taken inside
+        // end_profile_frame, so this rides the next frame's parts
+        // into its Between lap, with the polls
+        self.scene.parts.add(Part::AfterTail, t_tail.elapsed().as_secs_f32() * 1000.0);
         self.gfx = Some(gfx);
         if let Some(safe) = self.gpu_stall.recover.take() {
             if !self.recover_from_gpu_loss(event_loop, safe) {
@@ -18611,10 +18794,34 @@ impl App {
             flexies: if in_world { st.flexies } else { 0 },
             flexies_held: if in_world { st.flexies_held } else { 0 },
             movers: if in_world { st.movers } else { 0 },
+            list_candidates: st.list_candidates,
+            list_draws: st.list_draws,
+            net_queue: st.net_queue,
+            net_oldest_ms: st.net_oldest_ms,
+            net_processed: st.net_processed,
         };
         let mut parts = std::mem::take(&mut self.scene.parts);
         parts.merge(&std::mem::take(&mut self.ui_parts));
+        // this frame's per-item marks (`AURORA_PROFILE_EXTRA`)
+        self.frame_profile.note_extras(
+            std::mem::take(&mut self.scene.slow_syncs),
+            std::mem::take(&mut self.scene.slow_poses),
+        );
         let logged = self.frame_profile.end_frame(&self.last_render, &counts, &parts);
+        if self.quit_at.is_some() {
+            self.frame_profile.dump_trace_on_exit();
+        } else if let Some(result) = self.frame_profile.take_finished_trace() {
+            // The manual P7 dump finished off the main thread: show
+            // where the trace went, or that writing it failed.
+            match result {
+                Ok((frames, path)) => {
+                    let path = path.display().to_string();
+                    self.world
+                        .system_message(aurora_i18n::tr!("dev-toolbox-p7-done", frames = frames, path = path))
+                }
+                Err(e) => self.world.system_message(aurora_i18n::tr!("dev-toolbox-p7-failed", error = e)),
+            }
+        }
         self.net_profile.end_frame(&self.net.stats);
         // AURORA_SYNC_SLICE=alt: the sync of each second by one way or the
         // other, named at the end of its line
@@ -26720,6 +26927,9 @@ impl ApplicationHandler for App {
             self.world.mark_unnamed_objects =
                 self.settings.mark_unnamed_objects || crate::demo::object_chat::scene().is_some_and(|s| s.spoof);
             for ev in crate::demo::events() {
+                // the timeline lane, before the world consumes it
+                // (see `receive_event` for the network path)
+                self.frame_profile.note_network_event(&ev);
                 if let Some(e) = self.world.apply(ev) {
                     self.on_app_event(e);
                 }
@@ -29077,6 +29287,7 @@ impl ApplicationHandler for App {
                 self.request_exit();
             }
             WindowEvent::Resized(s) => {
+                let t_resize = Instant::now();
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
                     g.renderer.apply_settings(crate::snapshot::light::render_settings(
@@ -29088,6 +29299,7 @@ impl ApplicationHandler for App {
                 g.renderer.resize(s.width, s.height);
                 self.geom_changed = Some(Instant::now());
                 self.sync_minimized_mute();
+                self.frame_profile.note_resize_at(t_resize, s.width, s.height);
             }
             WindowEvent::ScaleFactorChanged { .. } => {
                 // Moving the window to a display of another scale recomputes

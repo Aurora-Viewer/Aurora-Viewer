@@ -15804,6 +15804,10 @@ What the inventory must show with these scenarios:
 | `AURORA_PROFILE=1` | Profiling in the log (see [Profiling](#profiling)) |
 | `AURORA_FOOT_IK_SCOPE=<mode>` | Offline foot-placement benchmark override (all or visible10) |
 | `AURORA_PROFILE_FRAMES=1` | Detailed profile of each frame |
+| `AURORA_PROFILE_TRACE=<path>\|1` | Profile timeline file for Perfetto (see [Profiling](#profiling)) |
+| `AURORA_PROFILE_TRACE_SECONDS=<n>` | Profile timeline ring length in seconds (default 20; see [Profiling](#profiling)) |
+| `AURORA_PROFILE_TRACE_EVENTS=<n>` | Profile timeline retained-history cap in exported events (default 1,500,000; see [Profiling](#profiling)) |
+| `AURORA_PROFILE_EXTRA=<list>` | Optional per-item trace marks: `objects` (costliest object syncs), `avatars` (costliest avatar poses), `all` (both); see [Profiling](#profiling) |
 | `AURORA_OWN_MOTION_TRACE=1` | Aurora's movement of our avatar frame by frame on a grid |
 | `AURORA_OBJECT_MOTION_TRACE=<request-file>` | A changed request-file timestamp records 20 seconds of volume reports, damping decisions and rendered transform gaps under `object motion trace`; excludes names, UUIDs, absolute positions and packet contents. Watches at most 64 recent slots. The human performs any grid login and actions. |
 | `AURORA_GPU_VALIDATION=1` or `gpu` | Vulkan validation layer with its synchronization checks; `gpu`: its GPU-assisted checks too (see Details) |
@@ -18740,7 +18744,8 @@ What the inventory must show with these scenarios:
   the counts shown by the performance window (loaded, downloading,
   failing) are kept as the textures change. Same loading, same image.
   - `0`: every texture is walked at each frame, as before, to compare
-    `s_tex_update` in `perf summary`.
+    `s_tex_walk` in `perf summary` (with `s_tex_bump`, `s_tex_verify`
+    and `s_tex_queue` around it).
   - `check`: one frame in thirty, the list and the counts are compared
     with a walk of every texture; the log gives the differences
     (`texture todo check`). There must be none, in demo mode as on the
@@ -18846,7 +18851,8 @@ What the inventory must show with these scenarios:
   only the mover turns or slides; a fading correction, a change of shape or
   of parent puts the object back in the sync for that time. To read in
   `perf summary`: `movers` (objects placed from a mover), `synced`,
-  `records_kb`, `journal_kb`, `s_sync_plan` and `s_sync_apply`.
+  `records_kb`, `journal_kb`, `s_sync_plan`, `s_sync_moves` and
+  `s_sync_fulls`.
   `AURORA_SYNC_CHECK=1` checks every mover-placed record against where the
   sync would put it ("placed from a mover: …, 0 not where the sync would
   put them"). Spinning signs, wheels and vehicles should turn and move as
@@ -19466,7 +19472,16 @@ parts, against the scene without weather. `--scenes` picks some,
   background tasks allocate, for example), or a core taken by another
   thread when the machine is loaded. The steps that hand work to the pool
   (`sync`, `lists`, `poses`, `r_finish`) wait there for their threads by
-  construction; those that wait by nature (`render`, `limiter`,
+  construction (`r_finish` splits into `r_finish_own`, the render
+  thread's own encoder finish, and `r_finish_wait`, the wait for the
+  helper threads that finish the other two; so do `r_submit` into
+  `r_submit_call` (the one submit, with all the frame's buffers) and
+  `r_submit_after` (the bookkeeping after it), `r_resources` into
+  `r_resources_buffer`, `r_resources_texture` and `r_resources_rest`
+  (the journal replay's parts), and `r_egui` into `r_egui_rest` and
+  `r_egui_draw`; a pipeline made outside the startup batch is noted
+  on the compile lanes, and a texture page given back or the
+  staging pool growing is an instant mark). Those that wait by nature (`render`, `limiter`,
   `r_acquire`, `r_present`) are not listed there. `r_poll`, the device's
   poll after the present, is: it waits when wgpu cleans up a finished
   frame slowly, the memory of the texture pages emptied meanwhile given
@@ -19757,6 +19772,205 @@ parts, against the scene without weather. `--scenes` picks some,
   `off_r:`, the laps that ended off them; with `alt`, the `xmode=old`
   seconds give them too, against the same cores: where the system put the
   main thread.
+
+### Timeline file
+
+`AURORA_PROFILE_TRACE=<path>` (or `1` for `aurora-trace.json` in the logs
+folder) records the last 20 seconds frame by frame from launch; the Dev
+Toolbox's P7 switch records on demand. Either way the file is written
+when recording stops — P7 switched off or the viewer going out,
+whichever comes first (the log says `profile trace: wrote <n> frames to
+<path>`). The JSON is built and written on a worker thread in both
+cases (joined at exit, with a ten-second bound: a writer still
+running past it is left behind and its trace may never appear, so
+turn P7 off and wait for the completion message in the viewer
+before closing it when the save matters). With P7
+alone the path is `aurora-trace-<date>_<time>.json.gz` (gzip; local time) in the
+`profiles` folder inside the logs folder, never overwritten (a second dump in
+the same second takes a `-2` suffix); once that manual write finishes
+the file is revealed, selected, in the file manager (on Linux the
+folder opens, as file selection exists on Windows and macOS), the viewer shows
+`Profile trace: wrote <n> frames to <path>` (a failed write shows its
+error instead), and only ten timestamped traces are kept, the
+just-written one counting among them and kept even when its stamp
+sorts older (a clock move or a long write), so the ten kept can
+differ from the ten newest names by that trace (older ones deleted; pruning scans only the profiles folder, so
+an explicit capture given a generated-looking name anywhere else
+is never deleted — one deliberately placed inside the profiles
+folder is not protected). An env path is exact (with `1`, the fixed
+plain-JSON `aurora-trace.json`) and never reveals or prunes; an env
+path ending in `.gz` is gzipped, any other name stays plain JSON. The exit dump only
+logs the path (a default-path one still prunes). One shutdown exception: if an
+earlier dump's writer is still running past its wait when the viewer goes out, a
+newer active recording is not written over that writer's explicit path — it goes
+to the default timestamped name in the `profiles` folder instead (and prunes
+that folder like any default dump), so neither dump replaces the other; the
+`profile trace: wrote <n> frames to <path>` line names where it went. An older
+kept capture waiting on the same explicit path is then not retried at all (the
+log says so). Recording turns
+measuring on without
+the log lines. Open the file in Perfetto (ui.perfetto.dev,
+"Open trace file" or drag and drop): one lane per thread — `main` (a
+`frame` strip over each frame's laps carrying its scene counts —
+objects, visible, synced, jobs in flight, geometry pending, sync
+backlog — then the laps, with their sub-parts nested inside: `s_*`
+streaming and sync, `p_*` frame parameters, `e_*` extras, `l_*` lists,
+`a_*` agent camera, `u_*` interface groups, `m_*` the render handoff
+(pre-render work, packet build, the wait for the render thread,
+post-render capture, and the inline draw when the render thread
+is off), `v_*` avatar poses and `n_*` network events;
+each event's arguments give the frame number and,
+for laps and render phases, the time spent off the processor),
+`aurora-render` (its phases in order, the packet's draws, shadow draws,
+triangles and particles on its last phase), and `GPU` (the spans
+`gpu_elements` sums, placed from the frame's submit step). Worker
+threads the frame never measures (the jobs pool, the network runtime,
+the media threads…) appear as counter tracks, one per thread group,
+sampled four times a second by a probe thread while recording: CPU
+time as a share of one core, the main thread left out (its laps count
+it). Each group also carries its busiest thread's share and its
+thread count as counters (`<group> busiest`, `<group> threads`): a
+group average hides one hot thread, and the count explains sudden
+share jumps. The probe sample also carries the process's memory
+(working set, private and peak working set bytes, in MB, and page
+faults per second over the interval) as further counter tracks. Where
+the system reports a power state (macOS; on other systems only when a
+launch variable below sets one, otherwise the tracks are absent), the
+same sample also carries `thermal state` (0 nominal to 3 critical)
+and `low power mode` (1 or 0) counters, so a baseline that drifts as
+the computer heats up, or drops in Low Power Mode, is visible in the
+trace itself.
+Scene counts
+(objects, visible, synced, jobs in flight, geometry pending, sync
+backlog, list candidates visited and draws emitted, network events
+queued, the oldest applied event's age and the events applied) and
+packet counts (draws, shadow draws, triangles, particles)
+ride counter tracks every fourth frame; every frame also carries
+`frame_ms`, `work_ms` (without the waited share of its limiter and
+between laps, so on-CPU between work still counts), `fps`
+(1000/frame_ms), `pacing_ms` (the waited shares of the limiter and
+between laps alone, so vsync waiting reads apart from real work) and `off_cpu_ms` (the laps'
+off-CPU shares summed) counters. Every packet also carries two
+totals: `render_ms`, the sum of its phases, and `gpu_ms`, the sum of
+its GPU spans. A frame over twice the window's median (and over 16 ms)
+gets a `slow frame` instant marker naming its slowest lap, and the
+first frame carries a `frame_ms summary` marker (median, p95, p99 and
+max over the window) and a `trace header` marker (build version, GPU
+name, ring window and frame generation on or off), so a shared trace
+describes its own machine and settings. The header also carries what
+the GPU timers give (`gpu_timestamps`: frame total only, marks
+between passes, or marks inside passes; the `renderer ready` log line
+says the same), the presentation mode and screen rate (each shown as `mixed` when
+it changed during the recording), and, on macOS
+only, the Metal device's recommended and allocated working set in MB.
+A stretch of packets that presented nothing (an occluded window, a
+sleeping display: the frames tick on with no draws) gets a
+`not presenting` marker at its first packet and one a second while it
+lasts. Teleports (the destination
+in the detail), settings changes, a region change (the new region's
+name: the teleport's arrival, or a walk across the boundary) and a
+window resize (its new size, repeated sizes once) are instant marks
+on the main lane, and the header carries the region at dump time.
+Login and region arrival ride their own `login / network` lane as
+instant markers, in the order the viewer observed them: `login
+started`, `login accepted` (or `login failed` with its category —
+bad credentials, previous session, terms required and the like, never
+the server's text — or `login cancelled`), `circuit started` (the
+login region's or a neighbour's), `circuit acknowledged` or `circuit
+given up` (with its milliseconds), `CompleteAgentMovement sent`,
+`region handshake`, `AgentMovementComplete`, `capabilities seeded`
+(then `capabilities updated`, with the count), `event queue started`,
+`event queue first response` (status 200), `event queue closed` or
+`event queue lost` (with the HTTP status where one ended it), `first
+terrain received` and `first object update received` of the arrival,
+the login's `loading screen dismissed`, and finally `disconnected`
+(lost, or ended by the grid, with the reason where one was given) or
+`logged out`. A detail carries only a status, a count, a millisecond
+timing, main-region-or-neighbour and that reason: no capability URL
+and no credential is ever written, and a URL-like token in a server's
+disconnect text is redacted. Milestones queue from launch even while
+P7 is off (bounded: the newest 1024 are kept), so switching P7 on
+after a failed arrival still shows its login; inside a recording they
+are kept outside the frame ring and the event cap (bounded the same
+way), so they are still there when the trace is dumped after the
+loading screen faded and the connection then failed. They record
+what the viewer observed and in what order: a milestone that never
+appears means the viewer never saw that step, which narrows where
+the arrival stopped, but the trace alone cannot prove what the grid
+did on its side.
+Before sharing a trace beyond support, note what it carries besides
+timings and counters: the header names that region, the teleport
+and region-change marks name their places, and the optional
+per-item marks below (only when `AURORA_PROFILE_EXTRA` was on) carry
+partial avatar and local object ids; the `login / network` lane
+carries no capability URL or credential by design, though a
+disconnect reason is the server's text (URL-like tokens redacted).
+Leave the variable off, or
+take those marks out, when that session context should stay out of
+the file. A
+frame whose network queue crosses 1,000 events waiting (a burst
+arriving faster than the pump drains it) also gets a
+`net queue spike` marker with the queue depth, the events applied
+that frame and the oldest applied event's age; the applied count
+itself is the `net_processed` counter. A failed write
+keeps its recording whole, so the next dump retries it instead of
+refusing — but only when no live recording takes precedence: a
+dump of a newer recording that succeeds clears the kept one, so
+retry a failed capture (P7 off again) before starting another
+recording when it must be preserved. The sync lap ends with an
+aggregated `s_sync_residual` slice for what its exclusive parts do
+not explain. Work reported as a duration total rather than a
+chronological slice rides its own `aggregated totals` lane,
+flagged `"aggregated":true` with `total_ms`: a water bake
+worker's own elapsed time (`p_water_bake_worker`, unclamped and
+consuming none of the collecting lap, so a bake longer than its
+frame queues there instead of overlapping the next frame), and
+the sync plan loop's move and full-sync totals (`s_sync_moves`,
+`s_sync_fulls`), which interleave per object so no running order
+exists — they still consume their lap, and `s_sync_avatars`
+nests inside the full-sync total on that lane. The packet's thread scalars
+(packet, wait_render, thread, idle, pace, input) ride its last phase
+beside its draws and, like its video-memory work (staged, moved, new
+and freed bytes, MB), also ride counters every fourth packet. The ring holds the last 20 seconds, or
+`AURORA_PROFILE_TRACE_SECONDS` seconds (1 to 3600) when set. Named steps (`inventory::show` and the like, over
+0.1 ms) ride their own `main steps (packed)` lane, laid in order from
+the frame's start and marked `"packed":true`: their durations are
+exact (a summary packing); which lap each ran in is not recorded. An
+`fg` counter gives frame generation per packet (1 when it did
+measured work). Search a slice name in Perfetto to sum it over a
+selection. Within a lane the placement is exact; between lanes it is
+approximate: parts are laid in running order inside their lap (their
+durations clamped to the lap; the sync moves and full syncs above
+are the exception, laid as totals on the aggregated lane), a frame
+or packet whose measured work
+overruns the next start is laid queued behind it, and GPU spans of a
+backlogged packet start when the previous span ends, so no track
+partially overlaps itself (Perfetto would otherwise spill slices to
+an overflow track), and on Apple GPUs the GPU lane is
+timed pass by pass, as the `g_*` times are. A result delivered again
+because no new one came back is recorded once, by (generation,
+packet index): the renderer stamps the packet its main-side stats
+describe, and finished packets queue for the recorder, so a call
+that returns two results keeps both (a recreated renderer restarts
+its index under a new generation). The ring is also capped at
+`AURORA_PROFILE_TRACE_EVENTS` exported events (default 1,500,000;
+the newest history is kept): an hour at demo density would be
+gigabytes of JSON, and the trace header reports the retained
+`frames` and `events_estimate` plus packets dropped from the
+renderer's ready queue. The JSON streams into the file (or its
+gzip) event by event; it is never held whole in memory.
+Pipelines compiled while recording ride `compile <n>` lanes (one per
+compile worker, `compile main` for the making thread): each slice is
+named by the pipeline's label, spans the measured make's actual
+start and end, and is collected only while recording, so a settings
+change that recompiles the scene set shows which shaders cost the
+stall (make time on the CPU, not GPU execution time). `AURORA_PROFILE_EXTRA=objects,avatars` (either, both
+or `all`) adds instant marks on the `main` lane for the three costliest
+object syncs (`sync_obj <local id>`) and avatar poses
+(`pose <avatar id, first 8>`) of each frame, with the measured ms in
+their arguments; each named target times every item it covers, but
+only while a recording is active (P7 or the env trace), and is meant
+for short recordings.
 
 ### Network
 

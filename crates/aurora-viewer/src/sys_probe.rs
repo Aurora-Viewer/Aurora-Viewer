@@ -365,6 +365,30 @@ pub fn group_times(before: &HashMap<u32, u64>, now: &[ThreadTime], main: u32, cy
     groups
 }
 
+/// One reading of the thread groups' CPU time since `before` (which it
+/// replaces with this reading's): the profile timeline's worker lanes
+/// sample it on their own thread. `None` where threads cannot be
+/// read — a failed snapshot reads as an empty thread list, which is
+/// not "no threads": the caller must not report exits from it, and
+/// the baseline is kept for the next good reading.
+pub fn sample_group_times(main: u32, before: &mut HashMap<u32, u64>) -> Option<Vec<GroupTime>> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let (threads, _) = read_threads();
+        if threads.is_empty() {
+            return None;
+        }
+        let groups = group_times(before, &threads, main, aurora_render::thread_cpu::cycles_per_ms());
+        *before = threads.iter().map(|t| (t.id, t.cycles)).collect();
+        Some(groups)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (main, before);
+        None
+    }
+}
+
 /// The `cpu summary` line: the process's CPU time as a share of one core
 /// and of the machine, the machine's whole load when known, then each
 /// group as a share of one core (`threads`, and the busiest thread's share
