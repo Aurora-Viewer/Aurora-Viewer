@@ -9716,6 +9716,29 @@ impl App {
             let (eye, target) = crate::demo::beacons::view(&mode);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
         }
+        // AURORA_DEMO_TRACK_BEACON=1|water: a destination beacon behind a
+        // wall or over the lagoon, which hide its columns but not its pin
+        // and label (#6717)
+        if self.frame_count == 400
+            && let Ok(mode) = std::env::var("AURORA_DEMO_TRACK_BEACON")
+            && let Some((ox, oy)) = self.world.main_origin()
+        {
+            let (wall, spot, eye, focus) = crate::demo::beacons::track_beacon(&mode);
+            self.world.apply(wall);
+            self.world.map.set_track(crate::world::worldmap::Track {
+                x: f64::from(ox) + f64::from(spot.x),
+                y: f64::from(oy) + f64::from(spot.y),
+                z: spot.z,
+                label: String::new(),
+                tooltip: String::new(),
+                pending: false,
+                teleport: false,
+                invalid: false,
+            });
+            self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+            // (the chat window would cover the foot of the beacon)
+            self.panels.chat = false;
+        }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
             self.scene.legacy_mats.insert(id, m);
@@ -21687,7 +21710,8 @@ impl App {
                 // is captured, so the beacon is neither hovered nor clicked.
                 if !bare && self.settings.tracker_beacon {
                     let mouselook = self.camera.mouselook();
-                    let hit = ui::minimap::draw_beacon(&ctx, &p, &self.world, projector, beacon_hovered && !mouselook);
+                    let hit =
+                        ui::minimap::draw_beacon(&ctx, &p, &self.world, projector, self.camera.position, beacon_hovered && !mouselook);
                     self.beacon_hit = hit.filter(|_| !mouselook);
                 } else {
                     self.beacon_hit = None;
