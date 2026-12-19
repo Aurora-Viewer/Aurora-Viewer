@@ -195,6 +195,15 @@ pub(super) struct Simulation {
     pub settled_position: bool,
     /// As `settled_position`, for the look-at point.
     pub settled_focus: bool,
+    /// Pull residuals of the last update (metres from the ideal
+    /// points; infinite while locked), plus the lags/thresholds that
+    /// produced them, for the caller's tracking-lag comparison.
+    pub position_residual: f32,
+    pub focus_residual: f32,
+    pub position_lag: f32,
+    pub focus_lag: f32,
+    pub position_threshold: f32,
+    pub focus_threshold: f32,
 }
 
 impl Default for Simulation {
@@ -214,6 +223,12 @@ impl Default for Simulation {
             at: Vec3::ZERO,
             settled_position: false,
             settled_focus: false,
+            position_residual: f32::INFINITY,
+            focus_residual: f32::INFINITY,
+            position_lag: 0.0,
+            focus_lag: 0.0,
+            position_threshold: 0.0,
+            focus_threshold: 0.0,
         }
     }
 }
@@ -359,6 +374,12 @@ impl Simulation {
             Some(r) => r <= p.focus_threshold + tol && (self.at - self.focus).length() <= tol,
             None => (self.at - prev_at).length() <= tol,
         };
+        self.position_residual = position_residual.unwrap_or(f32::INFINITY);
+        self.focus_residual = focus_residual.unwrap_or(f32::INFINITY);
+        self.position_lag = p.position_lag;
+        self.focus_lag = p.focus_lag;
+        self.position_threshold = p.position_threshold;
+        self.focus_threshold = p.focus_threshold;
     }
 }
 

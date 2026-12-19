@@ -2874,7 +2874,7 @@ impl Camera {
                     self.follow_target_pending = false;
                 }
                 let subject = self.avatar.follow_root;
-                let (eye_step, at_step, subject_moving) = match self.follow_prev {
+                let (eye_step, at_step, subject_moving, subj_step) = match self.follow_prev {
                     Some((eye, at, subj, rot)) => {
                         let inv = rot.inverse();
                         let prev_eye = if self.follow.position_locked {
@@ -2891,11 +2891,20 @@ impl Camera {
                         // (5 mm/s, 5 mrad/s) so slow steady tracking
                         // counts at any frame rate while movement that
                         // has ended does not extend the still stretch.
-                        let moving = (subject - subj).length() > 0.005 * dt
-                            || 2.0 * (rot.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > 0.005 * dt;
-                        ((prev_eye - self.follow.eye).length(), (prev_at - self.follow.at).length(), moving)
+                        // The turn angle uses atan2(|xyz|, |w|): acos(w)
+                        // amplifies quaternion round-off near identity
+                        // into phantom movement of a stationary subject.
+                        let delta = rot.inverse() * rotation;
+                        let subj_step = (subject - subj).length();
+                        let moving = subj_step > 0.005 * dt || 2.0 * delta.xyz().length().atan2(delta.w.abs()) > 0.005 * dt;
+                        (
+                            (prev_eye - self.follow.eye).length(),
+                            (prev_at - self.follow.at).length(),
+                            moving,
+                            subj_step,
+                        )
                     }
-                    None => (f32::INFINITY, f32::INFINITY, false),
+                    None => (f32::INFINITY, f32::INFINITY, false, 0.0),
                 };
                 let still = eye_step <= ON_AVATAR_TOLERANCE && at_step <= ON_AVATAR_TOLERANCE;
                 // Only frames that are still *while the subject moves*
@@ -2913,7 +2922,24 @@ impl Camera {
                 // conflicting scripted constraint.
                 let truly_still =
                     still && self.follow_step_hist.len() >= 60 && self.follow_step_hist.iter().sum::<f32>() <= ON_AVATAR_TOLERANCE * 0.1;
-                if truly_still || self.follow_still_frames >= 60 {
+                // Tracking exit only at the equilibrium lag the current
+                // subject speed implies (speed × lag / ln2, the pull's
+                // half-life): a long-lag eye still metres from its pose
+                // on a slowly moving subject is travelling, not tracking.
+                let speed = if dt > 0.0 { subj_step / dt } else { 0.0 };
+                let tracking_ok = |residual: f32, threshold: f32, lag: f32| {
+                    residual <= threshold + ON_AVATAR_TOLERANCE + speed * lag / std::f32::consts::LN_2
+                };
+                let still_exit = self.follow_still_frames >= 60
+                    && (self.follow.settled_position
+                        || tracking_ok(
+                            self.follow.position_residual,
+                            self.follow.position_threshold,
+                            self.follow.position_lag,
+                        ))
+                    && (self.follow.settled_focus
+                        || tracking_ok(self.follow.focus_residual, self.follow.focus_threshold, self.follow.focus_lag));
+                if truly_still || still_exit {
                     self.follow_target_pending = false;
                 }
                 self.follow_prev = Some((self.follow.eye, self.follow.at, subject, rotation));
@@ -6173,6 +6199,9 @@ mod tests {
     fn leaving_mouselook_into_a_lagging_follow_waits_for_convergence() {
         let s = CameraSettings::default();
         let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        // A nonzero stationary yaw: quaternion round-off in the subject
+        // turn check must not read as subject movement (acos(w) did).
+        w.agent.yaw = 2.0;
         let mut cam = Camera::default();
         settle(&mut cam, &mut w, &s);
         cam.toggle_mouselook(&mut w.agent, &s);
