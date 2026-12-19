@@ -42,6 +42,7 @@ impl SimulatorMotion {
 
 #[derive(Default, Debug)]
 pub struct NetStats {
+    pub connectivity: crate::connectivity::Connectivity,
     /// One coherent snapshot: neighbor packets must not keep the main circuit alive.
     pub simulator_motion: Mutex<SimulatorMotion>,
     /// The same for every simulator of the session, the agent's included:

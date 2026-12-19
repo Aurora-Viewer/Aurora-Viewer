@@ -38,6 +38,7 @@
 //! ExceptionHandler; Aurora writes the module + offset text its Windows
 //! reports already use instead (no minidump, nothing sent by itself).
 
+use super::native::{WALK_STARTED, WalkEnd};
 use std::ffi::{CStr, c_int, c_void};
 use std::io::Write;
 use std::path::Path;
@@ -250,7 +251,9 @@ unsafe fn write_signal(mut file: &std::fs::File, signal: c_int, info: *const lib
     if code > 0 {
         let _ = writeln!(file, "Fault address: {address:#x}");
     }
-    let _ = writeln!(file, "Native stack (addresses):");
+    // The line that says the walk began goes first: should this handler
+    // stop before the end line, the report tells.
+    let _ = writeln!(file, "{WALK_STARTED}\nNative stack (addresses):");
     let _ = file.sync_all();
     // The unwinder and the module list both go through the loader's list,
     // under its lock: should the crash have happened while another thread
@@ -265,20 +268,24 @@ unsafe fn write_signal(mut file: &std::fs::File, signal: c_int, info: *const lib
     // reads its instructions to tell a signal frame, faults there in turn,
     // and that second fault ends the process before any stack is written.
     // The stack is then that address and its caller.
-    let count = match pc.filter(|&pc| unmapped(pc)) {
+    let (count, end) = match pc.filter(|&pc| unmapped(pc)) {
         Some(pc) => {
             let _ = writeln!(file, "Not unwound: nothing is mapped at the faulting instruction");
             frames[0] = pc;
             // SAFETY: the contract of this function.
-            match unsafe { caller(context) } {
+            let count = match unsafe { caller(context) } {
                 Some(caller) => {
                     frames[1] = caller;
                     2
                 }
                 None => 1,
-            }
+            };
+            (count, WalkEnd::NotUnwound)
         }
-        None => capture(&mut frames),
+        None => {
+            let count = capture(&mut frames);
+            (count, captured_end(count))
+        }
     };
     for (index, address) in frames[..count].iter().enumerate() {
         let _ = writeln!(file, "{index:02}: {address:#x}");
@@ -286,12 +293,16 @@ unsafe fn write_signal(mut file: &std::fs::File, signal: c_int, info: *const lib
     // The module headers are read once the raw stack is on disk.
     let _ = file.sync_all();
     write_modules(&mut file, &frames[..count], pc);
+    let _ = writeln!(file, "{}", end.line());
     let _ = file.sync_all();
     // SAFETY: as above.
     unsafe { libc::alarm(0) };
 }
 
-/// The signal code, the faulting address and the faulting instruction.
+/// The signal code, the faulting address and the faulting instruction: 0
+/// after a call through a null pointer, which is then written as a call
+/// where nothing is mapped (the address and its caller), not unwound from
+/// this handler, whose own frames would be all the stack showed.
 ///
 /// # Safety
 /// `info` and `context` are null or the live records of an SA_SIGINFO handler.
@@ -312,7 +323,7 @@ unsafe fn fault(info: *const libc::siginfo_t, context: *const c_void) -> (c_int,
         let _ = context;
         None
     };
-    (code, address, pc.filter(|&pc| pc != 0))
+    (code, address, pc)
 }
 
 /// Reads this process's memory through the kernel, which answers an
@@ -447,8 +458,18 @@ pub fn out_of_memory(size: usize) {
 pub fn write_stack(out: &mut impl Write) {
     let mut frames = [0usize; FRAMES];
     let count = capture(&mut frames);
+    // Begun before the frames: a process ended while writing them leaves
+    // a stack cut short, not one from a build without the lines.
+    let _ = writeln!(out, "{WALK_STARTED}");
     // The first frame is `capture`'s caller, this function.
     write_modules(out, frames[..count].get(1..).unwrap_or(&[]), None);
+    let _ = writeln!(out, "{}", captured_end(count).line());
+}
+
+/// How a walk of [`capture`] that gave `count` frames ended: it fills
+/// the array with its own frame first, which it drops.
+fn captured_end(count: usize) -> WalkEnd {
+    super::native::captured_end(count + 1, FRAMES, true)
 }
 
 /// The calling thread's return addresses, through the unwinder the
@@ -702,7 +723,7 @@ fn build_id(mut notes: &[u8]) -> Option<&[u8]> {
 /// (a driver's call that does not return) does not run the handler: no
 /// stack then. The Legacy Viewer has no equivalent: its watchdog ends a
 /// frozen viewer with a crash dump of the main thread (LLWatchdogTimeout,
-/// indra/newview/llwatchdog.cpp).
+/// indra/llcommon/llwatchdog.cpp).
 mod snapshot {
     use super::{FRAMES, capture};
     use std::ffi::{c_int, c_void};
@@ -1204,15 +1225,15 @@ mod tests {
         install(Path::new(dir)).unwrap();
     }
 
-    #[test]
-    fn a_jump_where_nothing_is_mapped_is_written_without_the_unwinder() {
+    /// A call to `address`, where nothing is mapped, written without the
+    /// unwinder: the address, in no module, then the test that called it.
+    fn assert_written_without_the_unwinder(test: &str, address: impl FnOnce() -> usize) {
         let Some(dir) = std::env::var_os(ALONE) else {
-            let (signal, printed, native) = crash_alone("a_jump_where_nothing_is_mapped_is_written_without_the_unwinder");
+            let (signal, printed, native) = crash_alone(test);
             assert_eq!(signal, Some(libc::SIGSEGV), "{printed}");
             let mut lines = native.lines();
             assert_eq!(lines.next(), Some("Native signal 11 (SIGSEGV)"), "{native}");
             assert!(native.contains("\nNot unwound: "), "{native}");
-            // The address jumped to, in no module, then the test that jumped.
             let frames = native.split_once("Native stack (modules):\n").expect("the stack by module").1;
             let mut frames = frames.lines();
             assert_eq!(frames.next(), Some("00: ?"), "{native}");
@@ -1226,9 +1247,86 @@ mod tests {
             return;
         };
         install_alone(&dir);
-        // SAFETY: none: the call faults, which is what this process is for.
-        let jump = unsafe { std::mem::transmute::<*const (), extern "C" fn()>(unmapped_page() as *const ()) };
-        jump();
+        // SAFETY: `address` gives an unmapped page or 0, where no code is.
+        unsafe { crate::crash::call_nowhere(address()) };
+    }
+
+    #[test]
+    fn a_jump_where_nothing_is_mapped_is_written_without_the_unwinder() {
+        assert_written_without_the_unwinder("a_jump_where_nothing_is_mapped_is_written_without_the_unwinder", unmapped_page);
+    }
+
+    #[test]
+    fn a_call_through_a_null_pointer_is_written_without_the_unwinder() {
+        assert_written_without_the_unwinder("a_call_through_a_null_pointer_is_written_without_the_unwinder", || 0);
+    }
+
+    /// The `Stack walk:` lines of a `native.txt`.
+    fn walk_lines(native: &str) -> Vec<&str> {
+        native.lines().filter(|line| line.starts_with("Stack walk: ")).collect()
+    }
+
+    /// The report's `Stack walk` row for a `native.txt`.
+    fn published(native: &str) -> Option<&'static str> {
+        crate::crash::summary::published_walk(native)
+    }
+
+    /// A fault where nothing is mapped is not unwound past its caller,
+    /// and its report says the walk stopped there on purpose.
+    #[test]
+    fn a_stack_not_unwound_says_it_stopped_early() {
+        const TEST: &str = "a_stack_not_unwound_says_it_stopped_early";
+        let Some(dir) = std::env::var_os(ALONE) else {
+            let (signal, printed, native) = crash_alone(TEST);
+            assert_eq!(signal, Some(libc::SIGSEGV), "{printed}");
+            assert_eq!(walk_lines(&native), [WALK_STARTED, WalkEnd::NotUnwound.line()], "{native}");
+            assert!(native.contains("\nStack walk: started\nNative stack (addresses):\n"), "{native}");
+            assert!(native.ends_with("\nStack walk: stopped early (not unwound)\n"), "{native}");
+            assert_eq!(published(&native), Some("stopped early: not unwound past the caller"));
+            // The same file, had the handler stopped before its end line.
+            let cut = &native[..native.rfind("Stack walk: stopped").unwrap()];
+            assert_eq!(published(cut), Some("cut short: the crash handler stopped while writing it"));
+            return;
+        };
+        install_alone(&dir);
+        // SAFETY: nothing is mapped at 0.
+        unsafe { crate::crash::call_nowhere(0) };
+    }
+
+    /// An abort is unwound to the thread's start: its report says the
+    /// walk began, then finished.
+    #[test]
+    fn an_unwound_stack_says_it_finished() {
+        const TEST: &str = "an_unwound_stack_says_it_finished";
+        let Some(dir) = std::env::var_os(ALONE) else {
+            let (signal, printed, native) = crash_alone(TEST);
+            assert_eq!(signal, Some(libc::SIGABRT), "{printed}");
+            assert_eq!(walk_lines(&native), [WALK_STARTED, WalkEnd::Finished.line()], "{native}");
+            assert!(native.ends_with("\nStack walk: finished\n"), "{native}");
+            assert_eq!(published(&native), Some("finished"));
+            let cut = &native[..native.rfind("Stack walk: finished").unwrap()];
+            assert_eq!(published(cut), Some("cut short: the crash handler stopped while writing it"));
+            return;
+        };
+        install_alone(&dir);
+        std::process::abort();
+    }
+
+    #[test]
+    fn a_panic_s_stack_says_its_walk_began_and_ended() {
+        let mut out = Vec::new();
+        write_stack(&mut out);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.starts_with("Stack walk: started\nNative stack (modules):\n"), "{text}");
+        assert!(text.ends_with("\nStack walk: finished\n"), "{text}");
+        assert_eq!(text.matches("Stack walk: ").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn a_full_capture_may_have_frames_left() {
+        assert_eq!(captured_end(0), WalkEnd::Finished);
+        assert_eq!(captured_end(FRAMES - 2), WalkEnd::Finished);
+        assert_eq!(captured_end(FRAMES - 1), WalkEnd::Limit);
     }
 
     #[test]

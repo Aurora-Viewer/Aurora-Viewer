@@ -8,6 +8,9 @@
 //   newview/llvoavatarself.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Ansariel Hiller (FS:Ansariel, legacy baking kept for
+//     OpenSim), Beq Janus (FS:Beq, bakes on mesh on OpenSim) and Ubit
+//     Umarov (patch provided, bakes on mesh only with a universal)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -362,7 +365,7 @@ impl LocalBakes {
             }
             scene.textures.note_usage(&texture, f32::MAX);
             self.wanted.insert(texture);
-            let source = scene.textures.preview_source(&texture);
+            let source = scene.textures.bake_source(&texture);
             ready &= source.bake_ready(texture);
             sources.insert(texture, source);
         }
@@ -502,7 +505,7 @@ fn compose_all(
     generation: u64,
     lib: &crate::scene::avatar::AvatarLibrary,
     values: Vec<Wearable>,
-    sources: HashMap<Uuid, crate::scene::textures::PreviewSource>,
+    sources: HashMap<Uuid, crate::scene::textures::BakeSource>,
     compose: &HashSet<usize>,
     tx: &crossbeam_channel::Sender<Reply>,
 ) -> Result<(), String> {
