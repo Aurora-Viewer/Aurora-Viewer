@@ -25043,6 +25043,28 @@ mod tests {
         assert!(renderer.contains("main.tex_lod[3] = self.taa_jitter.y;"));
     }
 
+    /// A rigged vertex's normal is moved by its skinning matrix itself, as
+    /// the Second Life viewer moves it (pbropaqueV.glsl: mat * (normal +
+    /// pos) - mat * pos), not by its inverse transpose, in every pass that
+    /// writes a normal (issue 3201): a scaled joint would otherwise bend the
+    /// normals of an add-on away from the body's.
+    #[test]
+    fn rigged_normals_follow_their_skinning_matrix() {
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        assert!(!object.contains("cofactor(model) * vertex_normal"));
+        assert_eq!(
+            object
+                .matches("out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);")
+                .count(),
+            5
+        );
+        let start = object.find("fn normal_matrix(").expect("normal_matrix");
+        let body = &object[start..start + object[start..].find("\n}").expect("end")];
+        assert!(body.contains("if ((rec.flags.x & FLAG_SKINNED) != 0u) {"));
+        assert!(body.contains("return mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);"));
+        assert!(body.contains("return cofactor(model);"));
+    }
+
     /// The traced reflections take the shading's reflection out of the lit
     /// colour by the G-buffer's roughness (ssr.wgsl `fs_ssr_rt`): while
     /// they are on, the shading takes that roughness for it, not the one

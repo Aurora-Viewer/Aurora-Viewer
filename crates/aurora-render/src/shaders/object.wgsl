@@ -27,6 +27,7 @@
 //   newview/llvopartgroup.h, newview/llvovolume.cpp, newview/llvovolume.h,
 //   newview/app_settings/shaders/class3/deferred/materialF.glsl,
 //   newview/app_settings/shaders/class1/deferred/materialV.glsl,
+//   newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
 //   newview/app_settings/shaders/class3/deferred/multiPointLightF.glsl,
 //   newview/app_settings/shaders/class2/deferred/pbralphaF.glsl,
 //   newview/app_settings/shaders/class1/deferred/pbrglowF.glsl,
@@ -548,6 +549,21 @@ fn cofactor(m: mat4x4<f32>) -> mat3x3<f32> {
     return mat3x3<f32>(cross(b, c), cross(c, a), cross(a, b));
 }
 
+// The matrix that moves a vertex normal. A rigged vertex's normal is moved
+// by its skinning matrix itself, as the Second Life viewer does
+// (pbropaqueV.glsl, materialV.glsl, avatarSkinV.glsl: mat * (normal + pos)
+// - mat * pos, then normalized), not by its inverse transpose: once a joint
+// carries a non-uniform scale (shape sliders, scale bones), the two differ,
+// and add-ons made for Second Life blend their normals into the body by that
+// rule (issue 3201). The tangent of a rigged vertex already follows it. An
+// unrigged face keeps the cofactor (the Second Life viewer's normal_matrix).
+fn normal_matrix(rec: DrawRecord, model: mat4x4<f32>) -> mat3x3<f32> {
+    if ((rec.flags.x & FLAG_SKINNED) != 0u) {
+        return mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz);
+    }
+    return cofactor(model);
+}
+
 // Planar texgen (planarProjection, indra/newview/llface.cpp): the scaled
 // volume position projected on a binormal / tangent pair picked from the
 // unit-volume normal, two repeats per metre. `pos` is the unit-volume
@@ -803,7 +819,7 @@ fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = wp.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);
     // enhanced water on avatars: the water line around it and its wet
     // memory (avatar_water: the entry after the snow's block)
     let water = avatar_water(rec);
@@ -1019,7 +1035,7 @@ fn vs_depth_normal(in: VsIn) -> DepthNormalOut {
     let ep = model * rest;
     var out: DepthNormalOut;
     out.clip = eye_clip(rec, ep);
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);
     let motion = motion_clips(rec, in, rest, ep);
     out.motion_cur = motion[0];
     out.motion_prev = motion[1];
@@ -1055,7 +1071,7 @@ fn vs_depth_mask_normal(in: VsIn) -> DepthMaskOut {
     var out: DepthMaskOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
@@ -1203,7 +1219,7 @@ fn vs_fiber_depth(in: VsIn) -> VsOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
     // (`texel_lies` measures the face's turn from the surface behind it)
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     return out;
@@ -1224,7 +1240,7 @@ fn vs_fiber_depth_normal(in: VsIn) -> DepthMaskOut {
     var out: DepthMaskOut;
     out.clip = eye_clip(rec, ep);
     out.world_pos = ep.xyz + frame.eye.xyz;
-    out.normal = cofactor(model) * vertex_normal(rec, in, morph[1]);
+    out.normal = normal_matrix(rec, model) * vertex_normal(rec, in, morph[1]);
     out.uv = diffuse_uv(face_st(in, rec), rec, frame.anim_clock.zw);
     out.record = in.instance;
     let motion = motion_clips(rec, in, rest, ep);
