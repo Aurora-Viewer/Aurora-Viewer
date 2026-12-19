@@ -24,6 +24,7 @@
 
 use super::model::{SourceFace, SourcePrim};
 use super::rights::{Context, PrimFacts, Shape};
+use super::storage::Stored;
 use crate::build::BuildTool;
 use crate::scene::Scene;
 use crate::scene::jobs::SculptMap;
@@ -38,11 +39,25 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+/// A simulator may reassign a local key while the dialog is open, or while
+/// another prim waits for its texture. Keep the identity from the menu.
+pub struct Target {
+    key: ObjKey,
+    object: Uuid,
+}
+
+impl Target {
+    pub fn resolve<'a>(&self, world: &'a World) -> Option<&'a Object> {
+        let o = world.objects.get(world.objects.index_of(&self.key)?)?;
+        (o.full_id == self.object).then_some(o)
+    }
+}
+
 /// The prims a menu on `idx` exports: those of the selection when `idx`
 /// is in it (every prim of each linkset; only the selected prims with
 /// "Edit linked"), else `idx`'s own linkset. The first is the root the
 /// file is centred on.
-pub fn prims_of(build: &BuildTool, world: &World, idx: usize) -> Vec<ObjKey> {
+pub fn prims_of(build: &BuildTool, world: &World, idx: usize) -> Vec<Target> {
     let key = world.objects.get(idx).map(|o| o.key);
     let in_selection = build.selection_linked && key.is_some_and(|k| build.selection.contains(&k));
     let indices: Vec<usize> = if in_selection {
@@ -58,9 +73,11 @@ pub fn prims_of(build: &BuildTool, world: &World, idx: usize) -> Vec<ObjKey> {
     indices
         .into_iter()
         .filter_map(|i| world.objects.get(i))
-        .filter(|o| !o.is_avatar())
-        .map(|o| o.key)
-        .filter(|k| seen.insert(*k))
+        .filter(|o| !o.is_avatar() && !o.full_id.is_nil() && seen.insert(o.key))
+        .map(|o| Target {
+            key: o.key,
+            object: o.full_id,
+        })
         .collect()
 }
 
@@ -79,14 +96,12 @@ pub enum Waiting {
 /// The rule's facts of a prim, or what they wait for; `None` for no
 /// volume (a tree, grass: getVolume() is null, never exported).
 pub fn facts(
-    world: &World,
+    o: &Object,
     scene: &Scene,
-    key: ObjKey,
     props: &dyn Fn(Uuid) -> Option<ObjectProps>,
     cx: &Context<'_>,
     comment: impl Fn(Uuid) -> Option<Option<Uuid>>,
 ) -> Option<Result<PrimFacts, Waiting>> {
-    let o = world.objects.get(world.objects.index_of(&key)?)?;
     if o.pcode != aurora_prim::params::LL_PCODE_VOLUME || o.is_tree() {
         return None;
     }
@@ -124,7 +139,16 @@ pub fn facts(
 pub enum Geometry {
     Volume(VolumeParams),
     Sculpt(VolumeParams, Arc<SculptMap>),
+    Uploaded(VolumeParams, Arc<UploadedSculpt>),
     Mesh(MeshView),
+}
+
+/// Pixels decoded from the verified original share its export's byte budget.
+pub struct UploadedSculpt {
+    pub width: u32,
+    pub height: u32,
+    pub components: u8,
+    pub pixels: Arc<Stored>,
 }
 
 /// What `generate` needs of a prim.
@@ -142,14 +166,16 @@ pub struct PrimInput {
 pub struct Selection {
     pub key: ObjKey,
     pub object: Uuid,
-    pub sculpt: Option<aurora_prim::params::SculptParams>,
-    pub uploaded: Option<Arc<SculptMap>>,
+    // A cut or hollow can change which face each texture entry belongs to.
+    // Keep the shape that determined face_count alongside those entries.
+    volume: VolumeParams,
+    uploaded: Option<Arc<UploadedSculpt>>,
     te: Option<Arc<TextureEntry>>,
     face_count: usize,
 }
 
 impl Selection {
-    pub fn new(o: &Object, uploaded: Option<Arc<SculptMap>>) -> Self {
+    pub fn new(o: &Object, uploaded: Option<Arc<UploadedSculpt>>) -> Self {
         let face_count = match o.volume.sculpt {
             Some(s) if s.is_mesh() => aurora_prim::te::MAX_TES,
             _ => aurora_prim::volume::num_faces(&o.volume).max(1),
@@ -157,7 +183,7 @@ impl Selection {
         Self {
             key: o.key,
             object: o.full_id,
-            sculpt: o.volume.sculpt,
+            volume: o.volume,
             uploaded,
             te: o.te.clone(),
             face_count,
@@ -178,11 +204,11 @@ impl Selection {
 pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instant) -> Result<PrimInput, Waiting> {
     let idx = world.objects.index_of(&selected.key).ok_or(Waiting::Properties)?;
     let o = world.objects.get(idx).ok_or(Waiting::Properties)?;
-    if o.full_id != selected.object || o.volume.sculpt != selected.sculpt {
+    let volume = selected.volume;
+    if o.full_id != selected.object || o.volume.sculpt != volume.sculpt {
         return Err(Waiting::Properties);
     }
     let (position, rotation, _) = Scene::object_transform(world, idx, now, 0).ok_or(Waiting::Properties)?;
-    let volume = o.volume;
     let geometry = match volume.sculpt {
         Some(s) if s.is_mesh() => {
             scene.meshes.want(s.texture, 3);
@@ -193,13 +219,13 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
             }
             Geometry::Mesh(view)
         }
-        Some(s) => {
-            let map = selected.uploaded.clone().or_else(|| {
+        Some(s) => match &selected.uploaded {
+            Some(map) => Geometry::Uploaded(volume, map.clone()),
+            None => {
                 scene.textures.want_sculpt(&s.texture);
-                scene.textures.sculpt_map(&s.texture)
-            });
-            Geometry::Sculpt(volume, map.ok_or(Waiting::Sculpt)?)
-        }
+                Geometry::Sculpt(volume, scene.textures.sculpt_map(&s.texture).ok_or(Waiting::Sculpt)?)
+            }
+        },
         None => Geometry::Volume(volume),
     };
     Ok(PrimInput {
@@ -211,9 +237,23 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
     })
 }
 
+/// Keep disk-backed sculpts on the dedicated export thread. Never queue
+/// disk reads on the global Rayon pool that also helps render frames.
+pub fn generate_all(inputs: Vec<PrimInput>) -> std::io::Result<Vec<SourcePrim>> {
+    use rayon::prelude::*;
+    if inputs
+        .iter()
+        .any(|i| matches!(&i.geometry, Geometry::Uploaded(_, map) if map.pixels.on_disk()))
+    {
+        inputs.into_iter().map(generate).collect()
+    } else {
+        inputs.into_par_iter().map(generate).collect()
+    }
+}
+
 /// The prim's faces at the highest detail (DETAIL_SCALES[3], the mesh's
 /// high LOD or the finest held): heavy, on a worker.
-pub fn generate(input: PrimInput) -> SourcePrim {
+fn generate(input: PrimInput) -> std::io::Result<SourcePrim> {
     let detail = aurora_prim::volume::DETAIL_SCALES[3];
     let te = |i: usize| input.faces.get(i).copied().unwrap_or_default();
     let faces = match &input.geometry {
@@ -222,6 +262,11 @@ pub fn generate(input: PrimInput) -> SourcePrim {
             aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &map.pixels),
             &te,
         ),
+        Geometry::Uploaded(params, map) => {
+            let pixels = map.pixels.read()?;
+            let mesh = aurora_prim::generate_sculpt(params, detail, map.width, map.height, map.components, &pixels);
+            volume_faces(mesh, &te)
+        }
         Geometry::Mesh(view) => match view.lod_section(3).map(aurora_assets::mesh::decode_mesh_lod) {
             Some(Ok(faces)) => faces
                 .into_iter()
@@ -241,12 +286,12 @@ pub fn generate(input: PrimInput) -> SourcePrim {
             None => Vec::new(),
         },
     };
-    SourcePrim {
+    Ok(SourcePrim {
         position: input.position,
         rotation: input.rotation,
         scale: input.scale,
         faces,
-    }
+    })
 }
 
 fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace) -> Vec<SourceFace> {
@@ -279,6 +324,19 @@ fn lamp_root() -> (World, Scene, usize) {
 }
 
 #[test]
+fn a_reused_local_key_cannot_replace_the_object_offered_before_save() {
+    let (mut world, _, idx) = lamp_root();
+    let targets = prims_of(&BuildTool::default(), &world, idx);
+    let root = &targets[0];
+    let original = root.resolve(&world).unwrap().full_id;
+    world.objects.get_mut(idx).unwrap().full_id = Uuid::new_v4();
+    assert!(root.resolve(&world).is_none());
+    assert!(targets.iter().skip(1).any(|t| t.resolve(&world).is_some()));
+    world.objects.get_mut(idx).unwrap().full_id = original;
+    assert_eq!(root.resolve(&world).unwrap().full_id, original);
+}
+
+#[test]
 fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() {
     let (mut world, mut scene, idx) = lamp_root();
     let prim = world.objects.get_mut(idx).unwrap();
@@ -293,8 +351,26 @@ fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() 
 
     let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
     assert_eq!(gathered.faces, checked);
-    let exported = generate(gathered);
+    let exported = generate(gathered).unwrap();
     assert_eq!(exported.faces[0].te, checked[0]);
+}
+
+#[test]
+fn hollowing_or_filling_a_verified_box_keeps_its_shape_and_face_entries_together() {
+    let (mut world, mut scene, idx) = lamp_root();
+    for (before, after, count) in [(0.0, 0.5, 6), (0.5, 0.0, 7)] {
+        let prim = world.objects.get_mut(idx).unwrap();
+        prim.volume.profile.hollow = before;
+        let selected = Selection::new(prim, None);
+        assert_eq!(selected.faces().count(), count);
+
+        prim.volume.profile.hollow = after;
+        assert_ne!(aurora_prim::volume::num_faces(&prim.volume), count);
+        let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+        let exported = generate(gathered).unwrap();
+        assert_eq!(exported.faces.len(), count);
+        assert!(exported.faces.iter().map(|face| &face.te).eq(selected.faces()));
+    }
 }
 
 #[test]
@@ -307,7 +383,7 @@ fn a_face_arriving_after_verification_cannot_supply_a_new_texture() {
     prim.te = Some(live);
 
     let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
-    assert_eq!(generate(gathered).faces[0].te, TextureFace::default());
+    assert_eq!(generate(gathered).unwrap().faces[0].te, TextureFace::default());
 }
 
 #[test]
@@ -330,7 +406,13 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
             pixels: vec![value; 12],
         })
     };
-    let checked = pixels(42);
+    let storage = super::storage::Storage::disk_only();
+    let checked = Arc::new(UploadedSculpt {
+        width: 2,
+        height: 2,
+        components: 3,
+        pixels: storage.store(Arc::new(vec![42; 12])).unwrap(),
+    });
     let selected = Selection::new(prim, Some(checked.clone()));
 
     // The renderer holds different pixels for the same asset.
@@ -345,7 +427,8 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
     ));
     let now = Instant::now();
     let gathered = input(&world, &mut scene, &selected, now).unwrap();
-    assert!(matches!(gathered.geometry, Geometry::Sculpt(_, pixels) if Arc::ptr_eq(&pixels, &checked)));
+    assert!(matches!(&gathered.geometry, Geometry::Uploaded(_, pixels) if Arc::ptr_eq(pixels, &checked)));
+    assert_eq!(generate_all(vec![gathered]).unwrap().len(), 1);
 
     world.objects.get_mut(idx).unwrap().volume.sculpt = Some(SculptParams {
         texture: Uuid::from_u128(18),

@@ -57,7 +57,8 @@ use uuid::Uuid;
 
 pub const FETCH_KIND_TEXTURE: u64 = 1 << 60;
 
-pub(crate) const FETCH_KIND_EXPORT: u64 = 8 << 60;
+pub(crate) use aurora_net::fetch::FETCH_KIND_EXPORT;
+pub(crate) const EXPORT_TRANSFERS: usize = 3;
 
 /// Object Export shares the paced asset queue but must never append an
 /// original to a resident prefix or change the displayed texture on failure.
@@ -69,7 +70,7 @@ pub(crate) struct ExportOriginals {
 
 impl ExportOriginals {
     pub(crate) fn request(&mut self, base: &str, id: Uuid) -> Option<(FetchRequest, crossbeam_channel::Receiver<Vec<u8>>)> {
-        if self.pending.len() >= 3 {
+        if self.pending.len() >= EXPORT_TRANSFERS {
             return None;
         }
         // A late reply can outlive the scene that issued the request.
@@ -8886,6 +8887,33 @@ mod tests {
         assert!(rx.is_empty() && result.is_empty());
         assert!(originals.request(base, id).is_some());
         assert!(originals.request(base, id).is_none());
+    }
+
+    #[test]
+    fn terminal_worker_failures_return_all_original_slots_even_after_cancellation() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        for cancel in [false, true] {
+            let requests: Vec<_> = (0..EXPORT_TRANSFERS).map(|_| originals.request(base, id).unwrap()).collect();
+            if cancel {
+                originals.cancel_unused(|_| false, |_| {});
+            }
+            assert!(originals.request(base, id).is_none());
+            for (request, reply) in requests {
+                originals.on_fetch(FetchResult {
+                    key: request.key,
+                    status: 0,
+                    complete: false,
+                    offset: 0,
+                    data: Err("worker stopped".into()),
+                    cancelled: false,
+                });
+                assert_eq!(reply.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+            }
+            assert!(originals.pending.is_empty());
+        }
+        assert!(originals.request(base, id).is_some());
     }
 
     #[test]

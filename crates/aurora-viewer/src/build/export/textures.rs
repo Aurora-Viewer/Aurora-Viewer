@@ -24,6 +24,7 @@
 //! from its texture cache; here three at a time, decoded and encoded on
 //! workers.
 
+use super::storage::Stored;
 use super::{ImageFormat, TextureFiles};
 use crate::scene::Scene;
 use crossbeam_channel::Receiver;
@@ -51,7 +52,7 @@ struct Job {
 
 pub enum TexturePermit {
     Inventory,
-    Upload(Arc<Vec<u8>>),
+    Upload(Arc<Stored>),
 }
 
 /// The texture files of one export, written over the next frames.
@@ -158,14 +159,15 @@ enum Source {
     /// Only an independently qualifying item permits the usual preview
     /// lookups (including local and procedural pixels).
     Inventory(crate::scene::textures::PreviewSource),
-    Upload(Arc<Vec<u8>>),
+    Upload(Arc<Stored>),
 }
 
 /// CacheReadResponder::completed. A comment grants access only to the
 /// bytes it came from. Never resolve a second source by UUID or path.
 fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(), String> {
     let image = match source {
-        Source::Upload(data) => {
+        Source::Upload(original) => {
+            let data = original.read().map_err(|e| e.to_string())?;
             // HTTP completion and a readable COM marker do not prove that
             // the entire image arrived. Check the original even for J2C.
             let pixels = aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
@@ -209,8 +211,9 @@ fn incomplete_original_never_replaces_a_saved_texture() {
     let mut bytes = aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[42; 16 * 16 * 3], true).unwrap();
     bytes.truncate(bytes.len() - 2);
     std::fs::write(&path, b"saved").unwrap();
+    let original = super::storage::Storage::default().store(Arc::new(bytes)).unwrap();
     for format in ImageFormat::ALL {
-        assert!(write(id, Source::Upload(Arc::new(bytes.clone())), &path, format).is_err());
+        assert!(write(id, Source::Upload(original.clone()), &path, format).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"saved");
     }
     std::fs::remove_file(path).unwrap();
@@ -225,6 +228,7 @@ fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() 
     let mut scene = Scene::new(dir.clone(), Arc::new(crate::scene::avatar::AvatarLibrary::load()));
     let encode = |value| aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[value; 16 * 16 * 3], true).unwrap();
     let checked = Arc::new(encode(42));
+    let original = super::storage::Storage::disk_only().store(checked.clone()).unwrap();
     scene.textures.test_used(id, 1, Some(0));
     scene.textures.demo_attach_data(&id, encode(99));
 
@@ -232,7 +236,7 @@ fn all_formats_save_the_checked_upload_even_when_the_resident_texture_changed() 
     let now = Instant::now();
     for format in ImageFormat::ALL {
         let files = TextureFiles::new([(id, "wood".into())], format);
-        let permits = HashMap::from([(id, TexturePermit::Upload(checked.clone()))]);
+        let permits = HashMap::from([(id, TexturePermit::Upload(original.clone()))]);
         let mut saver = TextureSaver::new(&files, &dir.join("model.obj"), format, permits);
         saver.poll(&ctx, &mut scene, now);
         saver.poll(&ctx, &mut scene, now);
