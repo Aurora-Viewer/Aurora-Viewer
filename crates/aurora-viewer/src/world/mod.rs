@@ -9006,14 +9006,22 @@ mod motion_tests {
         });
         world.apply(NetEvent::MainRegionChanged { handle: far });
         world.apply(NetEvent::RegionRemoved { handle });
-        assert_eq!(world.animation_stops.len(), 2, "the seat and its linked prim: {:?}", world.animation_stops);
+        assert_eq!(
+            world.animation_stops.len(),
+            2,
+            "the seat and its linked prim: {:?}",
+            world.animation_stops
+        );
         assert!(world.animation_stops.contains(&sit) && world.animation_stops.contains(&hands));
         assert!(!world.animation_stops.contains(&own), "what we asked for ourselves keeps playing");
         let idx = world.objects.index_of_uuid(&world.agent_id).expect("our avatar stays");
         let me = world.objects.get(idx).expect("our avatar stays");
         assert_eq!(me.key.region, far, "carried to the agent's region");
         assert!(world.objects.parent_of(me).is_none(), "off the seat");
-        let worn = world.objects.index_of_uuid(&Uuid::from_u128(999)).expect("what we wear comes along");
+        let worn = world
+            .objects
+            .index_of_uuid(&Uuid::from_u128(999))
+            .expect("what we wear comes along");
         assert_eq!(world.objects.get(worn).and_then(|o| world.objects.parent_of(o)), Some(idx));
         assert!(world.objects.index_of_uuid(&root).is_none(), "the seat went with its region");
     }
