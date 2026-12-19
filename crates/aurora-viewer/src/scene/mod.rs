@@ -6499,7 +6499,12 @@ impl Scene {
                 .map(|(i, g)| (avatar_distance(i, g), i))
                 .collect()
         };
-        avatars.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        // (those in view first: one behind the camera takes no place among
+        // the fully rendered, as in the Second Life viewer; the same 1.6 m
+        // sphere as the impostors' `in_view` below)
+        impostors::rank(&mut avatars, |i| {
+            Some(i) == self.agent_idx || self.gpu.get(i).is_some_and(|g| view.sphere_visible(g.center, 1.6))
+        });
         let mut avatar_ok = impostors::in_full(
             &avatars,
             self.gpu.len(),
@@ -6551,11 +6556,12 @@ impl Scene {
             }
         }
         self.stats.avatars_hidden = imp_avatars.len();
-        // (sorted by distance, ours first at -1)
+        // (ours counts at -1; `avatars` is in view first, not by distance
+        // alone, so they are counted rather than cut at a point)
         let within = |radius: f32| {
             let radius = radius.min(dd);
             if radius > 0.0 {
-                avatars.partition_point(|(d, _)| *d < radius)
+                avatars.iter().filter(|(d, _)| *d < radius).count()
             } else {
                 0
             }
