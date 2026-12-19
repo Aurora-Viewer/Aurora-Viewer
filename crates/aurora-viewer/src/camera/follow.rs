@@ -186,6 +186,7 @@ pub(super) struct Simulation {
     last_distance: f32,
     pub distance: f32,
     pub position_locked: bool,
+    pub focus_locked: bool,
     pub eye: Vec3,
     pub at: Vec3,
     /// The pulled position reached the ideal point's rest band
@@ -208,6 +209,7 @@ impl Default for Simulation {
             last_distance: 3.0,
             distance: 3.0,
             position_locked: false,
+            focus_locked: false,
             eye: Vec3::ZERO,
             at: Vec3::ZERO,
             settled_position: false,
@@ -262,7 +264,9 @@ impl Simulation {
         let prev_at = self.at;
         let mut position_residual = None;
         let mut focus_residual = None;
+        let mut behind_excess = 0.0_f32;
         self.position_locked = p.position_locked;
+        self.focus_locked = p.focus_locked;
         if p.distance != self.last_distance {
             self.last_distance = p.distance;
             self.distance = p.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
@@ -313,6 +317,7 @@ impl Simulation {
                 let direction = flat.normalize_or(back);
                 let angle = back.cross(direction).z.atan2(back.dot(direction));
                 let excess = angle.abs() - p.behind_angle.to_radians();
+                behind_excess = excess;
                 if excess > 0.0 {
                     let turn = -angle.signum() * excess * super::interpolant(p.behind_lag, dt);
                     let turned = Quat::from_rotation_z(turn) * flat;
@@ -338,14 +343,17 @@ impl Simulation {
         };
         // Settled = converged on the pulled pose, not merely moving by
         // less than the tolerance this frame (a long lag creeps under
-        // the tolerance metres from the pose). A locked point has no
-        // pull residual: it settles when it stops moving in world space.
+        // the tolerance metres from the pose): the pull residual in its
+        // rest band, the behind-angle cone reached, and the displayed
+        // (relatively smoothed) point caught up with the pulled one.
+        // A locked point has no pull residual: it settles when it stops
+        // moving in world space.
         self.settled_position = match position_residual {
-            Some(r) => r <= p.position_threshold + tol,
+            Some(r) => r <= p.position_threshold + tol && behind_excess <= 0.0 && (self.eye - self.position).length() <= tol,
             None => (self.eye - prev_eye).length() <= tol,
         };
         self.settled_focus = match focus_residual {
-            Some(r) => r <= p.focus_threshold + tol,
+            Some(r) => r <= p.focus_threshold + tol && (self.at - self.focus).length() <= tol,
             None => (self.at - prev_at).length() <= tol,
         };
     }
