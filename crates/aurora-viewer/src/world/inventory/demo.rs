@@ -1299,8 +1299,9 @@ impl FetchSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Faults {
     pub transient_left: u32,
-    /// Reads refused for good (no background retry): what the Inventory's
-    /// Retry loading action reads again.
+    /// Reads that fail without the quick background retry: the walk asks
+    /// for them again only after ten minutes, and the Inventory's Retry
+    /// loading action reads them again at once.
     pub fatal_left: u32,
     pub too_big: bool,
     pub limit: usize,

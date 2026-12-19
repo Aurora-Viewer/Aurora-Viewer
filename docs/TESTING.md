@@ -14745,9 +14745,9 @@ separate searches enabled and disabled; that preference controls only the text.
   too-big answer, then the normal fallbacks apply). With `fetch`,
   `AURORA_DEMO_INVENTORY_FAULT=transient[=<n>]` fails the first `n` tree
   reads (default 1, recovered by the 15 s background retry),
-  `fatal[=<n>]` fails the first `n` tree reads for good (default 1, no
-  background retry: the Inventory shows **Retry loading**, which reads them
-  again),
+  `fatal[=<n>]` fails the first `n` tree reads without the quick retry
+  (default 1; the walk asks for them again only after 10 minutes, while the
+  Inventory shows **Retry loading**, which reads them again at once),
   `too-big` makes the unsorted 2,000-object folder over the limit (the
   alert "Your inventory is experiencing issues (status 403).
   Contact support.", its direct items stay missing, its subfolders still
