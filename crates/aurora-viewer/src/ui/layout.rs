@@ -13,7 +13,11 @@
 //! UI layout kept between sessions (the Legacy Viewer saves floater rects):
 //! egui's memory (window positions and sizes, collapsed floaters) is written
 //! to `ui_layout.ron` shortly after each change (`Autosave`) and on exit, and
-//! restored at startup. Which panels are open lives in the settings.
+//! restored at startup. Which panels are open lives in the settings. egui
+//! keeps a layer for every tooltip and popup it showed (`layers`): the
+//! restore drops those not shown, and the session drops them again once
+//! 1,024 more have gathered since the last pruning, so the file saved holds
+//! at most those few.
 //!
 //! Each window retains one of eight invisible perimeter anchors and its
 //! signed offset in the room where windows may move. Existing default rects
@@ -29,6 +33,9 @@
 
 mod anchor;
 mod gesture;
+mod layers;
+
+pub(crate) use layers::keep_all as keep_all_layers;
 
 use super::snap;
 use crate::theme::Palette;
@@ -52,8 +59,12 @@ fn path() -> PathBuf {
 /// for the next pass in the memory this replaces, so fonts installed before
 /// it are dropped and the interface starts with egui's own.
 pub fn load(ctx: &egui::Context) {
-    let Ok(bytes) = std::fs::read(path()) else {
-        return;
+    let bytes = match std::fs::read(path()) {
+        Ok(bytes) => bytes,
+        // the demo's stale layers (AURORA_DEMO_UI_LAYERS) go into the
+        // default layout when the demo has none saved
+        Err(_) if layers::saves_off() => ron::to_string(&ctx.memory(|m| m.clone())).unwrap_or_default().into_bytes(),
+        Err(_) => return,
     };
     if let Err(e) = std::str::from_utf8(&bytes).map_err(|e| e.to_string()).and_then(|s| restore(ctx, s)) {
         log::warn!("ui layout ignored: {e}");
@@ -62,6 +73,8 @@ pub fn load(ctx: &egui::Context) {
 
 fn restore(ctx: &egui::Context, saved: &str) -> Result<(), String> {
     let mem = ron::from_str::<egui::Memory>(saved).map_err(|e| e.to_string())?;
+    // without the tooltips and popups egui kept from earlier sessions
+    let mem = layers::restored(mem, saved);
     let options = ctx.options(|o| o.clone());
     ctx.memory_mut(|m| *m = mem);
     ctx.options_mut(|o| *o = options);
@@ -78,6 +91,9 @@ pub fn save(ctx: &egui::Context) {
 /// Hands the snapshot's write to a save thread: one after the other, a
 /// snapshot not written yet replaced by the newer one.
 fn queue(generation: u64, mem: egui::Memory) {
+    if layers::saves_off() {
+        return;
+    }
     crate::saves::replace(path(), move || write(generation, &mem));
 }
 
@@ -161,9 +177,16 @@ const AUTOSAVE_DELAY: Duration = Duration::from_secs(2);
 pub struct Autosave {
     due: Option<Instant>,
     room: Option<Rect>,
+    layers: layers::Pruner,
 }
 
 impl Autosave {
+    /// Call it after each egui pass, captures included: it saves nothing,
+    /// and before `after_pass`, whose layout then leaves them out.
+    pub fn prune_layers(&mut self, ctx: &egui::Context) {
+        self.layers.after_pass(ctx);
+    }
+
     /// Call it after each egui pass.
     pub fn after_pass(&mut self, ctx: &egui::Context, now: Instant) {
         let room = move_area(ctx);
@@ -768,8 +791,20 @@ impl Windows {
     }
 }
 
+/// Where Aurora last placed the window `id` (its rect when last shown), kept
+/// across sessions. egui knows a window's size only once shown since the
+/// start, or since the session last forgot its layers (`layers`): a window
+/// placed beside a closed one reads this instead.
+pub(crate) fn placed_rect(ctx: &egui::Context, id: Id) -> Option<Rect> {
+    windows(ctx, |w| w.placed.get(&id.value()).map(|placed| placed.rect))
+}
+
+fn windows_id() -> Id {
+    Id::unique("window_layout")
+}
+
 fn windows<R>(ctx: &egui::Context, read: impl FnOnce(&mut Windows) -> R) -> R {
-    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(Id::unique("window_layout"))))
+    ctx.data_mut(|d| read(d.get_persisted_mut_or_default::<Windows>(windows_id())))
 }
 
 /// One window of the layout for one frame: ask for it before the window is

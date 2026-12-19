@@ -1149,6 +1149,14 @@ impl Outside {
         }
     }
 
+    /// The window of the interface `window` (a floater's `egui::Id`) was
+    /// closed by the cross of its window outside while its code does not
+    /// run (`keep`: the interface hidden, the Director, the photo): its
+    /// window is gone, and its code hears of the close when it runs again.
+    pub fn closed_while_kept(&self, window: egui::Id) -> bool {
+        self.closed.contains(&window)
+    }
+
     /// Before the interface's pass: opens the windows outside that the
     /// interface's windows asked for at the last pass, with the attributes
     /// `attributes` gives each (and what the window it replaces was, after
@@ -1614,7 +1622,9 @@ impl Outside {
     /// asks of it (the cursor's shape, the text input's place).
     pub fn platform(&mut self, event_loop: &ActiveEventLoop) {
         for native in self.shared.borrow_mut().windows.values_mut() {
-            if let Some(output) = native.output.take() {
+            if let Some(mut output) = native.output.take() {
+                // no input method in a masked password field (#4383)
+                crate::ui::password_ime::apply(&mut output);
                 native
                     .input
                     .handle_platform_output_with_event_loop(&native.window, event_loop, output);
