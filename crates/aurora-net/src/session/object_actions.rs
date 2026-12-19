@@ -271,7 +271,8 @@ impl Session<'_> {
                     Err(e) => (None, Err(e)),
                 };
                 // Order publication against a newer request for this object.
-                if *current.lock() {
+                let current = current.lock();
+                if *current {
                     let _ = events.send(NetEvent::TaskInventory { object, serial, result });
                 }
             });
