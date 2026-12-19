@@ -3900,6 +3900,13 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                     find::current_marker(ui, p);
                 }
             });
+            // Page Up, Page Down, Home and End scroll the lines that have
+            // the keyboard, as Firestorm's transcript does (Aurora issue 6794)
+            if content.has_focus()
+                && let Some(delta) = view.take_page_keys(ui, viewport, content.rect.height())
+            {
+                ui.scroll_with_delta_animation(egui::vec2(0.0, delta), egui::style::ScrollAnimation::none());
+            }
             let drawn = select::take_drawn();
             let copied = Copied {
                 view,
@@ -8605,6 +8612,105 @@ mod tests {
         let (_, out) = frame(&mut st, vec![egui::Event::Copy]);
         let text = copied(&out).expect("the selection is still copied after the drag");
         assert_eq!(text.lines().count(), 80, "{text:?}");
+    }
+
+    /// Page Up, Page Down, Home and End scroll the lines that have the
+    /// keyboard, as in Firestorm's transcript (Aurora issue 6794): they
+    /// did nothing.
+    #[test]
+    fn page_keys_scroll_the_lines_that_have_the_keyboard() {
+        let mut frames = Frames::new();
+        let p = crate::theme::Theme::default().palette();
+        let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let pics = HashMap::new();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        // more lines than the window holds
+        for i in 0..80 {
+            world.chat.push_back(crate::world::ChatLine {
+                time: std::time::SystemTime::now(),
+                from: "Jane".into(),
+                text: format!("line {i}"),
+                kind: ChatKind::Local(ChatType::Normal),
+                source: uuid::Uuid::from_u128(0xA),
+                origin: Origin::Live,
+                blocked: false,
+                beyond_range: false,
+                speaker: Default::default(),
+                private_history: false,
+            });
+            world.chat_clock.pushed_back();
+        }
+        let gestures = crate::gestures::Manager::default();
+        let mut st = ChatUi {
+            style: crate::settings::ChatStyle::Bubbles,
+            ..ChatUi::default()
+        };
+        let mut contacts = crate::ui::contacts::ContactsUi::default();
+        let mut contacts_settings = crate::ui::contacts::ContactsSettings::default();
+        let mut open = true;
+        let mut frame = |st: &mut ChatUi, events: Vec<egui::Event>| {
+            frames
+                .run_with_output(events, |ui| {
+                    show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &mut emoji,
+                        &pics,
+                        &pics,
+                        &mut world,
+                        &gestures,
+                        st,
+                        &mut contacts,
+                        &mut contacts_settings,
+                        false,
+                        None,
+                        &mut open,
+                    );
+                })
+                .0
+        };
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let shown = |texts: &[crate::ui::widgets::elide_tests::Text], n: usize| texts.iter().any(|t| t.source == format!("line {n}"));
+        // a few frames: the rows are measured, the end is in sight
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = frame(&mut st, Vec::new());
+        }
+        assert!(shown(&texts, 79) && !shown(&texts, 0), "the conversation opens at its end");
+        // the keyboard on the lines: a click on the last one
+        let on = painted(&texts, "line 79").rect.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: on,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        frame(&mut st, vec![egui::Event::PointerMoved(on), button(true)]);
+        frame(&mut st, vec![button(false)]);
+        // Page Up: the end leaves the view, the top is not reached yet
+        frame(&mut st, vec![key(egui::Key::PageUp)]);
+        let texts = (0..3).fold(Vec::new(), |_, _| frame(&mut st, Vec::new()));
+        assert!(!shown(&texts, 79) && !shown(&texts, 0), "a page up");
+        // Home: the first line
+        frame(&mut st, vec![key(egui::Key::Home)]);
+        let texts = (0..3).fold(Vec::new(), |_, _| frame(&mut st, Vec::new()));
+        assert!(shown(&texts, 0) && !shown(&texts, 79), "Home goes to the top");
+        // Page Down: away from the top
+        frame(&mut st, vec![key(egui::Key::PageDown)]);
+        let texts = (0..3).fold(Vec::new(), |_, _| frame(&mut st, Vec::new()));
+        assert!(!shown(&texts, 0) && !shown(&texts, 79), "a page down");
+        // End: back at the end, which follows new lines again
+        frame(&mut st, vec![key(egui::Key::End)]);
+        let texts = (0..3).fold(Vec::new(), |_, _| frame(&mut st, Vec::new()));
+        assert!(shown(&texts, 79) && !shown(&texts, 0), "End goes to the end");
     }
 
     fn select_and_copy_like_a_transcript(style: crate::settings::ChatStyle) {
