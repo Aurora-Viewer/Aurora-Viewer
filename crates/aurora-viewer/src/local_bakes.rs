@@ -44,7 +44,7 @@ use crate::wearable_editor::bake;
 use crate::world::World;
 use aurora_assets::wearable::Wearable;
 use aurora_net::NetCommand;
-use aurora_net::local_bakes::{AVATAR_FACES, Appearance, BAKES, UNIVERSAL, cache_id};
+use aurora_net::local_bakes::{AVATAR_FACES, Appearance, BAKES, Destination, UNIVERSAL, cache_id};
 use aurora_render::Renderer;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -109,15 +109,22 @@ pub struct LocalBakes {
     dirty: Option<Instant>,
     /// Fixed on the first unready source after the backoff and pending uploads.
     source_deadline: Option<Instant>,
+    /// Once the wait expires, release the textures and sleep until one of
+    /// the missing sources changes. No polling or retry while asleep.
+    source_watch: Option<Arc<crate::scene::textures::BakeWatch>>,
     job: Option<crossbeam_channel::Receiver<Reply>>,
     /// Textures the job reads, held while it may.
     wanted: HashSet<Uuid>,
     held: HashSet<Uuid>,
     /// Uploads in flight: request -> bake face.
     uploads: HashMap<Uuid, usize>,
+    /// Circuit advertised by the session, even before its seed replies.
+    current: Option<Destination>,
     /// Main region and teleport count when this round was last active.
     /// A Hypergrid teleport can land on the same region handle.
-    destination: Option<(aurora_net::RegionHandle, u64)>,
+    destination: Option<(Arc<Destination>, u64)>,
+    /// The network thread confirms dispatch to the intended circuit.
+    dispatched: Option<crossbeam_channel::Receiver<bool>>,
     /// Faces already available for this outfit here (cached, uploaded or invisible).
     baked: HashMap<usize, Uuid>,
     /// Faces the job will send, and the parameters once it is done.
@@ -143,6 +150,24 @@ pub struct LocalBakes {
 }
 
 impl LocalBakes {
+    /// Invalidate queued commands on a handoff, even if the viewer sees
+    /// two crossings between frames. An idle outfit stays idle.
+    pub fn set_destination(&mut self, current: Destination, now: Instant) {
+        if self.current.replace(current).is_some_and(|old| old != current) {
+            self.last_rebake = None;
+            self.rebake_pending = false;
+            if self.destination.is_some() || self.dirty.is_some() {
+                self.restart();
+                self.dirty = Some(now + SETTLE);
+            }
+        }
+    }
+
+    /// A request queued before a handoff cannot cancel the new region's work.
+    pub fn rebake_from(&mut self, world: &World, source: &Destination, now: Instant) -> bool {
+        self.current == Some(*source) && world.main_region == Some(source.handle) && self.rebake(now)
+    }
+
     /// The region lacks one of our bakes (RebakeAvatarTextures): bake
     /// everything again, without asking it what it keeps. Once per bake
     /// sent and [`REBAKE_COOLDOWN`] apart: a region that keeps asking, for a
@@ -165,7 +190,7 @@ impl LocalBakes {
     /// when this outfit is sent or on its way, which baked it twice at
     /// each login.
     pub fn refresh(&mut self) {
-        if self.dirty.is_some() || self.job.is_some() || self.sent_inputs.as_ref() == Some(&self.inputs) {
+        if self.dirty.is_some() || self.destination.is_some() || self.sent_inputs.as_ref() == Some(&self.inputs) {
             return;
         }
         self.restart();
@@ -265,12 +290,14 @@ impl LocalBakes {
     fn cancel(&mut self) {
         self.stop_worker();
         self.destination = None;
+        self.dispatched = None;
         self.uploads.clear();
         self.baked.clear();
         self.expected.clear();
         self.wanted.clear();
         self.dirty = None;
         self.source_deadline = None;
+        self.source_watch = None;
     }
 
     fn give_up(&mut self) {
@@ -337,25 +364,55 @@ impl LocalBakes {
         }
         // A retry can outlive a crossing. Check before draining even a
         // completed worker, so the new simulator never gets the old faces.
-        if self.dirty.is_some() || self.job.is_some() {
-            if world.teleporting {
+        if world.teleporting || (self.dirty.is_none() && self.job.is_none() && self.destination.is_none()) {
+            return commands;
+        }
+        let Some(current) = self.current.filter(|owner| Some(owner.handle) == world.main_region) else {
+            return commands;
+        };
+        if self.destination.as_ref().is_some_and(|(previous, teleports)| {
+            // Only the last arrival is classified. A local teleport can
+            // hide a Hypergrid arrival while we wait for capabilities.
+            let arrivals = world.teleports_finished.wrapping_sub(*teleports);
+            **previous != current || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
+        }) {
+            self.restart();
+            // Ask the destination what it can serve, except on a forced rebake.
+            self.queried = self.rebake_pending;
+            self.dirty = Some(now + SETTLE);
+        }
+        let (_, teleports) = self
+            .destination
+            .get_or_insert_with(|| (Arc::new(current), world.teleports_finished));
+        *teleports = world.teleports_finished;
+        if let Some(receipt) = &self.dispatched {
+            match receipt.try_recv() {
+                Ok(true) => {
+                    log::info!("local bake: appearance sent with {} bakes", self.baked.len());
+                    self.sent = Some(std::mem::take(&mut self.baked));
+                    self.sent_inputs = Some(self.inputs.clone());
+                    self.rebake_pending = false;
+                    self.destination = None;
+                }
+                Ok(false) | Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                    // A crossing and back can fit between frames. If we
+                    // never see the intermediate region, revalidate here
+                    // after the normal upload delay instead of getting stuck.
+                    self.baked.clear();
+                    self.queried = self.rebake_pending;
+                    self.retry(now, Failure::Upload);
+                }
+                Err(crossbeam_channel::TryRecvError::Empty) => return commands,
+            }
+            self.dispatched = None;
+            return commands;
+        }
+        if let Some(watch) = &self.source_watch {
+            if !watch.changed() {
                 return commands;
             }
-            let Some(handle) = world.main_region else {
-                return commands;
-            };
-            if self.destination.is_some_and(|(previous, teleports)| {
-                // Only the last arrival is classified. A local teleport can
-                // hide a Hypergrid arrival while we wait for capabilities.
-                let arrivals = world.teleports_finished.wrapping_sub(teleports);
-                previous != handle || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
-            }) {
-                self.restart();
-                // Ask the destination what it can serve, except on a forced rebake.
-                self.queried = self.rebake_pending;
-                self.dirty = Some(now + SETTLE);
-            }
-            self.destination = Some((handle, world.teleports_finished));
+            self.source_watch = None;
+            self.dirty = Some(now);
         }
         self.receive(&mut commands, now);
         let Some(start) = self.dirty else {
@@ -410,10 +467,16 @@ impl LocalBakes {
                 .filter(|b| expected.contains(&usize::from(b.te)))
                 .filter_map(|b| cache_id(b, |kind| self.worn(kind)).map(|id| (id, b.te)))
                 .collect();
-            if !keys.is_empty() {
+            if !keys.is_empty()
+                && let Some((destination, _)) = &self.destination
+            {
                 self.serial = self.serial.wrapping_add(1);
                 self.query = Some((self.serial, now));
-                commands.push(NetCommand::QueryCachedBakes { serial: self.serial, keys });
+                commands.push(NetCommand::QueryCachedBakes {
+                    destination: Arc::downgrade(destination),
+                    serial: self.serial,
+                    keys,
+                });
             }
         }
         if let Some((_, asked)) = self.query {
@@ -447,8 +510,15 @@ impl LocalBakes {
             // take fresh snapshots at the next check without spending a retry.
             let deadline = *self.source_deadline.get_or_insert_with(|| now + SOURCE_WAIT);
             if now >= deadline {
-                log::warn!("local bake: timed out waiting for retry textures");
-                self.give_up();
+                let missing = sources
+                    .iter()
+                    .filter_map(|(&id, source)| (!source.bake_ready(id)).then_some(id))
+                    .collect();
+                self.source_watch = Some(scene.textures.watch_bake_sources(missing));
+                self.source_deadline = None;
+                self.dirty = None;
+                self.wanted.clear();
+                self.rebake_pending = false;
             } else {
                 self.dirty = Some((now + SOURCE_POLL).min(deadline));
             }
@@ -482,7 +552,7 @@ impl LocalBakes {
     }
 
     fn receive(&mut self, commands: &mut Vec<NetCommand>, now: Instant) {
-        let Some(job) = &self.job else {
+        let (Some(job), Some((destination, _))) = (&self.job, &self.destination) else {
             return;
         };
         let mut gone = false;
@@ -491,7 +561,11 @@ impl LocalBakes {
                 Ok(Reply::Bake { te, j2c: Some(j2c) }) => {
                     let request = Uuid::new_v4();
                     self.uploads.insert(request, te);
-                    commands.push(NetCommand::UploadBake { request, j2c });
+                    commands.push(NetCommand::UploadBake {
+                        destination: Arc::downgrade(destination),
+                        request,
+                        j2c,
+                    });
                 }
                 Ok(Reply::Bake { te, j2c: None }) => {
                     self.baked.insert(te, IMG_INVISIBLE);
@@ -521,14 +595,15 @@ impl LocalBakes {
             && let Some((params, height)) = &self.finished
             && self.expected.iter().all(|te| self.baked.contains_key(te))
         {
-            commands.push(NetCommand::SetAppearance(Box::new(self.appearance(params.clone(), *height))));
-            log::info!("local bake: appearance sent with {} bakes", self.baked.len());
-            self.sent = Some(self.baked.clone());
-            self.destination = None;
-            self.rebake_pending = false;
+            let (dispatched, receipt) = crossbeam_channel::bounded(1);
+            commands.push(NetCommand::SetAppearance {
+                destination: Arc::downgrade(destination),
+                appearance: Box::new(self.appearance(params.clone(), *height)),
+                dispatched,
+            });
+            self.dispatched = Some(receipt);
             // the bakes are out: their textures need not stay at top priority
             self.wanted.clear();
-            self.sent_inputs = Some(self.inputs.clone());
             self.job = None;
             self.finished = None;
             self.uploads.clear();
@@ -688,6 +763,7 @@ mod tests {
         let texture = Uuid::new_v4();
         let data = format!("LLWearable version 22\nEyes\n\ntype 3\nparameters 0\ntextures 1\n3 {texture}\n");
         let bakes = LocalBakes {
+            current: Some(Destination::new(region)),
             assets: HashMap::from([(key, Wearable::parse(data.as_bytes()).unwrap())]),
             inputs: vec![key],
             dirty: Some(now),
@@ -704,11 +780,25 @@ mod tests {
     }
 
     fn upload(commands: &[NetCommand]) -> Uuid {
-        let [NetCommand::UploadBake { request, j2c }] = commands else {
+        let [NetCommand::UploadBake { request, j2c, .. }] = commands else {
             panic!("expected exactly one upload")
         };
         assert!(!j2c.is_empty());
         *request
+    }
+
+    fn dispatch(bakes: &mut LocalBakes, world: &World, scene: &mut Scene, now: Instant, accepted: bool) {
+        let commands = bakes.update_at(world, scene, now);
+        let [NetCommand::SetAppearance { dispatched, .. }] = commands.as_slice() else {
+            panic!("expected exactly one appearance");
+        };
+        assert!(bakes.take_sent().is_none() && bakes.sent_inputs.is_none());
+        bakes.refresh();
+        assert!(bakes.update_at(world, scene, now).is_empty(), "still waiting for dispatch");
+        dispatched.send(accepted).unwrap();
+        assert!(bakes.update_at(world, scene, now).is_empty());
+        assert_eq!(bakes.sent_inputs.is_some(), accepted);
+        assert_eq!(bakes.sent.is_some(), accepted);
     }
 
     fn supply_pixels(scene: &mut Scene, texture: Uuid) {
@@ -750,10 +840,7 @@ mod tests {
         let eyes = Uuid::from_u128(123);
         assert!(bakes.uploaded(request, &Ok(eyes)));
         assert!(!bakes.uploaded(request, &Err("late".into())));
-        assert!(matches!(
-            bakes.update_at(&world, &mut scene, retry).as_slice(),
-            [NetCommand::SetAppearance(_)]
-        ));
+        dispatch(&mut bakes, &world, &mut scene, retry, true);
         let sent = bakes.take_sent().unwrap();
         assert_eq!(sent[&11], eyes);
         assert_eq!(sent[&8], Uuid::from_u128(8));
@@ -786,10 +873,7 @@ mod tests {
         assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 1));
         let next = upload(&bakes.update_at(&world, &mut scene, ready));
         assert!(bakes.uploaded(next, &Ok(Uuid::from_u128(123))));
-        assert!(matches!(
-            bakes.update_at(&world, &mut scene, ready).as_slice(),
-            [NetCommand::SetAppearance(_)]
-        ));
+        dispatch(&mut bakes, &world, &mut scene, ready, true);
         assert!(bakes.update_at(&world, &mut scene, ready).is_empty());
     }
 
@@ -839,10 +923,58 @@ mod tests {
         assert!(bakes.update_at(&world, &mut scene, deadline).is_empty());
         assert_eq!((bakes.compose_retries, bakes.upload_retries), (1, 0));
         assert!(bakes.dirty.is_none() && !bakes.rebake_pending && bakes.wanted.is_empty());
-        supply_pixels(&mut scene, texture);
+        supply_pixels(&mut scene, Uuid::from_u128(42));
         assert!(bakes.update_at(&world, &mut scene, deadline + SOURCE_POLL).is_empty());
         assert!(bakes.job.is_none() && bakes.source_deadline.is_none());
         assert!(bakes.rebake(deadline + SOURCE_POLL));
+        assert!(bakes.source_watch.is_none());
+    }
+
+    #[test]
+    fn late_pixels_wake_the_same_outfit_once_after_the_wait_expires() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let (world, mut scene, mut bakes, texture) = local_outfit(Instant::now());
+        let retry = fail_eye_upload(&mut bakes);
+        scene.textures.test_used(texture, 1, None);
+        let deadline = retry + SOURCE_WAIT;
+        for at in [retry, deadline, deadline + SOURCE_WAIT] {
+            assert!(bakes.update_at(&world, &mut scene, at).is_empty());
+        }
+        assert!(bakes.dirty.is_none() && bakes.wanted.is_empty() && bakes.job.is_none());
+        bakes.refresh();
+        supply_pixels(&mut scene, Uuid::from_u128(42));
+        let late = deadline + SOURCE_WAIT * 2;
+        assert!(bakes.update_at(&world, &mut scene, late).is_empty());
+        assert!(bakes.dirty.is_none() && bakes.job.is_none());
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, late).is_empty());
+        assert!(bakes.job.is_some() && bakes.source_watch.is_none());
+        assert_eq!((bakes.compose_retries, bakes.upload_retries), (0, 1));
+        let request = upload(&bakes.update_at(&world, &mut scene, late));
+        assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
+        dispatch(&mut bakes, &world, &mut scene, late, true);
+        assert_eq!(bakes.take_sent().unwrap()[&11], Uuid::from_u128(123));
+        supply_pixels(&mut scene, texture);
+        assert!(bakes.update_at(&world, &mut scene, late + SOURCE_WAIT).is_empty());
+        assert!(bakes.job.is_none() && bakes.dirty.is_none());
+    }
+
+    #[test]
+    fn a_new_outfit_drops_a_sleeping_bake_even_if_pixels_arrive_in_the_same_frame() {
+        let (mut world, mut scene, mut bakes, texture) = local_outfit(Instant::now());
+        let retry = fail_eye_upload(&mut bakes);
+        scene.textures.test_used(texture, 1, None);
+        let deadline = retry + SOURCE_WAIT;
+        assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
+        assert!(bakes.update_at(&world, &mut scene, deadline).is_empty());
+        assert!(bakes.source_watch.is_some());
+        let cof = crate::world::appearance::cof(&world.inventory).unwrap();
+        world.inventory.folders.get_mut(&cof).unwrap().items.clear();
+        supply_pixels(&mut scene, texture);
+        let change = deadline + SOURCE_POLL;
+        assert!(bakes.update_at(&world, &mut scene, change).is_empty());
+        assert!(bakes.source_watch.is_none() && bakes.job.is_none() && bakes.baked.is_empty());
+        assert_eq!(bakes.dirty, Some(change + SETTLE));
     }
 
     #[test]
@@ -917,11 +1049,75 @@ mod tests {
         assert!(bakes.job.is_none() && bakes.dirty == Some(retry));
         assert!(bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
         assert!(bakes.update_at(&world, &mut scene, retry).is_empty());
-        assert!(matches!(
-            bakes.update_at(&world, &mut scene, retry).as_slice(),
-            [NetCommand::SetAppearance(_)]
-        ));
+        dispatch(&mut bakes, &world, &mut scene, retry, true);
         assert_eq!(bakes.take_sent().unwrap()[&11], Uuid::from_u128(123));
+    }
+
+    #[test]
+    fn a_rejected_dispatch_rechecks_the_cache_even_if_the_viewer_missed_the_crossing() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, _) = local_outfit(now);
+        bakes.baked.insert(11, Uuid::from_u128(123));
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        dispatch(&mut bakes, &world, &mut scene, now, false);
+        assert!(bakes.baked.is_empty() && bakes.take_sent().is_none());
+        assert!(bakes.update_at(&world, &mut scene, now + SETTLE).is_empty());
+        let retry = now + Duration::from_secs(4);
+        let commands = bakes.update_at(&world, &mut scene, retry);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        let first = bakes.serial;
+        bakes.set_destination(Destination::new(world.main_region.unwrap()), retry + SETTLE);
+        let commands = bakes.update_at(&world, &mut scene, retry + SETTLE);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        assert_ne!(bakes.serial, first);
+        bakes.cached_answer(first, &[(11, Uuid::from_u128(123))]);
+        assert!(bakes.baked.is_empty() && bakes.query.is_some());
+        assert!(bakes.sent_inputs.is_none());
+    }
+
+    #[test]
+    fn a_handoff_before_dispatch_invalidates_the_queued_command_and_its_receipt() {
+        let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+        let now = Instant::now();
+        let (world, mut scene, mut bakes, _) = local_outfit(now);
+        bakes.baked.insert(11, Uuid::from_u128(123));
+        assert!(bakes.update_at(&world, &mut scene, now).is_empty());
+        let commands = bakes.update_at(&world, &mut scene, now);
+        let [
+            NetCommand::SetAppearance {
+                destination, dispatched, ..
+            },
+        ] = commands.as_slice()
+        else {
+            panic!("expected an appearance");
+        };
+        let previous = bakes.current.unwrap();
+        bakes.set_destination(previous, now);
+        assert!(destination.upgrade().is_some(), "a repeated seed keeps the round");
+        bakes.set_destination(Destination::new(previous.handle), now);
+        assert!(destination.upgrade().is_none());
+        assert!(dispatched.send(true).is_err());
+        let next = bakes.update_at(&world, &mut scene, now);
+        assert!(matches!(next.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        assert!(bakes.sent.is_none() && bakes.sent_inputs.is_none());
+    }
+
+    #[test]
+    fn a_queued_rebake_from_an_old_simulator_cannot_cancel_the_current_upload() {
+        let now = Instant::now();
+        let (mut world, _, mut bakes, _) = local_outfit(now);
+        let region = world.regions.get_mut(&world.main_region.unwrap()).unwrap();
+        let previous = Destination::new(region.handle);
+        let current = bakes.current.unwrap();
+        // The current circuit may ask before its capabilities arrive.
+        region.caps = Arc::default();
+        let request = Uuid::from_u128(19);
+        bakes.uploads.insert(request, 11);
+        assert!(!bakes.rebake_from(&world, &previous, now));
+        assert!(bakes.uploads.contains_key(&request) && bakes.last_rebake.is_none());
+        assert!(bakes.rebake_from(&world, &current, now));
+        assert!(bakes.uploads.is_empty() && bakes.rebake_pending);
     }
 
     #[test]
@@ -1010,6 +1206,7 @@ mod tests {
         let mut region = world.regions.remove(&old).unwrap();
         region.handle += 1;
         world.main_region = Some(region.handle);
+        bakes.set_destination(Destination::new(region.handle), now);
         world.regions.insert(region.handle, region);
         let commands = bakes.update_at(&world, &mut scene, now);
         assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));

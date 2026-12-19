@@ -35,6 +35,32 @@ use glam::Vec3;
 use std::time::Duration;
 use uuid::{Uuid, uuid};
 
+/// The same check when the viewer prepares a bake and when the session
+/// dispatches it. A neighbour can still lack the inventory capabilities.
+pub fn supported(caps: &std::collections::HashMap<String, String>) -> bool {
+    caps.contains_key("UploadBakedTexture")
+        && caps.contains_key("FetchInventoryDescendents2")
+        && !caps.contains_key("UpdateAvatarAppearance")
+}
+
+/// A handle alone can name two simulators on different grids. Keep a
+/// local identity for the circuit and seed, stable across capability
+/// updates. This value never goes on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Destination {
+    pub handle: crate::RegionHandle,
+    circuit: Uuid,
+}
+
+impl Destination {
+    pub fn new(handle: crate::RegionHandle) -> Self {
+        Self {
+            handle,
+            circuit: Uuid::new_v4(),
+        }
+    }
+}
+
 /// One bake: its texture-entry face, the id mixed into its cache key, and
 /// the wearable types (`Wearable::kind`) it is made of, in hashing order
 /// (LLAvatarAppearanceDefines, llavatarappearancedefines.cpp).

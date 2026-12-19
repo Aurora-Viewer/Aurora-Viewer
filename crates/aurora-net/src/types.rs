@@ -1605,6 +1605,8 @@ pub enum NetEvent {
         attachment: bool,
         coalesced: bool,
     },
+    /// The main circuit, including changes that reuse a region handle.
+    BakeDestination(crate::local_bakes::Destination),
     /// Answer to `UploadBake`: the new texture.
     BakeUploaded {
         request: Uuid,
@@ -1618,7 +1620,10 @@ pub enum NetEvent {
     },
     /// The simulator lacks one of our bakes (RebakeAvatarTextures): the
     /// texture it named, or all of them when it named none.
-    RebakeRequested(Uuid),
+    RebakeRequested {
+        source: crate::local_bakes::Destination,
+        texture: Uuid,
+    },
     /// Answer to a server appearance (bake) request: success, or the COF
     /// version the server expected.
     AppearanceRequestResult {
@@ -2742,14 +2747,21 @@ pub enum NetCommand {
     /// Upload one of our own bakes, on a grid that does not bake
     /// (`UploadBakedTexture`): answered by `BakeUploaded`.
     UploadBake {
+        destination: std::sync::Weak<crate::local_bakes::Destination>,
         request: Uuid,
         j2c: Vec<u8>,
     },
-    /// Send our appearance with our own bakes (AgentSetAppearance).
-    SetAppearance(Box<crate::local_bakes::Appearance>),
+    /// Send our appearance with our own bakes (AgentSetAppearance). Report
+    /// whether it went to the intended circuit, before marking it sent.
+    SetAppearance {
+        destination: std::sync::Weak<crate::local_bakes::Destination>,
+        appearance: Box<crate::local_bakes::Appearance>,
+        dispatched: crossbeam_channel::Sender<bool>,
+    },
     /// Ask the region for the bakes it keeps, by (cache key, face):
     /// answered by `CachedBakes`.
     QueryCachedBakes {
+        destination: std::sync::Weak<crate::local_bakes::Destination>,
         serial: i32,
         keys: Vec<(Uuid, u8)>,
     },
