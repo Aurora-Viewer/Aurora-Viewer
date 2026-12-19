@@ -143,13 +143,21 @@ impl MapSurveys {
         }
     }
 
-    /// How much of a cell its picture covers, in percent, for the maps'
-    /// tooltips; None while the pictures are off, it has none, or it is
-    /// whole (a region pictured in full needs no line: human choice,
-    /// 2026-12-12).
-    pub fn pictured(&self, cell: Cell) -> Option<u32> {
-        let shown = self.shown.get(&cell).filter(|s| self.on && s.tex.is_some())?;
-        Some(percent_of(&shown.from.parts)).filter(|p| *p < 100)
+    /// How much of a region its pictures cover, in percent, for the maps'
+    /// tooltips: a region of `cells` 256 m cells from its south-west
+    /// `corner` (an OpenSim region can span several), a cell with no picture
+    /// counting for nothing (one the maps have not drawn yet too: its
+    /// picture is not read for a tooltip). None while the pictures are off,
+    /// no cell of it has one, or it is whole (a region pictured in full
+    /// needs no line: human choice, 2026-12-12).
+    pub fn pictured_over(&self, corner: Cell, cells: (u32, u32)) -> Option<u32> {
+        if !self.on {
+            return None;
+        }
+        let (w, h) = (cells.0.max(1), cells.1.max(1));
+        let cell = |i: u32| (corner.0.saturating_add(i % w), corner.1.saturating_add(i / w));
+        let parts = (0..w * h).map(|i| self.shown.get(&cell(i)).filter(|s| s.tex.is_some()).map(|s| &s.from.parts));
+        percent_over(parts).filter(|p| *p < 100)
     }
 
     /// The cells the maps asked for and have no picture of; the caller
@@ -258,10 +266,19 @@ impl MapSurveys {
     }
 }
 
-/// The parts of a region's squares as a percentage of the region, rounded
-/// down so that 100 means all of it.
-fn percent_of(parts: &[u16; 16]) -> u32 {
-    parts.iter().map(|p| p.count_ones()).sum::<u32>() * 100 / 256
+/// The parts pictured of a region's cells (None: a cell with no picture) as
+/// a percentage of the whole region, rounded down; None when no cell has a
+/// picture.
+fn percent_over<'a>(cells: impl Iterator<Item = Option<&'a [u16; 16]>>) -> Option<u32> {
+    let (mut count, mut ones, mut any) = (0u64, 0u64, false);
+    for parts in cells {
+        count += 1;
+        if let Some(parts) = parts {
+            any = true;
+            ones += u64::from(parts.iter().map(|p| p.count_ones()).sum::<u32>());
+        }
+    }
+    any.then(|| (ones * 100 / (count.max(1) * 256)) as u32)
 }
 
 /// A survey as a picture, north up: its colours where a square was
@@ -417,14 +434,32 @@ mod tests {
 
     #[test]
     fn the_part_pictured_is_a_percentage_of_the_region() {
-        assert_eq!(super::percent_of(&[0; 16]), 0);
-        assert_eq!(super::percent_of(&[u16::MAX; 16]), 100);
+        let one = |parts: &[u16; 16]| super::percent_over([Some(parts)].into_iter()).expect("a picture");
+        assert_eq!(one(&[0; 16]), 0);
+        assert_eq!(one(&[u16::MAX; 16]), 100);
         let mut most = [u16::MAX; 16];
         most[0] = !1;
-        assert_eq!(super::percent_of(&most), 99, "one part missing is not all of it");
+        assert_eq!(one(&most), 99, "one part missing is not all of it");
         let mut half = [0; 16];
         half[..8].fill(u16::MAX);
-        assert_eq!(super::percent_of(&half), 50);
+        assert_eq!(one(&half), 50);
+    }
+
+    /// A region of several cells (OpenSim): its share pictured is that of
+    /// the whole region, not of its south-west cell.
+    #[test]
+    fn a_large_regions_share_counts_all_its_cells() {
+        let (whole, none) = ([u16::MAX; 16], [0u16; 16]);
+        assert_eq!(super::percent_over([Some(&whole)].into_iter()), Some(100));
+        // 512 m: the south-west cell whole, the three others without a picture
+        assert_eq!(super::percent_over([Some(&whole), None, None, None].into_iter()), Some(25));
+        assert_eq!(
+            super::percent_over([Some(&whole), Some(&whole), Some(&none), None].into_iter()),
+            Some(50)
+        );
+        assert_eq!(super::percent_over([Some(&whole); 4].into_iter()), Some(100));
+        assert_eq!(super::percent_over([None, None].into_iter()), None, "no picture: no line");
+        assert_eq!(super::percent_over(std::iter::empty()), None);
     }
 
     #[test]

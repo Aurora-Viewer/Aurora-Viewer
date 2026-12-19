@@ -1018,7 +1018,8 @@ impl WorldMapUi {
                         t.push_str(f);
                     }
                     // how much of it the detailed map has pictured so far
-                    if let Some(percent) = tiles.surveys.pictured(key) {
+                    // (of the whole region: an OpenSim one can span several cells)
+                    if let Some(percent) = tiles.surveys.pictured_over(key, (s.size_x / 256, s.size_y / 256)) {
                         t.push('\n');
                         t.push_str(&aurora_i18n::tr!("ui-map-detail-pictured", percent = percent));
                     }
