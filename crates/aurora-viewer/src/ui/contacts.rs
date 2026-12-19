@@ -34,6 +34,9 @@
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, group pinning and teleport offer
 //     rejection)
+//   [Firestorm] newview/skins/default/xui/en/notifications.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -317,6 +320,8 @@ pub struct ContactsUi {
     set_sel: Vec<Uuid>,
     set_anchor: Option<Uuid>,
     dialog: Option<Dialog>,
+    /// The group whose fee the pending "Leave group" asked for (once).
+    fee_asked: Option<Uuid>,
     /// "Add to contact set" of the friend menu: (set, avatars).
     add_to_set: Option<(String, Vec<Uuid>)>,
     /// The residents a new set asked from a menu gets once created.
@@ -2313,11 +2318,44 @@ pub(super) fn set_color_button(ui: &mut egui::Ui, p: &Palette, id: &str, color: 
     changed.then(|| egui::Rgba::from(Color32::from_rgba_unmultiplied(r, g, b, a)).to_rgba_unmultiplied())
 }
 
+/// The question of "Leave group", with what joining again costs once the
+/// group's data is known: `Some(0)` free, `None` not received yet
+/// (LLGroupActions::processLeaveGroupDataResponse, Firestorm,
+/// indra/newview/llgroupactions.cpp: GroupLeaveConfirmMember and
+/// GroupLeaveConfirmMemberNoFee of notifications.xml).
+fn leave_group_text(name: &str, fee: Option<i32>) -> String {
+    let question = aurora_i18n::tr!("ui-contacts-leave-group-2", n = name.to_string());
+    let cost = match fee {
+        None => return question.to_string(),
+        Some(fee) if fee > 0 => aurora_i18n::tr!("ui-contacts-leave-group-fee", fee = fee),
+        Some(_) => aurora_i18n::tr!("ui-contacts-leave-group-free").into(),
+    };
+
+    format!("{question}\n{cost}")
+}
+
+/// The answered question leaves, and with it the note that its fee was
+/// asked: a reply that never came is asked again the next time.
+fn close_dialog(st: &mut ContactsUi) -> Option<Dialog> {
+    st.fee_asked = None;
+
+    st.dialog.take()
+}
+
 /// The pending confirmation or prompt, as a modal window.
 fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut ContactsUi, actions: &mut Vec<ContactsAction>) {
     let Some(d) = st.dialog.as_mut() else {
         return;
     };
+    // the fee comes with the group's data, asked once per question (Firestorm
+    // fetches it before GroupLeaveConfirmMember, LLFetchLeaveGroupData)
+    if let Dialog::LeaveGroup(g) = d
+        && st.fee_asked != Some(*g)
+        && !world.search.groups.contains_key(g)
+    {
+        st.fee_asked = Some(*g);
+        world.search.request_group(*g);
+    }
     let name = |id: &Uuid| world.social.name_in(NameScope::Roster, id);
     // removing a friend, a set or its members is the destructive answer
     let (icon, kind) = match d {
@@ -2374,9 +2412,10 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
         ),
         Dialog::LeaveGroup(g) => {
             let n = world.groups.group(g).map(|g| g.name.clone()).unwrap_or_default();
+            let fee = world.search.groups.get(g).map(|g| g.membership_fee);
             (
                 aurora_i18n::tr!("ui-contacts-leave-group"),
-                aurora_i18n::tr!("ui-contacts-leave-group-2", n = n.to_string()),
+                leave_group_text(&n, fee),
                 aurora_i18n::tr!("common-quit"),
                 false,
             )
@@ -2533,7 +2572,7 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
     let Some(confirmed) = done else {
         return;
     };
-    let Some(d) = st.dialog.take() else {
+    let Some(d) = close_dialog(st) else {
         return;
     };
     if !confirmed {
@@ -2610,6 +2649,35 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    /// A fee whose reply never came is asked again the next time the
+    /// question opens for the same group.
+    #[test]
+    fn a_closed_leave_question_asks_its_fee_again() {
+        let mut st = ContactsUi {
+            dialog: Some(Dialog::LeaveGroup(id(7))),
+            fee_asked: Some(id(7)),
+            ..Default::default()
+        };
+
+        assert!(matches!(close_dialog(&mut st), Some(Dialog::LeaveGroup(_))));
+        assert_eq!(st.fee_asked, None);
+    }
+
+    #[test]
+    fn leaving_a_group_tells_what_joining_again_costs() {
+        let plain = leave_group_text("Builders", None);
+        let free = leave_group_text("Builders", Some(0));
+        let paid = leave_group_text("Builders", Some(250));
+
+        for text in [&plain, &free, &paid] {
+            assert!(text.contains("Builders"), "{text}");
+        }
+
+        assert!(paid.contains("250"), "{paid}");
+        assert!(!free.contains("250") && free != plain, "{free}");
+        assert!(free.len() > plain.len() && paid.len() > plain.len());
     }
 
     #[test]
