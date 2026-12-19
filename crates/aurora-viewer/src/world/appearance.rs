@@ -1,21 +1,23 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//   [Firestorm] newview/fslslbridge.cpp, newview/fslslbridge.h
 //     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
 //     originally LGPL 2.1 only
 //     with changes by Tonya Souther (FS:TS, bridge AO switch)
-//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   [Firestorm] newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
 //   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
 //   llinventory/llinventory.cpp, newview/llinventorybridge.cpp,
 //   newview/llinventoryfunctions.cpp, newview/llinventorymodel.cpp,
 //   newview/llinventorymodel.h, newview/lloutfitgallery.cpp,
-//   newview/lloutfitgallery.h, newview/lloutfitslist.cpp,
-//   newview/llviewerinventory.cpp,
+//   newview/lloutfitgallery.h, newview/llviewerinventory.cpp,
 //   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/rlvhelper.cpp
+//   [Second Life viewer] newview/lloutfitslist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/rlvhelper.cpp
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
