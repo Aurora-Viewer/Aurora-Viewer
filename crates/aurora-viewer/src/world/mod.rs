@@ -7804,6 +7804,9 @@ impl World {
             .and_then(|seat| self.objects.get(seat))
             .is_some_and(|seat| seat.key.region == handle);
         if on_a_seat_there && self.get_off(own, Instant::now()) {
+            // sitDown(false): the agent stands, where the arrival (if any)
+            // already put it, unlike teleportCore's `AgentState::get_off`
+            self.agent.seated = false;
             log::info!(
                 "region {handle} parked or removed: our avatar gets off its seat there (markDead), stops {:?}",
                 self.animation_stops
@@ -7827,12 +7830,11 @@ impl World {
         let gone: Vec<Uuid> = self
             .animation_sources
             .keys()
-            .filter(|source| {
-                parked.contains(source)
-                    || self
-                        .objects
-                        .index_of_uuid(source)
-                        .is_some_and(|i| !kept.contains(&i) && self.objects.get(i).is_some_and(|o| o.key.region == handle))
+            .filter(|source| match self.objects.index_of_uuid(source) {
+                // a live copy decides: an attachment parked here may have
+                // come back with us from another region (`unpark_region`)
+                Some(i) => !kept.contains(&i) && self.objects.get(i).is_some_and(|o| o.key.region == handle),
+                None => parked.contains(source),
             })
             .copied()
             .collect();
@@ -9037,6 +9039,7 @@ mod motion_tests {
             anims: vec![(sit, 1), (hands, 1), (own, 1)],
             sources: vec![root, linked, world.agent_id],
         });
+        world.agent.seated = true;
         // the simulator's TeleportStart: no request of ours, no teleportCore
         world.apply(NetEvent::TeleportStarted { flags: 0 });
         assert!(world.animation_stops.is_empty(), "the Second Life viewer stops nothing here");
@@ -9065,6 +9068,7 @@ mod motion_tests {
             .expect("what we wear comes along");
         assert_eq!(world.objects.get(worn).and_then(|o| world.objects.parent_of(o)), Some(idx));
         assert!(world.objects.index_of_uuid(&root).is_none(), "the seat went with its region");
+        assert!(!world.agent.seated, "the agent stands");
     }
 
     /// LLViewerObject::markDead's `flagAnimSource()`: an object of the
@@ -9176,6 +9180,49 @@ mod motion_tests {
         world.apply(NetEvent::RegionRemoved { handle });
         assert_eq!(world.animation_stops, vec![dance]);
         assert!(world.animation_playing_from(&worn.full_id, &ao));
+    }
+
+    /// An object parked with the region left that came back live elsewhere
+    /// (the same UUID in the region we arrived in) keeps its motions when
+    /// the old region goes: the live copy decides.
+    #[test]
+    fn a_parked_object_alive_elsewhere_keeps_its_motions() {
+        let (mut world, me, handle) = fixture();
+        let mut ball = me.clone();
+        ball.full_id = Uuid::from_u128(960);
+        ball.local_id = 960;
+        ball.parent_id = 0;
+        ball.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), ball.clone()],
+        });
+        let dance = Uuid::from_u128(76);
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(dance, 1)],
+            sources: vec![ball.full_id],
+        });
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: far,
+            position: Vec3::new(128.0, 128.0, 30.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.parked.contains_key(&handle), "the region left is parked");
+        let mut there = ball.clone();
+        there.local_id = 4960;
+        world.apply(NetEvent::ObjectUpdates {
+            handle: far,
+            objects: vec![there],
+        });
+        assert!(
+            world.objects.index_of_uuid(&ball.full_id).is_some(),
+            "alive in the region we arrived in"
+        );
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert!(world.animation_stops.is_empty(), "{:?}", world.animation_stops);
     }
 
     /// The main region dropped (a lost circuit) asks no one to stop anything.
