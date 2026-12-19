@@ -8,6 +8,18 @@ pub(super) struct Recovery {
     pub arrived: bool,
 }
 
+/// Where a recovery teleport beside the leader would go.
+struct RecoveryTeleport {
+    /// The region it lands in: a large region's own handle, not its interior
+    /// 256 m slot, so the region's flags and estate rights are the ones read.
+    region: aurora_net::RegionHandle,
+    /// The handle sent in the request: the 256 m slot, or our region.
+    request: aurora_net::RegionHandle,
+    position: Vec3,
+    /// The destination is in our own region (no progress screen).
+    here: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum RecoveryStep {
     Cancel,
@@ -34,17 +46,11 @@ impl App {
             .world
             .person_name(&id)
             .unwrap_or_else(|| aurora_i18n::tr!("common-follow").into());
-        // The region a recovery teleport would land in: the leader's, or ours
-        // while it is out of view. Direct teleport must be allowed there for
-        // the switch to mean anything.
-        let region = self
-            .world
-            .objects
-            .index_of_uuid(&id)
-            .and_then(|i| self.world.objects.get(i))
-            .map(|o| o.key.region)
-            .or(self.world.main_region);
-        let teleport_allowed = region.is_none_or(|h| self.world.allows_direct_teleport(h));
+        // The same landing as the recovery below: direct teleport must be
+        // allowed there for the switch to mean anything.
+        let teleport_allowed = autopilot::avatar_target(&self.world, id, self.pelvis_to_foot() * 2.0)
+            .and_then(|target| self.follow_recovery_teleport(&target))
+            .is_none_or(|tp| self.world.allows_direct_teleport(tp.region));
         let actions = self.follow_ui.show(
             ctx,
             p,
@@ -74,20 +80,10 @@ impl App {
         let Some(target) = autopilot::avatar_target(&self.world, leader, self.pelvis_to_foot() * 2.0) else {
             return false;
         };
-        let (Some(origin), Some(main)) = (self.world.main_origin(), self.world.main_region) else {
+        let Some(tp) = self.follow_recovery_teleport(&target) else {
             return false;
         };
-        let Some(destination) = autopilot::follow_recovery_position(self.world.agent.position, &target, self.settings.follow) else {
-            return false;
-        };
-        let size = self
-            .world
-            .main()
-            .map_or((256.0, 256.0), |r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32));
-        let (slot, position) = autopilot::teleport_destination(origin, size, destination, 0.0);
-        let here = slot == origin;
-        let handle = if here { main } else { aurora_net::origin_to_handle(slot.0, slot.1) };
-        if !self.world.allows_direct_teleport(handle) {
+        if !self.world.allows_direct_teleport(tp.region) {
             log::info!("follow recovery: direct teleport is off at the destination and we cannot manage its estate");
             self.world.system_notice(
                 aurora_i18n::tr!("follow-teleport-if-stuck-stopped"),
@@ -97,12 +93,12 @@ impl App {
         }
         if !self.request_user_teleport(
             NetCommand::TeleportTo {
-                handle,
-                position,
+                handle: tp.request,
+                position: tp.position,
                 look_at: self.camera.forward(),
             },
             self.world.person_name(&leader).unwrap_or_default(),
-            !here,
+            !tp.here,
         ) {
             return false;
         }
@@ -116,6 +112,26 @@ impl App {
         self.world.following_avatar = Some(leader);
         self.follow_ui.open = true;
         true
+    }
+
+    /// The recovery teleport beside `target`, from our position and the
+    /// follow settings: the same landing for the switch and for the request.
+    fn follow_recovery_teleport(&self, target: &autopilot::AvatarTarget) -> Option<RecoveryTeleport> {
+        let (origin, main) = (self.world.main_origin()?, self.world.main_region?);
+        let destination = autopilot::follow_recovery_position(self.world.agent.position, target, self.settings.follow)?;
+        let size = self
+            .world
+            .main()
+            .map_or((256.0, 256.0), |r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32));
+        let (slot, position) = autopilot::teleport_destination(origin, size, destination, 0.0);
+        let here = slot == origin;
+        let request = if here { main } else { aurora_net::origin_to_handle(slot.0, slot.1) };
+        Some(RecoveryTeleport {
+            region: self.world.containing_region(request, position),
+            request,
+            position,
+            here,
+        })
     }
 
     /// Keep cancellation live while teleporting/loading the precise target.

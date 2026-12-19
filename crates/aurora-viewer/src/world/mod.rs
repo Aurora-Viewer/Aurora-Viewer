@@ -2204,6 +2204,13 @@ impl World {
         manages_estate || region_flags.is_none_or(|f| f & aurora_net::region_flags::ALLOW_DIRECT_TELEPORT != 0)
     }
 
+    /// The handle of the known region holding the global point under
+    /// `origin` plus `pos`, else `origin` itself: a large region's interior
+    /// 256 m tiles are not regions of their own.
+    pub fn containing_region(&self, origin: RegionHandle, pos: Vec3) -> RegionHandle {
+        self.region_at_offset(origin, pos).map_or(origin, |(r, _)| r.handle)
+    }
+
     /// Cached inventory can precede arrival and the login seed's services.
     /// Match Session::EditInventory's metadata-write/readback preconditions:
     /// the fetch service alone, as a grid without AIS edits over the circuit.
@@ -12245,5 +12252,16 @@ mod direct_teleport_tests {
             World::direct_teleport_allowed(None, false),
             "no handshake yet: the simulator decides"
         );
+    }
+
+    #[test]
+    fn an_interior_slot_of_a_large_region_resolves_to_that_region() {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let region = aurora_net::origin_to_handle(1000, 1000);
+        world.ensure_region(region, (512, 512));
+        let interior = aurora_net::origin_to_handle(1256, 1256);
+        assert_eq!(world.containing_region(interior, Vec3::new(10.0, 10.0, 20.0)), region);
+        let outside = aurora_net::origin_to_handle(2000, 2000);
+        assert_eq!(world.containing_region(outside, Vec3::new(10.0, 10.0, 20.0)), outside);
     }
 }

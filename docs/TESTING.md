@@ -1379,9 +1379,10 @@ when unfocused") is ignored during a screenshot.
   or later. The first ends the follow, the second teleports beside the precise
   target and resumes, and the third enables RLVa teleport restrictions and
   must stop without teleporting. With `AURORA_DEMO_NO_DIRECT_TELEPORT=1` the
-  region forbids direct teleport: `stuck-teleport` then shows the switch held
-  (greyed and drawn off, its reason on hover) and stops the follow instead of
-  teleporting, with a nearby-chat notice saying why, unless
+  region forbids direct teleport: `stuck-teleport` then holds the switch
+  (greyed and drawn off, its reason on hover; capture at 650 to see it) and
+  stops the follow instead of teleporting, with a nearby-chat notice saying
+  why (capture at 1200 or later), unless
   `AURORA_DEMO_REGION=manage:people:manager` makes us an estate
   manager of it. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
