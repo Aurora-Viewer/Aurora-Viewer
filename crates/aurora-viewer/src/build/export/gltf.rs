@@ -87,6 +87,23 @@ fn srgb_to_linear(v: f32) -> f32 {
     if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
 }
 
+/// Multiply a legacy texture's RGB tint in sRGB, as the renderer does. Alpha
+/// stays in the material factor so the existing blend rule is unchanged.
+fn tinted_png(image: &Embedded, tint: [f32; 3]) -> Result<Embedded, image::ImageError> {
+    let mut rgba = image::load_from_memory(&image.png)?.to_rgba8();
+    for pixel in rgba.pixels_mut() {
+        for channel in 0..3 {
+            pixel[channel] = (pixel[channel] as f32 * tint[channel]).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    rgba.write_to(&mut bytes, image::ImageFormat::Png)?;
+    Ok(Embedded {
+        png: bytes.into_inner(),
+        alpha: image.alpha,
+    })
+}
+
 /// The binary buffer and its views, each view 4-byte aligned.
 #[derive(Default)]
 struct Buffer {
@@ -275,31 +292,62 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
     }
 
     let mut transforms_used = false;
-    let materials: Vec<Value> = model
-        .materials
-        .iter()
-        .map(|m| {
-            if let Some(pbr) = &m.pbr {
-                return pbr_material(pbr, &texture_index, &mut transforms_used);
+    let mut baked = HashMap::new();
+    let mut materials = Vec::new();
+    for m in &model.materials {
+        if let Some(pbr) = &m.pbr {
+            materials.push(pbr_material(pbr, &texture_index, settings.texture_params, &mut transforms_used));
+            continue;
+        }
+        let [r, g, b, a] = m.color;
+        let mut pbr = json!({
+            "baseColorFactor": [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a.clamp(0.0, 1.0)],
+            "metallicFactor": 0.0,
+            "roughnessFactor": 1.0,
+        });
+        let mut blend = a < 0.999;
+        if let Some((index, alpha)) = texture_index.get(&m.texture) {
+            let tint = [r, g, b].map(|v| v.clamp(0.0, 1.0));
+            let mut texture = *index;
+            let mut tinted = false;
+            if tint != [1.0; 3]
+                && let Some(image) = images.get(&m.texture)
+            {
+                let key = (m.texture, tint.map(f32::to_bits));
+                if let Some(&cached) = baked.get(&key) {
+                    texture = cached;
+                    tinted = true;
+                } else {
+                    match tinted_png(image, tint) {
+                        Ok(tinted_image) => {
+                            let view = buffer.view(&tinted_image.png, None);
+                            let name = textures.names.get(&m.texture).cloned().unwrap_or_else(|| "texture".into());
+                            gltf_images.push(json!({
+                                "name": format!("{name} (tinted)"),
+                                "mimeType": "image/png",
+                                "bufferView": view,
+                            }));
+                            gltf_textures.push(json!({ "sampler": 0, "source": gltf_images.len() - 1 }));
+                            texture = gltf_textures.len() - 1;
+                            tinted = true;
+                            baked.insert(key, texture);
+                        }
+                        Err(error) => log::warn!("object export: could not tint texture {}: {error}", m.texture),
+                    }
+                }
             }
-            let [r, g, b, a] = m.color;
-            let mut pbr = json!({
-                "baseColorFactor": [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a.clamp(0.0, 1.0)],
-                "metallicFactor": 0.0,
-                "roughnessFactor": 1.0,
-            });
-            let mut blend = a < 0.999;
-            if let Some((index, alpha)) = texture_index.get(&m.texture) {
-                pbr["baseColorTexture"] = json!({ "index": index });
-                blend |= *alpha;
+            pbr["baseColorTexture"] = json!({ "index": texture });
+            if tinted {
+                pbr["baseColorFactor"] = json!([1.0, 1.0, 1.0, a.clamp(0.0, 1.0)]);
             }
-            json!({
-                "name": m.name,
-                "pbrMetallicRoughness": pbr,
-                "alphaMode": if blend { "BLEND" } else { "OPAQUE" },
-            })
-        })
-        .collect();
+            blend |= *alpha;
+        }
+        materials.push(json!({
+            "name": m.name,
+            "pbrMetallicRoughness": pbr,
+            "alphaMode": if blend { "BLEND" } else { "OPAQUE" },
+        }));
+    }
 
     let mut meshes = Vec::new();
     let mut nodes = vec![json!({ "name": "root", "rotation": Z_UP_TO_Y_UP, "children": [] })];
@@ -472,6 +520,9 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
     while !buffer.bytes.len().is_multiple_of(4) {
         buffer.bytes.push(0);
     }
+    if nodes[0]["children"].as_array().is_some_and(|children| children.is_empty()) {
+        nodes[0].as_object_mut().expect("root node").remove("children");
+    }
     let mut doc = json!({
         "asset": { "version": "2.0", "generator": tool },
         "scene": 0,
@@ -512,13 +563,18 @@ pub fn write_glb(model: &Model, textures: &TextureFiles, images: &HashMap<Uuid, 
 /// as LLMaterialEditor::getEncodedAsset writes them (the metallic-roughness
 /// map also as the occlusion map). A texture the file does not hold (not
 /// allowed, or not arrived) is left out and its factor stays.
-fn pbr_material(pbr: &super::model::Pbr, texture_index: &HashMap<Uuid, (usize, bool)>, transforms_used: &mut bool) -> Value {
+fn pbr_material(
+    pbr: &super::model::Pbr,
+    texture_index: &HashMap<Uuid, (usize, bool)>,
+    texture_params: bool,
+    transforms_used: &mut bool,
+) -> Value {
     use aurora_assets::material::{AlphaMode, TextureTransform};
     let m = &pbr.material;
     let mut slot = |id: Option<Uuid>, transform: TextureTransform| -> Option<Value> {
         let (index, _) = texture_index.get(&id?)?;
         let mut info = json!({ "index": index });
-        if transform != TextureTransform::default() {
+        if texture_params && transform != TextureTransform::default() {
             *transforms_used = true;
             info["extensions"] = json!({ "KHR_texture_transform": {
                 "offset": transform.offset, "scale": transform.scale, "rotation": transform.rotation } });
@@ -721,6 +777,68 @@ mod tests {
         let half = srgb_to_linear(0.5);
         assert!((half - 0.214).abs() < 0.01, "sRGB 0.5 is about 0.214 linear");
         assert!(doc.get("images").is_none() && doc.get("textures").is_none());
+    }
+
+    #[test]
+    fn legacy_tint_is_baked_in_srgb() {
+        let mut model = model();
+        model.materials[0].color = [0.5, 0.25, 1.0, 1.0];
+        let mut source = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 150, 200, 255]))
+            .write_to(&mut source, image::ImageFormat::Png)
+            .unwrap();
+        let images = HashMap::from([(
+            Uuid::from_u128(1),
+            Embedded {
+                png: source.into_inner(),
+                alpha: false,
+            },
+        )]);
+        let mut files = TextureFiles::default();
+        files.names.insert(Uuid::from_u128(1), "Brick".into());
+        let (doc, bin) = read(&write_glb(&model, &files, &images, &Settings::default(), "Aurora"));
+        let material = &doc["materials"][0];
+        assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 1.0, 1.0, 1.0]));
+        let texture = material["pbrMetallicRoughness"]["baseColorTexture"]["index"].as_u64().unwrap() as usize;
+        let image = doc["textures"][texture]["source"].as_u64().unwrap() as usize;
+        let view = &doc["bufferViews"][doc["images"][image]["bufferView"].as_u64().unwrap() as usize];
+        let start = view["byteOffset"].as_u64().unwrap() as usize;
+        let len = view["byteLength"].as_u64().unwrap() as usize;
+        let tinted = image::load_from_memory(&bin[start..start + len]).unwrap().to_rgba8();
+        assert_eq!(tinted.get_pixel(0, 0).0, [50, 38, 200, 255]);
+    }
+
+    #[test]
+    fn identical_tinted_images_are_reused() {
+        let mut model = model();
+        for material in &mut model.materials {
+            material.texture = Uuid::from_u128(1);
+            material.color = [0.5, 0.25, 1.0, 1.0];
+        }
+        let mut source = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([100, 150, 200, 255]))
+            .write_to(&mut source, image::ImageFormat::Png)
+            .unwrap();
+        let images = HashMap::from([(
+            Uuid::from_u128(1),
+            Embedded {
+                png: source.into_inner(),
+                alpha: false,
+            },
+        )]);
+        let mut files = TextureFiles::default();
+        files.names.insert(Uuid::from_u128(1), "Brick".into());
+        let settings = Settings {
+            consolidate: false,
+            ..Settings::default()
+        };
+        let (doc, _) = read(&write_glb(&model, &files, &images, &settings, "Aurora"));
+        assert_eq!(doc["images"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["textures"].as_array().unwrap().len(), 2);
+        for material in doc["materials"].as_array().unwrap() {
+            assert_eq!(material["pbrMetallicRoughness"]["baseColorTexture"]["index"], 1);
+            assert_eq!(material["pbrMetallicRoughness"]["baseColorFactor"], json!([1.0, 1.0, 1.0, 1.0]));
+        }
     }
 
     #[test]
@@ -1092,6 +1210,23 @@ mod tests {
     }
 
     #[test]
+    fn pbr_texture_params_can_be_disabled() {
+        let (pbr, _) = pbr_model();
+        let (files, images) = pbr_files();
+        let settings = Settings {
+            texture_params: false,
+            ..Settings::default()
+        };
+        let (doc, _) = read(&write_glb(&pbr, &files, &images, &settings, "Aurora"));
+        assert!(
+            doc["materials"][0]["pbrMetallicRoughness"]["baseColorTexture"]
+                .get("extensions")
+                .is_none()
+        );
+        assert!(doc.get("extensionsUsed").is_none());
+    }
+
+    #[test]
     fn a_pbr_glb_reads_back_in_the_importer_with_the_same_material() {
         use aurora_assets::material::AlphaMode;
         let (model, written) = pbr_model();
@@ -1126,6 +1261,7 @@ mod tests {
         ));
         assert!(bin.is_empty());
         assert_eq!(doc["nodes"].as_array().expect("nodes").len(), 1);
+        assert!(doc["nodes"][0].get("children").is_none());
         assert_eq!(doc["scenes"][0]["nodes"], json!([0]));
     }
 }

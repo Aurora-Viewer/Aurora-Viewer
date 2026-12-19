@@ -466,11 +466,19 @@ impl App {
     /// Fill a prim's PBR faces for a glTF file: each face whose material
     /// the rights let through, as drawn (scene::meshes::render_material: the
     /// asset, its override on top), without the textures the rights do not
-    /// let through (`allowed_textures`, the job's files, built once per
-    /// pass). False while a material is still loading, until `waited` (then
-    /// the face keeps its texture entry).
+    /// let through (`allowed_textures`, the job's files, plus rights rechecked
+    /// for PBR maps that finished loading during gathering). False while a
+    /// material is still loading, until `waited` (then the face keeps its
+    /// texture entry).
     fn export_resolve_pbr(&mut self, key: ObjKey, input: &mut PrimInput, allowed_textures: &HashSet<Uuid>, waited: bool) -> bool {
         use crate::scene::meshes::MaterialStatus;
+        let grid = self.export_grid();
+        let pbr_assets: HashSet<Uuid> = face_pbr_textures(&self.world, &mut self.scene.materials, key, None)
+            .into_iter()
+            .collect();
+        let cx = Context::new(self.world.agent_id, grid, &self.world.inventory, &pbr_assets);
+        let mut allowed_textures = allowed_textures.clone();
+        let mut files = self.object_export_job.files.clone();
         let overrides = self.world.gltf_overrides.get(&key).cloned();
         let mut ready = true;
         for (face, id) in input.materials.clone().into_iter().enumerate() {
@@ -496,14 +504,27 @@ impl App {
                 &mut material.metallic_roughness_texture,
                 &mut material.emissive_texture,
             ] {
-                if slot.is_some_and(|t| !allowed_textures.contains(&t)) {
-                    *slot = None;
+                if let Some(id) = *slot
+                    && !allowed_textures.contains(&id)
+                {
+                    let uploader = self.object_export_job.comments.get(&id).copied().flatten();
+                    if let Some(name) = rights::texture(&cx, id, uploader) {
+                        allowed_textures.insert(id);
+                        if !files.iter().any(|(file_id, _)| *file_id == id) {
+                            files.push((id, name));
+                        }
+                    } else if !waited {
+                        ready = false;
+                    } else {
+                        *slot = None;
+                    }
                 }
             }
             if let Some(out) = input.pbr.get_mut(face) {
                 *out = Some(std::sync::Arc::new(crate::build::export::model::Pbr { name, material }));
             }
         }
+        self.object_export_job.files = files;
         ready
     }
 
@@ -871,6 +892,48 @@ impl App {
     }
 }
 
+/// The textures a PBR material draws.
+fn pbr_texture_ids(m: &aurora_assets::material::PbrMaterial) -> impl Iterator<Item = Uuid> + use<> {
+    [
+        m.base_color_texture,
+        m.normal_texture,
+        m.metallic_roughness_texture,
+        m.emissive_texture,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|t| !t.is_nil())
+}
+
+/// The textures a prim's PBR faces draw (their materials as drawn, with
+/// their overrides): every material when `allowed` is None (the rule's
+/// context needs them all), else only those it names. A material not
+/// loaded yet is asked for and left out until it comes.
+fn face_pbr_textures(
+    world: &crate::world::World,
+    streamer: &mut crate::scene::meshes::MaterialStreamer,
+    key: ObjKey,
+    allowed: Option<&HashMap<Uuid, Option<String>>>,
+) -> Vec<Uuid> {
+    let Some(o) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) else {
+        return Vec::new();
+    };
+    let overrides = world.gltf_overrides.get(&key);
+    let mut out = Vec::new();
+    for (face, id) in o.extra.render_materials.iter().filter(|(_, id)| !id.is_nil()) {
+        if allowed.is_some_and(|a| !a.get(id).is_some_and(Option::is_some)) {
+            continue;
+        }
+        let status = streamer.resolve(id);
+        if !matches!(status, crate::scene::meshes::MaterialStatus::Loaded(_)) {
+            continue;
+        }
+        let ov = overrides.and_then(|o| o.iter().find(|(f, _)| f == face).map(|(_, ov)| ov));
+        out.extend(pbr_texture_ids(&crate::scene::meshes::render_material(&status, ov)));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -939,46 +1002,4 @@ mod tests {
             assert!(job.start_comment_read(id, timeout, &textures, &mut wanted).is_none());
         }
     }
-}
-
-/// The textures a PBR material draws.
-fn pbr_texture_ids(m: &aurora_assets::material::PbrMaterial) -> impl Iterator<Item = Uuid> + use<> {
-    [
-        m.base_color_texture,
-        m.normal_texture,
-        m.metallic_roughness_texture,
-        m.emissive_texture,
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|t| !t.is_nil())
-}
-
-/// The textures a prim's PBR faces draw (their materials as drawn, with
-/// their overrides): every material when `allowed` is None (the rule's
-/// context needs them all), else only those it names. A material not
-/// loaded yet is asked for and left out until it comes.
-fn face_pbr_textures(
-    world: &crate::world::World,
-    streamer: &mut crate::scene::meshes::MaterialStreamer,
-    key: ObjKey,
-    allowed: Option<&HashMap<Uuid, Option<String>>>,
-) -> Vec<Uuid> {
-    let Some(o) = world.objects.index_of(&key).and_then(|i| world.objects.get(i)) else {
-        return Vec::new();
-    };
-    let overrides = world.gltf_overrides.get(&key);
-    let mut out = Vec::new();
-    for (face, id) in o.extra.render_materials.iter().filter(|(_, id)| !id.is_nil()) {
-        if allowed.is_some_and(|a| !a.get(id).is_some_and(Option::is_some)) {
-            continue;
-        }
-        let status = streamer.resolve(id);
-        if !matches!(status, crate::scene::meshes::MaterialStatus::Loaded(_)) {
-            continue;
-        }
-        let ov = overrides.and_then(|o| o.iter().find(|(f, _)| f == face).map(|(_, ov)| ov));
-        out.extend(pbr_texture_ids(&crate::scene::meshes::render_material(&status, ov)));
-    }
-    out
 }

@@ -115,8 +115,14 @@ pub struct Prim {
 
 /// A skin usable for a file: one inverse bind matrix per joint name.
 pub fn usable_skin(skin: &Option<Arc<SkinInfo>>) -> Option<&Arc<SkinInfo>> {
-    skin.as_ref()
-        .filter(|s| !s.joint_names.is_empty() && s.inverse_bind.len() == s.joint_names.len())
+    let valid = |matrix: &Mat4| matrix.is_finite() && matrix.determinant().abs() > f32::MIN_POSITIVE;
+    skin.as_ref().filter(|s| {
+        !s.joint_names.is_empty()
+            && s.inverse_bind.len() == s.joint_names.len()
+            && s.inverse_bind.iter().all(valid)
+            && valid(&s.bind_shape)
+            && (s.alt_inverse_bind.len() != s.joint_names.len() || s.alt_inverse_bind.iter().all(valid))
+    })
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -133,8 +139,44 @@ impl Model {
 
 /// skipFace: with "Skip transparent", a face fully transparent or bearing
 /// the transparent texture.
-pub fn skip_face(settings: &Settings, te: &TextureFace) -> bool {
-    settings.skip_transparent && (te.color[3] < 0.01 || te.texture == TRANSPARENT_TEXTURE)
+pub fn skip_face(settings: &Settings, te: &TextureFace, pbr: &Option<Arc<Pbr>>) -> bool {
+    if !settings.skip_transparent {
+        return false;
+    }
+    if let Some(pbr) = pbr {
+        let material = &pbr.material;
+        return (material.alpha_mode != aurora_assets::material::AlphaMode::Opaque && material.base_color_factor[3] < 0.01)
+            || material.base_color_texture == Some(TRANSPARENT_TEXTURE);
+    }
+    te.color[3] < 0.01 || te.texture == TRANSPARENT_TEXTURE
+}
+
+/// Clamp and combine a vertex's joint influences. glTF does not allow the
+/// same joint to occur twice with nonzero weights.
+fn vertex_influences(joints: [u8; 4], weights: [f32; 4], last_joint: u8) -> ([u8; 4], [f32; 4]) {
+    let mut out_joints = [0; 4];
+    let mut out_weights = [0.0; 4];
+    let mut used = 0;
+    for (joint, weight) in joints.into_iter().zip(weights) {
+        if !weight.is_finite() || weight <= 0.0 {
+            continue;
+        }
+        let joint = joint.min(last_joint);
+        if let Some(slot) = out_joints[..used].iter().position(|candidate| *candidate == joint) {
+            out_weights[slot] += weight;
+        } else if used < 4 {
+            out_joints[used] = joint;
+            out_weights[used] = weight;
+            used += 1;
+        } else {
+            out_weights[3] += weight;
+        }
+    }
+    if used == 0 {
+        // A vertex without usable weights follows the first joint whole.
+        out_weights[0] = 1.0;
+    }
+    (out_joints, out_weights)
 }
 
 /// Gather `prims` (the first is the root the file is centred on).
@@ -166,7 +208,7 @@ pub fn build(prims: &[SourcePrim], settings: &Settings) -> Model {
         // (face's material, its indices into the prim's lists)
         let mut faces: Vec<(usize, Vec<u32>)> = Vec::new();
         for face in &prim.faces {
-            if skip_face(settings, &face.te) || face.positions.is_empty() {
+            if skip_face(settings, &face.te, &face.pbr) || face.positions.is_empty() {
                 continue;
             }
             let base = out.positions.len() as u32;
@@ -187,11 +229,15 @@ pub fn build(prims: &[SourcePrim], settings: &Settings) -> Model {
                 out.uvs.extend((0..count).map(uv));
             }
             if rigged {
-                // a vertex without weights follows the first joint whole
-                out.joints
-                    .extend((0..count).map(|i| face.joints.get(i).copied().unwrap_or([0; 4]).map(|j| j.min(last_joint))));
-                out.weights
-                    .extend((0..count).map(|i| face.weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0])));
+                for i in 0..count {
+                    let (joints, weights) = vertex_influences(
+                        face.joints.get(i).copied().unwrap_or([0; 4]),
+                        face.weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]),
+                        last_joint,
+                    );
+                    out.joints.push(joints);
+                    out.weights.push(weights);
+                }
             }
             let indices = face
                 .indices
@@ -401,11 +447,35 @@ mod tests {
         let mut stray = prim(Vec3::ZERO, vec![past]);
         stray.skin = Some(skin.clone());
         let model = build(&[stray], &Settings::default());
-        assert_eq!(model.prims[0].joints[0], [0, 1, 1, 1], "clamped to the last joint");
-        assert_eq!(model.prims[0].weights[0], [0.25; 4], "weights kept");
+        assert_eq!(model.prims[0].joints[0], [0, 1, 0, 0], "clamped influences share one joint");
+        assert_eq!(model.prims[0].weights[0], [0.25, 0.75, 0.0, 0.0], "duplicate weights are combined");
         // a skin whose matrices do not match its joints is left out
         rigged.skin = Some(Arc::new(SkinInfo {
             joint_names: vec!["mPelvis".into()],
+            ..Default::default()
+        }));
+        let model = build(&[rigged.clone()], &Settings::default());
+        assert!(model.prims[0].skin.is_none() && model.prims[0].joints.is_empty());
+        // singular and nonfinite inverse-bind matrices are left out too
+        rigged.skin = Some(Arc::new(SkinInfo {
+            joint_names: vec!["mPelvis".into()],
+            inverse_bind: vec![Mat4::ZERO],
+            ..Default::default()
+        }));
+        let model = build(&[rigged.clone()], &Settings::default());
+        assert!(model.prims[0].skin.is_none() && model.prims[0].joints.is_empty());
+        rigged.skin = Some(Arc::new(SkinInfo {
+            joint_names: vec!["mPelvis".into()],
+            inverse_bind: vec![Mat4::from_cols_array(&[f32::NAN; 16])],
+            ..Default::default()
+        }));
+        let model = build(&[rigged.clone()], &Settings::default());
+        assert!(model.prims[0].skin.is_none() && model.prims[0].joints.is_empty());
+        rigged.skin = Some(Arc::new(SkinInfo {
+            joint_names: vec!["mPelvis".into()],
+            inverse_bind: vec![Mat4::IDENTITY],
+            bind_shape: Mat4::ZERO,
+            alt_inverse_bind: vec![Mat4::ZERO],
             ..Default::default()
         }));
         let model = build(&[rigged], &Settings::default());
@@ -415,6 +485,36 @@ mod tests {
                 .skin
                 .is_none()
         );
+    }
+
+    #[test]
+    fn pbr_opacity_controls_transparent_face_filtering() {
+        let settings = Settings {
+            skip_transparent: true,
+            ..Settings::default()
+        };
+        let transparent = TextureFace {
+            color: [1.0, 1.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        assert!(skip_face(&settings, &transparent, &None));
+        let visible_pbr = Arc::new(Pbr {
+            name: "Visible".into(),
+            material: PbrMaterial {
+                base_color_factor: [1.0, 1.0, 1.0, 0.0],
+                ..Default::default()
+            },
+        });
+        assert!(!skip_face(&settings, &transparent, &Some(visible_pbr)));
+        let invisible_pbr = Arc::new(Pbr {
+            name: "Invisible".into(),
+            material: PbrMaterial {
+                base_color_factor: [1.0, 1.0, 1.0, 0.0],
+                alpha_mode: aurora_assets::material::AlphaMode::Blend,
+                ..Default::default()
+            },
+        });
+        assert!(skip_face(&settings, &transparent, &Some(invisible_pbr)));
     }
 
     #[test]
