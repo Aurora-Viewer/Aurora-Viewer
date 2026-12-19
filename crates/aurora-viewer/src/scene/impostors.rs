@@ -124,21 +124,34 @@ impl Ord for OrderedDistance {
     }
 }
 
-/// The avatars drawn in full, by slot (`len` slots): the `max` nearest of
-/// `ranked` (ordered by `rank`: ours, those in view, then the others), and, while Autotune holds
-/// `max` under the user's limit `keep_within`, the avatars of `keep` (set to
-/// always render fully, friends when friends are always shown fully) among
-/// the `keep_within` nearest: Autotune never makes them impostors, as the
-/// Legacy Viewer's Autotune spares them (LLVOAvatar::updateTooSlow). Their
-/// silhouette rules (complexity, RLVa, "never render") still apply after.
+/// The avatars drawn in full, by slot (`len` slots): the first `max` of
+/// `ranked` (ordered by `rank`: ours, those in view, then the others), and,
+/// while Autotune holds `max` under the user's limit `keep_within`, the
+/// avatars of `keep` (set to always render fully, friends when friends are
+/// always shown fully) among the `keep_within` nearest, in view or not:
+/// Autotune never makes them impostors, as the Legacy Viewer's Autotune
+/// spares them (LLVOAvatar::updateTooSlow). Their silhouette rules
+/// (complexity, RLVa, "never render") still apply after.
 pub fn in_full(ranked: &[(f32, usize)], len: usize, max: usize, keep: &HashSet<usize>, keep_within: usize) -> Vec<bool> {
     let max = max.max(1);
     let mut full = vec![false; len];
-    for (rank, (_, i)) in ranked.iter().enumerate().take(keep_within.max(max)) {
-        if (rank < max || keep.contains(i))
-            && let Some(f) = full.get_mut(*i)
-        {
+    for (_, i) in ranked.iter().take(max) {
+        if let Some(f) = full.get_mut(*i) {
             *f = true;
+        }
+    }
+    if keep_within > max && !keep.is_empty() {
+        // (the window Autotune spares stays the nearest by distance, ours
+        // first at -1: `rank`'s view order must not push a kept avatar
+        // behind the camera out of it)
+        let mut nearest: Vec<(f32, usize)> = ranked.to_vec();
+        nearest.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, i) in nearest.iter().take(keep_within) {
+            if keep.contains(i)
+                && let Some(f) = full.get_mut(*i)
+            {
+                *f = true;
+            }
         }
     }
     full
@@ -502,6 +515,46 @@ mod tests {
         let mut all = vec![(5.0, 4), (1.0, 1), (-1.0, 0), (2.0, 2)];
         rank(&mut all, |_| true);
         assert_eq!(all.iter().map(|a| a.1).collect::<Vec<_>>(), vec![0, 1, 2, 4]);
+    }
+
+    #[test]
+    fn a_kept_avatar_behind_the_camera_stays_in_full_among_the_nearest() {
+        // Autotune holds 3 under the user's 8; slot 1 is kept in full,
+        // behind the camera at 4 m, the others in view
+        let mut avatars = vec![
+            (-1.0, 0),
+            (4.0, 1),
+            (1.0, 2),
+            (2.0, 3),
+            (3.0, 4),
+            (5.0, 5),
+            (6.0, 6),
+            (7.0, 7),
+            (8.0, 8),
+            (9.0, 9),
+        ];
+        rank(&mut avatars, |i| i != 1);
+        assert_eq!(avatars.last(), Some(&(4.0, 1)), "behind the camera: last in view order");
+        let keep: HashSet<usize> = [1].into_iter().collect();
+        let full = in_full(&avatars, 10, 3, &keep, 8);
+        // ours, the two nearest in view, and the kept one: among the 8
+        // nearest by distance, wherever the view puts it
+        assert_eq!(full, vec![true, true, true, true, false, false, false, false, false, false]);
+        // beyond the 8 nearest it is not spared
+        let mut far = vec![
+            (-1.0, 0),
+            (9.5, 1),
+            (1.0, 2),
+            (2.0, 3),
+            (3.0, 4),
+            (5.0, 5),
+            (6.0, 6),
+            (7.0, 7),
+            (8.0, 8),
+            (9.0, 9),
+        ];
+        rank(&mut far, |i| i != 1);
+        assert!(!in_full(&far, 10, 3, &keep, 8)[1]);
     }
 
     fn far(idx: usize, silhouette: bool) -> Far {
