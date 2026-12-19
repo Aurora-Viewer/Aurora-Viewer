@@ -196,14 +196,22 @@ fn pan_range(view: (u64, u64), delta_us: i64, bounds: (u64, u64)) -> (u64, u64) 
 /// Tick step (µs) for a span: the smallest round step (1, 2, or 5
 /// times a power of ten) giving at most six ticks across it.
 fn tick_step(span_us: u64) -> u64 {
-    for step in [
-        10_000u64, 20_000, 50_000, 100_000, 200_000, 500_000, 1_000_000, 2_000_000, 5_000_000, 10_000_000, 20_000_000,
-    ] {
-        if span_us / step <= 6 {
-            return step;
+    // 1/2/5 × 10^n from 10 ms up, without a ceiling: a span the
+    // loader accepted can be far wider than any table, and the
+    // tick loop must stay short however wide the view is
+    let mut decade = 10_000u64;
+    loop {
+        for mult in [1u64, 2, 5] {
+            let step = decade.saturating_mul(mult);
+            if span_us / step.max(1) <= 6 {
+                return step;
+            }
+        }
+        decade = decade.saturating_mul(10);
+        if decade == u64::MAX {
+            return u64::MAX;
         }
     }
-    20_000_000
 }
 
 fn name_hash(name: &str) -> u32 {
@@ -291,12 +299,14 @@ fn frame_strip<'a>(cache: &'a Cache, ev: &LaidEvent) -> Option<&'a LaidEvent> {
 }
 
 /// The frame id `ev` steps from: its own on the main lane, its
-/// strip's elsewhere (see [`frame_strip`]).
-fn frame_id_of(cache: &Cache, ev: &LaidEvent) -> u64 {
+/// strip's elsewhere (see [`frame_strip`]); `None` when no main
+/// strip precedes it (a render lookback slice before the first
+/// frame), where stepping by its packet index would be nonsense.
+fn frame_id_of(cache: &Cache, ev: &LaidEvent) -> Option<u64> {
     if ev.lane == 1 {
-        ev.frame
+        Some(ev.frame)
     } else {
-        frame_strip(cache, ev).map_or(ev.frame, |f| f.frame)
+        frame_strip(cache, ev).map(|f| f.frame)
     }
 }
 
@@ -515,7 +525,10 @@ fn build_svg(
             "<text x=\"{x:.1}\" y=\"11\" font-family=\"sans-serif\" font-size=\"9\" fill=\"{}\" text-anchor=\"middle\">{label}</text>\n",
             svg_hex(p.muted)
         ));
-        tick += step;
+        match tick.checked_add(step) {
+            Some(next) => tick = next,
+            None => break,
+        }
     }
     let mut band_y = AXIS_H;
     for (lane_i, &(_, lane_label)) in LANES.iter().enumerate() {
@@ -566,34 +579,50 @@ fn us_at(v: &serde_json::Value) -> Option<u64> {
 
 /// One `X` event of a trace file as a slice, or `None` for an event
 /// the viewer does not draw (metadata, counters, other lanes).
-fn laid_from_json(ev: &serde_json::Value) -> Option<LaidEvent> {
-    if ev.get("ph")?.as_str()? != "X" {
-        return None;
+fn laid_from_json(ev: &serde_json::Value) -> Result<Option<LaidEvent>, String> {
+    let Some(ph) = ev.get("ph").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
+    if ph != "X" {
+        return Ok(None);
     }
-    let lane = ev.get("tid")?.as_u64()? as u32;
-    lane_index(lane)?;
-    let start_us = us_at(ev.get("ts")?)?;
-    let dur_us = us_at(ev.get("dur")?)?;
+    let Some(lane) = ev.get("tid").and_then(|v| v.as_u64()).map(|v| v as u32) else {
+        return Ok(None);
+    };
+    if lane_index(lane).is_none() {
+        return Ok(None);
+    }
+    let Some(start_us) = ev.get("ts").and_then(us_at) else {
+        return Ok(None);
+    };
+    let Some(dur_us) = ev.get("dur").and_then(us_at) else {
+        return Ok(None);
+    };
     if dur_us == 0 {
-        return None;
+        return Ok(None);
     }
     // the time domain the viewer's signed range arithmetic can
-    // hold (pans cast times to i64): an out-of-range event is
-    // dropped here rather than wrapping a viewport later
-    let end_us = start_us.checked_add(dur_us)?;
+    // hold (pans cast times to i64): an out-of-range event fails
+    // the load rather than silently vanishing from the view
+    let end_us = start_us
+        .checked_add(dur_us)
+        .ok_or_else(|| "a trace event time is out of range".to_owned())?;
     if end_us > (i64::MAX as u64) / 2 {
-        return None;
+        return Err("a trace event time is out of range".to_owned());
     }
+    let Some(name) = ev.get("name").and_then(|v| v.as_str()) else {
+        return Ok(None);
+    };
     let args = ev.get("args");
-    Some(LaidEvent {
-        name: ev.get("name")?.as_str()?.to_owned().into(),
+    Ok(Some(LaidEvent {
+        name: name.to_owned().into(),
         lane,
         start_us,
         dur_us,
         frame: args.and_then(|a| a.get("frame")).and_then(us_at).unwrap_or(0),
         args: String::new(),
         off_cpu_ms: args.and_then(|a| a.get("off_cpu_ms")).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
-    })
+    }))
 }
 
 /// The `traceEvents` array, streamed element by element so a long
@@ -613,8 +642,10 @@ impl<'de> Deserialize<'de> for TraceEvents {
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<TraceEvents, A::Error> {
                 let mut events = Vec::new();
                 while let Some(ev) = seq.next_element::<serde_json::Value>()? {
-                    if let Some(laid) = laid_from_json(&ev) {
-                        events.push(laid);
+                    match laid_from_json(&ev) {
+                        Ok(Some(laid)) => events.push(laid),
+                        Ok(None) => {}
+                        Err(message) => return Err(<A::Error as serde::de::Error>::custom(message)),
                     }
                 }
                 Ok(TraceEvents(events))
@@ -993,7 +1024,12 @@ impl ProfileSource for LocalSource<'_> {
     }
 
     fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>) {
-        write_svg_with_dialog(svg, suggested, done);
+        // the dialog stands on its own thread here too: a save
+        // dialog open on the frame thread would freeze the viewer
+        // behind it (the write already ran on one)
+        std::thread::spawn(move || {
+            write_svg_with_dialog(svg, suggested, done);
+        });
     }
 }
 
@@ -1859,6 +1895,12 @@ fn centered_note(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 fn body(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, source: &mut dyn ProfileSource) {
     poll_load(state, ui.ctx());
+    // a load or scan finishing between draws must wake the
+    // window itself: while either is pending, keep repainting at
+    // a poll pace (a paused window schedules nothing otherwise)
+    if state.loading.is_some() || state.files_rx.is_some() {
+        ui.ctx().request_repaint_after(Duration::from_millis(100));
+    }
     if let Some(rx) = state.export_rx.as_ref() {
         match rx.try_recv() {
             Ok(file) => {
@@ -2054,7 +2096,13 @@ fn view_range(state: &ProfileViewerUi, cache: &Cache) -> (u64, u64) {
         state.view.unwrap_or((cache.first_us, cache.last_us))
     };
     let span = range.1.saturating_sub(range.0).max(MIN_SPAN_US);
-    (range.0, range.0.saturating_add(span))
+    if state.follow && state.loaded_name.is_none() {
+        // the end stays pinned to the live edge even when the
+        // recording is shorter than the minimum span
+        (range.1.saturating_sub(span), range.1)
+    } else {
+        (range.0, range.0.saturating_add(span))
+    }
 }
 
 /// The labelled ms of a slice (locale decimal).
@@ -2195,7 +2243,10 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
         };
         painter.text(pos2(x, rect.top() + 2.0), Align2::CENTER_TOP, label, tick_font.clone(), p.muted);
         first_tick = false;
-        tick += step;
+        match tick.checked_add(step) {
+            Some(next) => tick = next,
+            None => break,
+        }
     }
     let lane_font = FontId::proportional(10.0);
     // lane labels are painted every frame, outside the cached
@@ -2548,7 +2599,8 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
             let target = state
                 .picked
                 .and_then(|i| cache.events.get(i))
-                .and_then(|ev| step_frame(cache, frame_id_of(cache, ev), -1));
+                .and_then(|ev| frame_id_of(cache, ev))
+                .and_then(|id| step_frame(cache, id, -1));
             if let Some(idx) = target {
                 state.picked = Some(idx);
                 state.view = Some(frame_view(cache, &cache.events[idx]));
@@ -2559,7 +2611,8 @@ fn draw(ui: &mut egui::Ui, p: &Palette, state: &mut ProfileViewerUi, cache: &Cac
             let target = state
                 .picked
                 .and_then(|i| cache.events.get(i))
-                .and_then(|ev| step_frame(cache, frame_id_of(cache, ev), 1));
+                .and_then(|ev| frame_id_of(cache, ev))
+                .and_then(|id| step_frame(cache, id, 1));
             if let Some(idx) = target {
                 state.picked = Some(idx);
                 state.view = Some(frame_view(cache, &cache.events[idx]));
@@ -3163,8 +3216,11 @@ enum WireFromChild {
     /// viewer falls back to its in-viewer floater instead.
     Failed,
     /// An SVG to save: the dialog belongs in the viewer process,
-    /// so it asks there and writes the file there.
+    /// so it asks there and writes the file there. The id ties
+    /// the completion to this export (exports can settle out of
+    /// order on their own threads).
     Export {
+        id: u64,
         svg: String,
         suggested: String,
     },
@@ -3182,8 +3238,9 @@ enum WireFromParent {
     /// Close the window (its panel was toggled off).
     Close,
     /// An export finished: the file name for the status detail
-    /// (empty when the dialog was cancelled).
+    /// (empty when the dialog was cancelled), for the export `id`.
     ExportDone {
+        id: u64,
         name: String,
     },
     FetchReply {
@@ -3210,7 +3267,7 @@ enum ToMain {
     SetRecording(bool),
     Closed,
     Failed,
-    Export { svg: String, suggested: String },
+    Export { id: u64, svg: String, suggested: String },
 }
 
 fn wire_to_main(msg: WireFromChild) -> ToMain {
@@ -3222,7 +3279,7 @@ fn wire_to_main(msg: WireFromChild) -> ToMain {
         WireFromChild::SetRecording { on } => ToMain::SetRecording(on),
         WireFromChild::Closed => ToMain::Closed,
         WireFromChild::Failed => ToMain::Failed,
-        WireFromChild::Export { svg, suggested } => ToMain::Export { svg, suggested },
+        WireFromChild::Export { id, svg, suggested } => ToMain::Export { id, svg, suggested },
     }
 }
 
@@ -3282,9 +3339,10 @@ struct RemoteSource {
     /// Wire epoch keys to the stable local instants they stand
     /// for (one entry per recording, so this stays tiny).
     epoch_keys: HashMap<String, Instant>,
-    /// Exports awaiting their file name, oldest first.
-    pending_exports: VecDeque<mpsc::Sender<String>>,
-    timed_out: bool,
+    /// Exports awaiting their file name, by id (they can settle
+    /// out of order on the viewer's own threads).
+    pending_exports: VecDeque<(u64, mpsc::Sender<String>)>,
+    next_export_id: u64,
 }
 
 struct FetchReplyData {
@@ -3301,6 +3359,9 @@ struct FetchReplyData {
 struct PendingFetch {
     id: u64,
     span: u64,
+    /// A snapshot fetch (its reply lands in `ready_fetch`); a
+    /// version check's reply instead refreshes the cached state.
+    is_data: bool,
     result: mpsc::Receiver<(mpsc::Receiver<WireFromParent>, FetchReplyData)>,
 }
 
@@ -3340,59 +3401,118 @@ impl RemoteSource {
         write_line(&self.writer, msg);
     }
 
-    /// A synchronous fetch, for the cheap version checks only
-    /// (snapshot fetches run on a thread, see `snapshot`).
-    fn fetch_raw(&mut self, kind: &str, span: u64) -> Option<FetchReplyData> {
+    /// Start a fetch on its own thread (a snapshot, or a version
+    /// check): the thread writes the request, waits for its reply
+    /// on the fetch channel it holds, and hands both back through
+    /// the result channel for `poll_pending` to land. The window
+    /// thread blocks on neither kind.
+    fn spawn_fetch(&mut self, is_data: bool, span: u64) {
+        let Some(fetch_rx) = self.fetch_rx.take() else {
+            return;
+        };
         let id = self.next_id;
         self.next_id += 1;
-        self.send(&WireFromChild::Fetch {
-            id,
-            kind: kind.to_owned(),
-            span,
-        });
-        let rx = self.fetch_rx.as_ref()?;
-        // the viewer answers on its next frame: 150 ms is several
-        // frames of headroom, and past it the cached state stands
-        // in rather than the window waiting on a busy viewer
-        let deadline = Instant::now() + Duration::from_millis(150);
-        loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(remaining) {
-                Ok(WireFromParent::FetchReply {
-                    id: rid,
-                    version_key,
-                    epoch_key,
-                    trace,
-                    trace_on,
-                    ui_perf_ms,
-                }) if rid == id => {
-                    self.timed_out = false;
-                    self.trace_on = trace_on;
-                    self.ui_perf_ms = ui_perf_ms;
-                    return Some(FetchReplyData {
-                        answered: true,
+        let (result_tx, result_rx) = mpsc::channel();
+        let writer = self.writer.clone();
+        let kind = if is_data { "data" } else { "version" };
+        let spawned = std::thread::Builder::new().name("aurora-profile-fetch".into()).spawn(move || {
+            let started = Instant::now();
+            write_line(
+                &writer,
+                &WireFromChild::Fetch {
+                    id,
+                    kind: kind.to_owned(),
+                    span,
+                },
+            );
+            let lease = fetch_rx;
+            let mut found = FetchReplyData {
+                answered: false,
+                version_key: None,
+                epoch_key: None,
+                trace: None,
+                trace_on: false,
+                ui_perf_ms: None,
+            };
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                match lease.recv_timeout(remaining) {
+                    Ok(WireFromParent::FetchReply {
+                        id: rid,
                         version_key,
                         epoch_key,
                         trace,
                         trace_on,
                         ui_perf_ms,
-                    });
+                    }) if rid == id => {
+                        found = FetchReplyData {
+                            answered: true,
+                            version_key,
+                            epoch_key,
+                            trace,
+                            trace_on,
+                            ui_perf_ms,
+                        };
+                        break;
+                    }
+                    Ok(_) => {}
+                    Err(_) => break,
                 }
-                Ok(WireFromParent::FetchReply { .. }) => {
-                    // a stale reply (its fetch already timed out): drop it
-                }
-                Ok(msg) => self.stash.push_back(msg),
-                Err(_) => break,
             }
-            if remaining.is_zero() {
-                break;
+            let took = started.elapsed();
+            if is_data && took.as_millis() > 50 {
+                log::warn!("profile viewer: a snapshot fetch took {} ms", took.as_millis());
+            }
+            let _ = result_tx.send((lease, found));
+        });
+        match spawned {
+            Ok(_) => {
+                self.pending_fetch = Some(PendingFetch {
+                    id,
+                    span,
+                    is_data,
+                    result: result_rx,
+                });
+            }
+            Err(e) => {
+                // the receiver went with the unspawned thread:
+                // fetches stay quiet (the window still opens)
+                log::warn!("profile viewer: a fetch did not start ({e})");
             }
         }
-        if !self.timed_out {
-            self.timed_out = true;
-            log::warn!("profile viewer: the viewer did not answer a version check in time");
+    }
+
+    /// Refresh the cached version and recording state in the
+    /// background, at most four times a second and never while
+    /// another fetch is in flight: `live_version` and `trace_on`
+    /// draw from the cache this maintains, so neither ever waits
+    /// on the viewer.
+    fn refresh_version(&mut self) {
+        self.poll_pending();
+        if self.pending_fetch.is_some() || self.ready_fetch.is_some() {
+            return;
         }
-        None
+        if self.trace_checked_at.is_some_and(|t| t.elapsed() < Duration::from_millis(250)) {
+            return;
+        }
+        self.trace_checked_at = Some(Instant::now());
+        self.spawn_fetch(false, 0);
+    }
+
+    /// Land a version reply in the cached state.
+    fn apply_version_reply(&mut self, reply: FetchReplyData) {
+        if !reply.answered {
+            return;
+        }
+        self.trace_on = reply.trace_on;
+        self.ui_perf_ms = reply.ui_perf_ms;
+        if let Some(key) = &reply.version_key {
+            self.version = Some(self.synthetic_version(key));
+        }
     }
 
     /// Land a finished snapshot fetch in `ready_fetch`, if one is.
@@ -3404,7 +3524,11 @@ impl RemoteSource {
             Ok((fetch_rx, reply)) => {
                 let pending = self.pending_fetch.take().expect("checked above");
                 self.fetch_rx = Some(fetch_rx);
-                self.ready_fetch = Some((pending.id, pending.span, reply));
+                if pending.is_data {
+                    self.ready_fetch = Some((pending.id, pending.span, reply));
+                } else {
+                    self.apply_version_reply(reply);
+                }
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
@@ -3422,7 +3546,6 @@ impl RemoteSource {
         if !reply.answered {
             return None;
         }
-        self.timed_out = false;
         self.trace_on = reply.trace_on;
         self.ui_perf_ms = reply.ui_perf_ms;
         let key = reply.version_key?;
@@ -3492,16 +3615,15 @@ impl RemoteSource {
     /// An export finished in the viewer process: forward its file
     /// name (an empty one is a cancelled dialog, reported as
     /// nothing).
-    fn forward_export(&mut self, name: String) {
-        // completions land oldest first (the viewer answers in
-        // order), each matched to its own export, not the latest
-        let done = self.pending_exports.pop_front();
+    fn forward_export(&mut self, id: u64, name: String) {
+        let Some(pos) = self.pending_exports.iter().position(|(pending, _)| *pending == id) else {
+            return;
+        };
+        let (_, done) = self.pending_exports.remove(pos).expect("position checked above");
         if name.is_empty() {
             return;
         }
-        if let Some(tx) = done {
-            let _ = tx.send(name);
-        }
+        let _ = done.send(name);
     }
 }
 
@@ -3510,33 +3632,15 @@ impl ProfileSource for RemoteSource {
         // the cache starts cold (the window opens before any
         // fetch), and a fetch only happens once the body believes
         // recording is on — so confirm with the viewer here,
-        // paced, or the window would wait on a recording it
-        // never asks about
-        let interval = if self.trace_on { 1000 } else { 250 };
-        if self.trace_checked_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(interval)) {
-            self.trace_checked_at = Some(Instant::now());
-            let _ = self.fetch_raw("version", 0);
-        }
+        // paced, in the background (see `refresh_version`), or the
+        // window would wait on a recording it never asks about
+        self.refresh_version();
         self.trace_on
     }
 
     fn live_version(&mut self) -> Option<LiveVersion> {
-        // while a snapshot fetch is in flight its thread holds
-        // the reply channel; the cached version stands in
-        if self.pending_fetch.is_some() {
-            self.poll_pending();
-            return self.version;
-        }
-        match self.fetch_raw("version", 0) {
-            Some(reply) => {
-                let version = reply.version_key.as_ref().map(|key| self.synthetic_version(key));
-                if version.is_some() {
-                    self.version = version;
-                }
-                version
-            }
-            None => self.version,
-        }
+        self.refresh_version();
+        self.version
     }
 
     fn snapshot(&mut self, span_us: u64) -> Option<(LiveVersion, Snapshot)> {
@@ -3552,81 +3656,8 @@ impl ProfileSource for RemoteSource {
         if self.pending_fetch.is_some() {
             return None;
         }
-        let fetch_rx = self.fetch_rx.take()?;
-        let id = self.next_id;
-        self.next_id += 1;
-        let (result_tx, result_rx) = mpsc::channel();
-        let writer = self.writer.clone();
-        let spawned = std::thread::Builder::new().name("aurora-profile-fetch".into()).spawn(move || {
-            let started = Instant::now();
-            write_line(
-                &writer,
-                &WireFromChild::Fetch {
-                    id,
-                    kind: "data".to_owned(),
-                    span: span_us,
-                },
-            );
-            let lease = fetch_rx;
-            let mut found = FetchReplyData {
-                answered: false,
-                version_key: None,
-                epoch_key: None,
-                trace: None,
-                trace_on: false,
-                ui_perf_ms: None,
-            };
-            let deadline = Instant::now() + Duration::from_secs(1);
-            loop {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                match lease.recv_timeout(remaining) {
-                    Ok(WireFromParent::FetchReply {
-                        id: rid,
-                        version_key,
-                        epoch_key,
-                        trace,
-                        trace_on,
-                        ui_perf_ms,
-                    }) if rid == id => {
-                        found = FetchReplyData {
-                            answered: true,
-                            version_key,
-                            epoch_key,
-                            trace,
-                            trace_on,
-                            ui_perf_ms,
-                        };
-                        break;
-                    }
-                    Ok(_) => {}
-                    Err(_) => break,
-                }
-            }
-            let took = started.elapsed();
-            if took.as_millis() > 50 {
-                log::warn!("profile viewer: a snapshot fetch took {} ms", took.as_millis());
-            }
-            let _ = result_tx.send((lease, found));
-        });
-        match spawned {
-            Ok(_) => {
-                self.pending_fetch = Some(PendingFetch {
-                    id,
-                    span: span_us,
-                    result: result_rx,
-                });
-                None
-            }
-            Err(e) => {
-                // the receiver went with the unspawned thread:
-                // snapshots stay quiet (the window still opens)
-                log::warn!("profile viewer: a snapshot fetch did not start ({e})");
-                None
-            }
-        }
+        self.spawn_fetch(true, span_us);
+        None
     }
 
     fn poll_fetch(&mut self) -> bool {
@@ -3646,8 +3677,10 @@ impl ProfileSource for RemoteSource {
     }
 
     fn export_svg(&mut self, svg: String, suggested: String, done: mpsc::Sender<String>) {
-        self.pending_exports.push_back(done);
-        self.send(&WireFromChild::Export { svg, suggested });
+        let id = self.next_export_id;
+        self.next_export_id += 1;
+        self.pending_exports.push_back((id, done));
+        self.send(&WireFromChild::Export { id, svg, suggested });
     }
 }
 
@@ -3709,7 +3742,10 @@ fn theme_config_key(palette: &Palette, font: &str, font_scale: f32, language: &s
 #[derive(Default)]
 pub struct ProfileHost {
     child: Option<Child>,
-    writer: Option<PipeWriter>,
+    /// The pipe's writer queue: a dedicated thread owns the pipe
+    /// itself, so no write ever blocks this (frame) thread behind
+    /// a slow child or a snapshot flush in progress.
+    writer: Option<mpsc::SyncSender<WireFromParent>>,
     to_main_rx: Option<mpsc::Receiver<ToMain>>,
     reader: Option<std::thread::JoinHandle<()>>,
     lay_tx: Option<mpsc::Sender<LayJob>>,
@@ -3726,6 +3762,47 @@ impl Drop for ProfileHost {
     }
 }
 
+/// Reap a child that setup failed on, where it stands: it has
+/// only just started, so killing it and waiting does not linger.
+fn reap_now(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Reap a child on a background thread, giving a polite Close its
+/// moment (to save the window geometry) before killing and
+/// waiting — no husk of a process is left behind, and nothing
+/// waits on the frame thread. If the reaper thread itself cannot
+/// start, the kill-and-wait happens here instead (prompt after a
+/// kill) rather than dropping the handle unwaited.
+fn reap_soon(child: Child) {
+    let shared = Arc::new(Mutex::new(child));
+    let in_thread = shared.clone();
+    let spawned = std::thread::Builder::new().name("aurora-profile-reap".into()).spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(1);
+        loop {
+            let mut guard = in_thread.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) if Instant::now() < deadline => {
+                    drop(guard);
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => {
+                    let _ = guard.kill();
+                    let _ = guard.wait();
+                    break;
+                }
+            }
+        }
+    });
+    if spawned.is_err() {
+        let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = guard.kill();
+        let _ = guard.wait();
+    }
+}
+
 impl ProfileHost {
     fn cleanup_running(&mut self) {
         // dropping the lay sender ends the lay thread; the child
@@ -3734,21 +3811,8 @@ impl ProfileHost {
         // waiting so no husk of a process is left behind), and
         // the reader thread ends at the pipe's EOF
         self.lay_tx = None;
-        if let Some(mut child) = self.child.take() {
-            let _ = std::thread::Builder::new().name("aurora-profile-reap".into()).spawn(move || {
-                let deadline = Instant::now() + Duration::from_secs(1);
-                loop {
-                    match child.try_wait() {
-                        Ok(Some(_)) => break,
-                        Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-                        _ => {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            break;
-                        }
-                    }
-                }
-            });
+        if let Some(child) = self.child.take() {
+            reap_soon(child);
         }
         self.writer = None;
         self.to_main_rx = None;
@@ -3762,7 +3826,7 @@ impl ProfileHost {
     pub fn stop_if_running(&mut self) {
         if self.child.is_some() {
             if let Some(writer) = &self.writer {
-                write_line(writer, &WireFromParent::Close);
+                let _ = writer.send(WireFromParent::Close);
             }
             self.cleanup_running();
         }
@@ -3771,7 +3835,7 @@ impl ProfileHost {
     /// Raise the window (P8 pressed while it is already open).
     pub fn focus(&mut self) {
         if let Some(writer) = &self.writer {
-            write_line(writer, &WireFromParent::Focus);
+            let _ = writer.send(WireFromParent::Focus);
         }
     }
 
@@ -3799,11 +3863,27 @@ impl ProfileHost {
             }
         };
         let (Some(child_stdin), Some(child_stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = child.kill();
+            reap_now(child);
             self.failed = true;
             return false;
         };
-        let writer: PipeWriter = Arc::new(Mutex::new(BufWriter::new(Box::new(child_stdin) as Box<dyn Write + Send>)));
+        // the pipe's only writer: every send (frame thread, lay
+        // thread, export forwarder) queues here, and this thread
+        // alone writes and flushes — a slow child stalls it, never
+        // the frame thread behind a snapshot flush. Bounded, so a
+        // dead child cannot accumulate snapshots in memory.
+        let (writer_tx, writer_rx) = mpsc::sync_channel::<WireFromParent>(64);
+        let writer_thread = std::thread::Builder::new().name("aurora-profile-writer".into()).spawn(move || {
+            let mut out = BufWriter::new(Box::new(child_stdin) as Box<dyn Write + Send>);
+            while let Ok(msg) = writer_rx.recv() {
+                let Ok(line) = serde_json::to_string(&msg) else {
+                    continue;
+                };
+                if out.write_all(line.as_bytes()).is_err() || out.write_all(b"\n").is_err() || out.flush().is_err() {
+                    break;
+                }
+            }
+        });
         let (to_main_tx, to_main_rx) = mpsc::channel::<ToMain>();
         let reader_tx = to_main_tx.clone();
         let reader = std::thread::Builder::new().name("aurora-profile-wire".into()).spawn(move || {
@@ -3823,27 +3903,24 @@ impl ProfileHost {
             }
         });
         let (lay_tx, lay_rx) = mpsc::channel::<LayJob>();
-        let lay_writer = writer.clone();
+        let lay_writer = writer_tx.clone();
         let lay = std::thread::Builder::new().name("aurora-profile-lay-host".into()).spawn(move || {
             while let Ok(job) = lay_rx.recv() {
                 let trace = job.data.lay();
-                write_line(
-                    &lay_writer,
-                    &WireFromParent::FetchReply {
-                        id: job.id,
-                        version_key: job.version_key,
-                        epoch_key: job.epoch_key,
-                        trace: Some(wire_trace(&trace)),
-                        trace_on: job.trace_on,
-                        ui_perf_ms: job.ui_perf_ms,
-                    },
-                );
+                let _ = lay_writer.send(WireFromParent::FetchReply {
+                    id: job.id,
+                    version_key: job.version_key,
+                    epoch_key: job.epoch_key,
+                    trace: Some(wire_trace(&trace)),
+                    trace_on: job.trace_on,
+                    ui_perf_ms: job.ui_perf_ms,
+                });
             }
         });
-        match (reader, lay) {
-            (Ok(reader), Ok(_lay)) => {
+        match (reader, lay, writer_thread) {
+            (Ok(reader), Ok(_lay), Ok(_writer_thread)) => {
                 self.child = Some(child);
-                self.writer = Some(writer);
+                self.writer = Some(writer_tx);
                 self.to_main_rx = Some(to_main_rx);
                 self.reader = Some(reader);
                 self.lay_tx = Some(lay_tx);
@@ -3852,7 +3929,7 @@ impl ProfileHost {
             }
             _ => {
                 log::warn!("profile viewer: its window threads did not start; using the in-viewer window");
-                let _ = child.kill();
+                reap_now(child);
                 self.failed = true;
                 false
             }
@@ -3881,19 +3958,16 @@ impl ProfileHost {
         if key != self.sent_key
             && let Some(writer) = &self.writer
         {
-            write_line(
-                writer,
-                &WireFromParent::Theme {
-                    config: Box::new(ThemeConfigWire {
-                        theme: theme.clone(),
-                        palette: WirePalette::from_palette(palette),
-                        font: font.to_owned(),
-                        font_scale,
-                        language: aurora_i18n::language().to_owned(),
-                        icons_dir: icons_dir.map(Path::to_path_buf),
-                    }),
-                },
-            );
+            let _ = writer.send(WireFromParent::Theme {
+                config: Box::new(ThemeConfigWire {
+                    theme: theme.clone(),
+                    palette: WirePalette::from_palette(palette),
+                    font: font.to_owned(),
+                    font_scale,
+                    language: aurora_i18n::language().to_owned(),
+                    icons_dir: icons_dir.map(Path::to_path_buf),
+                }),
+            });
             self.sent_key = key;
         }
         // drain everything the window sent, answering a fetch with
@@ -3914,17 +3988,14 @@ impl ProfileHost {
                     match data_span {
                         None => {
                             if let Some(writer) = &self.writer {
-                                write_line(
-                                    writer,
-                                    &WireFromParent::FetchReply {
-                                        id,
-                                        version_key: reply_version,
-                                        epoch_key: reply_epoch,
-                                        trace: None,
-                                        trace_on: state.0,
-                                        ui_perf_ms: state.1,
-                                    },
-                                );
+                                let _ = writer.send(WireFromParent::FetchReply {
+                                    id,
+                                    version_key: reply_version,
+                                    epoch_key: reply_epoch,
+                                    trace: None,
+                                    trace_on: state.0,
+                                    ui_perf_ms: state.1,
+                                });
                             }
                         }
                         Some(span) => match profile.live_data(span) {
@@ -3942,40 +4013,34 @@ impl ProfileHost {
                                     log::warn!("profile viewer: its lay thread stopped; snapshots will wait");
                                     self.lay_tx = None;
                                     if let Some(writer) = &self.writer {
-                                        write_line(
-                                            writer,
-                                            &WireFromParent::FetchReply {
-                                                id,
-                                                version_key: reply_version,
-                                                epoch_key: reply_epoch,
-                                                trace: None,
-                                                trace_on: state.0,
-                                                ui_perf_ms: state.1,
-                                            },
-                                        );
-                                    }
-                                }
-                            }
-                            None => {
-                                if let Some(writer) = &self.writer {
-                                    write_line(
-                                        writer,
-                                        &WireFromParent::FetchReply {
+                                        let _ = writer.send(WireFromParent::FetchReply {
                                             id,
                                             version_key: reply_version,
                                             epoch_key: reply_epoch,
                                             trace: None,
                                             trace_on: state.0,
                                             ui_perf_ms: state.1,
-                                        },
-                                    );
+                                        });
+                                    }
+                                }
+                            }
+                            None => {
+                                if let Some(writer) = &self.writer {
+                                    let _ = writer.send(WireFromParent::FetchReply {
+                                        id,
+                                        version_key: reply_version,
+                                        epoch_key: reply_epoch,
+                                        trace: None,
+                                        trace_on: state.0,
+                                        ui_perf_ms: state.1,
+                                    });
                                 }
                             }
                         },
                     }
                 }
                 ToMain::SetRecording(on) => profile.set_trace(on),
-                ToMain::Export { svg, suggested } => {
+                ToMain::Export { id, svg, suggested } => {
                     // the dialog and its write run on their own
                     // thread, never on this frame thread: a save
                     // dialog standing open must not freeze the
@@ -3989,7 +4054,7 @@ impl ProfileHost {
                     if let Some(writer) = self.writer.clone() {
                         std::thread::spawn(move || {
                             let name = done_rx.recv().unwrap_or_default();
-                            write_line(&writer, &WireFromParent::ExportDone { name });
+                            let _ = writer.send(WireFromParent::ExportDone { id, name });
                         });
                     }
                 }
@@ -4140,6 +4205,10 @@ struct ProfileWindowApp {
     next_repaint: Option<Instant>,
     frames: u32,
     closed_sent: bool,
+    /// The close was deliberate (the window's X, or the viewer's
+    /// Close order): an unannounced loop exit instead reports
+    /// `Failed`, so the viewer falls back to its floater.
+    deliberate_close: bool,
 }
 
 impl ProfileWindowApp {
@@ -4191,8 +4260,11 @@ impl ProfileWindowApp {
                         window.focus_window();
                     }
                 }
-                WireFromParent::Close => exit = true,
-                WireFromParent::ExportDone { name } => self.source.forward_export(name),
+                WireFromParent::Close => {
+                    self.deliberate_close = true;
+                    exit = true;
+                }
+                WireFromParent::ExportDone { id, name } => self.source.forward_export(id, name),
                 WireFromParent::FetchReply { .. } => {}
             }
         }
@@ -4477,6 +4549,7 @@ impl ApplicationHandler for ProfileWindowApp {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         if matches!(event, WindowEvent::CloseRequested) {
+            self.deliberate_close = true;
             self.send_closed();
             event_loop.exit();
             return;
@@ -4514,7 +4587,14 @@ impl ApplicationHandler for ProfileWindowApp {
         self.input = None;
         self.surface = None;
         self.window = None;
-        self.send_closed();
+        // an exit nobody asked for (a failed loop, say) reports
+        // Failed, not Closed: the viewer falls back to its floater
+        // instead of taking the panel down with the window
+        if self.deliberate_close {
+            self.send_closed();
+        } else {
+            self.send_failed();
+        }
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
@@ -4588,7 +4668,7 @@ pub fn run_child() {
         version_base: Instant::now(),
         epoch_keys: HashMap::new(),
         pending_exports: VecDeque::new(),
-        timed_out: false,
+        next_export_id: 0,
     };
     let Some(cfg) = source.wait_theme() else {
         log::warn!("profile viewer: no theme arrived for its window; staying closed");
@@ -4631,6 +4711,7 @@ pub fn run_child() {
         last_frame: Instant::now(),
         next_repaint: Some(Instant::now()),
         frames: 0,
+        deliberate_close: false,
         closed_sent: false,
     };
     if let Err(error) = event_loop.run_app(&mut app) {
@@ -4902,7 +4983,7 @@ mod tests {
             version_base: Instant::now(),
             epoch_keys: HashMap::new(),
             pending_exports: VecDeque::new(),
-            timed_out: false,
+            next_export_id: 0,
         };
         assert!(source.trace_on());
         assert_eq!(source.live_version(), None);
@@ -4912,12 +4993,15 @@ mod tests {
         let (done_tx, done_rx) = mpsc::channel::<String>();
         source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx);
         assert_eq!(source.pending_exports.len(), 1);
-        source.forward_export("done.svg".to_owned());
+        let first_id = source.pending_exports[0].0;
+        source.forward_export(first_id, "done.svg".to_owned());
         assert_eq!(done_rx.try_recv(), Ok("done.svg".to_owned()));
         // a cancelled dialog (an empty name) reports nothing
         let (done_tx, _done_rx) = mpsc::channel::<String>();
         source.export_svg("<svg/>".to_owned(), "x.svg".to_owned(), done_tx);
-        source.forward_export(String::new());
+        let second_id = source.pending_exports[0].0;
+        assert_ne!(second_id, first_id);
+        source.forward_export(second_id, String::new());
         assert!(source.pending_exports.is_empty());
         // synthetic versions: the same key, the same version; a new
         // key, a new version
