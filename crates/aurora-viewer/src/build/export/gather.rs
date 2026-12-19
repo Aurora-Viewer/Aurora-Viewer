@@ -29,10 +29,10 @@ use crate::scene::Scene;
 use crate::scene::jobs::SculptMap;
 use crate::scene::meshes::MeshView;
 use crate::world::World;
-use crate::world::objects::ObjKey;
+use crate::world::objects::{ObjKey, Object};
 use aurora_net::build::ObjectProps;
 use aurora_prim::params::VolumeParams;
-use aurora_prim::te::TextureFace;
+use aurora_prim::te::{TextureEntry, TextureFace};
 use glam::{Quat, Vec3};
 use std::sync::Arc;
 use std::time::Instant;
@@ -144,6 +144,31 @@ pub struct Selection {
     pub object: Uuid,
     pub sculpt: Option<aurora_prim::params::SculptParams>,
     pub uploaded: Option<Arc<SculptMap>>,
+    te: Option<Arc<TextureEntry>>,
+    face_count: usize,
+}
+
+impl Selection {
+    pub fn new(o: &Object, uploaded: Option<Arc<SculptMap>>) -> Self {
+        let face_count = match o.volume.sculpt {
+            Some(s) if s.is_mesh() => aurora_prim::te::MAX_TES,
+            _ => aurora_prim::volume::num_faces(&o.volume).max(1),
+        };
+        Self {
+            key: o.key,
+            object: o.full_id,
+            sculpt: o.volume.sculpt,
+            uploaded,
+            te: o.te.clone(),
+            face_count,
+        }
+    }
+
+    /// The file list and the model must see the same texture entries even
+    /// if an object update arrives while we wait for geometry.
+    pub fn faces(&self) -> impl Iterator<Item = &TextureFace> {
+        self.te.iter().flat_map(|te| (0..self.face_count).map(move |i| te.face(i)))
+    }
 }
 
 /// The highest detail of a prim's geometry, copied from the scene, or what
@@ -177,16 +202,11 @@ pub fn input(world: &World, scene: &mut Scene, selected: &Selection, now: Instan
         }
         None => Geometry::Volume(volume),
     };
-    let te = o.te.clone();
-    let count = match &geometry {
-        Geometry::Mesh(_) => aurora_prim::te::MAX_TES,
-        _ => aurora_prim::volume::num_faces(&volume).max(1),
-    };
     Ok(PrimInput {
         position,
         rotation,
         scale: o.scale,
-        faces: (0..count).map(|i| te.as_ref().map(|te| *te.face(i)).unwrap_or_default()).collect(),
+        faces: selected.faces().copied().collect(),
         geometry,
     })
 }
@@ -243,19 +263,59 @@ fn volume_faces(mesh: aurora_prim::VolumeMesh, te: &dyn Fn(usize) -> TextureFace
         .collect()
 }
 
-#[test]
-fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
+#[cfg(test)]
+fn lamp_root() -> (World, Scene, usize) {
     use crate::demo::object_export as lamp;
-    use crate::scene::{avatar::AvatarLibrary, jobs::AlphaKind, textures::texture_result};
-    use aurora_prim::params::{LL_SCULPT_TYPE_PLANE, SculptParams};
+    use crate::scene::avatar::AvatarLibrary;
 
     let mut world = World::new(Arc::new(AvatarLibrary::load()));
     world.main_region = Some(crate::demo::HANDLE);
     for event in lamp::events(Vec3::ZERO) {
         world.apply(event);
     }
-    let mut scene = Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+    let scene = Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
     let idx = world.objects.index_of_uuid(&lamp::id(lamp::ROOT)).unwrap();
+    (world, scene, idx)
+}
+
+#[test]
+fn a_face_changed_after_verification_keeps_its_checked_texture_and_parameters() {
+    let (mut world, mut scene, idx) = lamp_root();
+    let prim = world.objects.get_mut(idx).unwrap();
+    let selected = Selection::new(prim, None);
+    let checked: Vec<_> = selected.faces().copied().collect();
+    assert_eq!(checked.len(), 6);
+    let live = &mut Arc::make_mut(prim.te.as_mut().unwrap()).faces[0];
+    live.texture = Uuid::new_v4();
+    live.scale_s = 0.25;
+    live.color = [0.5; 4];
+    assert_ne!(checked[0].texture, live.texture);
+
+    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    assert_eq!(gathered.faces, checked);
+    let exported = generate(gathered);
+    assert_eq!(exported.faces[0].te, checked[0]);
+}
+
+#[test]
+fn a_face_arriving_after_verification_cannot_supply_a_new_texture() {
+    let (mut world, mut scene, idx) = lamp_root();
+    let prim = world.objects.get_mut(idx).unwrap();
+    let live = prim.te.take().unwrap();
+    let selected = Selection::new(prim, None);
+    assert!(selected.faces().next().is_none());
+    prim.te = Some(live);
+
+    let gathered = input(&world, &mut scene, &selected, Instant::now()).unwrap();
+    assert_eq!(generate(gathered).faces[0].te, TextureFace::default());
+}
+
+#[test]
+fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
+    use crate::scene::{jobs::AlphaKind, textures::texture_result};
+    use aurora_prim::params::{LL_SCULPT_TYPE_PLANE, SculptParams};
+
+    let (mut world, mut scene, idx) = lamp_root();
     let prim = world.objects.get_mut(idx).unwrap();
     let map = SculptParams {
         texture: Uuid::from_u128(17),
@@ -271,12 +331,7 @@ fn sculpt_input_uses_the_checked_pixels_and_rejects_a_changed_map() {
         })
     };
     let checked = pixels(42);
-    let selected = Selection {
-        key: prim.key,
-        object: prim.full_id,
-        sculpt: prim.volume.sculpt,
-        uploaded: Some(checked.clone()),
-    };
+    let selected = Selection::new(prim, Some(checked.clone()));
 
     // The renderer holds different pixels for the same asset.
     scene.textures.test_used(map.texture, 1, Some(0));

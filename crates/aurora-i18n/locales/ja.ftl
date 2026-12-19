@@ -16077,6 +16077,7 @@ object-export-writing = ファイルを書き込んでいます…
 object-export-saving-textures = テクスチャを保存しています（残り{ $count }枚）
 object-export-success = { $object }を{ $file }に正常に保存しました。
 object-export-failure = { $object }から{ $file }へのエクスポートに失敗しました。
+object-export-shapes-missing = { $count }個のプリムをエクスポートできませんでした。
 object-export-textures-missing = { $count }枚のテクスチャを保存できませんでした。
 particle-editor-title = パーティクルエディタ
 particle-editor-menu-tip = パーティクルを調整するには、自分が所有するオブジェクトを選択してください。

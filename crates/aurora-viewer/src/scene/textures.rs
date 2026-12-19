@@ -63,7 +63,8 @@ pub(crate) const FETCH_KIND_EXPORT: u64 = 8 << 60;
 /// original to a resident prefix or change the displayed texture on failure.
 #[derive(Default)]
 pub(crate) struct ExportOriginals {
-    pending: HashMap<u64, crossbeam_channel::Sender<Vec<u8>>>,
+    /// An abandoned transfer keeps its slot but loses its recipient.
+    pending: HashMap<u64, Option<crossbeam_channel::Sender<Vec<u8>>>>,
 }
 
 impl ExportOriginals {
@@ -75,11 +76,12 @@ impl ExportOriginals {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let key = FETCH_KIND_EXPORT | NEXT.fetch_add(1, AtomicOrdering::Relaxed);
         let (tx, rx) = crossbeam_channel::bounded(1);
-        self.pending.insert(key, tx);
+        self.pending.insert(key, Some(tx));
         let request = FetchRequest {
             key,
             url: asset_url(base, "texture_id", &id),
-            range: Some(next_range(0, usize::MAX)),
+            // An open-ended range can return a prefix with an unknown total.
+            range: None,
             priority: fetch_priority::texture(0.0, true),
             lane: Lane::Bulk,
             accept: "image/x-j2c",
@@ -87,23 +89,23 @@ impl ExportOriginals {
         Some((request, rx))
     }
 
-    /// Dropped preview reads must not occupy all the slots at Save. A
-    /// transfer already on the wire may still finish under its old key.
+    /// Queued requests get a cancellation reply. Transfers already on the
+    /// wire run to completion, possibly after retries. Count both until
+    /// on_fetch receives the final result, even after the window closes.
     pub(crate) fn cancel_unused(&mut self, needed: impl Fn(u64) -> bool, mut cancel: impl FnMut(u64)) {
-        self.pending.retain(|&key, _| {
-            let keep = needed(key);
-            if !keep {
+        for (&key, recipient) in &mut self.pending {
+            if recipient.is_some() && !needed(key) {
+                *recipient = None;
                 cancel(key);
             }
-            keep
-        });
+        }
     }
 
     pub(super) fn on_fetch(&mut self, r: FetchResult) {
-        if let Some(tx) = self.pending.remove(&r.key)
+        if let Some(Some(tx)) = self.pending.remove(&r.key)
             && r.complete
             && r.offset == 0
-            && matches!(r.status, 200 | 206)
+            && r.status == 200
             && !r.cancelled
             && let Ok(data) = r.data
             && !data.is_empty()
@@ -8844,13 +8846,13 @@ mod tests {
     }
 
     #[test]
-    fn abandoned_preview_requests_release_the_slots_for_save() {
+    fn abandoned_preview_requests_keep_their_slots_until_the_fetcher_replies() {
         let mut originals = ExportOriginals::default();
         let base = "https://example.invalid/";
         let id = Uuid::new_v4();
-        let (stale, _) = originals.request(base, id).unwrap();
+        let (stale, abandoned) = originals.request(base, id).unwrap();
         let (live, rx) = originals.request(base, id).unwrap();
-        let (more, _) = originals.request(base, id).unwrap();
+        let (queued, _) = originals.request(base, id).unwrap();
         let mut cancelled = HashSet::new();
         originals.cancel_unused(
             |key| key == live.key,
@@ -8858,9 +8860,21 @@ mod tests {
                 cancelled.insert(key);
             },
         );
-        assert_eq!(cancelled, HashSet::from([stale.key, more.key]));
+        assert_eq!(cancelled, HashSet::from([stale.key, queued.key]));
+        originals.cancel_unused(|key| key == live.key, |_| panic!("already cancelled"));
+        assert_eq!(abandoned.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        assert!(originals.request(base, id).is_none());
+        originals.on_fetch(FetchResult {
+            key: queued.key,
+            status: 0,
+            offset: 0,
+            complete: false,
+            data: Err("cancelled".into()),
+            cancelled: true,
+        });
         let (save, result) = originals.request(base, id).unwrap();
         assert_ne!(save.key, stale.key);
+        assert!(originals.request(base, id).is_none());
         originals.on_fetch(FetchResult {
             key: stale.key,
             status: 200,
@@ -8870,17 +8884,44 @@ mod tests {
             cancelled: false,
         });
         assert!(rx.is_empty() && result.is_empty());
-        assert_eq!(originals.pending.len(), 2);
+        assert!(originals.request(base, id).is_some());
+        assert!(originals.request(base, id).is_none());
+    }
+
+    #[test]
+    fn logout_drops_every_export_recipient_and_late_data_cannot_reach_the_next_login() {
+        let mut originals = ExportOriginals::default();
+        let base = "https://example.invalid/";
+        let id = Uuid::new_v4();
+        let (old, dropped) = originals.request(base, id).unwrap();
+        let mut cancelled = Vec::new();
+        originals.cancel_unused(|_| false, |key| cancelled.push(key));
+        assert_eq!(cancelled, [old.key]);
+        assert_eq!(dropped.try_recv(), Err(crossbeam_channel::TryRecvError::Disconnected));
+        let (new, reply) = originals.request(base, id).unwrap();
+        let answer = |key, value| FetchResult {
+            key,
+            status: 200,
+            offset: 0,
+            complete: true,
+            data: Ok(vec![value]),
+            cancelled: false,
+        };
+        originals.on_fetch(answer(old.key, 1));
+        assert!(reply.is_empty());
+        originals.on_fetch(answer(new.key, 2));
+        assert_eq!(reply.try_recv().unwrap(), vec![2]);
+        assert!(originals.pending.is_empty());
     }
 
     #[test]
     fn export_originals_are_bounded_complete_and_routed_to_their_own_request() {
         let id = Uuid::new_v4();
         let base = "https://example.invalid/";
-        for (status, offset, complete) in [(206, 12, true), (206, 0, false), (416, 0, true)] {
+        for (status, offset, complete) in [(206, 0, true), (200, 12, true), (200, 0, false), (416, 0, true)] {
             let mut originals = ExportOriginals::default();
             let (request, rx) = originals.request(base, id).unwrap();
-            assert_eq!(request.range, Some(ByteRange { start: 0, end: None }));
+            assert_eq!(request.range, None);
             assert_eq!(request.accept, "image/x-j2c");
             let answer = FetchResult {
                 key: request.key,

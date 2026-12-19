@@ -16294,6 +16294,10 @@ object-export-writing = Writing the file…
 object-export-saving-textures = Exporting textures ({ $count } remaining)…
 object-export-success = { $object } exported to { $file }.
 object-export-failure = Could not export { $object } to { $file }.
+object-export-shapes-missing = { $count ->
+    [one] { $count } prim could not be exported.
+   *[other] { $count } prims could not be exported.
+    }
 object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.

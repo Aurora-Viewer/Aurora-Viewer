@@ -5011,13 +5011,17 @@ simulates and prepares frame N+1 while the render thread draws frame N.
 
 What passes from one thread to the other:
 
-- **Object export** (`app/object_export.rs`). When a Second Life export
-  depends on the uploader, a worker checks the complete JPEG2000 source
-  after the file dialog. The texture writer keeps those bytes and sculpt
-  geometry gets pixels decoded from them. If only a prefix or BC7 is
-  available, `scene/textures.rs` (`ExportOriginals`) requests a whole asset
-  through the bulk queue and sends it directly to the export. Ordinary
-  texture requests and GPU uploads do not participate in this check.
+- **Object export** (`app/object_export.rs`). A missing preview can first
+  request the texture through normal streaming. A worker checks the disk
+  original if only GPU blocks are resident. When an uploader check needs
+  a whole original that is still missing, `ExportOriginals` requests it
+  through the bulk queue. Up to three requests can be outstanding, including
+  cancelled transfers awaiting a result. These direct downloads never update
+  the displayed texture or upload to the GPU. Save checks the uploader after
+  the dialog and retains the exact bytes for each permitted image. Export
+  workers strictly decode them for the texture file and for sculpt pixels.
+  The model and the file list share the same face entries. The completion
+  notice counts omitted prims and textures that the window offered to save.
 - **Write log** (`writes.rs`). `Queue::write_*` takes effect at the next
   `submit`, whichever thread calls it: a write made directly by the main
   thread for frame N+1 would leave with frame N still in progress.

@@ -4387,6 +4387,7 @@ impl App {
         self.portal_ui = Default::default();
         self.object_export = Default::default();
         self.object_export_job = Default::default();
+        self.cancel_unused_originals();
         self.particle_editor = Default::default();
         self.particle_inject = Default::default();
         self.portal_drop = None;

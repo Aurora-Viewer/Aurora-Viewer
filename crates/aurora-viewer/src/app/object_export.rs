@@ -63,6 +63,8 @@ pub(super) struct Job {
     /// The textures we may save and their file names.
     files: Vec<(Uuid, String)>,
     permits: HashMap<Uuid, TexturePermit>,
+    /// What Save offered to the user, minus what reached the writer.
+    missing: Missing,
     /// Texture and sculpt map uploaders read from their J2C comments
     /// (None: no comment, or not read in time).
     comments: HashMap<Uuid, Option<Upload>>,
@@ -72,12 +74,69 @@ pub(super) struct Job {
     stage: Stage,
 }
 
+#[derive(Default)]
+struct Missing {
+    shapes: HashSet<Uuid>,
+    textures: HashSet<Uuid>,
+}
+
+impl Missing {
+    fn offered(allowed: &[gather::Selection], files: &[(Uuid, String)]) -> Self {
+        Self {
+            shapes: allowed.iter().map(|s| s.object).collect(),
+            textures: files.iter().map(|(id, _)| *id).collect(),
+        }
+    }
+
+    fn gathered(&mut self, object: Uuid, present: bool) {
+        if present {
+            self.shapes.remove(&object);
+        } else {
+            // A newly eligible shape can also time out during gathering.
+            self.shapes.insert(object);
+        }
+    }
+
+    fn writing(&mut self, files: &TextureFiles, save_textures: bool) {
+        self.textures.retain(|id| save_textures && !files.names.contains_key(id));
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verification {
+    Preview,
+    Save,
+    Final,
+}
+
 /// The window only needs an uploader. Save reads the source afresh after the
 /// dialog and keeps exactly what the worker checked, including cache hits.
 struct Upload {
     uploader: Uuid,
     original: Option<Arc<Vec<u8>>>,
-    sculpt: Option<Arc<SculptMap>>,
+    sculpt: SculptPixels,
+}
+
+/// A face can be verified before an object using the same map becomes
+/// known. Preparing geometry never grants or revokes the face's permission.
+enum SculptPixels {
+    NotRequested,
+    Ready(Arc<SculptMap>),
+    Failed,
+}
+
+impl SculptPixels {
+    fn decode(bytes: &[u8]) -> Self {
+        let Ok(image) = aurora_assets::j2k::decode_export_original(bytes) else {
+            return Self::Failed;
+        };
+        Self::Ready(Arc::new(SculptMap {
+            width: image.width,
+            height: image.height,
+            components: image.components,
+            pixels: image.data,
+        }))
+    }
 }
 
 type CommentResult = Result<Option<Upload>, ()>;
@@ -103,15 +162,9 @@ impl Upload {
             return None;
         }
         let sculpt = if save && sculpt {
-            let image = aurora_assets::decode_j2k(&bytes, 0).ok()?;
-            Some(Arc::new(SculptMap {
-                width: image.width,
-                height: image.height,
-                components: image.components,
-                pixels: image.data,
-            }))
+            SculptPixels::decode(&bytes)
         } else {
-            None
+            SculptPixels::NotRequested
         };
         Some(Self {
             uploader,
@@ -135,6 +188,8 @@ enum CommentRead {
     /// A cache-only preview is still readable. Wait for actual bytes
     /// before retrying a failed original request.
     DeferredOriginal,
+    /// Decode from the retained original, never from a fresh UUID lookup.
+    Sculpt(Receiver<SculptPixels>),
     Worker {
         since: Instant,
         epoch: u32,
@@ -240,9 +295,31 @@ impl Job {
         Some((source, tx))
     }
 
+    fn start_sculpt(&mut self, id: Uuid) -> Option<(Arc<Vec<u8>>, crossbeam_channel::Sender<SculptPixels>)> {
+        let upload = self.comments.get(&id)?.as_ref()?;
+        if !matches!(upload.sculpt, SculptPixels::NotRequested) || self.reading.contains_key(&id) {
+            return None;
+        }
+        let original = upload.original.as_ref()?.clone();
+        let (tx, reply) = crossbeam_channel::bounded(1);
+        self.reading.insert(id, CommentRead::Sculpt(reply));
+        Some((original, tx))
+    }
+
     fn collect_comments(&mut self, now: Instant, textures: &TextureStreamer) {
         self.reading.retain(|id, read| {
             match read {
+                CommentRead::Sculpt(reply) => {
+                    let pixels = match reply.try_recv() {
+                        Ok(pixels) => pixels,
+                        Err(crossbeam_channel::TryRecvError::Empty) => return true,
+                        Err(_) => SculptPixels::Failed,
+                    };
+                    if let Some(Some(upload)) = self.comments.get_mut(id) {
+                        upload.sculpt = pixels;
+                    }
+                    return false;
+                }
                 CommentRead::Waiting(since) => {
                     if now.duration_since(*since) > COMMENT_WAIT && textures.readable_epoch(id).is_none() {
                         // Let the inventory rule decide without uploader evidence.
@@ -306,11 +383,23 @@ impl Job {
     }
 
     fn begin_save(&mut self, path: PathBuf, now: Instant) -> Stage {
+        self.missing = Missing::offered(&self.allowed, &self.files);
         // Never promote the window's preliminary decision to an export.
         self.comments.clear();
         self.reading.clear();
         self.refreshed = None;
         Stage::Verifying { path, since: now }
+    }
+
+    /// A worker may have finished between the last refresh and the deadline.
+    fn verification_step(&self, now: Instant, since: Instant) -> Option<Verification> {
+        if now.duration_since(since) >= SHAPES_WAIT {
+            Some(Verification::Final)
+        } else if self.refreshed.is_none_or(|t| now.duration_since(t) >= REFRESH) {
+            Some(Verification::Save)
+        } else {
+            None
+        }
     }
 }
 
@@ -359,7 +448,7 @@ impl App {
         self.object_export.notice = None;
         self.object_export.progress = None;
         crate::ui::widgets::open_floater(&self.egui_ctx, crate::build::ui::export::WINDOW, &mut self.object_export.open);
-        self.refresh_object_export(Instant::now(), false);
+        self.refresh_object_export(Instant::now(), Verification::Preview);
     }
 
     /// The full properties of a prim, from the selection or the menu's.
@@ -378,7 +467,7 @@ impl App {
         }
         let now = Instant::now();
         if self.object_export.progress.is_none() && self.object_export_job.refreshed.is_none_or(|t| now.duration_since(t) >= REFRESH) {
-            self.refresh_object_export(now, false);
+            self.refresh_object_export(now, Verification::Preview);
         }
         self.advance_object_export(ctx, now);
         let mut settings = self.settings.build.export.clone();
@@ -396,7 +485,7 @@ impl App {
         }
     }
 
-    fn cancel_unused_originals(&mut self) {
+    pub(super) fn cancel_unused_originals(&mut self) {
         let reads = &self.object_export_job.reading;
         self.scene.export_originals.cancel_unused(
             |key| {
@@ -410,7 +499,8 @@ impl App {
 
     /// ColladaExportFloater::addSelectedObjects and updateTextureInfo: the
     /// prims and textures the rules let through, asking what is missing.
-    fn refresh_object_export(&mut self, now: Instant, save: bool) {
+    fn refresh_object_export(&mut self, now: Instant, phase: Verification) {
+        let save = phase != Verification::Preview;
         let job = &mut self.object_export_job;
         job.refreshed = Some(now);
         job.collect_comments(now, &self.scene.textures);
@@ -434,6 +524,7 @@ impl App {
         let mut waiting = false;
         let mut allowed = Vec::new();
         let mut maps = HashSet::new();
+        let mut decode = HashSet::new();
         let mut meshes = HashSet::new();
         let mut ask = Vec::new();
         for key in &self.object_export_job.prims {
@@ -485,45 +576,25 @@ impl App {
             {
                 let uploaded = match facts.shape {
                     rights::Shape::Sculpt { map, uploader: Some(_) } if save => {
-                        let Some(pixels) = self
-                            .object_export_job
-                            .comments
-                            .get(&map)
-                            .and_then(Option::as_ref)
-                            .and_then(|u| u.sculpt.clone())
-                        else {
+                        let Some(upload) = self.object_export_job.comments.get(&map).and_then(Option::as_ref) else {
                             continue;
                         };
-                        Some(pixels)
+                        match &upload.sculpt {
+                            SculptPixels::Ready(pixels) => Some(pixels.clone()),
+                            SculptPixels::NotRequested => {
+                                decode.insert(map);
+                                continue;
+                            }
+                            SculptPixels::Failed => continue,
+                        }
                     }
                     _ => None,
                 };
-                allowed.push(gather::Selection {
-                    key: *key,
-                    object: o.full_id,
-                    sculpt: o.volume.sculpt,
-                    uploaded,
-                });
+                allowed.push(gather::Selection::new(o, uploaded));
             }
         }
         // the textures of the prims we may export (updateTextureInfo)
-        let mut textures: Vec<Uuid> = Vec::new();
-        for selected in &allowed {
-            if let Some(o) = self.world.objects.index_of(&selected.key).and_then(|i| self.world.objects.get(i))
-                && let Some(te) = &o.te
-            {
-                let count = match o.volume.sculpt {
-                    Some(s) if s.is_mesh() => aurora_prim::te::MAX_TES,
-                    _ => aurora_prim::volume::num_faces(&o.volume).max(1),
-                };
-                for i in 0..count.min(te.faces.len()) {
-                    let id = te.face(i).texture;
-                    if !textures.contains(&id) {
-                        textures.push(id);
-                    }
-                }
-            }
-        }
+        let textures: HashSet<Uuid> = allowed.iter().flat_map(|s| s.faces().map(|f| f.texture)).collect();
         let mut files = Vec::new();
         let mut permits = HashMap::new();
         let mut unread = HashSet::new();
@@ -580,17 +651,33 @@ impl App {
         {
             self.object_export.name = name;
         }
-        for id in meshes {
-            self.scene.meshes.want(id, 3);
-        }
         let job = &mut self.object_export_job;
         job.allowed = allowed;
         job.files = files;
         job.permits = permits;
+        // The last pass consumes buffered replies and rebuilds the selection
+        // without submitting work that would be discarded immediately.
+        if phase == Verification::Final {
+            return;
+        }
+        for id in meshes {
+            self.scene.meshes.want(id, 3);
+        }
         // A removed face, a changed sculpt or a newly qualifying item
         // must not hold up the remaining selection until the deadline.
-        job.reading
-            .retain(|id, _| maps.contains(id) || unread.contains(id) || job.comments.contains_key(id));
+        job.reading.retain(|id, read| match read {
+            CommentRead::Sculpt(_) => decode.contains(id),
+            _ => maps.contains(id) || unread.contains(id) || job.comments.contains_key(id),
+        });
+        for id in decode {
+            if let Some((bytes, tx)) = job.start_sculpt(id) {
+                let wake = self.egui_ctx.clone();
+                self.scene.jobs.execute(move || {
+                    let _ = tx.send(SculptPixels::decode(&bytes));
+                    wake.request_repaint();
+                });
+            }
+        }
         self.cancel_unused_originals();
         for id in maps.union(&unread) {
             self.read_comment(*id, now, save, maps.contains(id));
@@ -693,8 +780,8 @@ impl App {
                 Err(crossbeam_channel::TryRecvError::Empty) => Stage::Choosing(rx),
             },
             Stage::Verifying { path, since } => {
-                if self.object_export_job.refreshed.is_none_or(|t| now.duration_since(t) >= REFRESH) {
-                    self.refresh_object_export(now, true);
+                if let Some(phase) = self.object_export_job.verification_step(now, since) {
+                    self.refresh_object_export(now, phase);
                 }
                 if self
                     .object_export_job
@@ -779,25 +866,26 @@ impl App {
     fn object_export_write(&mut self, ctx: &egui::Context, path: PathBuf, mut inputs: HashMap<ObjKey, PrimInput>) -> Stage {
         let settings: Settings = self.settings.build.export.clone();
         // the file's prims in the selection's order, the first root first
-        let ordered: Vec<PrimInput> = self
-            .object_export_job
-            .allowed
-            .iter()
-            .filter_map(|s| inputs.remove(&s.key))
-            .collect();
+        let job = &mut self.object_export_job;
+        let mut ordered = Vec::with_capacity(inputs.len());
+        let mut used = HashSet::new();
+        for selected in &job.allowed {
+            let input = inputs.remove(&selected.key);
+            job.missing.gathered(selected.object, input.is_some());
+            if let Some(input) = input {
+                if settings.textures {
+                    used.extend(selected.faces().map(|f| f.texture));
+                }
+                ordered.push(input);
+            }
+        }
         if ordered.is_empty() {
             self.object_export_done(&path, Err("no shapes available".into()));
             return Stage::Idle;
         }
         let format = settings.texture_format;
-        let files = TextureFiles::new(
-            if settings.textures {
-                self.object_export_job.files.clone()
-            } else {
-                Vec::new()
-            },
-            format,
-        );
+        let files = TextureFiles::new(job.files.drain(..).filter(|(id, _)| used.contains(id)), format);
+        job.missing.writing(&files, settings.textures);
         let tool = format!("Aurora Viewer {}", aurora_version::version());
         let author = Some(self.world.own_name())
             .filter(|n| !n.is_empty())
@@ -848,6 +936,7 @@ impl App {
     fn object_export_done(&mut self, path: &std::path::Path, result: Result<usize, String>) {
         use crate::world::notifications::{Data, Kind};
         let job = &mut self.object_export_job;
+        let missing = std::mem::take(&mut job.missing);
         job.reading.clear();
         job.comments.clear();
         job.permits.clear();
@@ -858,12 +947,17 @@ impl App {
         let object = self.object_export.name.clone();
         let file = path.display().to_string();
         match result {
-            Ok(missing) => {
+            Ok(failed) => {
                 log::info!("object export: saved");
                 let mut body = aurora_i18n::tr!("object-export-success", object = object.as_str(), file = file.as_str());
-                if missing > 0 {
+                if !missing.shapes.is_empty() {
                     body.push(' ');
-                    body.push_str(&aurora_i18n::tr!("object-export-textures-missing", count = missing));
+                    body.push_str(&aurora_i18n::tr!("object-export-shapes-missing", count = missing.shapes.len()));
+                }
+                let missing_textures = missing.textures.len() + failed;
+                if missing_textures > 0 {
+                    body.push(' ');
+                    body.push_str(&aurora_i18n::tr!("object-export-textures-missing", count = missing_textures));
                 }
                 self.world
                     .notifications
@@ -954,6 +1048,90 @@ mod tests {
     }
 
     #[test]
+    fn late_sculpt_uses_the_retained_face_original_once() {
+        let (id, me) = (Uuid::new_v4(), Uuid::new_v4());
+        let original = Arc::new(texture(me, 12));
+        let mut job = Job::default();
+        job.comments.insert(id, Upload::read(original.clone(), true, false, me));
+        let (bytes, tx) = job.start_sculpt(id).unwrap();
+        assert!(Arc::ptr_eq(&bytes, &original));
+        assert!(job.start_sculpt(id).is_none());
+        let mut textures = TextureStreamer::new(std::env::temp_dir());
+        textures.test_used(id, 1, Some(0));
+        textures.demo_attach_data(&id, texture(Uuid::new_v4(), 99));
+        job.collect_comments(Instant::now(), &textures);
+        assert!(job.reading.contains_key(&id));
+        tx.send(SculptPixels::decode(&bytes)).unwrap();
+        job.collect_comments(Instant::now(), &textures);
+        assert!(job.reading.is_empty() && job.start_sculpt(id).is_none());
+        let upload = job.comments[&id].as_ref().unwrap();
+        let SculptPixels::Ready(pixels) = &upload.sculpt else {
+            panic!("missing sculpt")
+        };
+        assert_eq!(pixels.pixels, [12; 16 * 16 * 3]);
+        assert!(Arc::ptr_eq(upload.original.as_ref().unwrap(), &original));
+    }
+
+    #[test]
+    fn a_failed_sculpt_does_not_consume_the_face_permission() {
+        let (id, me) = (Uuid::new_v4(), Uuid::new_v4());
+        let original = Arc::new(texture(me, 12));
+        let mut job = Job::default();
+        job.comments.insert(id, Upload::read(original.clone(), true, false, me));
+        let (_, tx) = job.start_sculpt(id).unwrap();
+        drop(tx);
+        job.collect_comments(Instant::now(), &TextureStreamer::new(std::env::temp_dir()));
+        assert!(job.start_sculpt(id).is_none());
+        let upload = job.comments[&id].as_ref().unwrap();
+        assert!(matches!(upload.sculpt, SculptPixels::Failed));
+        assert_eq!(upload.uploader, me);
+        assert!(Arc::ptr_eq(upload.original.as_ref().unwrap(), &original));
+
+        let mut damaged = texture(me, 34);
+        damaged.truncate(damaged.len() - 2);
+        let upload = Upload::read(Arc::new(damaged), true, true, me).unwrap();
+        assert!(matches!(upload.sculpt, SculptPixels::Failed));
+        assert_eq!(upload.uploader, me);
+    }
+
+    #[test]
+    fn deadline_drains_ready_workers_between_refreshes() {
+        let (id, me) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut job = Job::default();
+        let mut textures = TextureStreamer::new(std::env::temp_dir());
+        textures.test_used(id, 1, Some(0));
+        textures.demo_attach_data(&id, texture(me, 42));
+        let start = Instant::now();
+        let end = start + SHAPES_WAIT;
+        let last = end - REFRESH / 2;
+        job.refreshed = Some(last);
+        let (source, tx) = job.start_comment_read(id, last, &textures, &mut HashSet::new(), true).unwrap();
+        tx.send(Upload::from_source(source, None, id, true, false, me)).unwrap();
+        assert!(job.verification_step(end - Duration::from_millis(1), start).is_none());
+        assert!(matches!(job.verification_step(end, start), Some(Verification::Final)));
+        job.collect_comments(end, &textures);
+        assert_eq!(job.comments[&id].as_ref().unwrap().uploader, me);
+        assert!(job.reading.is_empty());
+    }
+
+    #[test]
+    fn omitted_components_count_only_the_offer_and_exclude_writer_jobs() {
+        let (kept, lost, late) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let files = vec![(kept, "kept".into()), (lost, "lost".into())];
+        let mut missing = Missing::offered(&[], &files);
+        missing.shapes.extend([kept, lost]);
+        missing.gathered(kept, true);
+        missing.gathered(late, false);
+        assert_eq!(missing.shapes, HashSet::from([lost, late]));
+        let written = TextureFiles::new([(kept, "kept".into()), (late, "late".into())], Default::default());
+        missing.writing(&written, true);
+        assert_eq!(missing.textures, HashSet::from([lost]));
+        let mut disabled = Missing::offered(&[], &files);
+        disabled.writing(&TextureFiles::new([], Default::default()), false);
+        assert!(disabled.textures.is_empty());
+    }
+
+    #[test]
     fn save_discards_the_preview_and_checks_the_same_epoch_replacement() {
         let (id, me, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         let mut textures = TextureStreamer::new(std::env::temp_dir());
@@ -967,7 +1145,7 @@ mod tests {
         tx.send(Upload::from_source(source, None, id, false, true, me)).unwrap();
         job.collect_comments(now, &textures);
         let preview = job.comments[&id].as_ref().unwrap();
-        assert!(preview.original.is_none() && preview.sculpt.is_none());
+        assert!(preview.original.is_none() && matches!(preview.sculpt, SculptPixels::NotRequested));
 
         textures.demo_attach_data(&id, texture(other, 89));
         assert_eq!(textures.readable_epoch(&id), epoch);
@@ -1061,7 +1239,9 @@ mod tests {
         let checked = read(true).unwrap().unwrap();
         crate::cache::write(&path, &replacement).unwrap();
         assert_eq!(&**checked.original.as_ref().unwrap(), &original);
-        let map = checked.sculpt.unwrap();
+        let SculptPixels::Ready(map) = checked.sculpt else {
+            panic!("missing sculpt pixels")
+        };
         assert_eq!((map.width, map.height, map.components), (16, 16, 3));
         assert_eq!(map.pixels, [32; 16 * 16 * 3]);
         std::fs::remove_dir_all(dir).unwrap();
@@ -1086,7 +1266,7 @@ mod tests {
         Upload {
             uploader,
             original: None,
-            sculpt: None,
+            sculpt: SculptPixels::NotRequested,
         }
     }
 

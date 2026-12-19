@@ -166,10 +166,12 @@ enum Source {
 fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(), String> {
     let image = match source {
         Source::Upload(data) => {
+            // HTTP completion and a readable COM marker do not prove that
+            // the entire image arrived. Check the original even for J2C.
+            let pixels = aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
             if format == ImageFormat::J2c {
                 return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
             }
-            let pixels = aurora_assets::decode_j2k(&data, 0).map_err(|e| e.to_string())?;
             Arc::new(aurora_render::preview::Image {
                 size: [pixels.width, pixels.height],
                 rgba: crate::scene::jobs::to_rgba(pixels.components, &pixels.data, (pixels.width * pixels.height) as usize).into(),
@@ -184,6 +186,7 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
             } else {
                 source.bytes
             };
+            aurora_assets::j2k::decode_export_original(&data).map_err(|e| e.to_string())?;
             return crate::atomic_file::write(path, &data).map_err(|e| e.to_string());
         }
         Source::Inventory(source) => source.inspector_image(id).ok_or("not decoded")?,
@@ -197,6 +200,20 @@ fn write(id: Uuid, source: Source, path: &Path, format: ImageFormat) -> Result<(
     image::write_buffer_with_format(&mut out, &image.rgba, image.size[0], image.size[1], image::ColorType::Rgba8, kind)
         .map_err(|e| e.to_string())?;
     crate::atomic_file::write(path, out.get_ref()).map_err(|e| e.to_string())
+}
+
+#[test]
+fn incomplete_original_never_replaces_a_saved_texture() {
+    let id = Uuid::new_v4();
+    let path = std::env::temp_dir().join(format!("aurora-missing-original-{id}.j2c"));
+    let mut bytes = aurora_assets::j2k::encode_texture_j2k(16, 16, 3, &[42; 16 * 16 * 3], true).unwrap();
+    bytes.truncate(bytes.len() - 2);
+    std::fs::write(&path, b"saved").unwrap();
+    for format in ImageFormat::ALL {
+        assert!(write(id, Source::Upload(Arc::new(bytes.clone())), &path, format).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+    }
+    std::fs::remove_file(path).unwrap();
 }
 
 #[test]
