@@ -2433,13 +2433,15 @@ impl BeaconHit {
 /// column and a clickable marker, including a direction arrow off screen.
 /// Aurora adds a contrasted pin and a glass label with a dismissal hint.
 /// `eye`: the camera's position, which decides whether the water hides the
-/// columns under its surface.
+/// columns under its surface; `water_shown`: false when Rendering types hide
+/// the water, which then hides nothing.
 pub fn draw_beacon(
     ctx: &egui::Context,
     p: &Palette,
     world: &World,
     proj: &super::hud::Projector,
     eye: Vec3,
+    water_shown: bool,
     hovered: bool,
 ) -> Option<BeaconHit> {
     let t = world.map.track.as_ref().filter(|t| !t.pending && !t.invalid)?;
@@ -2460,9 +2462,12 @@ pub fn draw_beacon(
     // objects and terrain in front of them hide them (#6717). The pin, the
     // arrow and the label stay over everything, like its LLHUDText with
     // `setZCompare(false)`.
-    // (past the loaded regions, the main region's water, as `fall_seen_at`)
-    let water = world.water_height_at(base).unwrap_or_else(|| world.main_water_height());
-    let [upper, lower] = beacon_columns(base, eye, Some(water));
+    // (past the loaded regions, the main region's water, as `fall_seen_at`;
+    // the spot's water is compared with the eye's height, which only errs
+    // across two neighbouring regions of different water heights. Water
+    // hidden in Rendering types hides nothing.)
+    let water = water_shown.then(|| world.water_height_at(base).unwrap_or_else(|| world.main_water_height()));
+    let [upper, lower] = beacon_columns(base, eye, water);
     for (column, color) in [(upper, p.danger), (lower, p.marks.violet_light)] {
         if let Some((from, to)) = column
             && let Some([a, b]) = beacon_segment(proj.view_proj * from.extend(1.0), proj.view_proj * to.extend(1.0), proj)
@@ -2538,10 +2543,11 @@ pub fn draw_beacon(
 }
 
 /// The two columns of the beacon at `base`, each from its foot to its
-/// end: 200 m up, and down to altitude zero. The Second Life viewer's
-/// water writes the scene's depth (LLDrawPoolWater::renderPostDeferred),
-/// so from above its surface hides what is under it; Aurora's water keeps
-/// a depth of its own, which the labels' depth test does not read. Seen
+/// end: 200 m up, and down to altitude zero. In the Second Life viewer the
+/// beacon is depth-tested after the water is drawn (render_hud_elements
+/// comes after the post-deferred water pass), so seen from above the water
+/// surface hides what is under it; Aurora's water keeps a depth of its
+/// own, which the labels' depth test does not read. Seen
 /// from above the water, a vertical column under its flat surface is all
 /// hidden: each column stops at the surface instead (#6717). From under
 /// the water the columns keep their whole length.
@@ -2994,7 +3000,7 @@ mod beacon_tests {
             ..Default::default()
         };
         let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
-            assert!(draw_beacon(ui.ctx(), &p, &world, &proj, eye, false).is_some());
+            assert!(draw_beacon(ui.ctx(), &p, &world, &proj, eye, true, false).is_some());
         }));
         // (the beacon is all this bare frame paints)
         let shapes: Vec<_> = output

@@ -21710,8 +21710,15 @@ impl App {
                 // is captured, so the beacon is neither hovered nor clicked.
                 if !bare && self.settings.tracker_beacon {
                     let mouselook = self.camera.mouselook();
-                    let hit =
-                        ui::minimap::draw_beacon(&ctx, &p, &self.world, projector, self.camera.position, beacon_hovered && !mouselook);
+                    let hit = ui::minimap::draw_beacon(
+                        &ctx,
+                        &p,
+                        &self.world,
+                        projector,
+                        self.camera.position,
+                        !self.settings.debug.hidden_types.water,
+                        beacon_hovered && !mouselook,
+                    );
                     self.beacon_hit = hit.filter(|_| !mouselook);
                 } else {
                     self.beacon_hit = None;
