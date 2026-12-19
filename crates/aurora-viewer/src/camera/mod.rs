@@ -1828,17 +1828,21 @@ impl Camera {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
 
-    /// The user has left the ordinary camera behind the avatar (an orbit,
-    /// a pitch, a zoom, a pan, the free camera, the flycam or mouselook).
-    /// Opening the photo mode keeps that view (#5098).
-    pub fn photo_camera_moved(&self) -> bool {
-        self.free.is_some()
-            || self.flycam.is_some()
-            || self.mouselook()
-            || !self.focus_on_avatar
-            || self.orbit_yaw.abs() > 1.0e-3
-            || self.pitch.abs() > 1.0e-3
-            || (self.zoom_fraction - 1.0).abs() > 1.0e-3
+    /// An object-focused shot may recalculate its lens correction after a lens change.
+    pub(crate) fn photo_framing_has_object_zoom(&self) -> bool {
+        self.fov_zoom != 0.0 || self.current_fov_zoom != 0.0 || self.focus_geom.is_some_and(|g| !g.avatar && !self.focus_on_avatar)
+    }
+
+    /// Saved photographic framing replaces previous object and flycam zoom.
+    pub(crate) fn reset_photo_framing_lens(&mut self) {
+        self.fov_zoom = 0.0;
+        self.current_fov_zoom = 0.0;
+        self.flycam_lens = None;
+    }
+
+    /// Whether a joystick flycam currently owns the photo mode's view.
+    pub fn photo_camera_flycam(&self) -> bool {
+        self.flycam.is_some()
     }
 
     /// CameraConstraint: the plane the simulator keeps the camera in front of.
@@ -4904,6 +4908,49 @@ mod tests {
         assert_eq!((cam.focus_target, cam.focus_offset_target), before);
     }
 
+    #[test]
+    fn restored_photo_framing_discards_previous_lens_corrections() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        for free in [false, true] {
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            let eye = Vec3::new(140.0, 135.0, 35.0);
+            let at = Vec3::new(128.0, 128.0, 26.0);
+
+            if free {
+                cam.start_free(&mut w.agent, &s);
+            }
+            cam.fov_zoom = 0.7;
+            cam.current_fov_zoom = 0.7;
+            let saved_fov = cam.zoomed_fov(&s, frame(1.0 / 60.0).aspect);
+            assert!(saved_fov < s.fov);
+            let restored = CameraSettings {
+                fov: saved_fov,
+                ..s.clone()
+            };
+            cam.flycam_lens = Some((saved_fov, saved_fov * 0.5));
+            assert!(cam.photo_framing_has_object_zoom());
+
+            match cam.free_mut() {
+                Some(camera) => *camera = FreeCamera::from_view(eye, at),
+                None => cam.set_view(eye, at, &mut w.agent, &restored),
+            }
+            cam.reset_photo_framing_lens();
+            settle(&mut cam, &mut w, &restored);
+
+            assert_eq!(cam.fov_zoom, 0.0);
+            assert_eq!(cam.current_fov_zoom, 0.0);
+            assert!(cam.flycam_lens.is_none());
+            assert!(!cam.photo_framing_has_object_zoom());
+            assert!((cam.fov_y - saved_fov).abs() < 1e-6);
+            assert!(cam.position.distance(eye) < 0.01);
+        }
+    }
+
     /// #5098: Escape after a photo left the free camera on the last shot.
     /// The reset has to drop it and come back behind the avatar.
     #[test]
@@ -4925,9 +4972,9 @@ mod tests {
         let mut cam = Camera::default();
         settle(&mut cam, &mut w, &s);
         let home = cam.position;
-        assert!(!cam.photo_camera_moved(), "the ordinary camera is not a moved one");
+        assert!(!cam.photo_camera_flycam(), "the ordinary camera is not a flycam");
         cam.set_view(Vec3::new(150.0, 140.0, 40.0), Vec3::new(128.0, 128.0, 26.0), &mut w.agent, &s);
-        assert!(cam.photo_camera_moved(), "leaving the avatar counts as moved");
+        assert!(!cam.photo_camera_flycam(), "manual camera movement does not activate flycam");
         cam.start_free(&mut w.agent, &s);
         let shot = Vec3::new(160.0, 150.0, 45.0);
         *cam.free_mut().expect("free") = FreeCamera::from_view(shot, Vec3::new(128.0, 128.0, 26.0));
