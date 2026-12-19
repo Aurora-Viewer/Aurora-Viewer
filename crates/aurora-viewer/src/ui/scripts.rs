@@ -30,6 +30,7 @@ mod files;
 pub(crate) use files::live_folder;
 mod focus;
 mod folding;
+mod graphemes;
 mod indent;
 mod preprocessor;
 pub mod recovery;
