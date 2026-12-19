@@ -18,7 +18,7 @@ pub(crate) fn show(ctx: &egui::Context, p: &Palette, open: &mut bool, creation: 
                 .color(p.muted),
         );
         ui.add_space(10.0);
-        egui::ScrollArea::both()
+        crate::ui::scroll_area::ScrollArea::both()
             .auto_shrink([false, false])
             .max_height((ui.available_height() - 44.0).max(240.0))
             .show(ui, |ui| {
