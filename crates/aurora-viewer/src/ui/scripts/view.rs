@@ -881,27 +881,64 @@ fn minimap<R>(
         .map(|(line, _)| line.saturating_sub(e.first_line()))
         .collect();
     let bar_width = (rect.width() - 4.0).max(0.0);
+    let edge = rect.left() + bar_width;
+    // One shape per display row: when lines outnumber points (step < 1)
+    // a pixel row's bars merge into a single rect — the widest span, the
+    // first bar's colour, any diagnostic on its lines — so painting stays
+    // bounded by the map's height however long the script is. Click and
+    // drag still address logical lines through `step` below.
+    let mut rows: Vec<(f32, Option<(f32, f32, egui::Color32)>, bool)> = Vec::new();
     for (index, (bar, role)) in lines.iter().enumerate() {
         let y = rect.top() + index as f32 * step;
         if y >= rect.bottom() {
             break;
         }
+        let bucket = if step < 1.0 { (index as f32 * step).floor() } else { index as f32 };
+        let mut span = None;
         if settings.minimap
             && let Some((start, end)) = bar
         {
             let x = rect.left() + *start as f32 * bar_width / 80.0;
-            let right = (rect.left() + *end as f32 * bar_width / 80.0).min(rect.left() + bar_width);
-            if x < right {
-                painter.rect_filled(
-                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(right, y + step)),
-                    0.0,
-                    settings.color(*role, p).gamma_multiply(0.92 * opacity),
-                );
-            }
+            let right = (rect.left() + *end as f32 * bar_width / 80.0).min(edge);
+            // A bar starting at or past the edge (deep indent) keeps a
+            // minimum visible width at the edge instead of vanishing.
+            let (x, right) = if x < right { (x, right) } else { (edge - 2.0, edge) };
+            span = Some((x, right, settings.color(*role, p).gamma_multiply(0.92 * opacity)));
         }
-        if errors.contains(&index) {
+        let error = errors.contains(&index);
+        if let Some(last) = rows.last_mut()
+            && last.0 == bucket
+        {
+            if let Some((x, right, _)) = span {
+                match &mut last.1 {
+                    Some((min_x, max_right, _)) => {
+                        *min_x = min_x.min(x);
+                        *max_right = max_right.max(right);
+                    }
+                    none @ None => *none = Some((x, right, settings.color(*role, p).gamma_multiply(0.92 * opacity))),
+                }
+            }
+            last.2 |= error;
+        } else {
+            rows.push((bucket, span, error));
+        }
+    }
+    for (bucket, span, error) in rows {
+        let (top, height) = if step < 1.0 {
+            (rect.top() + bucket, 1.0)
+        } else {
+            (rect.top() + bucket * step, step)
+        };
+        if let Some((x, right, color)) = span {
             painter.rect_filled(
-                egui::Rect::from_min_max(egui::pos2(rect.right() - 3.0, y), egui::pos2(rect.right(), y + step.max(2.0))),
+                egui::Rect::from_min_max(egui::pos2(x, top), egui::pos2(right, top + height)),
+                0.0,
+                color,
+            );
+        }
+        if error {
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(rect.right() - 3.0, top), egui::pos2(rect.right(), top + height.max(2.0))),
                 0.0,
                 p.danger,
             );
