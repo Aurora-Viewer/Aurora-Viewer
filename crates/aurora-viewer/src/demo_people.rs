@@ -384,21 +384,25 @@ pub fn seed(world: &mut crate::world::World) {
 }
 
 /// The block notes of the Blocked tab, for the run (never written): Zed
-/// blocked with a note, Kael found already blocked, the seller blocked
-/// without a note; `blocked-why` asks why Zed was blocked.
+/// blocked as spam with details, Kael found already blocked, the seller
+/// blocked as a noisy object; `blocked-why` asks why Zed was blocked.
 fn seed_block_notes(world: &mut crate::world::World) {
-    use crate::world::block_notes::{Key, Note, Prompt};
-    let note = |date, first_seen, text: &str| Note {
+    use crate::world::block_notes::{Key, Note, Prompt, Reason};
+    let note = |date, first_seen, reason, text: &str| Note {
         date,
         first_seen,
+        reason,
         text: text.to_owned(),
     };
     world.block_notes.seed(
         world.agent_id,
         vec![
-            (Key::Id(ZED), note(1_795_878_000, false, aurora_i18n::tr!("demo-block-note-zed"))),
-            (Key::Id(KAEL), note(1_791_126_000, true, "")),
-            (Key::Id(NOISY_SELLER), note(1_796_828_400, false, "")),
+            (
+                Key::Id(ZED),
+                note(1_795_878_000, false, Some(Reason::Spam), aurora_i18n::tr!("demo-block-note-zed")),
+            ),
+            (Key::Id(KAEL), note(1_791_126_000, true, None, "")),
+            (Key::Id(NOISY_SELLER), note(1_796_828_400, false, Some(Reason::Noisy), "")),
         ],
     );
     let why = std::env::var("AURORA_DEMO_PEOPLE").is_ok_and(|v| v.split(':').next().is_some_and(|m| m.trim() == "blocked-why"));
@@ -406,6 +410,7 @@ fn seed_block_notes(world: &mut crate::world::World) {
         world.block_notes.prompt = Some(Prompt {
             key: Key::Id(ZED),
             name: format!("Zed {}", aurora_i18n::tr!("demo-spammer")),
+            object: false,
         });
     }
 }

@@ -1,18 +1,22 @@
 //! The block notes' dialog (#6782, an Aurora addition: no reference viewer
 //! has block notes): "Why did you block …?" right after a block made while
 //! the `block_notes` setting is on, with Save and Skip; and the same
-//! editor for "Edit note…" in People › Blocked. The note stays on this PC
-//! (`world::block_notes`).
+//! editor for "Edit note…" in People › Blocked. A reason is picked from a
+//! short list (Other… for one of your own), with an optional text. The
+//! note stays on this PC (`world::block_notes`).
 
 use crate::theme::Palette;
 use crate::ui::widgets;
-use crate::world::block_notes::{self, Key, Note};
+use crate::world::block_notes::{self, Key, Note, Reason};
 use egui::{RichText, Vec2};
 
 pub struct Dialog {
     pub key: Key,
     /// The entry's name as shown (RLVa's anonymous name under `@shownames`).
     name: String,
+    /// An object's entry: its own list of reasons.
+    object: bool,
+    reason: Option<Reason>,
     text: String,
     /// Opened by a block (the question) rather than "Edit note…".
     asked: bool,
@@ -20,7 +24,7 @@ pub struct Dialog {
 }
 
 pub enum Outcome {
-    Save(Key, String),
+    Save(Key, Option<Reason>, String),
     Close,
 }
 
@@ -30,6 +34,8 @@ impl Dialog {
         Dialog {
             key: prompt.key,
             name: prompt.name,
+            object: prompt.object,
+            reason: None,
             text: String::new(),
             asked: true,
             focus: true,
@@ -37,11 +43,13 @@ impl Dialog {
     }
 
     /// "Edit note…" on an entry.
-    pub fn edit(key: Key, name: String, text: String) -> Self {
+    pub fn edit(key: Key, name: String, object: bool, note: Option<&Note>) -> Self {
         Dialog {
             key,
             name,
-            text,
+            object,
+            reason: note.and_then(|n| n.reason),
+            text: note.map(|n| n.text.clone()).unwrap_or_default(),
             asked: false,
             focus: true,
         }
@@ -65,13 +73,33 @@ impl Dialog {
                     .color(p.muted),
             );
             ui.add_space(8.0);
+            let chosen = self.reason.map_or(aurora_i18n::tr!("ui-block-note-reason"), reason_label);
+            let mut picked_other = false;
+            egui::ComboBox::from_id_salt("block_note_reason")
+                .width(ui.available_width())
+                .selected_text(chosen)
+                .show_ui(ui, |ui| {
+                    for r in Reason::choices(self.object) {
+                        if ui.selectable_label(self.reason == Some(r), reason_label(r)).clicked() {
+                            self.reason = Some(r);
+                            picked_other = r == Reason::Other;
+                        }
+                    }
+                });
+            ui.add_space(6.0);
+            // Other…: the text says why; any other reason: it adds details
+            let hint = match self.reason {
+                Some(r) if r != Reason::Other => aurora_i18n::tr!("ui-block-note-details-hint"),
+                _ => aurora_i18n::tr!("ui-block-note-hint"),
+            };
             let r = ui.add(
                 egui::TextEdit::multiline(&mut self.text)
                     .char_limit(block_notes::NOTE_MAX)
                     .desired_rows(3)
-                    .hint_text(aurora_i18n::tr!("ui-block-note-hint"))
+                    .hint_text(hint)
                     .desired_width(f32::INFINITY),
             );
+            self.focus |= picked_other;
             if self.focus {
                 r.request_focus();
                 self.focus = false;
@@ -83,7 +111,7 @@ impl Dialog {
                 // Enter saves (Shift+Enter is a new line in the note)
                 let enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter) && !i.modifiers.shift);
                 if action_button(ui, p, "check", aurora_i18n::tr!("common-save"), ActionKind::Primary, size).clicked() || enter {
-                    outcome = Some(Outcome::Save(self.key.clone(), block_notes::clean(&self.text)));
+                    outcome = Some(Outcome::Save(self.key.clone(), self.reason, block_notes::clean(&self.text)));
                 }
                 let close = if self.asked {
                     aurora_i18n::tr!("ui-block-note-skip")
@@ -125,6 +153,41 @@ pub fn date_line(note: &Note) -> String {
     }
 }
 
+/// A reason as the interface says it.
+pub fn reason_label(r: Reason) -> &'static str {
+    match r {
+        Reason::Spam => aurora_i18n::tr!("ui-block-note-reason-spam"),
+        Reason::Harassment => aurora_i18n::tr!("ui-block-note-reason-harassment"),
+        Reason::Griefing => aurora_i18n::tr!("ui-block-note-reason-griefing"),
+        Reason::Scam => aurora_i18n::tr!("ui-block-note-reason-scam"),
+        Reason::Noisy => aurora_i18n::tr!("ui-block-note-reason-noisy"),
+        Reason::Personal => aurora_i18n::tr!("ui-block-note-reason-personal"),
+        // a row shows "Other" without the menu's ellipsis
+        Reason::Other => aurora_i18n::tr!("ui-block-note-reason-other").trim_end_matches('…'),
+    }
+}
+
+/// The note as a row shows it, on one line: "Spam or advertising: store
+/// links", the reason alone, or the text alone (for Other…).
+pub fn summary(note: &Note) -> String {
+    note_text(note, one_line(&note.text))
+}
+
+/// The whole note, for a row's tooltip (none when there is no note).
+pub fn tooltip(note: &Note) -> Option<String> {
+    let s = note_text(note, note.text.clone());
+    (!s.is_empty()).then_some(s)
+}
+
+fn note_text(note: &Note, text: String) -> String {
+    match note.reason {
+        None => text,
+        Some(Reason::Other) if !text.is_empty() => text,
+        Some(r) if text.is_empty() => reason_label(r).to_owned(),
+        Some(r) => format!("{}: {text}", reason_label(r)),
+    }
+}
+
 /// The note on one line, for a row.
 pub fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
@@ -140,10 +203,33 @@ mod tests {
     }
 
     #[test]
+    fn a_row_shows_the_reason_then_the_text() {
+        let note = |reason, text: &str| Note {
+            date: 0,
+            first_seen: false,
+            reason,
+            text: text.into(),
+        };
+        let spam = reason_label(Reason::Spam);
+        assert_eq!(summary(&note(Some(Reason::Spam), "")), spam);
+        assert_eq!(summary(&note(Some(Reason::Spam), "store\nlinks")), format!("{spam}: store links"));
+        assert_eq!(
+            tooltip(&note(Some(Reason::Spam), "store\nlinks")),
+            Some(format!("{spam}: store\nlinks"))
+        );
+        // Other…: the text is the reason
+        assert_eq!(summary(&note(Some(Reason::Other), "my own")), "my own");
+        assert!(!summary(&note(Some(Reason::Other), "")).ends_with('…'));
+        assert_eq!(summary(&note(None, "old note")), "old note");
+        assert_eq!(tooltip(&note(None, "")), None);
+    }
+
+    #[test]
     fn the_date_line_says_blocked_or_first_seen() {
         let blocked = Note {
             date: 1_765_000_000,
             first_seen: false,
+            reason: None,
             text: String::new(),
         };
         let seen = Note {

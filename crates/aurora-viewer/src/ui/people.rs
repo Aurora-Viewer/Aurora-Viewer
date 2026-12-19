@@ -141,6 +141,8 @@ pub enum PeopleAction {
     EditBlockNote {
         key: crate::world::block_notes::Key,
         name: String,
+        /// An object's entry: its own list of reasons.
+        object: bool,
     },
     /// Mute (true) / unmute one property of an entry (mutes::flag).
     BlockFlag {
@@ -1275,6 +1277,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                                 actions.push(PeopleAction::EditBlockNote {
                                     key: crate::world::block_notes::Key::of_mute(m),
                                     name: name.to_owned(),
+                                    object: matches!(m.kind, MuteType::Object | MuteType::ByName),
                                 });
                             }
                         }
@@ -1297,18 +1300,20 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                 // the block notes (#6782): its date and note under the entry
                 if let Some(note) = blocked::note_of(world, m) {
                     let mut line = crate::ui::block_note::date_line(note);
-                    if !note.text.is_empty() {
+                    let summary = crate::ui::block_note::summary(note);
+                    if !summary.is_empty() {
                         line.push_str(" · ");
-                        line.push_str(&crate::ui::block_note::one_line(&note.text));
+                        line.push_str(&summary);
                     }
+                    let tip = crate::ui::block_note::tooltip(note);
                     // a note has its own tooltip below: no second copy from egui
                     let r = ui.add(
                         egui::Label::new(RichText::new(line).size(11.5).color(p.muted))
                             .truncate()
-                            .show_tooltip_when_elided(note.text.is_empty()),
+                            .show_tooltip_when_elided(tip.is_none()),
                     );
-                    if !note.text.is_empty() {
-                        r.on_hover_text(note.text.as_str());
+                    if let Some(tip) = tip {
+                        r.on_hover_text(tip);
                     }
                 }
             }

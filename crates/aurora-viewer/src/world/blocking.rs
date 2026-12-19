@@ -305,7 +305,8 @@ impl World {
         };
         if new_entry {
             let key = super::block_notes::Key::of(&if kind == MuteType::ByName { Uuid::nil() } else { id }, &name);
-            self.block_notes.blocked(key, &shown_name, super::block_notes::now(), ask);
+            let object = matches!(kind, MuteType::Object | MuteType::ByName);
+            self.block_notes.blocked(key, &shown_name, object, super::block_notes::now(), ask);
         }
         if flags == 0 || flags & flag::TEXT_CHAT != 0 {
             // LLNotifications::cancelByOwner (agents), scripts of the object
@@ -669,7 +670,7 @@ mod tests {
         w.block_unasked(spam, "Spam box", MuteType::Object).expect("blocked");
         assert!(w.block_notes.prompt.is_none());
         assert!(w.block_notes.get(&Key::Id(spam)).is_some_and(|n| !n.first_seen));
-        w.block_notes.set_text(Key::Id(jane), "rude", 0);
+        w.block_notes.set_note(Key::Id(jane), None, "rude", 0);
         w.block_notes.tick(&w.mutes, w.agent_id, None, 0);
         assert_eq!(w.block_notes.get(&Key::Id(jane)).map(|n| n.text.as_str()), Some("rude"));
         w.unblock(jane, "Jane Doe", 0);
