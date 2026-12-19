@@ -28948,6 +28948,15 @@ impl ApplicationHandler for App {
         // a movement key the chat bar hands to the avatar never reaches its
         // text (LLViewerWindow::handleKey returns before the focused field)
         let chat_pass = matches!(bound_key, Some(code) if self.chat_bar_passes_key(code));
+        // W held for walking, then Ctrl+R: W's repeat keeps its hold and
+        // reaches neither egui nor a shortcut (KeyBindings::held_repeat);
+        // a text field, web page or media page with the keyboard keeps its
+        // own keys' repeats; an open menu owns no held key, and neither
+        // does a page behind a menu or a dialog, which gets no key then
+        let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
+        let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
+        let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
+            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {
@@ -29047,6 +29056,7 @@ impl ApplicationHandler for App {
             || stationary_hidden_pointer
             || altgr_shortcut
             || claim_over_focus
+            || held_repeat
         {
             egui_winit::EventResponse {
                 consumed: false,
@@ -29188,7 +29198,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open {
+                if self.exit_prompt.open || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {
