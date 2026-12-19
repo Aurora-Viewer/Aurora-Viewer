@@ -95,6 +95,12 @@ impl Parked {
 }
 
 impl World {
+    /// Whether `id` is an object of a parked region: still known, as the
+    /// Second Life viewer keeps a region's objects until it closes.
+    pub(super) fn is_parked(&self, id: &Uuid) -> bool {
+        self.parked.values().any(|p| p.objects.iter().any(|o| o.full_id == *id))
+    }
+
     /// An object event of a parked region waits for its objects: None when
     /// the event was put aside.
     pub(super) fn hold_for_parked(&mut self, ev: NetEvent) -> Option<NetEvent> {

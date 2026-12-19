@@ -862,6 +862,15 @@ pub struct World {
     /// lists of our animations (`OWN_ANIMATIONS_WAIT` at most): the AO does
     /// not act on the list of the region left (`awaiting_own_animations`).
     own_animations_awaited: Option<Instant>,
+    /// The seat motions stopped while a teleport was already under way (the
+    /// simulator unseats us after its TeleportStart, for a teleport it
+    /// started: llTeleportAgent): the region left may have handed us over
+    /// before it read the stop. Stopped again if the arrival region lists
+    /// them (`restop_seat_motions`, #6796).
+    teleport_seat_stops: Vec<Uuid>,
+    /// Inside teleportCore's own get-off (`get_off_for_teleport`): its stops
+    /// leave before the request, not mid-teleport.
+    in_teleport_core: bool,
     /// Only a teleport to another region needs a loading screen. Unknown
     /// destinations wait for TeleportFinish to identify the destination.
     pub tp_show_progress: bool,
@@ -1432,6 +1441,8 @@ impl World {
             tp_failure: None,
             tp_cancel: Default::default(),
             own_animations_awaited: None,
+            teleport_seat_stops: Vec::new(),
+            in_teleport_core: false,
             outfit: Default::default(),
             avatar_cache: Default::default(),
             diag_reported: HashSet::new(),
@@ -2052,6 +2063,7 @@ impl World {
         self.tp_show_progress = show_progress;
         self.tp_failed = false;
         self.tp_cancel.on_request();
+        self.teleport_seat_stops.clear();
         self.tp_progress = 0.05;
         self.tp_status = aurora_i18n::tr!("world-mod-requesting-teleport").into();
         if show_progress {
@@ -4539,6 +4551,7 @@ impl World {
                 self.tp_cancel.on_end();
                 self.tp_back_slurl = None;
                 self.teleporting = false;
+                self.teleport_seat_stops.clear();
                 self.tp_failed = true;
                 self.teleport_access_ended(false);
                 // handle_teleport_access_blocked: a refusal for the rating gets
@@ -4934,6 +4947,7 @@ impl World {
                         "own animations: {} playing, started {started:?}, stopped {stopped:?}, restarted {restarted:?}",
                         anims.len()
                     );
+                    self.restop_seat_motions(&anims);
                     self.own_animations_awaited = None;
                     self.agent.ground_sit = anims.iter().any(|(id, _)| *id == body::ANIM_SIT_GROUND_CONSTRAINED);
                     // Firestorm process_avatar_animation / processAnimationStateChanges:
@@ -4944,8 +4958,11 @@ impl World {
                         !motions.is_empty()
                     });
                     for (source, (id, _)) in sources.into_iter().zip(&anims) {
+                        // a seat parked with its region is still known, as the
+                        // Second Life viewer keeps a region's objects until it
+                        // closes: its death then stops what it plays (#6796)
                         if !source.is_nil()
-                            && self.objects.index_of_uuid(&source).is_some()
+                            && (self.objects.index_of_uuid(&source).is_some() || self.is_parked(&source))
                             && self.animation_sources.entry(source).or_default().insert(*id)
                         {
                             // RecentAnimationList::addAnimation, on a new pair only
@@ -7868,7 +7885,9 @@ impl World {
             root = parent;
         }
         self.release_linkset_camera(root, false);
+        self.in_teleport_core = true;
         self.get_off(i, Instant::now());
+        self.in_teleport_core = false;
         let pos = self
             .objects
             .get(i)
@@ -7931,8 +7950,40 @@ impl World {
         let Some(seat_key) = avatar.parent_key().filter(|k| *k != ObjKey { region, local_id: parent }) else {
             return;
         };
+        let before = self.animation_stops.len();
         for source in self.seat_linkset_sources(seat_key) {
             self.stop_motion_from_source(source);
+        }
+        if self.teleporting && !self.in_teleport_core {
+            let stopped = self.animation_stops[before..].to_vec();
+            self.teleport_seat_stops.extend(stopped);
+        }
+    }
+
+    /// #6796, a deliberate difference from the Second Life viewer and
+    /// Firestorm: a seat motion stopped mid-teleport
+    /// (`teleport_seat_stops`) that the arrival region's first list of our
+    /// animations still has is stopped once more, now in the region that
+    /// holds it. The region left can hand us over before it reads the stop,
+    /// and the arrival region then plays the seat's sit with no seat to
+    /// stand up from; the reference viewers stop it only when the region left
+    /// closes (LLViewerObject::markDead, tens of seconds later), or never if
+    /// it stays open. One extra AgentAnimation stop, only for such a motion.
+    /// A list that comes once the teleport has ended, or after a teleport in
+    /// the same region (whose region read the stop), only forgets them.
+    fn restop_seat_motions(&mut self, anims: &[(Uuid, i32)]) {
+        if self.teleporting || self.teleport_seat_stops.is_empty() {
+            return;
+        }
+        let stopped = std::mem::take(&mut self.teleport_seat_stops);
+        if self.own_animations_awaited.is_none() {
+            return;
+        }
+        for id in stopped {
+            if anims.iter().any(|(a, _)| *a == id) && !self.animation_stops.contains(&id) {
+                log::info!("teleport: the arrival region still plays seat motion {id} stopped mid-teleport: stopped again");
+                self.animation_stops.push(id);
+            }
         }
     }
 
@@ -9142,6 +9193,127 @@ mod motion_tests {
         world.animation_stops.clear();
         world.apply(NetEvent::RegionRemoved { handle });
         assert!(world.animation_stops.is_empty(), "stopped once: {:?}", world.animation_stops);
+    }
+
+    /// #6796, the grid's order for llTeleportAgent from a seat: the
+    /// simulator sends TeleportStart, then unseats us. That stop reaches a
+    /// region that may already have handed us over: when the arrival
+    /// region's first list still has the seat's motion, it is stopped once
+    /// more, there, and only once.
+    #[test]
+    fn a_seat_motion_stopped_mid_teleport_is_stopped_again_where_we_arrive() {
+        let (mut world, mut avatar, handle, root, linked) = seated_fixture();
+        let (sit, hands, own) = (Uuid::from_u128(73), Uuid::from_u128(74), Uuid::from_u128(75));
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 1), (hands, 1), (own, 1)],
+            sources: vec![root, linked, world.agent_id],
+        });
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        avatar.parent_id = 0;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![avatar],
+        });
+        let mut stops = std::mem::take(&mut world.animation_stops);
+        stops.sort();
+        assert_eq!(stops, vec![sit, hands], "the unseat stops the seat's motions");
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::TeleportFinished {
+            handle: far,
+            flying: false,
+        });
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: far,
+            position: Vec3::new(128.0, 128.0, 30.0),
+            look_at: Vec3::X,
+        });
+        world.animation_stops.clear();
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 1), (own, 1)],
+            sources: vec![root, world.agent_id],
+        });
+        assert_eq!(world.animation_stops, vec![sit], "stopped again in the arrival region");
+        world.animation_stops.clear();
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 2), (own, 1)],
+            sources: vec![root, world.agent_id],
+        });
+        assert!(world.animation_stops.is_empty(), "once only: {:?}", world.animation_stops);
+        assert!(!world.agent.is_sitting());
+    }
+
+    /// teleportCore's stops leave before the request: no second stop for
+    /// them, and a teleport inside the region (whose region read the stop)
+    /// sends none either.
+    #[test]
+    fn a_seat_motion_stopped_mid_teleport_in_the_same_region_is_not_stopped_again() {
+        let (mut world, mut avatar, handle, root, _) = seated_fixture();
+        let sit = Uuid::from_u128(73);
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 1)],
+            sources: vec![root],
+        });
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        avatar.parent_id = 0;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![avatar],
+        });
+        assert_eq!(std::mem::take(&mut world.animation_stops), vec![sit]);
+        world.apply(NetEvent::TeleportLocal { flying: false });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle,
+            position: Vec3::new(40.0, 50.0, 30.0),
+            look_at: Vec3::X,
+        });
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(sit, 1)],
+            sources: vec![root],
+        });
+        assert!(world.animation_stops.is_empty(), "{:?}", world.animation_stops);
+    }
+
+    /// A motion the arrival region lists from an object of the region left,
+    /// parked by the arrival, is that object's: it stops when the region
+    /// goes, as the Second Life viewer's markDead stops it (#6796).
+    #[test]
+    fn a_motion_listed_from_a_parked_object_stops_when_its_region_goes() {
+        let (mut world, me, handle) = fixture();
+        let mut ball = me.clone();
+        ball.full_id = Uuid::from_u128(962);
+        ball.local_id = 962;
+        ball.parent_id = 0;
+        ball.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        world.apply(NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![me.clone(), ball.clone()],
+        });
+        let far = aurora_net::origin_to_handle(2000 * 256, 2000 * 256);
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        world.apply(NetEvent::AgentMovementComplete {
+            handle: far,
+            position: Vec3::new(128.0, 128.0, 30.0),
+            look_at: Vec3::X,
+        });
+        assert!(world.parked.contains_key(&handle), "the region left is parked");
+        let dance = Uuid::from_u128(78);
+        world.apply(NetEvent::AvatarAnimations {
+            avatar: world.agent_id,
+            anims: vec![(dance, 1)],
+            sources: vec![ball.full_id],
+        });
+        assert!(
+            world.animation_playing_from(&ball.full_id, &dance),
+            "a parked object is still known"
+        );
+        world.apply(NetEvent::RegionRemoved { handle });
+        assert_eq!(world.animation_stops, vec![dance]);
     }
 
     /// A dance ball of a region parked by the arrival stops its motions
