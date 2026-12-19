@@ -10,11 +10,11 @@
 #            changes, not tested as much, can be unstable
 # Enter keeps the version installed (Stable the first time).
 #
-# Standalone and portable: this file is all you need, and everything stays
-# in its folder, but for an entry in the desktop's menu. It installs what
-# the PC lacks (Git, a C++ compiler, CMake, Rust: it asks first; pacman or
-# apt), downloads the source from GitHub, builds it, then installs the
-# viewer.
+# Standalone and portable: this file is all you need. It installs what the
+# PC lacks (Git, a C++ compiler, CMake, Rust: it asks first; pacman or apt),
+# downloads the source from GitHub, builds it, then installs the viewer.
+# Its folder holds all of it but those tools, Rust's own folders (~/.cargo
+# and ~/.rustup) and an entry in the desktop's menu.
 #
 #   bash aurora-dlss-updater.sh             installs, or updates when there
 #                                           is something new
@@ -89,10 +89,13 @@ note() { printf '%18s%s%s %s%s\n' '' "$DIM" "$MID" "$1" "$C0"; }
 STEPS=(Tools Version Source Build Install)
 step() { printf '\n%s[%s/5]%s %s%s%s\n' "$VIOLET" "$1" "$C0" "$BOLD" "${STEPS[$1 - 1]}" "$C0"; }
 
+# Keys typed before a question do not answer it.
+drain() { while read -rt 0.01 -n 10000 _; do :; done; }
 # Confirm with Enter; no terminal to answer from is a no.
 confirm() {
     local answer
     [[ -t 0 ]] || return 1
+    drain
     printf '\n   %s?%s %s%s%s (%sY%s/n) ' "$VIOLET" "$C0" "$BOLD" "$1" "$C0" "$BOLD" "$C0"
     read -r answer || return 1
     [[ ! $answer =~ ^[[:space:]]*[nN] ]]
@@ -320,10 +323,13 @@ install_packages() {
     if [[ $MANAGER == pacman ]]; then
         sudo "${command[@]}" "$@" 9>&- \
             || die 'pacman could not install them (above).' \
-                'If a package was not found, update the system (sudo pacman -Syu), then run this again.'
+                'If a package was not found, update the system (sudo pacman -Syu), then run this again.' \
+                "If sudo refused you, as root: ${command[*]} $*"
     else
-        { sudo apt-get update 9>&- && sudo env DEBIAN_FRONTEND=noninteractive "${command[@]}" "$@" 9>&-; } \
-            || die 'apt could not install them (above).'
+        # (one source that does not answer must not stop the others)
+        sudo apt-get update 9>&- || row warn apt 'not every package list could be read (above)'
+        sudo env DEBIAN_FRONTEND=noninteractive "${command[@]}" "$@" 9>&- \
+            || die 'apt could not install them (above).' "If sudo refused you, as root: ${command[*]} $*"
     fi
     hash -r
 }
@@ -334,9 +340,10 @@ install_rustup() {
     if has curl; then live Rust rustup-download parse_plain curl --proto '=https' --tlsv1.2 -sSf -o "$installer" https://sh.rustup.rs
     else live Rust rustup-download parse_plain wget --https-only -q -O "$installer" https://sh.rustup.rs; fi \
         || stop_step 'Downloading Rust (rustup.rs) failed.'
-    # (a distribution's older Rust stays; rustup's comes first for this script)
+    # (a distribution's older Rust stays, and first in your terminals;
+    # rustup's comes first for this script)
     live Rust rustup parse_plain env RUSTUP_INIT_SKIP_PATH_CHECK=yes \
-        sh "$installer" -y --profile minimal --default-toolchain none || stop_step 'Installing Rust failed.'
+        sh "$installer" -y --no-modify-path --profile minimal --default-toolchain none || stop_step 'Installing Rust failed.'
     rm -f "$installer"
     PATH=${CARGO_HOME:-$HOME/.cargo}/bin:$PATH
     hash -r
@@ -497,14 +504,14 @@ viewer_running() {
     done
     return 1
 }
-# The version before comes back when the new one did not get in whole.
+# The version before, set aside as viewer-old, becomes the backup.
+save_backup() { rm -rf "$PREVIOUS" && mv -T "$OLD" "$PREVIOUS"; }
+# An install cut short between two names is undone or finished.
 SWAPPING=
-roll_back() {
-    [[ $SWAPPING ]] || return 0
+complete_swap() {
     SWAPPING=
-    [[ -e $PREVIOUS || -L $PREVIOUS ]] || return 0
-    rm -rf "$VIEWER"
-    mv "$PREVIOUS" "$VIEWER"
+    [[ -e $OLD || -L $OLD ]] || return 0
+    if [[ -e $VIEWER || -L $VIEWER ]]; then save_backup; else mv -T "$OLD" "$VIEWER"; fi
 }
 # The entry of the desktop's menu. Its own name, so that the entry of another
 # install of the viewer stays, and the icon where the viewer is. Another
@@ -512,9 +519,13 @@ roll_back() {
 set_menu_entry() {
     local apps=${XDG_DATA_HOME:-$HOME/.local/share}/applications entry owner exe
     entry=$apps/$MENU_ENTRY
-    if [[ -f $entry ]]; then
-        owner=$(sed -n 's/^X-Aurora-Folder=//p' "$entry")
-        if [[ $owner && $owner != "$DEST" && -x $owner/viewer/$EXE ]]; then
+    if [[ -e $entry || -L $entry ]]; then
+        owner=$(sed -n 's/^X-Aurora-Folder=//p' "$entry" 2>/dev/null)
+        if [[ ! $owner ]]; then
+            row warn Menu "$entry is not this script's: left as it is"
+            return
+        fi
+        if [[ $owner != "$DEST" && -x $owner/viewer/$EXE ]]; then
             row warn Menu "the entry stays with $owner"
             return
         fi
@@ -557,6 +568,7 @@ offer_start() {
     local key
     [[ -t 0 && -t 1 && -x $VIEWER/$EXE ]] || return 0
     printf '\n   %sEnter%s  Start Aurora      %sany other key%s  Close ' "$BOLD" "$C0" "$BOLD" "$C0"
+    drain
     IFS= read -rsn1 key || key=x
     say
     [[ -z $key ]] || return 0
@@ -645,21 +657,22 @@ check_folder() {
         dir=${dir%/*}
     done
 }
-# This script deletes and replaces these three: one it did not make is
-# someone's own, and stops it.
+# This script deletes and replaces these: one it does not know as its own is
+# someone else's, and stops it.
 check_owned() {
     local dir
-    for dir in "$BUILD" "$VIEWER" "$PREVIOUS"; do
+    for dir in "$BUILD" "$VIEWER" "$PREVIOUS" "$NEW" "$OLD"; do
         [[ -e $dir ]] || continue
         [[ -d $dir && -z $(ls -A "$dir" 2>/dev/null) ]] && continue
         if [[ $dir == "$BUILD" ]]; then
             # (take_lock's, always empty: the first file made, the last deleted)
             [[ -f $dir/run.lock && ! -s $dir/run.lock ]] && continue
         else
-            [[ -f $dir/$EXE || -f $dir/version.txt ]] && continue
+            [[ -f $dir/$EXE || -f $dir/aurora-install.json ]] && continue
         fi
-        die "$dir is there already, and this script did not make it." \
-            'Put this script in a new folder of its own (for example ~/Aurora-DLSS), then run it from there.'
+        die "$dir is there already, and this script does not know it as its own." \
+            'If it is left from a run of this script that was cut short, delete it yourself.' \
+            'Otherwise put this script in a new folder (for example ~/Aurora-DLSS), then run it from there.'
     done
 }
 take_lock() {
@@ -682,6 +695,7 @@ gpu_row() {
 }
 
 main() {
+    [[ -f $SELF ]] || die 'Save this script in a folder of its own (for example ~/Aurora-DLSS), then run it from there.'
     local arg check='' force='' clean='' demo='' start=$SECONDS
     ASKED=
     for arg in "$@"; do
@@ -701,8 +715,10 @@ main() {
 
     DEST=$(dirname "$SELF")
     VIEWER=$DEST/viewer PREVIOUS=$DEST/viewer-previous BUILD=$DEST/build
+    # (the two sides of an install while it swaps them: complete_swap)
+    NEW=$DEST/viewer-new OLD=$DEST/viewer-old
     SRC=$BUILD/source CACHE=$BUILD/cache LOGS=$BUILD/logs
-    trap 'clear_live; roll_back' EXIT
+    trap 'clear_live; [[ ! $SWAPPING ]] || complete_swap' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM HUP
     read_width
@@ -718,9 +734,14 @@ main() {
     check_owned
     # Settings of this terminal that would change what is built, or where.
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE AURORA_VERSION_TAG CARGO_BUILD_TARGET RUSTUP_TOOLCHAIN
+    # (nor does Git ever work in a repository further up)
+    export GIT_CEILING_DIRECTORIES=$BUILD
 
     # --check in a folder where nothing was built writes nothing at all.
-    [[ $check && ! -d $BUILD ]] || take_lock
+    if [[ ! $check || -d $BUILD ]]; then
+        take_lock
+        complete_swap || die "An install was cut short, and $OLD could not be put back (above)."
+    fi
     if [[ $clean ]]; then
         # (the lock last: a run started meanwhile waits for another time)
         find "$BUILD/" -mindepth 1 -maxdepth 1 ! -name run.lock -exec rm -rf {} + \
@@ -765,10 +786,11 @@ EOF
     read_github
     local have_source='' info='' subject='' target=$REF up_to_date=''
     NEW_COUNT=0 NEWS=''
-    if [[ -d $SRC/.git ]]; then
+    # (a download cut short, or half deleted, starts again)
+    if [[ -d $SRC/.git && $(git -C "$SRC" config --get remote.origin.url 2>/dev/null) == "$REPO_URL" ]]; then
         have_source=1
         live Checking git-fetch parse_git git -C "$SRC" fetch --progress --force --tags origin \
-            '+refs/heads/main:refs/remotes/origin/main' || stop_step 'Reading GitHub failed.'
+            '+refs/heads/main:refs/remotes/origin/main' || stop_step 'Reading GitHub failed. If the internet works, run this once with --clean.'
         info=$(git -C "$SRC" log -1 --date=format:'%Y-%m-%d %H:%M' --format='%cd' "$SHA" 2>/dev/null)
         subject=$(git -C "$SRC" log -1 --format='%s' "$SHA" 2>/dev/null)
     fi
@@ -824,7 +846,7 @@ EOF
     # (left by a run that was killed: the lock above says none is going on)
     rm -f "$SRC/.git/index.lock"
     live Files git-checkout parse_git git -C "$SRC" checkout --progress --detach --force "$SHA" \
-        || stop_step 'Setting up the source failed.'
+        || stop_step 'Setting up the source failed. If it fails again, run this once with --clean.'
     git -C "$SRC" clean -fdx --quiet 2>/dev/null
     row ok Source "$REF"
 
@@ -913,18 +935,25 @@ EOF
     if [[ -d $VIEWER/skins ]]; then
         cp -a "$VIEWER/skins" "$package/" || die 'Your skins folder could not be copied: the installed viewer was not touched.'
     fi
+    # The new one goes next to it first: after that, only names change, and
+    # the old backup goes last.
+    { rm -rf "$NEW" && mv -T "$package" "$NEW"; } \
+        || die 'The new viewer could not be put in place: the installed viewer was not touched.'
+    SWAPPING=1
     if [[ -e $VIEWER || -L $VIEWER ]]; then
         [[ -x $VIEWER/$EXE ]] && had_viewer=1
-        rm -rf "$PREVIOUS" || die "The old backup $PREVIOUS could not be deleted."
-        SWAPPING=1
-        mv "$VIEWER" "$PREVIOUS" || die 'The installed version could not be set aside.'
+        mv -T "$VIEWER" "$OLD" || die 'The installed version could not be set aside: it was not touched.'
     fi
-    if ! mv "$package" "$VIEWER"; then
-        roll_back
-        die 'The install failed: the version before is back in place.'
+    if ! mv -T "$NEW" "$VIEWER"; then
+        complete_swap
+        [[ -x $VIEWER/$EXE ]] && die 'The install failed: the version before is back in place.'
+        die 'The install failed.'
     fi
-    SWAPPING=
     row ok Viewer "Aurora $version"
+    if ! complete_swap; then
+        row warn Backup 'viewer-previous could not be replaced (above): delete it yourself. The version before is in viewer-old.'
+        had_viewer=
+    fi
     [[ $had_viewer ]] && row ok Backup "viewer-previous $MID the version before"
     set_menu_entry
     # The 30 newest logs are kept (their names start with the date).
@@ -937,6 +966,7 @@ EOF
     offer_start
 }
 
-SELF=$(realpath "${BASH_SOURCE[0]}")
+# (empty when the script is piped into bash: main says so)
+SELF=$(realpath "${BASH_SOURCE[0]:-}" 2>/dev/null)
 # (read whole before it runs: a new copy saved over this one changes nothing)
 { main "$@"; exit; }

@@ -104,7 +104,8 @@ bash aurora-dlss-updater.sh
 - **The build:** 20 min to 1 h the first time, usually 10 to 20 min for
   an update. The disk space it takes, 15 to 25 GB on Windows and about 4 GB
   on Linux, is in a `build` folder next to the script (safe to delete, or
-  use the clean option).
+  use the clean option). The tools, and the `.cargo` and `.rustup` folders
+  Rust keeps in your account, come on top.
 - **The install:** the viewer goes in a `viewer` folder next to the script;
   the version before stays in `viewer-previous`. Windows gets a shortcut,
   Linux an entry in the desktop's menu, **Aurora Viewer (DLSS)**. Run the

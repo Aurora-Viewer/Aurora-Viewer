@@ -4,6 +4,8 @@
     zip): exe, assets, licences. The GitHub release and build-release.ps1
     both use it: their folders are identical. The Linux job of the release
     runs it too (PowerShell 7), with the executable without extension.
+    aurora-dlss-updater.sh has the same list of files, for Linux PCs without
+    PowerShell: a change here goes there too.
 
 .EXAMPLE
     ./scripts/package.ps1 -Exe target/release/aurora-viewer.exe -Out Aurora-Viewer
