@@ -947,7 +947,31 @@ fn minimap<R>(
     if (response.clicked() || response.dragged())
         && let Some(pos) = response.interact_pointer_pos()
     {
-        let line = (((pos.y - rect.top()) / step).max(0.0) as usize).min(lines.len().saturating_sub(1));
+        let offset = (pos.y - rect.top()).max(0.0);
+        let direct = (offset / step) as usize;
+        // With step < 1 several lines share a display row: keep the
+        // clicked line inside the bucket the pointer is in, instead of
+        // the raw projection (which can land on a line painted in the
+        // row above the clicked one).
+        let line = if step < 1.0 {
+            let bucket = offset.floor();
+            let mut first = (bucket / step).ceil() as usize;
+            while first > 0 && ((first - 1) as f32 * step).floor() >= bucket {
+                first -= 1;
+            }
+            while (first as f32 * step).floor() < bucket {
+                first += 1;
+            }
+            let mut last = first;
+            while last + 1 < lines.len() && ((last + 1) as f32 * step).floor() == bucket {
+                last += 1;
+            }
+            let hi = last.min(lines.len().saturating_sub(1));
+            if first > hi { hi } else { direct.clamp(first, hi) }
+        } else {
+            direct
+        }
+        .min(lines.len().saturating_sub(1));
         let at = editing::line_cursor(text, line, 0);
         editing::select(ui.ctx(), id, at..at, true);
         e.tools.scroll_to_cursor = true;
