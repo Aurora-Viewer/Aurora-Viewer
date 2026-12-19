@@ -494,7 +494,7 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
             Some(s) if p == 0 && s.byte_range.start.0 == 0 => s.leading_space,
             _ => 0.0,
         };
-        let ranges = break_rows(&chars, wrap, indent, &mut width);
+        let ranges = break_rows(&chars, wrap, indent, wrap.max_rows.saturating_sub(rows.len()), &mut width);
         let last_para = p + 1 == paragraphs.len();
         for (r, range) in ranges.iter().enumerate() {
             let soft = r + 1 < ranges.len();
@@ -539,8 +539,20 @@ fn visual_rows(job: &LayoutJob, base: Base, measure: &mut dyn FnMut(&str, &Layou
 /// first word's width) a first word that does not fit starts the next row
 /// and leaves the first one empty, as egui's line break does for a label
 /// that starts after the previous widget of a wrapping row.
-fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: &mut dyn FnMut(Range<usize>) -> f32) -> Vec<Range<usize>> {
-    if !wrap.max_width.is_finite() || chars.is_empty() {
+///
+/// Once `room` rows are made, what is left of the paragraph is one last
+/// row, not measured nor broken: it is beyond `wrap.max_rows`, and `elide`
+/// drops it as it dropped the rows it used to be broken into (Aurora issue
+/// 6609: a one-row label scanned and measured its whole text, and a long
+/// unbroken word with `break_anywhere` cost about n²/r measurements).
+fn break_rows(
+    chars: &[(usize, char)],
+    wrap: &TextWrapping,
+    indent: f32,
+    room: usize,
+    width: &mut dyn FnMut(Range<usize>) -> f32,
+) -> Vec<Range<usize>> {
+    if !wrap.max_width.is_finite() || chars.is_empty() || room == 0 {
         return std::iter::once(0..chars.len()).collect();
     }
     let mut rows = Vec::new();
@@ -567,6 +579,9 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
             start = k;
             used = 0.0;
         }
+        if rows.len() >= room {
+            break;
+        }
         if wrap.break_anywhere && used + w > wrap.max_width {
             // the word alone does not fit: cut it where it overflows
             let mut cut = k + 1;
@@ -577,6 +592,9 @@ fn break_rows(chars: &[(usize, char)], wrap: &TextWrapping, indent: f32, width: 
             start = cut;
             used = 0.0;
             k = cut;
+            if rows.len() >= room {
+                break;
+            }
             continue;
         }
         used += w + if end > word_end { width(word_end..end) } else { 0.0 };
@@ -972,6 +990,62 @@ mod tests {
             seen.dedup();
             assert_eq!(seen.len() + newlines, text.chars().count(), "{text:?}");
         }
+    }
+
+    /// Aurora issue 6609: a one-row label no longer breaks its whole text
+    /// into rows before it is cut. A long unbroken word, cut anywhere,
+    /// measured the rest of the word at every row it made (about n²/r
+    /// measurements); now only the rows that can be shown are measured.
+    #[test]
+    fn a_one_row_label_measures_only_its_row() {
+        let word: String = std::iter::once('ب').chain(std::iter::repeat_n('a', 1000)).collect();
+        let wrap = |max_rows| TextWrapping {
+            max_width: 20.0,
+            max_rows,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        let mut j = job(&word);
+        j.wrap = wrap(1);
+        let mut measured = 0usize;
+        let rows = visual_rows(&j, Base::Auto, &mut |text, section| {
+            measured += text.chars().count();
+            units(text, section)
+        });
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(row_width(&j, &rows[0], &mut units) <= 20.0, "{rows:?}");
+        // the word once (its first width) and the first row's cut: a few
+        // thousand characters measured, not the half million of before
+        assert!(measured < 5_000, "{measured} characters measured");
+        // the row shown is the first one of the label broken in full
+        let mut all = job(&word);
+        all.wrap = wrap(usize::MAX);
+        let full = visual_rows(&all, Base::Auto, &mut units);
+        assert!(full.len() > 40, "{}", full.len());
+        let text = |r: &VisualRow| r.segments.iter().map(|s| s.text.clone()).collect::<String>();
+        let first = text(&full[0]);
+        let cut = text(&rows[0]);
+        assert!(first.starts_with(cut.trim_end_matches('…')), "{first:?} / {cut:?}");
+        // every character is still placed once, shown or hidden
+        let mut seen: Vec<usize> = rows
+            .iter()
+            .flat_map(|r| r.segments.iter().flat_map(|s| s.at.clone()).chain(r.hidden.clone()))
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), word.chars().count());
+        // two rows of a text of words: the same two rows as before
+        let words = "واحد اثنان ثلاثة اربعة خمسة ستة سبعة ثمانية تسعة عشرة";
+        let mut two = job(words);
+        two.wrap = TextWrapping {
+            max_width: 12.0,
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        let mut many = job(words);
+        many.wrap = TextWrapping::wrap_at_width(12.0);
+        assert_eq!(shown(&two, Base::Auto)[0], shown(&many, Base::Auto)[0]);
     }
 
     #[test]
