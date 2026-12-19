@@ -202,6 +202,15 @@ fn the_default_dictionaries_check_and_suggest() {
     let found = suggest(&dict, "Helo");
     assert!(found.iter().any(|s| s == "Hello"), "{found:?}");
     assert_eq!(suggest(&dict, "teh").first().map(String::as_str), Some("the"));
+    assert_eq!(suggest(&dict, "Thier").first().map(String::as_str), Some("Their"));
+    // a word the dictionary takes with its capital only stays first: the
+    // lowercase form cannot reach it
+    for (wrong, right) in [("Pariz", "Paris"), ("Amercia", "America"), ("Frnace", "France")] {
+        let found = suggest(&dict, wrong);
+        assert_eq!(found.first().map(String::as_str), Some(right), "{wrong}: {found:?}");
+    }
+    // all capitals: spellbook's own list, as before
+    assert_eq!(suggest(&dict, "TEH").first().map(String::as_str), Some("THE"));
     // every suggestion is a word the dictionary takes, once: "iPhone" keeps
     // its case, never "IPhone"
     for word in ["Teh", "Helo", "Iphon", "Ebya"] {
@@ -358,4 +367,17 @@ fn texts_are_checked_and_suggestions_come_from_the_thread() {
     };
     assert!(suggestions.contains(&"world".to_owned()), "{suggestions:?}");
     assert!(suggestions.len() <= MAX_SUGGESTIONS);
+}
+
+/// German nouns are capital only: the lowercase form's suggestions must not
+/// push them out of the menu's five ("Arbeit" for "Arbiet").
+#[test]
+fn a_capitalised_noun_keeps_its_first_suggestion() {
+    let dir = scratch("nouns");
+    let dict = dictionaries::build(&dir, "de_de", &[]).expect("de_de");
+    for (wrong, right) in [("Arbiet", "Arbeit"), ("Kidner", "Kinder"), ("Wassr", "Wasser")] {
+        let found = suggest(&dict, wrong);
+        assert_eq!(found.first().map(String::as_str), Some(right), "{wrong}: {found:?}");
+        assert!(found.len() <= MAX_SUGGESTIONS);
+    }
 }
