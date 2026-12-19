@@ -850,4 +850,29 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(flat.windows(2).any(|w| (w[1] - w[0]).abs() < 1e-6));
     }
+
+    /// Comparison mode (`SHADOW_FILTER_GAPS`) keeps the original square
+    /// spacing: `shadow_step_x` is applied only on the normal path.
+    #[test]
+    fn shadow_comparison_mode_keeps_the_original_spacing() {
+        let common = crate::common_wgsl();
+        assert!(
+            common.contains("var step_v = vec2<f32>(step, step);"),
+            "comparison mode keeps equal spacing on both axes"
+        );
+        assert!(
+            common.contains("step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);"),
+            "the normal path still adjusts horizontal spacing"
+        );
+        // 0.8 texel becomes 1.0 under shadow_step_x with 4 taps: comparison
+        // mode must not take that remapping.
+        let remapped = shadow_step_x(0.8, 4);
+        assert!((remapped - 1.0).abs() < 1e-5, "normal path remaps 0.8 to {remapped}");
+        let soft = include_str!("shaders/soft_shadows.wgsl");
+        assert!(
+            !soft.contains("frame_light_mode_z"),
+            "soft_shadows.wgsl has no comparison-mode branch"
+        );
+        assert!(soft.contains("let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);"));
+    }
 }

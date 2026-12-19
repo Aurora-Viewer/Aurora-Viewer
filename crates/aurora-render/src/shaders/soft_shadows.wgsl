@@ -168,7 +168,9 @@ fn shadow_step_x(step: f32, texel: f32, taps: u32) -> f32 {
 
 // The filter of `cascade_shadow` (common.wgsl), taps and spacing as they
 // are there, on the same receiver bias; `radius`: the cascade's half extent
-// in metres, `texel` its texel in tile coordinates.
+// in metres, `texel` its texel in tile coordinates. This module has no
+// comparison-mode flag: it always uses the normal path, with
+// `shadow_step_x` on x.
 fn legacy_filter(uv: vec2<f32>, depth: f32, radius: f32, texel: f32, tile: vec2<f32>, tile_scale: vec2<f32>) -> f32 {
     let half_uv = SHADOW_PENUMBRA * 0.5 / radius;
     let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);

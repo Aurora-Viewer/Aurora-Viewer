@@ -2367,11 +2367,18 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     let spacing = clamp(half_uv * (2.0 / 3.0), 0.5 * texel, 2.0 * texel);
     let span = 3.0 * spacing;
     var taps = shadow_taps(span, texel);
-    if ((frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u) {
+    let gaps = (frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u;
+    if (gaps) {
         taps = 4u;
     }
     let step = span / f32(taps - 1u);
-    let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);
+    // Comparison mode reproduces the original square filter: equal spacing
+    // on both axes. The normal path adjusts x so blended-glass stripes
+    // average evenly (`shadow_step_x`).
+    var step_v = vec2<f32>(step, step);
+    if (!gaps) {
+        step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);
+    }
     let center = 0.5 * f32(taps - 1u);
     let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
     let atlas = vec2<f32>(textureDimensions(shadow_map));
