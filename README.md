@@ -416,9 +416,7 @@ are planned or in progress: they are not in the viewer yet.
 - **Borderless fullscreen**: Alt+Enter fills the screen without a title bar
   or borders, at once and without a restart, and gives the window back
   exactly as it was (Preferences › Graphics).
-- **In fifteen languages with seventeen regional catalogues** (American, British and Australian English, French, Japanese, German, Spanish,
-  Italian, Brazilian and European Portuguese, Polish, Russian, Ukrainian,
-  Turkish, Norwegian Bokmål, Simplified and Traditional Chinese): the interface follows
+- **[Multilingual interface](#language)**: the interface follows
   your system language or your choice, applied at once. Japanese uses Second
   Life's official Japanese terms (インベントリ, 区画, フレンド…), Japanese
   interface fonts and Japanese dates ([details](#language)).
@@ -735,7 +733,7 @@ frame on your own PC.
   tools, folder colours, outfit backups to JSON, dedicated Marketplace and
   listings windows, compact import launcher and per-type editors; sound
   waveform previews, trimming, gain and splitting.
-- **Interface** — in fifteen languages, flat Aurora theme, Inter font, Tabler icons, glass island bars,
+- **Interface** — multilingual, flat Aurora theme, Inter font, Tabler icons, glass island bars,
   customizable toolbars on all four edges and a rearrangeable main menu, classic layout options, Aurora
   search and Places windows, mini-map, world map, preferences and debug
   overlays; an immersive mode that keeps only the chat; Aurora team and
@@ -799,12 +797,9 @@ Manager) and, when you tick it, a 30-day MFA authorization.
 
 ### Language
 
-The viewer ships American, British and Australian English, French, Japanese (日本語), Simplified Chinese
-(简体中文), Traditional Chinese (繁體中文), Russian (Русский), German (Deutsch),
-Brazilian Portuguese (Português (Brasil)), Spanish (Español), Italian
-(Italiano), Polish (Polski), Turkish (Türkçe), European Portuguese (Português
-(Portugal)), Norwegian Bokmål (Norsk bokmål) and Ukrainian (Українська). It
-detects the system language
+See **Preferences → Language and updates** for the languages available in your build. The development branch’s bundled catalogues are in [crates/aurora-i18n/locales](crates/aurora-i18n/locales). Missing interface translations use the English text.
+
+The viewer detects the system language
 by default. A choice saved in Preferences applies at once. English (US),
 English (UK) and English (AU) are available independently. New Zealand,
 Ireland, South Africa, India, Singapore, Hong Kong, Malaysia and Malta use
