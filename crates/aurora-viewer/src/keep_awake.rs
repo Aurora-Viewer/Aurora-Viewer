@@ -109,6 +109,19 @@ pub(crate) fn focus_after_window_event(new_focused: bool, retired_focused: bool)
     (focused, focused)
 }
 
+/// Focus flags and the display request after a retired window's focus event.
+/// `current_focused` is the replacement window's actual focus; `event_focused`
+/// is the retired window's event value.
+pub(crate) fn retired_focus_update(
+    current_focused: bool,
+    event_focused: bool,
+    quit_hidden: bool,
+    outside_focused: bool,
+) -> (bool, bool, bool) {
+    let (focused, focus_heard) = focus_after_window_event(current_focused, event_focused);
+    (focused, focus_heard, wanted(quit_hidden, focus_heard, focused, outside_focused))
+}
+
 /// What to ask the system: `Some(true)` to keep the display awake,
 /// `Some(false)` to let it sleep, `None` when nothing is to ask. What was
 /// asked and not done (a hold not held, a release with the display still
@@ -661,5 +674,22 @@ mod tests {
             "the retired window's focus still counts"
         );
         assert_eq!(focus_after_window_event(true, true), (true, true));
+    }
+
+    #[test]
+    fn retired_blur_preserves_replacement_focus_and_releases_only_when_unfocused() {
+        assert_eq!(retired_focus_update(true, false, false, false), (true, true, true));
+        assert_eq!(retired_focus_update(false, false, false, false), (false, false, false));
+        assert_eq!(retired_focus_update(false, true, false, false), (true, true, true));
+        assert_eq!(
+            retired_focus_update(true, false, true, false),
+            (true, true, false),
+            "quit hidden releases the display"
+        );
+        assert_eq!(
+            retired_focus_update(false, false, false, true),
+            (false, false, true),
+            "an outside window keeps it awake"
+        );
     }
 }

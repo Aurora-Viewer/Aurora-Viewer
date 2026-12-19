@@ -28801,16 +28801,15 @@ impl ApplicationHandler for App {
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(&event, WindowEvent::CloseRequested) {
             if let WindowEvent::Focused(focused) = &event {
-                let (focused, focus_heard) = crate::keep_awake::focus_after_window_event(
+                let (focused, focus_heard, wanted) = crate::keep_awake::retired_focus_update(
                     self.current_window.upgrade().is_some_and(|window| window.has_focus()),
                     *focused,
+                    self.exit_windows_hidden,
+                    self.outside.focused(),
                 );
                 self.focused = focused;
                 self.focus_heard = focus_heard;
-                self.keep_awake.update(
-                    crate::keep_awake::wanted(self.exit_windows_hidden, self.focus_heard, self.focused, self.outside.focused()),
-                    Instant::now(),
-                );
+                self.keep_awake.update(wanted, Instant::now());
             }
             return;
         }
