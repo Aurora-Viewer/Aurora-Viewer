@@ -290,6 +290,26 @@ pub fn shadow_taps(span_texels: f32) -> u32 {
     ((span_texels - 1e-3).ceil().max(0.0) as u32 + 1).clamp(4, 7)
 }
 
+/// Tap spacing along x, in texels, for `taps` taps of nominal spacing `step`
+/// (`shadow_step_x` in common.wgsl): the taps cover a whole number of
+/// two-column periods, so that the stripes of a blended face's half shadow
+/// (every other shadow-map column) average to an even half whatever the
+/// penumbra.
+pub fn shadow_step_x(step: f32, taps: u32) -> f32 {
+    let n = taps as f32;
+    let mut k = (n * step / 2.0).round().clamp(1.0, n - 1.0);
+    if taps > 4 {
+        k = k.min((n * 0.5).floor());
+    }
+    // Six taps two thirds of a texel apart repeat only three stripe phases,
+    // so the half shadow still depends on where the stripes fall: an even
+    // period count there becomes three, a spacing of one texel.
+    if taps == 6 && k == 2.0 {
+        k = 3.0;
+    }
+    2.0 * k / n
+}
+
 /// Caster planes of the three cascades. `near[k]`, `far[k]`: the distances
 /// from the camera between which a pixel may read cascade `k`
 /// (`cascade_reach`); `texel[k]`: its texel in metres.
@@ -765,6 +785,41 @@ mod tests {
             / taps as f32
     }
 
+    /// A blended face's half shadow blocks every other column of the shadow
+    /// map: the filter averages those stripes to an even half at every
+    /// penumbra size and sub-texel position (no bands through glass).
+    #[test]
+    fn shadow_filter_evens_out_alternating_columns() {
+        // every hundredth of a texel from half a texel to six, so that no
+        // span between the round ones (4.1, where six taps began two thirds
+        // of a texel apart) is left unchecked
+        let spans = (50..=600).map(|i| i as f32 / 100.0);
+        for span in spans {
+            let taps = shadow_taps(span);
+            let step = shadow_step_x(span / (taps - 1) as f32, taps);
+            if taps > 4 {
+                assert!(step <= 1.0 + 1e-4, "span {span}: step {step}");
+            }
+            let mut phase = 0.0f32;
+            while phase < 2.0 {
+                let mut sum = 0.0;
+                for i in 0..taps {
+                    let x = phase + (i as f32 - 0.5 * (taps - 1) as f32) * step;
+                    // bilinear compare tap over columns of alternating 0 and 1
+                    let c = (x - 0.5).floor();
+                    let f = x - 0.5 - c;
+                    let lit = |col: f32| if (col as i32).rem_euclid(2) == 0 { 0.0 } else { 1.0 };
+                    sum += lit(c) * (1.0 - f) + lit(c + 1.0) * f;
+                }
+                let mean = sum / taps as f32;
+                // what is left is a high harmonic of the bilinear stripes (under 2 %
+                // of the stripes' contrast), far below a visible band
+                assert!((mean - 0.5).abs() < 0.02, "span {span} phase {phase}: {mean}");
+                phase += 0.07;
+            }
+        }
+    }
+
     /// The shadow filter's taps are never more than a texel apart, and its
     /// result rises steadily across a shadow edge: no flat step, which drew
     /// parallel lines along the edges when 4 taps covered up to six texels.
@@ -794,5 +849,49 @@ mod tests {
             .map(|i| filtered_edge(-1.9 + 0.05 * i as f32, 6.0, 4, 0))
             .collect::<Vec<_>>();
         assert!(flat.windows(2).any(|w| (w[1] - w[0]).abs() < 1e-6));
+    }
+
+    /// Comparison mode (`SHADOW_FILTER_GAPS`) keeps the original square
+    /// spacing: `shadow_step_x` is applied only on the normal path.
+    #[test]
+    fn shadow_comparison_mode_keeps_the_original_spacing() {
+        let common = crate::common_wgsl();
+        assert!(
+            common.contains("var step_v = vec2<f32>(step, step);"),
+            "comparison mode keeps equal spacing on both axes"
+        );
+        assert!(
+            common.contains("step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);"),
+            "the normal path still adjusts horizontal spacing"
+        );
+        // 0.8 texel becomes 1.0 under shadow_step_x with 4 taps: comparison
+        // mode must not take that remapping.
+        let remapped = shadow_step_x(0.8, 4);
+        assert!((remapped - 1.0).abs() < 1e-5, "normal path remaps 0.8 to {remapped}");
+        let soft = include_str!("shaders/soft_shadows.wgsl");
+        assert!(
+            !soft.contains("frame_light_mode_z"),
+            "soft_shadows.wgsl has no comparison-mode branch"
+        );
+        assert!(soft.contains("let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);"));
+    }
+
+    /// Comparison mode (`SHADOW_FILTER_GAPS`) leaves the soft-shadow mask out,
+    /// whose `legacy_filter` always spaces x with `shadow_step_x`, so the
+    /// shading falls back to `cascade_shadow` and its square spacing.
+    #[test]
+    fn soft_shadow_mask_is_bypassed_in_comparison_mode() {
+        let common = crate::common_wgsl();
+        let start = common.find("fn soft_shadow(").expect("soft_shadow");
+        let body = &common[start..];
+        let body = &body[..body.find("\n}\n").expect("end of soft_shadow")];
+        let bypass = body
+            .find("(frame_light_mode_z() & SHADOW_FILTER_GAPS) != 0u")
+            .expect("soft_shadow checks the comparison flag");
+        let read = body.find("textureLoad(soft_tex").expect("soft_shadow reads the mask");
+        assert!(bypass < read, "the flag is checked before the mask is read");
+        assert!(body[bypass..read].contains("return -1.0;"), "comparison mode returns no mask");
+        // the normal path still reads the mask with no flag in the way
+        assert!(body[..bypass].contains("frame_soft().x < 0.5"));
     }
 }
