@@ -1,11 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/skins/default/xui/en/panel_preferences_move.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 //     with changes by Liny Odell (camera kept after teleport), Ayamo Nozaki
 //     (Exodus Viewer, mouselook combat options) and JogiTE Clip (patch
 //     provided, camera kept after teleport)
+//   [Megapahit] newview/skins/default/xui/en/panel_preferences_move.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

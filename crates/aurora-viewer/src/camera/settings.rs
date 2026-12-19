@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
@@ -31,6 +31,12 @@
 //     instructions), Ayamo Nozaki (Exodus Viewer, mouselook combat),
 //     Chalice Yao (NaCl viewer, mouselook zoom) and paperwork (FIRE-6004,
 //     Phototools camera smoothing)
+//   [Megapahit] newview/app_settings/settings.xml,
+//     newview/skins/default/xui/en/panel_preferences_move.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code

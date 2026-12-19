@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Megapahit sources (indra/):
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -34,6 +34,16 @@
 //   [Firestorm] newview/llfloatercamera.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Megapahit] newview/llagentcamera.cpp, newview/llagentcamera.h,
+//     newview/llagent.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+//   [Megapahit] newview/llviewermenu.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//     with changes by HadetTheUndying (Megapahit viewer#23, over-the-shoulder camera)
+// Megapahit's changes to these sources: by HadetTheUndying (Megapahit viewer#23).
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -899,6 +909,8 @@ impl Camera {
             if self.shoulder && !shoulder {
                 self.shoulder = false;
                 if animate {
+                    // Keep the avatar visible until the camera reaches the eyes.
+                    self.last_mode = CameraMode::ThirdPerson;
                     self.start_animation(s);
                 }
             }
@@ -2623,7 +2635,7 @@ impl Camera {
             self.set_focus_on_avatar(true, false, false, &mut world.agent, &settings);
         }
         self.update_unrestricted(world, &settings, f);
-        if self.mode != CameraMode::Mouselook {
+        if self.mode != CameraMode::Mouselook || self.shoulder_view() {
             self.limit_rlva_distance(world, &settings, f);
         }
         if let Some((min, max)) = world.rlva.camera_fov_limits(f.aspect) {
@@ -7332,6 +7344,58 @@ mod tests {
             assert!(camera.mouselook());
             assert_eq!(camera.shoulder_view(), shoulder, "limit {limit}");
         }
+    }
+
+    #[test]
+    fn shoulder_to_first_person_keeps_the_avatar_visible_during_the_transition() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            zoom_time: 0.5,
+            ..Default::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        assert!(camera.shoulder_view());
+        camera.change_to_mouselook(&mut world.agent, &s, true);
+        assert!(camera.anim.is_some());
+        assert!(!camera.first_person_view(), "the shoulder is still behind the avatar");
+        for _ in 0..120 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            if camera.anim.is_none() {
+                break;
+            }
+            assert!(!camera.first_person_view());
+        }
+        assert!(camera.first_person_view(), "the eyes are reached only at the end");
+    }
+
+    #[test]
+    fn terrain_cannot_push_a_shoulder_camera_past_the_rlva_limit() {
+        let s = CameraSettings {
+            over_the_shoulder: true,
+            ..Default::default()
+        };
+        let mut world = hover_world(false);
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        camera.toggle_mouselook(&mut world.agent, &s);
+        settle(&mut camera, &mut world, &s);
+        rlva_command(&mut world, "@setcam_avdistmax:4=n");
+        let floor = world.agent.position.z + 5.0;
+        world
+            .regions
+            .get_mut(&world.main_region.unwrap())
+            .unwrap()
+            .heightmap
+            .heights
+            .fill(floor);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.shoulder_view());
+        let head = camera.posed_head(&frame(0.0));
+        assert!(camera.position.distance(head) <= 4.001, "{:?} from {head:?}", camera.position);
     }
 
     #[test]
