@@ -19005,6 +19005,21 @@ impl App {
                 self.ask_sysinfo(to, false);
                 continue;
             }
+            // FIRE-24133 (FSFloaterIM::sendMsgFromInputEditor): "/1 text" is
+            // said on channel 1 in nearby chat, not sent to the conversation;
+            // sendChatFromViewer with animate off, so no talk animation, and
+            // no gesture or chat bar command either
+            if let Some((channel, message)) = ui::chat::im_channel_redirect(&text) {
+                log::info!("conversation line said on channel {channel} instead (FIRE-24133)");
+                let message = ui::emoji::expand_shortcodes(&message);
+                self.chat_ui.recent_emojis.note(&message);
+                self.send(NetCommand::Chat {
+                    message,
+                    channel,
+                    chat_type: aurora_net::ChatType::Normal,
+                });
+                continue;
+            }
             // the OOC close and ":" as "/me" in the conversations too
             // (FSFloaterIM::sendMsg)
             self.line_rewrite().apply(&mut text);
