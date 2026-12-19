@@ -122,7 +122,7 @@ fn paid_files_ask_their_price_once_and_go_up_alone() {
         })
     );
     assert!(!f.imports.busy(), "nothing sent before the answer");
-    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    assert!(!f.imports.open, "no list");
     f.answer(Answer::Upload(None));
     assert!(f.imports.busy());
     let mut sent = f.sent();
@@ -228,7 +228,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     let broken = Entry::new("broken.png".into(), Err("unreadable".into()), Default::default());
     f.pick(Choice::Texture, vec![texture("a.png", 16), broken]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture));
+    assert!(f.imports.open);
     assert!(!f.imports.busy());
     // a sound longer than the grid takes, to cut in the window
     let mut f = fixture(10);
@@ -239,7 +239,7 @@ fn what_cannot_go_up_as_it_is_opens_its_window() {
     }));
     f.pick(Choice::Sound, vec![Entry::new("long.wav".into(), Ok(long), Default::default())]);
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Sound));
+    assert!(f.imports.open);
     // a sound that fits asks its price
     let mut f = fixture(10);
     let short = Source::Sound(Arc::new(aurora_assets::import_sound::Sound {
@@ -329,7 +329,7 @@ fn a_balance_too_low_is_refused_before_anything_is_sent() {
     f.answer(Answer::Upload(None));
     assert!(!f.imports.busy());
     assert!(f.imports.quick.is_none());
-    assert!(f.imports.window_open(Choice::Texture), "the window says why");
+    assert!(f.imports.open, "the window says why");
 }
 
 #[test]
@@ -345,7 +345,7 @@ fn the_quick_import_ends_once_its_files_are_uploaded() {
     }
     f.frame();
     assert!(f.imports.quick.is_none());
-    assert!(!f.imports.window_open(Choice::Texture));
+    assert!(!f.imports.open);
 }
 
 // With the image preview (`Preferences::quick_preview`, off by default).
@@ -385,7 +385,7 @@ fn picked_images_open_their_preview_when_the_settings_ask_for_it() {
     f.imports.quick_preview_step(-1);
     assert_eq!(f.imports.quick_preview().map(|(_, shown)| shown), Some(picked[0]));
     assert!(!f.imports.busy(), "nothing sent before the answer");
-    assert!(!f.imports.window_open(Choice::Texture), "no list");
+    assert!(!f.imports.open, "no list");
     f.answer(Answer::Upload(None));
     assert!(f.imports.busy(), "sent");
     let listed = f.imports.entries.iter().find(|entry| entry.id == listed_id).expect("listed");
@@ -575,4 +575,36 @@ fn the_image_preview_can_be_dragged_around() {
     frame(&mut f, vec![press(grab, false)]);
     let back = frame(&mut f, Vec::new());
     assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
+}
+
+/// The toolbar's typed button picks without the window (its picker owned by
+/// its type, as the window's typed buttons): closing the window cancels only
+/// the window's own pickers, and answers its paid confirmation Not now.
+#[test]
+fn closing_the_import_window_leaves_a_quick_import_chooser_open() {
+    for quick in [true, false] {
+        let mut f = fixture(10);
+        let request = Uuid::new_v4();
+        let cancellation = crate::imports::file_picker::Cancellation::default();
+        f.imports.pending_files = Some(request);
+        f.imports.pending_picker = Some(crate::imports::file_picker::Pending {
+            owner: Some(Choice::Texture),
+            cancellation: cancellation.clone(),
+        });
+        if quick {
+            f.imports.quick = Some(Quick {
+                choice: Choice::Texture,
+                request,
+                ids: None,
+                ask: None,
+                sent: false,
+                shown: 0,
+            });
+        }
+        f.imports.confirm = true;
+        f.imports.window_closed();
+        assert_eq!(cancellation.cancelled(), !quick, "quick import: {quick}");
+        assert_eq!(f.imports.pending_files.is_some(), quick);
+        assert!(!f.imports.confirm);
+    }
 }

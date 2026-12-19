@@ -176,3 +176,87 @@ fn group_link_menu_asks_for_missing_group_data_when_it_opens() {
         assert_eq!(requested, asked, "data known: {known}");
     }
 }
+
+/// The texts the Legacy People menu of group `of` draws, with their
+/// centres, for the input `events`.
+fn group_menu_texts(ctx: &egui::Context, world: &World, of: Uuid, events: Vec<egui::Event>) -> Vec<(String, egui::Pos2)> {
+    let p = crate::theme::Theme::default().palette();
+    let out = crate::ui::login::test_output(ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(600.0, 800.0))),
+            events,
+            ..Default::default()
+        },
+        |ui| {
+            egui::Area::new(egui::Id::unique("test_people_group_menu")).show(ui.ctx(), |ui| {
+                ui.set_width(260.0);
+                group_menu(ui, &p, world, of);
+            });
+        },
+    ));
+    let mut texts = Vec::new();
+    for s in &out.shapes {
+        if let egui::Shape::Text(t) = &s.shape {
+            texts.push((t.galley.text().to_owned(), t.pos + t.galley.rect.center().to_vec2()));
+        }
+    }
+    texts
+}
+
+#[test]
+fn the_people_group_menu_lists_the_group_in_our_profile_or_not() {
+    let mut world = world(&[DEMO_GROUP1], &[]);
+    let ctx = egui::Context::default();
+    crate::theme::Theme::default().apply(&ctx, 1.0);
+    let label = |key: &'static str| aurora_i18n::text(key);
+    let profile = label("people-groups-in-profile");
+
+    // a group we are not in has no settings row
+    let texts = group_menu_texts(&ctx, &world, DEMO_GROUP2, Vec::new());
+    assert!(!texts.iter().any(|(t, _)| *t == profile), "{texts:?}");
+
+    // ours: the listing only, the row's bell and "Block group chat" being
+    // the notices and chat switches of this list
+    let texts = group_menu_texts(&ctx, &world, DEMO_GROUP1, Vec::new());
+    assert_eq!(texts.iter().filter(|(t, _)| *t == profile).count(), 1, "{texts:?}");
+    for other in ["people-groups-receive-notices", "people-groups-receive-chat"] {
+        assert!(!texts.iter().any(|(t, _)| *t == label(other)), "{other} in {texts:?}");
+    }
+    assert!(texts.iter().any(|(t, _)| *t == label("ui-context-block-group-chat")), "{texts:?}");
+
+    let at = texts.iter().find(|(t, _)| *t == profile).map(|(_, at)| *at).expect("the row");
+    take_requests(&ctx);
+    let click = vec![
+        egui::Event::PointerMoved(at),
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        },
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        },
+    ];
+    group_menu_texts(&ctx, &world, DEMO_GROUP1, click);
+    let asked = take_requests(&ctx);
+    assert!(
+        matches!(asked[..], [CtxAction::GroupInProfile(g, false)] if g == DEMO_GROUP1),
+        "{asked:?}"
+    );
+
+    // applied as the app does: the notices flag travels as it is
+    world.groups.take_commands();
+    world.groups.set_list_in_profile(DEMO_GROUP1, false);
+    let g = world.groups.group(&DEMO_GROUP1).expect("still a member");
+    assert_eq!((g.accept_notices, g.list_in_profile), (true, false));
+    let sent = world.groups.take_commands();
+    assert!(
+        matches!(sent[..], [aurora_net::NetCommand::SetGroupFlags { group, accept_notices: true, list_in_profile: false }]
+            if group == DEMO_GROUP1),
+        "{sent:?}"
+    );
+}

@@ -16,6 +16,8 @@
 //   newview/llwebprofile.cpp, newview/llwebprofile.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//     with changes by Kitty Barnett (RLVa:KB, @showloc in photo names) and
+//     PanteraPolnocy (FS:PP, snapshot sound)
 //   newview/app_settings/commands.xml,
 //   newview/skins/default/xui/en/menu_viewer.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -177,6 +179,18 @@ struct Job {
     paused: snapshot::PausedWait,
 }
 
+impl Job {
+    /// Drawn again from its first part, in `tiles`: a new instant, so the
+    /// whole photo's depth is drawn again before them.
+    fn restart(&mut self, tiles: Vec<TilePass>, occlusion: bool) {
+        self.context = ContextPass::plan(self.size, tiles.len(), occlusion);
+        self.tiles = tiles;
+        self.next = 0;
+        self.pixels = Vec::new();
+        self.hold = None;
+    }
+}
+
 /// A held photo (freeze frame) and what shows it.
 struct Held {
     width: u32,
@@ -207,9 +221,79 @@ pub(super) struct PhotoFrame {
 
 type Thumb = (PathBuf, Option<(u32, u32, Vec<u8>)>);
 
+/// Why a photo was given up, told with "Could not draw the photo".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DrawFailure {
+    /// The video memory refused what the frame needed.
+    Memory,
+    /// The graphics device was lost, or the render thread is gone.
+    Lost,
+    /// The picture did not come in time.
+    Late,
+    /// No picture came back, for no reason known.
+    NoPicture,
+    /// A 360° capture holds the renderer's snapshot slot.
+    Busy,
+}
+
+impl DrawFailure {
+    fn message(self) -> String {
+        let failed = aurora_i18n::tr!("photo-draw-failed");
+        match self {
+            Self::Memory => aurora_i18n::tr!("photo-draw-why-memory", failed = failed),
+            Self::Lost => aurora_i18n::tr!("photo-draw-why-lost", failed = failed),
+            Self::Late => aurora_i18n::tr!("photo-draw-why-late", failed = failed),
+            Self::NoPicture => aurora_i18n::tr!("photo-draw-why-nothing", failed = failed),
+            Self::Busy => aurora_i18n::tr!("photo-draw-why-360", failed = failed),
+        }
+    }
+}
+
+/// The outfit's portrait shown for confirmation, the one portrait whose
+/// failure is told.
+const PORTRAIT: Purpose = Purpose::Portrait { preview: false };
+
+/// Why photos were given up, each kept for what it was asked for: a
+/// portrait's shutter, or a photo started meanwhile, does not clear the
+/// reason of an outfit's picture that failed before it was read. Previews
+/// keep none (drawn again and again, never told).
+#[derive(Default)]
+struct Failures(Vec<(Purpose, DrawFailure)>);
+
+impl Failures {
+    /// The last few: a reason is read within frames of its failure. The
+    /// portrait's is kept beyond them: an outfit batch reads it only once
+    /// its wait for the shot runs out (`outfit_batch::SHOT_LIMIT`).
+    const KEPT: usize = 4;
+
+    fn set(&mut self, purpose: Purpose, why: DrawFailure) {
+        if purpose.quiet() {
+            return;
+        }
+        self.forget(&purpose);
+        self.0.insert(0, (purpose, why));
+        if self.0.len() > Self::KEPT
+            && let Some(oldest) = self.0.iter().rposition(|(p, _)| *p != PORTRAIT)
+        {
+            self.0.remove(oldest);
+        }
+    }
+
+    fn forget(&mut self, purpose: &Purpose) {
+        self.0.retain(|(p, _)| p != purpose);
+    }
+
+    fn of(&self, purpose: &Purpose) -> Option<DrawFailure> {
+        self.0.iter().find(|(p, _)| p == purpose).map(|&(_, why)| why)
+    }
+}
+
 pub(super) struct Snapshots {
     pub ui: crate::ui::snapshot::SnapshotUi,
     job: Option<Job>,
+    /// The photos started so far: the number of the one under way
+    /// (`FrameParams::photo_job`).
+    jobs: u64,
     /// The photo frame of the frame being drawn (its interface hidden).
     pub capturing: Option<SnapshotSpec>,
     preview: Option<egui::TextureHandle>,
@@ -222,6 +306,14 @@ pub(super) struct Snapshots {
     camera_moved: Option<Instant>,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
+    /// Counts the messages said: each one is new, the same text said again
+    /// included (a long error scrolls from its top each time).
+    pub(super) message_seq: u64,
+    /// Why photos were given up (each cleared as the next of its kind
+    /// starts), and whether the last frame said the video memory refused its
+    /// targets.
+    draw_failures: Failures,
+    memory_full: bool,
     pub(super) last_saved: Option<PathBuf>,
     gallery: Vec<(PathBuf, Option<egui::TextureHandle>)>,
     /// The folder the gallery was read from.
@@ -271,6 +363,11 @@ pub(super) struct Snapshots {
     /// The photo quality's step for the video memory while it is on
     /// (`snapshot::quality::plan`).
     fit: Option<QualityFit>,
+    /// The last frame whose 3D targets were not full size
+    /// (`App::photo_targets_small`), stamped every frame whether the photo
+    /// quality is on or not: turned on just after, it holds too
+    /// (`quality_start`).
+    targets_small_at: Option<Instant>,
     /// The photo quality was just lowered: the viewfinder says so once.
     fit_note: bool,
     /// What a pixel costs the GPU: the pixels of a photo pass.
@@ -336,10 +433,36 @@ impl Snapshots {
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
     /// its frames asked of the lost renderer never come back.
     pub(super) fn gpu_lost(&mut self) {
-        if self.job.take().is_some() {
+        if self.job.is_some() {
             log::warn!("photo: given up, the GPU was lost while it was drawn");
-            self.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            self.give_up(DrawFailure::Lost);
         }
+    }
+
+    /// A new portrait shot is asked for: the reason of the one before is
+    /// not its own.
+    pub(super) fn forget_portrait_failure(&mut self) {
+        self.draw_failures.forget(&PORTRAIT);
+    }
+
+    /// The photo under way is given up, and why is said.
+    fn give_up(&mut self, why: DrawFailure) {
+        if let Some(job) = self.job.take() {
+            self.draw_failures.set(job.purpose, why);
+        }
+        self.say(why.message(), true);
+    }
+
+    /// What to say of a photo asked for `purpose` that ended without its
+    /// pixels.
+    pub(super) fn failure_message(&self, purpose: &Purpose) -> String {
+        self.draw_failures.of(purpose).unwrap_or(DrawFailure::NoPicture).message()
+    }
+
+    /// What to say of a batch's portrait that never came back: why it was
+    /// given up, or that it is late.
+    pub(super) fn late_shot_message(&self) -> String {
+        self.draw_failures.of(&PORTRAIT).unwrap_or(DrawFailure::Late).message()
     }
 }
 
@@ -351,8 +474,89 @@ struct QualityFit {
     changed: Instant,
     /// Rising from where it came on (`quality::choose`), each step once
     /// the one before has settled; over at the first reading that leaves
-    /// no room for the next, or at a step down. The shutter waits for it.
+    /// no room for the next (not a fresh plan's, `quality_fit_reading`),
+    /// or at a step down. The shutter waits for it.
     climbing: bool,
+    /// Came on from the user's own settings because the 3D targets were
+    /// small (`quality_start`): the first step up is planned afresh, as a
+    /// turn-on is, not one step at a time (`quality_fit_from`).
+    held_start: bool,
+}
+
+/// Whether the photo quality may step up now, `wait` after its last
+/// change, and [`FIT_RAISE_AFTER`] after the 3D targets were last seen
+/// small (`App::photo_targets_small`). While the drawing is paused they
+/// are a sixteenth of the window on each side, and after a rebuild the
+/// video memory refused they are a pixel, so the driver's figures show
+/// room the full-size frame does not have: on a card near its budget, a
+/// step raised then (a further draw distance, higher shadows) left no room
+/// for the targets made again when the drawing resumed, and the world went
+/// black behind the video-memory notice. The wait is the longer one even
+/// while climbing: the frames of a busy card can take a second or more,
+/// and the figures must follow the targets made again first. A step down
+/// is never held.
+fn quality_may_raise(since_change: Duration, since_small: Option<Duration>, wait: Duration) -> bool {
+    since_change >= wait && since_small.is_none_or(|small| small >= FIT_RAISE_AFTER)
+}
+
+/// Where the photo quality starts when it comes on: the step the driver's
+/// figures allow (`None`, `quality::choose`), or the user's own settings
+/// (the last step, `usize::MAX`) when the 3D targets were small within
+/// [`FIT_RAISE_AFTER`], whose figures show room that is not there
+/// (`quality_may_raise`); it climbs from there once they are back. Turned
+/// on just after the drawing resumes (the photo window opened right after
+/// the click that brings the viewer back), the first frames still have the
+/// small targets, and the figures follow the ones made again.
+fn quality_start(since_small: Option<Duration>) -> Option<usize> {
+    since_small.is_some_and(|small| small < FIT_RAISE_AFTER).then_some(usize::MAX)
+}
+
+/// The step a reading of the photo quality starts from: the one it holds,
+/// or none (the step the figures allow, `quality::choose`, as at a turn-on)
+/// at the first reading allowed to raise after it came on held back
+/// (`quality_start`). Held back, it did not climb: on a card with room,
+/// one step every `FIT_SETTLE` from the user's own settings took some
+/// twenty seconds and as many rebuilds to reach what a turn-on gives at
+/// once.
+fn quality_fit_from(step: usize, held_start: bool, may_raise: bool) -> Option<usize> {
+    (!(held_start && may_raise)).then_some(step)
+}
+
+/// What a reading of the photo quality leaves: its step, whether it still
+/// climbs, whether its next step up is still to be planned afresh
+/// (`quality_fit_from`), and whether the climb ended at this reading.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FitReading {
+    step: usize,
+    climbing: bool,
+    held_start: bool,
+    climbed: bool,
+}
+
+/// One reading of the photo quality, from the step it held (`current`)
+/// and the step planned (`planned`), planned afresh or not (`fresh`). The
+/// climb ends where no step up fits, but not on a fresh plan: that one
+/// judges a step up as a turn-on does, its cost doubled, so the next
+/// reading still tries the one step. Planned afresh only once, and never
+/// after the step changed: the fresh plan counts the step held as the
+/// user's own settings, which only the held start is.
+fn quality_fit_reading(current: usize, planned: usize, climbing: bool, held_start: bool, fresh: bool, may_raise: bool) -> FitReading {
+    if planned == current {
+        let climbed = climbing && may_raise && !fresh;
+        return FitReading {
+            step: current,
+            climbing: climbing && !climbed,
+            held_start: held_start && !fresh,
+            climbed,
+        };
+    }
+    let lowered = planned > current;
+    FitReading {
+        step: planned,
+        climbing: climbing && !lowered && planned > 0,
+        held_start: false,
+        climbed: false,
+    }
 }
 
 /// The video memory read again this often while the photo quality is on…
@@ -377,6 +581,9 @@ struct DemoTight {
 
 struct DemoPhoto {
     frame: u64,
+    /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
+    /// so many frames.
+    every: Option<u64>,
     /// None: only the window.
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
@@ -463,9 +670,10 @@ struct DemoInventory {
 }
 
 impl Snapshots {
-    /// The photo window's line (the reel's outcomes).
-    pub(super) fn reel_message(&mut self, text: String, error: bool) {
+    /// The photo window's line (an outcome), said anew.
+    pub(super) fn say(&mut self, text: String, error: bool) {
         self.message = Some((text, error));
+        self.message_seq = self.message_seq.wrapping_add(1);
     }
 
     /// The photo window's latest photos read again from the folder (one of
@@ -480,7 +688,10 @@ impl Default for Snapshots {
         Snapshots {
             ui: Default::default(),
             job: None,
+            draw_failures: Failures::default(),
+            memory_full: false,
             capturing: None,
+            jobs: 0,
             preview: None,
             preview_for: None,
             preview_wanted: false,
@@ -489,6 +700,7 @@ impl Default for Snapshots {
             camera_moved: None,
             saving: None,
             message: None,
+            message_seq: 0,
             last_saved: None,
             gallery: Vec::new(),
             gallery_folder: None,
@@ -513,6 +725,7 @@ impl Default for Snapshots {
             detail_wait: None,
             detail_ready: false,
             fit: None,
+            targets_small_at: None,
             fit_note: false,
             gpu_cost: Default::default(),
             target_bytes: None,
@@ -664,8 +877,7 @@ impl App {
             if renderer.failed() || renderer.device_lost() {
                 // the frame asked never came back (the render thread is gone)
                 log::warn!("photo: the frame of part {} was not drawn", job.next + 1);
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Lost);
                 return None;
             }
             // the GPU still had the frame before (the photo quality just
@@ -681,8 +893,7 @@ impl App {
                     PHOTO_WAIT
                 );
                 renderer.drop_snapshot();
-                s.job = None;
-                s.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+                s.give_up(DrawFailure::Late);
                 return None;
             }
             if job.waited == 0 {
@@ -762,6 +973,7 @@ impl App {
     /// (`snapshot::GpuCost`), and the video memory its targets take.
     pub(super) fn photo_gpu_time(&mut self, stats: &aurora_render::RenderStats) {
         self.snapshots.gpu_cost.note(stats.gpu_photo_ms, stats.gpu_pixels);
+        self.snapshots.memory_full = stats.video_memory_full;
         if stats.target_bytes_per_pixel.is_some() {
             self.snapshots.target_bytes = stats.target_bytes_per_pixel;
         }
@@ -770,6 +982,11 @@ impl App {
     /// After a frame was drawn: the part of the photo it carried.
     pub(super) fn photo_drawn(&mut self, renderer: &mut Renderer) {
         let Some(answer) = renderer.snapshot.take() else {
+            return;
+        };
+        // (for a photo drawn again, read before the job is borrowed)
+        let occlusion = self.photo_ambient_occlusion() > 0;
+        let Some(size) = self.snapshots.job.as_ref().map(|job| job.size) else {
             return;
         };
         let Some(job) = self.snapshots.job.as_mut() else {
@@ -793,10 +1010,58 @@ impl App {
             return;
         }
         let pass = job.tiles[job.next];
-        let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
+        let pass_pixels = u64::from(pass.draw.width) * u64::from(pass.draw.height);
+        let answer = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height));
+        // a pass the driver ended (the GPU reset under it, past its time
+        // limit) reads back black, its alpha opaque, and one the renderer
+        // could not draw (the video memory refused what it needs) sends no
+        // frame: drawn again from the start in smaller parts, for the rest of
+        // the photo. A black part no larger than the window's frame, which is
+        // drawn every frame, is not split: its black is real (a dark scene, a
+        // look's bars) and kept. A part with no frame is split below the
+        // window's size too (a card over its budget cannot hold the live
+        // frame either), and gives the photo up once the parts are down to
+        // `snapshot::MIN_REFUSED_PIXELS`
+        let overlaid = job.tiles.len() == 1 && (job.interface || job.huds);
+        if snapshot::draw_again(answer.as_ref().map(|(_, _, pixels)| pixels.as_slice()), job.cutout, overlaid)
+            && !renderer.device_lost()
+            && if answer.is_none() {
+                self.snapshots.gpu_cost.refused(pass_pixels)
+            } else {
+                self.snapshots.gpu_cost.failed(pass_pixels, renderer.size())
+            }
+        {
+            let part = (job.next + 1, job.tiles.len());
+            let missing = answer.is_none();
+            let tiles = self.photo_tiles(renderer, size);
+            log::warn!(
+                "photo: part {} of {} ({} x {}) {}: drawn again in {} part(s)",
+                part.0,
+                part.1,
+                pass.draw.width,
+                pass.draw.height,
+                if missing {
+                    "was not drawn"
+                } else {
+                    "came back black (a GPU reset, or a black part)"
+                },
+                tiles.len()
+            );
+            if let Some(job) = self.snapshots.job.as_mut() {
+                job.restart(tiles, occlusion);
+            }
+            return;
+        }
+        let Some((_, _, pixels)) = answer else {
             log::warn!("photo: part {} of {} not drawn", job.next + 1, job.tiles.len());
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
+            let why = if renderer.device_lost() {
+                DrawFailure::Lost
+            } else if self.snapshots.memory_full {
+                DrawFailure::Memory
+            } else {
+                DrawFailure::NoPicture
+            };
+            self.snapshots.give_up(why);
             return;
         };
         // the device lost under the pass: nothing it read back is the photo
@@ -806,40 +1071,7 @@ impl App {
                 job.next + 1,
                 job.tiles.len()
             );
-            self.snapshots.job = None;
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
-            return;
-        }
-        // a pass the driver ended (the GPU reset under it, past its time
-        // limit) reads back black, its alpha opaque: drawn again from the
-        // start in smaller parts, for the rest of the photo. A part no
-        // larger than the window's frame, which is drawn every frame, is
-        // black for real (a dark scene, a look's bars): kept. A cut-out
-        // photo is black where nothing is drawn: not checked.
-        if !job.cutout
-            && snapshot::blank(&pixels)
-            && self
-                .snapshots
-                .gpu_cost
-                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), renderer.size())
-        {
-            let part = (job.next + 1, job.tiles.len());
-            let size = job.size;
-            let tiles = self.photo_tiles(renderer, size);
-            log::warn!(
-                "photo: part {} of {} ({} x {}) came back black (a GPU reset, or a black part): drawn again in {} part(s)",
-                part.0,
-                part.1,
-                pass.draw.width,
-                pass.draw.height,
-                tiles.len()
-            );
-            if let Some(job) = self.snapshots.job.as_mut() {
-                job.tiles = tiles;
-                job.next = 0;
-                job.pixels = Vec::new();
-                job.hold = None;
-            }
+            self.snapshots.give_up(DrawFailure::Lost);
             return;
         }
         if job.tiles.len() == 1 {
@@ -962,14 +1194,17 @@ impl App {
             return Some(profile::Web {
                 profile: server.url.clone(),
                 openid: profile::demo::OPENID.into(),
+                openid_host: profile::demo::SIGN_IN_HOST.into(),
                 user_agent,
             });
         }
         let login = self.world.login.as_ref()?;
         let base = profile::grid_web_profile(&self.settings.grid, &login.raw["web_profile_url"].to_string_value())?;
+        let (cookie, raw) = self.media.openid.current()?;
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
-            openid: self.media.openid.raw()?,
+            openid: raw,
+            openid_host: cookie.domain,
             user_agent,
         })
     }
@@ -978,7 +1213,7 @@ impl App {
     pub(super) fn photo_profile_view(&self, window: (u32, u32)) -> ProfileView {
         ProfileView {
             connected: self.demo || self.world.login.is_some(),
-            ready: self.demo || (self.world.login.is_some() && self.media.openid.raw().is_some()),
+            ready: self.demo || (self.world.login.is_some() && self.media.openid.current().is_some()),
             size: self.photo_size(window),
         }
     }
@@ -1000,7 +1235,7 @@ impl App {
     /// of the web profile first when it is not known for this login.
     fn photo_post(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let Some(web) = self.photo_profile_web() else {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-profile-not-ready").to_owned(), true);
             return;
         };
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -1063,7 +1298,7 @@ impl App {
         }
         if !aurora_net::postcard::valid_recipients(&self.snapshots.ui.postcard.to) {
             let text = aurora_i18n::tr!("photo-email-bad-recipient");
-            self.snapshots.message = Some((text.to_owned(), true));
+            self.snapshots.say(text.to_owned(), true);
             self.photo_vf_error(text);
             return;
         }
@@ -1116,7 +1351,7 @@ impl App {
     pub(super) fn photo_postcard(&mut self, size: (u32, u32), rgba: Vec<u8>, cutout: bool) {
         let url = self.world.main().and_then(|r| r.caps.get("SendPostcard").cloned());
         if url.is_none() && !self.demo {
-            self.snapshots.message = Some((aurora_i18n::tr!("photo-email-unavailable").to_owned(), true));
+            self.snapshots.say(aurora_i18n::tr!("photo-email-unavailable").to_owned(), true);
             return;
         }
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
@@ -1172,7 +1407,7 @@ impl App {
             Ok(()) => {
                 log::info!("photo: postcard sent");
                 s.reel.done(Some(Place::Email), None);
-                s.message = Some((aurora_i18n::tr!("photo-email-sent").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-email-sent").to_owned(), false);
                 self.photo_review_show();
             }
             Err(e) => {
@@ -1183,7 +1418,7 @@ impl App {
                     aurora_net::postcard::Error::TooBig => aurora_i18n::tr!("photo-email-too-big"),
                     aurora_net::postcard::Error::Failed(_) => aurora_i18n::tr!("photo-email-failed"),
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 self.photo_vf_error(text);
             }
         }
@@ -1193,7 +1428,9 @@ impl App {
     pub(super) fn photo_job(&mut self, purpose: Purpose, renderer: &Renderer) {
         // a 360° capture owns the renderer's snapshot slot and the frozen
         // world until its panorama is made: a photo would be taken for a face
+        self.snapshots.draw_failures.forget(&purpose);
         if self.capture_360.capturing() {
+            self.snapshots.draw_failures.set(purpose, DrawFailure::Busy);
             log::info!("photo: not started, a 360° capture is under way");
             return;
         }
@@ -1261,6 +1498,7 @@ impl App {
         // (the outfit's photo mode keeps the viewfinder's looks: the
         // square shows them)
         let looks = !outfit || (matches!(purpose, Purpose::Portrait { .. }) && self.outfit_photo_mode());
+        self.snapshots.jobs += 1;
         self.snapshots.job = Some(Job {
             purpose,
             size,
@@ -1540,8 +1778,15 @@ impl App {
 
     /// A photo is being drawn in parts, waits between them included
     /// (`FrameParams::photo_job`).
-    pub(super) fn photo_job_open(&self) -> bool {
-        self.snapshots.job.is_some()
+    pub(super) fn photo_job_open(&self) -> Option<aurora_render::PhotoJob> {
+        let job = self.snapshots.job.as_ref()?;
+        let pixels = |t: &TilePass| u64::from(t.draw.width) * u64::from(t.draw.height);
+        Some(aurora_render::PhotoJob {
+            id: self.snapshots.jobs,
+            // (its context too, from a first frame that only waits: the
+            // photo keeps the pixels it began with)
+            pixels: job.tiles.iter().map(pixels).max().unwrap_or(0).max(job.context.pixels()),
+        })
     }
 
     /// Any photo work that still owns the renderer's snapshot slot: a
@@ -1712,7 +1957,7 @@ impl App {
                 // openInventoryPanelAndSetSelection)
                 crate::ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
                 self.inventory_ui.show_original(&self.world.inventory, id);
-                self.snapshots.message = Some((aurora_i18n::tr!("photo-uploaded").to_owned(), false));
+                self.snapshots.say(aurora_i18n::tr!("photo-uploaded").to_owned(), false);
                 self.snapshots.message_item = Some(id);
                 self.snapshots.reel.done(Some(Place::Inventory(id)), None);
                 self.snapshots.message_profile = false;
@@ -1730,7 +1975,7 @@ impl App {
                     other => aurora_i18n::tr!("photo-upload-failed", error = other.to_string()).to_owned(),
                 };
                 self.photo_vf_error(&text);
-                self.snapshots.message = Some((text, true));
+                self.snapshots.say(text, true);
                 self.snapshots.message_item = None;
             }
         }
@@ -1759,12 +2004,15 @@ impl App {
             Ok(()) => {
                 log::info!("photo: posted to the profile feed");
                 s.reel.done(Some(Place::Profile), None);
-                s.message = Some((aurora_i18n::tr!("photo-profile-posted").to_owned(), false));
+                s.say(aurora_i18n::tr!("photo-profile-posted").to_owned(), false);
                 s.message_profile = true;
                 self.photo_review_show();
             }
             Err(e) => {
                 log::warn!("photo: not posted to the profile feed: {e}");
+                // the web profile's session may be the cause: the next post
+                // asks for a new one instead of failing the same way again
+                *s.web_auth.lock() = None;
                 s.reel.done(None, None);
                 // CannotUploadSnapshotWebTooBig when the PNG is over the limit
                 let text = if too_big {
@@ -1772,7 +2020,7 @@ impl App {
                 } else {
                     aurora_i18n::tr!("photo-profile-failed")
                 };
-                s.message = Some((text.to_owned(), true));
+                s.say(text.to_owned(), true);
                 s.message_profile = false;
                 self.photo_vf_error(text);
             }
@@ -1861,7 +2109,8 @@ impl App {
                         self.snapshots.reel.done(None, None);
                     }
                     self.snapshots.upload = None;
-                    self.snapshots.message = Some((aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true));
+                    self.snapshots
+                        .say(aurora_i18n::tr!("photo-upload-failed", error = e.as_str()).to_owned(), true);
                 }
             }
         }
@@ -1882,7 +2131,7 @@ impl App {
                         saved.bytes >> 10,
                         saved.millis
                     );
-                    s.message = Some((aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false));
+                    s.say(aurora_i18n::tr!("photo-saved", name = name.as_str()).to_owned(), false);
                     let (w, h, px) = saved.thumb;
                     let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
                     let tex = self.egui_ctx.load_texture("photo_thumb", image, egui::TextureOptions::LINEAR);
@@ -1910,7 +2159,7 @@ impl App {
                     let text = aurora_i18n::tr!("photo-failed", error = e.as_str()).to_owned();
                     let now = self.egui_ctx.input(|i| i.time);
                     s.vf.say(text.clone(), true, now);
-                    s.message = Some((text, true));
+                    s.say(text, true);
                 }
             }
         }
@@ -2201,7 +2450,7 @@ impl App {
         self.photo_luts().poll();
         for failure in self.photo_luts().take_failures() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failure);
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
         let names = self.photo_luts().names().to_vec();
@@ -2252,13 +2501,13 @@ impl App {
                 editor.pick(&mut crate::ui::looks_editor::Stack::photo(&mut self.settings.snapshot), &id);
             }
             self.settings.save();
-            self.snapshots.message = Some((text.clone(), false));
+            self.snapshots.say(text.clone(), false);
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, false, now);
         }
         if !failures.is_empty() {
             let text = aurora_i18n::tr!("photo-lut-failed", error = failures.join("; "));
-            self.snapshots.message = Some((text.clone(), true));
+            self.snapshots.say(text.clone(), true);
             self.photo_vf_error(&text);
         }
     }
@@ -2555,6 +2804,7 @@ LUT_3D_SIZE {n}
                 preview: None,
                 busy,
                 message: message.as_ref(),
+                message_seq: self.snapshots.message_seq,
                 last_saved: last_saved.as_deref(),
                 gallery: &gallery,
                 // (the dock has the reel's stack)
@@ -2645,6 +2895,7 @@ LUT_3D_SIZE {n}
                 preview: s.held.as_ref().and_then(|h| h.texture.as_ref()).or(s.preview.as_ref()),
                 busy,
                 message: s.message.as_ref(),
+                message_seq: s.message_seq,
                 last_saved: s.last_saved.as_deref(),
                 gallery: &gallery,
                 reel: (!classic).then(|| s.reel.view(&[], &no_time)),
@@ -3056,6 +3307,10 @@ LUT_3D_SIZE {n}
             self.settings.snapshot.quality = false;
             self.snapshots.quality_ask = true;
         }
+        let now = Instant::now();
+        if self.photo_targets_small() {
+            self.snapshots.targets_small_at = Some(now);
+        }
         let want = self.panels.snapshot && self.settings.snapshot.quality;
         match (&self.settings.photo_held, want) {
             (None, true) => {
@@ -3067,7 +3322,12 @@ LUT_3D_SIZE {n}
                 // with room for what the estimate leaves out: the whole
                 // boost is never drawn first on a card short of it, it
                 // climbs there a step at a time (`photo_quality_fit`)
-                let plan = self.photo_quality_plan(renderer, held.user(), None, false);
+                // (with the 3D targets small, or just back, their figures
+                // show room that is not there: from the user's own
+                // settings, climbing once the targets are back,
+                // `quality_start`)
+                let start = quality_start(self.snapshots.targets_small_at.map(|at| now.duration_since(at)));
+                let plan = self.photo_quality_plan(renderer, held.user(), start, false);
                 if plan.reduced() {
                     held.retarget(&mut self.settings, plan.values);
                 }
@@ -3088,12 +3348,12 @@ LUT_3D_SIZE {n}
                 if plan.reduced() {
                     self.photo_quality_log(renderer, &plan);
                 }
-                let now = Instant::now();
                 self.snapshots.fit = Some(QualityFit {
                     step: plan.step,
                     checked: now,
                     changed: now,
                     climbing: plan.reduced(),
+                    held_start: start.is_some(),
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -3156,8 +3416,22 @@ LUT_3D_SIZE {n}
 
     /// The photo quality still climbing towards the whole boost: a photo
     /// taken now waits for it (with the details, quality::DETAIL_WAIT).
+    /// Not while the drawing is paused: the climb waits for it to resume
+    /// (`quality_may_raise`), the photo does not. A rebuild the video
+    /// memory refused is still waited for, paused or not: the photo would
+    /// be drawn while the targets are a pixel.
     fn photo_quality_climbing(&self) -> bool {
-        self.settings.photo_held.is_some() && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+        self.settings.photo_held.is_some()
+            && self.snapshots.fit.as_ref().is_some_and(|f| f.climbing)
+            && (!self.drawing_paused() || self.last_render.video_memory_full)
+    }
+
+    /// The 3D targets are not full size: the drawing paused
+    /// (`App::drawing_paused`, a sixteenth of the window on each side) or
+    /// their rebuild refused by the video memory (a pixel, made again on a
+    /// backoff). The driver's figures then show room that is not there.
+    fn photo_targets_small(&self) -> bool {
+        self.drawing_paused() || self.last_render.video_memory_full
     }
 
     /// The photo quality follows the video memory while it is on (the
@@ -3167,7 +3441,8 @@ LUT_3D_SIZE {n}
     /// photo is drawn: its passes keep the targets they started with.
     fn photo_quality_fit(&mut self, renderer: &Renderer, held: &mut snapshot::quality::Held) {
         let now = Instant::now();
-        let Some(fit) = &self.snapshots.fit else {
+        let since_small = self.snapshots.targets_small_at.map(|at| now.duration_since(at));
+        let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
@@ -3175,28 +3450,31 @@ LUT_3D_SIZE {n}
         }
         // climbing, the next step once this one settled; then only with
         // time between; never before the renderer has the step's targets,
-        // which the readings must hold
+        // which the readings must hold, nor on the readings of small 3D
+        // targets (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let (current, may_raise) = (fit.step, now.duration_since(fit.changed) >= wait && renderer.settings_applied());
-        let plan = self.photo_quality_plan(renderer, held.user(), Some(current), may_raise);
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_small, wait) && renderer.settings_applied();
+        let current = fit.step;
+        let from = quality_fit_from(current, fit.held_start, may_raise);
+        let plan = self.photo_quality_plan(renderer, held.user(), from, may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
         fit.checked = now;
-        if plan.step == current {
-            if fit.climbing && may_raise {
+        let next = quality_fit_reading(current, plan.step, fit.climbing, fit.held_start, from.is_none(), may_raise);
+        (fit.climbing, fit.held_start) = (next.climbing, next.held_start);
+        if next.step == current {
+            if next.climbed {
                 // no room for the next step: the climb ends here
-                fit.climbing = false;
                 self.snapshots.fit_note = current > 0;
                 log::info!("photo quality: climbed to step {current} of {}", plan.steps - 1);
                 self.photo_quality_log(renderer, &plan);
             }
             return;
         }
-        let lowered = plan.step > current;
-        fit.step = plan.step;
+        let lowered = next.step > current;
+        fit.step = next.step;
         fit.changed = now;
-        fit.climbing &= !lowered && plan.step > 0;
         held.retarget(&mut self.settings, plan.values);
         self.snapshots.settings_changed = true;
         self.snapshots.fit_note |= lowered;
@@ -3404,6 +3682,10 @@ LUT_3D_SIZE {n}
             };
             self.snapshots.demo = Some(DemoPhoto {
                 frame,
+                every: std::env::var("AURORA_DEMO_SNAPSHOT_EVERY")
+                    .ok()
+                    .and_then(|v| v.trim().parse().ok())
+                    .filter(|every| *every > 0),
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
@@ -3559,7 +3841,10 @@ LUT_3D_SIZE {n}
             }
             return;
         }
-        if self.frame_count == demo.frame
+        let again = demo
+            .every
+            .is_some_and(|every| self.frame_count > demo.frame && (self.frame_count - demo.frame).is_multiple_of(every));
+        if (self.frame_count == demo.frame || again)
             && let Some((size, format, folder)) = demo.save.clone()
         {
             let s = &mut self.settings.snapshot;
@@ -3683,6 +3968,59 @@ mod tests {
     use super::*;
     use crate::settings::PhotoWindowStyle;
 
+    /// An outfit's picture that failed keeps its reason through a portrait's
+    /// shutter and a portrait that fails after it; previews keep none.
+    #[test]
+    fn the_same_message_said_again_is_a_new_one() {
+        // (a long error scrolls from its top each time it is said)
+        let mut s = Snapshots::default();
+        s.say("no LUT".to_owned(), true);
+        let first = s.message_seq;
+        s.say("no LUT".to_owned(), true);
+        assert_ne!(s.message_seq, first);
+        assert_eq!(s.message, Some(("no LUT".to_owned(), true)));
+    }
+
+    #[test]
+    fn failure_reasons_stay_with_their_request() {
+        let outfit = Purpose::Outfit(Uuid::from_u128(1));
+        let portrait = Purpose::Portrait { preview: false };
+        let mut s = Snapshots::default();
+        s.draw_failures.set(outfit.clone(), DrawFailure::Memory);
+        s.forget_portrait_failure();
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        s.draw_failures.set(portrait.clone(), DrawFailure::Lost);
+        assert_eq!(s.draw_failures.of(&outfit), Some(DrawFailure::Memory));
+        assert_eq!(s.failure_message(&outfit), DrawFailure::Memory.message());
+        assert_eq!(s.late_shot_message(), DrawFailure::Lost.message());
+        s.forget_portrait_failure();
+        assert_eq!(s.late_shot_message(), DrawFailure::Late.message());
+        assert_eq!(
+            s.failure_message(&Purpose::Outfit(Uuid::from_u128(2))),
+            DrawFailure::NoPicture.message()
+        );
+        s.draw_failures.set(Purpose::Preview, DrawFailure::Busy);
+        assert_eq!(s.draw_failures.of(&Purpose::Preview), None);
+        for i in 0..Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(10 + i)), DrawFailure::Late);
+        }
+        assert_eq!(s.draw_failures.of(&outfit), None, "only the last few are kept");
+        s.draw_failures.set(portrait.clone(), DrawFailure::Memory);
+        for i in 0..=Failures::KEPT as u128 {
+            s.draw_failures.set(Purpose::Outfit(Uuid::from_u128(20 + i)), DrawFailure::Late);
+        }
+        assert_eq!(
+            s.late_shot_message(),
+            DrawFailure::Memory.message(),
+            "the portrait's waits for its batch"
+        );
+        assert_eq!(s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20))), None);
+        assert_eq!(
+            s.draw_failures.of(&Purpose::Outfit(Uuid::from_u128(20 + Failures::KEPT as u128))),
+            Some(DrawFailure::Late)
+        );
+    }
+
     /// Ctrl+Shift+S opens the windowed photo styles and keeps them open
     /// (#4625); only the viewfinder is left by it.
     #[test]
@@ -3725,5 +4063,131 @@ mod tests {
         assert_eq!(photo_window_id(PhotoWindowStyle::Legacy), crate::ui::snapshot::CLASSIC_WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Panel), crate::ui::snapshot::WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Aurora), crate::ui::snapshot::WINDOW);
+    }
+
+    /// The photo quality never climbs on the figures of small 3D targets (a
+    /// paused drawing, a rebuild refused), nor on the first ones after
+    /// them: a step up waits FIT_RAISE_AFTER after they were last small,
+    /// climbing or not; the step timer still applies.
+    #[test]
+    fn photo_quality_never_raises_on_small_targets() {
+        let s = Duration::from_secs;
+        assert!(quality_may_raise(FIT_SETTLE, None, FIT_SETTLE), "never small: climbs on its timer");
+        assert!(!quality_may_raise(s(30), Some(Duration::ZERO), FIT_SETTLE), "small now");
+        assert!(!quality_may_raise(s(30), Some(Duration::from_millis(300)), FIT_SETTLE), "just back");
+        assert!(!quality_may_raise(s(30), Some(s(3)), FIT_SETTLE), "climbing: still the longer wait");
+        assert!(quality_may_raise(s(30), Some(FIT_RAISE_AFTER), FIT_SETTLE), "settled after them");
+        assert!(!quality_may_raise(s(1), None, FIT_SETTLE), "too soon after a step");
+    }
+
+    /// Turned on while the 3D targets are small, or within FIT_RAISE_AFTER
+    /// of them, the photo quality starts from the user's own settings
+    /// whatever room the figures show; otherwise from what they allow.
+    #[test]
+    fn photo_quality_turned_on_on_small_targets_starts_from_the_users_settings() {
+        assert_eq!(quality_start(None), None, "never small: from the figures");
+        assert_eq!(quality_start(Some(Duration::ZERO)), Some(usize::MAX), "small now");
+        assert_eq!(
+            quality_start(Some(Duration::from_millis(300))),
+            Some(usize::MAX),
+            "the first frames after a pause"
+        );
+        assert_eq!(quality_start(Some(FIT_RAISE_AFTER)), None, "back long enough");
+        let room = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: 1 << 30,
+            pressure: 0,
+        };
+        let costs = [3 << 30, 2 << 30, 1 << 30, 0];
+        let made = |_: usize, _: usize| 0;
+        let step = |since| snapshot::quality::choose(Some(room), &costs, made, quality_start(since), false);
+        assert_eq!(step(None), 0, "full size: the whole boost");
+        assert_eq!(step(Some(Duration::ZERO)), 3, "small: the user's own");
+    }
+
+    /// Readings of the photo quality as `photo_quality_fit` makes them, on
+    /// fixed figures: the user's own settings take `base`, the step held its
+    /// cost on top; each entry of `allowed` is a reading, allowed to raise
+    /// or not. Gives the step each reading started from and what it left.
+    fn fit_readings(base: u64, costs: &[u64], held_start: bool, allowed: &[bool]) -> Vec<(Option<usize>, FitReading)> {
+        let last = costs.len() - 1;
+        let mut r = FitReading {
+            step: last,
+            climbing: true,
+            held_start,
+            climbed: false,
+        };
+        let mut out = Vec::new();
+        for &may_raise in allowed {
+            let memory = snapshot::quality::Memory {
+                budget: 32 << 30,
+                usage: base + costs[r.step],
+                pressure: 0,
+            };
+            let from = quality_fit_from(r.step, r.held_start, may_raise);
+            let planned = snapshot::quality::choose(Some(memory), costs, |_, _| 0, from, may_raise);
+            r = quality_fit_reading(r.step, planned, r.climbing, r.held_start, from.is_none(), may_raise);
+            out.push((from, r));
+        }
+        out
+    }
+
+    /// Came on held back, the first reading allowed to raise plans afresh
+    /// (the whole boost at once where there is room), once; a fresh plan
+    /// that finds no room at a turn-on's doubled cost does not end the
+    /// climb, the next reading tries the one step; a change of step ends
+    /// the fresh plan; a normal climb ends where no step up fits.
+    #[test]
+    fn photo_quality_held_back_plans_afresh_once_allowed_to_raise() {
+        const GB: u64 = 1 << 30;
+        let costs = [3 * GB, 2 * GB, GB, 0];
+        // room for everything
+        let r = fit_readings(GB, &costs, true, &[false, false, true, true]);
+        assert_eq!((r[0].0, r[1].0), (Some(3), Some(3)), "held: from the step held");
+        assert!(r[1].1.held_start && r[1].1.climbing, "held: still to plan afresh");
+        assert_eq!(r[2].0, None, "allowed: planned afresh");
+        assert_eq!(r[2].1.step, 0, "the whole boost at once");
+        assert!(!r[2].1.held_start && !r[2].1.climbing);
+        assert_eq!(r[3].0, Some(0), "afresh only once");
+        // a normal climb on the same figures: one step
+        assert_eq!(fit_readings(GB, &costs, false, &[true])[0].1.step, 2);
+        // a card with room for the next step at its cost, not at the doubled
+        // cost of a turn-on (budget 32 GB: 3.2 GB kept free, 3 GB of room; a
+        // step up needs its cost and 1.6 GB more, the step up costs 1 GB)
+        let tight = 32 * GB - 16 * GB / 5 - 3 * GB;
+        let memory = snapshot::quality::Memory {
+            budget: 32 << 30,
+            usage: tight,
+            pressure: 0,
+        };
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, None, true),
+            3,
+            "afresh: no room"
+        );
+        assert_eq!(
+            snapshot::quality::choose(Some(memory), &costs, |_, _| 0, Some(3), true),
+            2,
+            "one step: room"
+        );
+        let r = fit_readings(tight, &costs, true, &[true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 3), "afresh: stays");
+        assert!(r[0].1.climbing && !r[0].1.climbed, "the climb goes on");
+        assert_eq!((r[1].0, r[1].1.step), (Some(3), 2), "then one step up");
+        // 5 GB of room: the fresh plan lands between (step 2: 2 + 1.6 GB, not
+        // step 1: 4 + 1.6 GB), the climb goes on one step (1: 2 + 1.6 GB), and
+        // ends short of the whole boost (0: 6 + 1.6 GB)
+        let r = fit_readings(32 * GB - 16 * GB / 5 - 5 * GB, &costs, true, &[true, true, true]);
+        assert_eq!((r[0].0, r[0].1.step), (None, 2), "afresh: a step between");
+        assert!(r[0].1.climbing && !r[0].1.held_start, "still climbing, from the step reached");
+        assert_eq!((r[1].0, r[1].1.step), (Some(2), 1), "then one step");
+        assert_eq!((r[2].0, r[2].1.step), (Some(1), 1));
+        assert!(r[2].1.climbed && !r[2].1.climbing, "the climb ends there");
+        // a normal climb where no step up fits ends there
+        let top = quality_fit_reading(2, 2, true, false, false, true);
+        assert!(top.climbed && !top.climbing);
+        // a step down before the hold ends: no fresh plan from that step
+        let down = quality_fit_reading(0, 2, true, true, false, false);
+        assert_eq!((down.step, down.held_start, down.climbing), (2, false, false));
     }
 }
