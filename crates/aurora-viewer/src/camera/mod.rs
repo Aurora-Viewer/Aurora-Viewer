@@ -463,11 +463,14 @@ pub struct Camera {
     /// in the avatar's frame (the tracking-lag path out of pending).
     follow_prev: Option<(Vec3, Vec3, Vec3, Quat)>,
     follow_still_frames: u32,
-    /// Subject point/rotation over the last still window (60 frames):
-    /// the still stretch only counts as tracking lag if the subject
-    /// has actually moved within that recent window (a stationary
-    /// avatar's creeping eye must wait for real convergence).
-    follow_subject_hist: std::collections::VecDeque<(Vec3, Quat)>,
+    /// Subject point/rotation timestamped over the last second of
+    /// Follow updates: the still stretch only counts as tracking lag
+    /// if the subject has actually moved within that recent window (a
+    /// stationary avatar's creeping eye must wait for real
+    /// convergence). Time-based, so slow steady motion counts at any
+    /// frame rate, not just displacement per frame.
+    follow_subject_hist: std::collections::VecDeque<(f32, Vec3, Quat)>,
+    follow_time: f32,
     lag: Vec3,
     time_in_air: f32,
     collide_plane: Vec4,
@@ -622,6 +625,7 @@ impl Default for Camera {
             follow_prev: None,
             follow_still_frames: 0,
             follow_subject_hist: Default::default(),
+            follow_time: 0.0,
             lag: Vec3::ZERO,
             time_in_air: 0.0,
             collide_plane: Vec4::ZERO,
@@ -1091,6 +1095,7 @@ impl Camera {
         self.follow_prev = None;
         self.follow_still_frames = 0;
         self.follow_subject_hist.clear();
+        self.follow_time = 0.0;
         self.last_mode = self.mode;
         self.mode = CameraMode::Follow;
         self.fov_zoom = 0.0;
@@ -2848,6 +2853,7 @@ impl Camera {
                     self.follow_prev = None;
                     self.follow_still_frames = 0;
                     self.follow_subject_hist.clear();
+                    self.follow_time = 0.0;
                 }
                 let rotation = self.follow_rotation(&world.agent);
                 self.follow.update(params, self.avatar.follow_root, rotation, dt);
@@ -2887,14 +2893,22 @@ impl Camera {
                 };
                 self.follow_still_frames = if still { self.follow_still_frames + 1 } else { 0 };
                 // Recent subject movement over the last second (a
-                // rolling window, not a latched anchor): movement that
-                // ended before the window no longer counts as tracking.
-                self.follow_subject_hist.push_back((subject, rotation));
-                if self.follow_subject_hist.len() > 61 {
+                // rolling, time-based window, not a latched anchor and
+                // not a frame count): movement that ended before the
+                // window no longer counts as tracking, and slow steady
+                // motion counts at any frame rate.
+                self.follow_time += dt;
+                self.follow_subject_hist.push_back((self.follow_time, subject, rotation));
+                while self.follow_subject_hist.len() > 1
+                    && self
+                        .follow_subject_hist
+                        .front()
+                        .is_some_and(|(t, _, _)| self.follow_time - *t > 1.0)
+                {
                     self.follow_subject_hist.pop_front();
                 }
                 let subject_moved = match self.follow_subject_hist.front() {
-                    Some((subj0, rot0)) => {
+                    Some((_, subj0, rot0)) => {
                         (subject - *subj0).length() > ON_AVATAR_TOLERANCE
                             || 2.0 * (rot0.inverse() * rotation).w.abs().clamp(0.0, 1.0).acos() > ON_AVATAR_TOLERANCE
                     }
