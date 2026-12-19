@@ -1512,7 +1512,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn a_bulk_open_notifies_each_item_the_restrictions_refuse() {
         let mut inventory = crate::world::inventory::Inventory::default();
         let item = |n: u128, asset_type: i32| aurora_net::inventory::InvItem {

@@ -983,7 +983,7 @@ pub(super) fn preview(
                                 script_settings,
                             );
                         } else {
-                            egui::ScrollArea::both()
+                            crate::ui::scroll_area::ScrollArea::both()
                                 .id_salt(("inventory_document_scroll", st.ui_id, id, view as usize))
                                 .max_height(if documents { editor_size.y } else { 300.0 })
                                 .auto_shrink(if documents { [false, false] } else { [true, true] })
