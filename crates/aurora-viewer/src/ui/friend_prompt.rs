@@ -164,7 +164,7 @@ impl FriendPromptUi {
                                 .inner_margin(egui::Margin::same(10))
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
-                                    egui::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
+                                    crate::ui::scroll_area::ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
                                         super::notifications::text::show(
                                             ui,
                                             p,

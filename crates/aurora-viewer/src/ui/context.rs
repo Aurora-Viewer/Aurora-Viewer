@@ -1987,7 +1987,7 @@ pub fn suitcase_confirm(
         ui.add_space(8.0);
         // the items as the inventory shows them, in a card of their own
         super::widgets::surface(ui, p, |ui| {
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .max_height(176.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {

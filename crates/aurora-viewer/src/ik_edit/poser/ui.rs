@@ -389,7 +389,7 @@ impl Editor {
             });
             left.add_space(2.0);
             let height = left.available_height();
-            egui::ScrollArea::vertical()
+            crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("poser-joints")
                 .max_height(height)
                 .auto_shrink([false, false])
@@ -402,7 +402,7 @@ impl Editor {
                 });
         }
         let mut right = pane(ui, "poser-joint-pane", joint);
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("poser-joint-controls")
             .max_height(joint.height())
             .auto_shrink([false, false])
@@ -615,7 +615,7 @@ impl Editor {
         let scroll_to = std::mem::take(&mut self.poser.storage.scroll_to_selected) || widgets::search_cleared(ui);
         let height = (ui.available_height() - 40.0).max(30.0);
         let mut load = None;
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .id_salt("poser-library")
             .max_height(height)
             .auto_shrink([false, false])

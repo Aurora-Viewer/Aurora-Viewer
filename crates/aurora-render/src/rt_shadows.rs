@@ -3103,7 +3103,7 @@ const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 // again (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing
 // in place on the grid and began their pixels' history again. `crease` is
 // the upsample's facing weight (`cs_gi_filter`). A launch runs with all
-// four, measured in the demo (TASKS.md): the names are there to take each
+// four, measured in the demo (the AV plan): the names are there to take each
 // out again in one session on the grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
