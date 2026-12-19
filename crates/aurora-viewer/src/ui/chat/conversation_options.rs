@@ -102,7 +102,7 @@ pub struct Settings {
     /// 0) and so does Alchemy (AlchemyChatHistoryStyle 0, settings_alchemy.xml). The Lines style is Firestorm's look, so it
     /// takes Firestorm's default (#6086) on a new install; a settings file
     /// from before the option keeps the header strips (`Settings::sanitized`,
-    /// version 52). The other styles never read it.
+    /// version 55). The other styles never read it.
     pub plain_text: bool,
 }
 
