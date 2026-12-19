@@ -1598,7 +1598,8 @@ fn second_life_tab(
                 .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
                 .size()
                 .x;
-            w.clamp(80.0, room * 0.5)
+            // max before min: clamp panics on a row narrower than 160 points
+            w.max(80.0).min(room * 0.5)
         });
         let key_w = (room - if own { 8.0 } else { status_w + 20.0 }).max(80.0);
         inset(ui, p, key_w, 20.0, |ui| {
