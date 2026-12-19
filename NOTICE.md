@@ -222,6 +222,7 @@ above.
 | Triplanar mapping of the PBR terrain, `newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl`, adapted there from Inigo Quilez' example shader — Copyright © 2015 Inigo Quilez | `aurora-render/src/shaders/env.wgsl` | Originally LGPL 2.1; Inigo Quilez' code MIT, retained alongside this GPL-3.0-or-later adaptation (section "Triplanar mapping by Inigo Quilez" below) |
 | SMAA, as Firestorm ships it in `newview/app_settings/shaders/class1/deferred/SMAA.glsl` — Copyright © 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez | `aurora-render/src/shaders/smaa.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "SMAA" below) |
 | Contrast adaptive sharpening (AMD FidelityFX CAS, `ffx_cas.h`), the sharpening as `newview/app_settings/shaders/class1/deferred/CASF.glsl` ships it — Copyright © 2017-2019, 2021 Advanced Micro Devices, Inc.; Copyright © 2014 Michal Drobot | `aurora-render/src/shaders/post.wgsl`, `shaders/rlva_resolution.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "AMD FidelityFX CAS" below) |
+| Meshoptimizer 1.3 vertex cache ordering, `vcacheoptimizer.cpp` as shipped in meshopt 0.7.0 — Copyright (c) 2016-2026 Arseny Kapoulkine | `aurora-assets/src/mesh/order16.rs` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "Mesh triangle ordering" below) |
 
 **Contributors to the sources.** The Linden files of these sources also hold
 changes by Firestorm's and Alchemy's developers and by residents, marked in
@@ -398,6 +399,89 @@ trees and the build script). No nonfree code is built in.
 | x264 (videolan/x264), linked statically | GPL version 2 or later |
 | libvpx (webmproject/libvpx), linked statically | BSD-3-Clause, with Google's patent grant (`PATENTS`) |
 | libopus (xiph/opus), linked statically | BSD-3-Clause |
+
+## Mesh tangent generation
+
+Aurora's P16 generator in `scene/tangents/p16.rs` includes an altered
+implementation of the legacy vertex grouping in Bevy MikkTSpace 1.0.0.
+The original notices follow.
+
+```
+Copyright (C) 2011 by Morten S. Mikkelsen
+
+This software is provided 'as-is', without any express or implied
+warranty.  In no event will the authors be held liable for any damages
+arising from the use of this software.
+
+Permission is granted to anyone to use this software for any purpose,
+including commercial applications, and to alter it and redistribute it
+freely, subject to the following restrictions:
+
+1. The origin of this software must not be misrepresented; you must not
+   claim that you wrote the original software. If you use this software
+   in a product, an acknowledgment in the product documentation would be
+   appreciated but is not required.
+2. Altered source versions must be plainly marked as such, and must not be
+   misrepresented as being the original software.
+3. This notice may not be removed or altered from any source distribution.
+
+Copyright (c) 2017 The mikktspace Library Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+## Mesh triangle ordering
+
+The 16-bit triangle ordering in `crates/aurora-assets/src/mesh/order16.rs`
+adapts `vcacheoptimizer.cpp` from meshoptimizer 1.3, bundled with meshopt
+0.7.0. The original MIT notice from `meshoptimizer.h` follows.
+
+```
+Copyright (c) 2016-2026 Arseny Kapoulkine
+
+Permission is hereby granted, free of charge, to any person
+obtaining a copy of this software and associated documentation
+files (the "Software"), to deal in the Software without
+restriction, including without limitation the rights to use,
+copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice shall be
+included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES
+OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT
+HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR
+OTHER DEALINGS IN THE SOFTWARE.
+```
 
 ## Rust dependencies
 

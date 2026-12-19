@@ -625,10 +625,14 @@ fn wants_spare(free: u32, spare: u32, queued: u32) -> bool {
     spare_left == 0 && queued > (free + spare).saturating_sub(1)
 }
 
-/// Layers of a new page of a size whose pages already hold `allocated`
-/// bytes.
-fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32) -> u32 {
-    let target = (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES);
+/// Grow with demand while there is room. When video memory runs out, a
+/// 32 MB page may never fit again even though the next few layers would.
+fn page_layers(layer_bytes: u64, allocated: u64, max_layers: u32, small: bool) -> u32 {
+    let target = if small {
+        PAGE_FIRST_BYTES
+    } else {
+        (allocated / 2).clamp(PAGE_FIRST_BYTES, PAGE_MAX_BYTES)
+    };
     (target / layer_bytes.max(1)).clamp(1, max_layers.max(1) as u64) as u32
 }
 
@@ -784,9 +788,11 @@ struct PageStore {
     /// Memory pressure: compaction takes any page that fits in the others
     /// (`compaction_pick`).
     eager: bool,
+    small_pages: bool,
     warned_full: bool,
     /// A page could not be made (video memory full): when to try again.
     page_backoff: crate::gpu_alloc::Backoff,
+    page_failures: u64,
     /// The last `replace` / `replace_staged` was refused for want of a page
     /// video memory could not hold (not for its size or format).
     refused_for_memory: bool,
@@ -853,8 +859,10 @@ impl PageStore {
             dropped: false,
             freed: false,
             eager: false,
+            small_pages: false,
             warned_full: false,
             page_backoff: Default::default(),
+            page_failures: 0,
             refused_for_memory: false,
             made: PagesMade::default(),
             work: Default::default(),
@@ -918,7 +926,7 @@ impl PageStore {
             .get(&key)
             .map_or(0, |ids| ids.iter().filter_map(|&p| self.page(p)).map(|p| p.layers.len as u64).sum());
         let allocated = (layers + self.spare_layers(key) as u64) * key.layer_bytes();
-        page_layers(key.layer_bytes(), allocated, self.max_layers)
+        page_layers(key.layer_bytes(), allocated, self.max_layers, self.small_pages)
     }
 
     /// Free layers in the pages of a size.
@@ -978,6 +986,7 @@ impl PageStore {
     /// page thread's own tries, one per `REQUEST_TIMEOUT` while a shortage
     /// lasts, would otherwise push it back for good. Logged once per wait.
     fn page_failed(&mut self, key: PageKey, layers: u32, error: &str, now: Instant) {
+        self.page_failures = self.page_failures.saturating_add(1);
         if !self.page_backoff.waiting() {
             log::warn!(
                 "texture page {}×{} ({} MB) not made ({error}): video memory is full, the textures that need it wait",
@@ -1852,6 +1861,21 @@ impl TextureTable {
         self.store.made
     }
 
+    /// Failed allocations since this table was created, on either thread.
+    /// A streamed upload waits for its page without a refused `replace`,
+    /// so the streamer needs this signal even when the driver reports
+    /// enough memory in its budget. Waiting alone does not count.
+    pub fn page_failures(&self) -> u64 {
+        self.store.page_failures
+    }
+
+    /// Under pressure, ask only for a first page's worth of layers and
+    /// only once there is nowhere to put the next texture. Keep pages
+    /// already made or on their way, including spares.
+    pub fn set_small_pages(&mut self, small: bool) {
+        self.store.small_pages = small;
+    }
+
     /// The video memory work of the textures since the last call (pages
     /// in and out, layers moved, bind group made again), once a frame
     /// (AURORA_PROFILE).
@@ -1892,7 +1916,7 @@ impl TextureTable {
         }
         // this upload takes a layer (of the spare page when the others are
         // full, which then joins the table)
-        if wants_spare(free, spare, queued) {
+        if !self.store.small_pages && wants_spare(free, spare, queued) {
             self.ask_for_page(key);
         }
         true
@@ -3044,7 +3068,7 @@ mod tests {
         let mut allocated = 0;
         (0..pages)
             .map(|_| {
-                let layers = page_layers(layer_bytes, allocated, 2048);
+                let layers = page_layers(layer_bytes, allocated, 2048, false);
                 allocated += layers as u64 * layer_bytes;
                 layers
             })
@@ -3135,16 +3159,38 @@ mod tests {
         // the free layers of a new page stay under a third of the size's memory
         let mut allocated = 0u64;
         for _ in 0..40 {
-            let page = page_layers(small, allocated, 2048) as u64 * small;
+            let page = page_layers(small, allocated, 2048, false) as u64 * small;
             allocated += page;
             assert!(page <= PAGE_FIRST_BYTES.max(allocated / 3 + small), "{page} of {allocated}");
         }
         // tiny textures are bounded by the layer limit, huge ones get one
-        assert_eq!(page_layers(4, 0, 2048), 2048);
-        assert_eq!(page_layers(4, 0, 256), 256);
-        assert_eq!(page_layers(small, 1 << 40, 2048), (PAGE_MAX_BYTES / small) as u32);
-        assert_eq!(page_layers(small, 1 << 40, 1024), 1024);
-        assert_eq!(page_layers(100 << 20, 1 << 30, 2048), 1);
+        assert_eq!(page_layers(4, 0, 2048, false), 2048);
+        assert_eq!(page_layers(4, 0, 256, false), 256);
+        assert_eq!(page_layers(small, 1 << 40, 2048, false), (PAGE_MAX_BYTES / small) as u32);
+        assert_eq!(page_layers(small, 1 << 40, 1024, false), 1024);
+        assert_eq!(page_layers(100 << 20, 1 << 30, 2048, false), 1);
+    }
+
+    #[test]
+    fn small_pages_ignore_earlier_growth_but_still_fit_one_whole_layer() {
+        let layer = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9).layer_bytes();
+        let allocated = 64 << 20;
+        let first = page_layers(layer, 0, MAX_LAYERS, false);
+        assert!(page_layers(layer, allocated, MAX_LAYERS, false) > first);
+        assert_eq!(page_layers(layer, allocated, MAX_LAYERS, true), first);
+        assert_eq!(page_layers(4, allocated, 256, true), 256);
+        assert_eq!(page_layers(4 << 20, allocated, MAX_LAYERS, true), 1);
+    }
+
+    #[test]
+    fn every_failed_page_counts_even_while_an_earlier_failure_delays_the_next_try() {
+        let mut store = bare_store(64, 64);
+        let key = PageKey::of_chain(TexelFormat::Rgba8, 256, 256, 9);
+        let now = Instant::now();
+        assert_eq!(store.page_failures, 0);
+        store.page_failed(key, 96, "out of device memory", now);
+        store.page_failed(key, 6, "out of device memory", now);
+        assert_eq!(store.page_failures, 2);
     }
 
     #[test]
@@ -4343,6 +4389,7 @@ mod tests {
         for _ in 0..3 {
             assert!(!table.prepare_page(slot, chain, 0), "a late page is waited for");
         }
+        assert_eq!(table.page_failures(), 0);
         assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
         // the page thread answers that video memory could not hold it
         table
@@ -4360,6 +4407,7 @@ mod tests {
             assert!(!table.prepare_page(slot, chain, 0), "the upload waits after a failure");
         }
         assert!(table.requests.failed.contains_key(&key));
+        assert_eq!(table.page_failures(), 1);
         assert!(!table.requests.asked.contains_key(&key));
         assert_eq!((table.pages_made().inline, table.pages()), (inline, pages));
         // the caller's own tries wait (`page_backoff`), but the upload is
@@ -4379,6 +4427,8 @@ mod tests {
             .expect("reply");
         assert!(!table.prepare_page(slot, chain, 0));
         assert_eq!(table.store.page_backoff.next_try(), deadline);
+        assert_eq!(table.page_failures(), 2);
+        table.set_small_pages(true);
         // a little later (video memory free again): the page thread is asked
         // again, makes the page, and the upload goes
         table.requests.failed.insert(key, long_ago);
@@ -4387,6 +4437,11 @@ mod tests {
             assert!(t0.elapsed() < Duration::from_secs(5), "no page from the page thread");
             std::thread::sleep(Duration::from_millis(1));
         }
+        // Even a long queue takes the available page without asking for a
+        // second one until normal growth resumes.
+        assert!(table.prepare_page(slot, chain, 1024));
+        assert!(!table.requests.asked.contains_key(&key));
+        assert_eq!(table.page_failures(), 2);
         let levels: Vec<Vec<u8>> = (0..7).map(|l| texels(0, 64, 64, l)).collect();
         let mips: Vec<MipLevel> = levels
             .iter()
@@ -4403,6 +4458,10 @@ mod tests {
         // a page the page thread made says nothing of whether the caller's
         // own new page fits: its wait goes on
         assert!(table.store.page_backoff.waiting());
+        table.set_small_pages(false);
+        let other = table.create_placeholder().expect("another slot");
+        assert!(table.prepare_page(other, chain, 1024));
+        assert!(table.requests.asked.contains_key(&key));
     }
 
     /// A page thread that is gone makes no page: a late one is then made by

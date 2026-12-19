@@ -39,6 +39,9 @@ const RUSH_BUDGET: Duration = Duration::from_millis(2);
 /// empty: back to the usual one, so that moves and chat are never more than
 /// about this late (they may be that late during the rush).
 const RUSH_LAG: Duration = Duration::from_millis(150);
+/// Start timing real insertions immediately. Waiting until the sync backlog
+/// clears first can miss the gap between two requests for missing outfits.
+const NO_ADDITIONS: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 pub(super) struct InterestList {
@@ -48,6 +51,24 @@ pub(super) struct InterestList {
     /// Everything is asked of these for the incomplete avatars, since when.
     regions: Vec<RegionHandle>,
     completing: Option<Instant>,
+    /// Last positive hint sent to the network. The network owns the retry
+    /// window and also checks traffic and camera motion before acting.
+    sparse: Option<(RegionHandle, Instant)>,
+    /// All insertions count, including those from a neighbouring region.
+    /// An arrival outside our view can only delay the optional request.
+    progress: Option<(RegionHandle, u64, Instant)>,
+}
+
+/// Anchors are a lower bound on objects worn by avatars. Everything else,
+/// even a HUD or a neighboring region, counts against the suspicion that
+/// little scenery came. Never walk the object store for this check.
+fn sparse_scene(objects: usize, anchored: usize, avatars: usize, backlog: usize) -> bool {
+    avatars >= 12
+        && anchored >= 4096
+        && backlog <= 256
+        && objects
+            .checked_sub(anchored)
+            .is_some_and(|other| other <= 2048 && other <= objects.saturating_mul(3) / 10)
 }
 
 /// The mode the open windows ask for.
@@ -77,6 +98,36 @@ fn eased(usual: Duration, rush: bool, lag: Duration) -> Duration {
 }
 
 impl InterestList {
+    fn stalled(&mut self, current: Option<RegionHandle>, inserted: u64, now: Instant) -> bool {
+        let Some(region) = current else {
+            self.progress = None;
+            return false;
+        };
+        if let Some((last, count, since)) = self.progress
+            && last == region
+            && count == inserted
+        {
+            return now.saturating_duration_since(since) >= NO_ADDITIONS;
+        }
+        self.progress = Some((region, inserted, now));
+        false
+    }
+
+    fn scenery_hint(&mut self, current: Option<RegionHandle>, now: Instant) -> Option<(RegionHandle, bool)> {
+        match (self.sparse, current) {
+            (Some((last, sent)), Some(region)) if last == region && now.saturating_duration_since(sent) < Duration::from_secs(10) => None,
+            (_, Some(region)) => {
+                self.sparse = Some((region, now));
+                Some((region, true))
+            }
+            (Some((region, _)), None) => {
+                self.sparse = None;
+                Some((region, false))
+            }
+            (None, None) => None,
+        }
+    }
+
     /// A window asks for everything around.
     pub(super) fn everything(&self) -> bool {
         self.mode == InterestListMode::Capture360
@@ -99,6 +150,19 @@ impl App {
     /// when it changes.
     pub(super) fn interest_list_frame(&mut self) {
         let in_world = self.in_world();
+        let st = &self.scene.stats;
+        let region = self
+            .world
+            .main_region
+            .filter(|_| !self.demo && matches!(self.screen, Screen::World) && self.world.movement_complete && self.tp_overlay.is_none());
+        let now = Instant::now();
+        let stalled = self.interest_list.stalled(region, self.world.objects.insertion_count(), now);
+        let sparse = region.filter(|_| stalled && sparse_scene(st.objects, st.anchored, st.avatars.total, st.sync_backlog));
+        if (sparse.is_some() || self.interest_list.sparse.is_some())
+            && let Some((handle, sparse)) = self.interest_list.scenery_hint(sparse, now)
+        {
+            self.send(NetCommand::ScenerySparse { handle, sparse });
+        }
         let searching = in_world && self.panels.area_search && area_search_asks();
         if searching != self.interest_list.searching.is_some() {
             self.interest_list.searching = searching.then(Instant::now);
@@ -125,6 +189,48 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sparse_scene_requires_a_large_settled_crowd_and_limited_scenery() {
+        assert!(sparse_scene(11185, 10699, 45, 0));
+        assert!(sparse_scene(6030, 5422, 21, 0));
+        assert!(sparse_scene(7143, 5117, 22, 0));
+        assert!(!sparse_scene(7143, 4999, 22, 0));
+        assert!(!sparse_scene(11822, 9700, 45, 0));
+        assert!(!sparse_scene(11185, 10699, 45, 512));
+        assert!(!sparse_scene(11185, 10699, 2, 0));
+        assert!(!sparse_scene(4096, 4095, 50, 0));
+        assert!(!sparse_scene(0, 10000, 50, 0));
+        assert!(!sparse_scene(6000, 4096, 45, 0));
+    }
+
+    #[test]
+    fn insertion_progress_precedes_the_scene_hint_and_restarts_on_arrival() {
+        let mut list = InterestList::default();
+        let at = Instant::now();
+        let quiet = at + NO_ADDITIONS;
+        assert!(!list.stalled(Some(1), 7143, at));
+        assert!(!list.stalled(Some(1), 7143, quiet - Duration::from_millis(1)));
+        assert!(list.stalled(Some(1), 7143, quiet));
+        assert!(!list.stalled(Some(1), 7144, quiet));
+        assert!(!list.stalled(Some(2), 7144, quiet + NO_ADDITIONS));
+        assert!(!list.stalled(None, 7144, quiet + NO_ADDITIONS));
+        assert!(!list.stalled(Some(2), 7144, quiet + 2 * NO_ADDITIONS));
+    }
+
+    #[test]
+    fn sparse_hints_expire_and_clear_once_on_departure_or_recovery() {
+        let now = Instant::now();
+        let mut list = InterestList::default();
+        assert_eq!(list.scenery_hint(None, now), None);
+        assert_eq!(list.scenery_hint(Some(1), now), Some((1, true)));
+        assert_eq!(list.scenery_hint(Some(1), now + Duration::from_secs(9)), None);
+        assert_eq!(list.scenery_hint(Some(1), now + Duration::from_secs(10)), Some((1, true)));
+        let later = now + Duration::from_secs(11);
+        assert_eq!(list.scenery_hint(Some(2), later), Some((2, true)));
+        assert_eq!(list.scenery_hint(None, later), Some((2, false)));
+        assert_eq!(list.scenery_hint(None, later), None);
+    }
 
     #[test]
     fn closing_one_window_leaves_the_mode_to_the_other() {

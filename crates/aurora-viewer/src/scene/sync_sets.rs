@@ -655,8 +655,7 @@ impl SyncSets {
         }
     }
 
-    #[cfg(test)]
-    fn parked_len(&self) -> usize {
+    pub(super) fn parked_len(&self) -> usize {
         self.parked.len()
     }
 

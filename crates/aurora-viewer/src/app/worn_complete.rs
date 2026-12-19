@@ -20,6 +20,12 @@
 //! avatar stays ([`RETRY`]), so that a list naming an object already detached
 //! does not cost a request a minute.
 //!
+//! First appearances held behind a logo or hidden in the camera's view
+//! get a shorter observation period. An InterestList change covers a
+//! whole region, so only expedite a batch when every affected region has
+//! such a resident. RequestMultipleObjects needs region-local IDs, which
+//! the list of missing roots does not supply.
+//!
 //! Meanwhile an avatar of which less than three quarters has come is not
 //! shown undressed (`Scene::set_awaited`, scene/loading.rs): those still
 //! expected are told to the scene, until given up.
@@ -39,6 +45,11 @@ const STUCK: Duration = Duration::from_secs(10);
 /// The others still arriving are waited for no longer than this: in a busy
 /// place someone always is.
 const STUCK_LONG: Duration = Duration::from_secs(25);
+/// Five seconds of arriving objects can separate two parts of one outfit.
+/// Once a visible resident has seen no progress for longer, start early.
+/// While other outfits are still arriving, allow a little more time.
+const VISIBLE_STUCK: Duration = Duration::from_secs(6);
+const VISIBLE_BUSY: Duration = Duration::from_secs(10);
 /// No prim of theirs came for this long: they are complete.
 const SETTLED: Duration = Duration::from_secs(5);
 /// The region sent fewer than [`TRICKLE`] new objects for this long: it has
@@ -87,6 +98,8 @@ struct Near {
     id: Uuid,
     region: RegionHandle,
     missing: Vec<Uuid>,
+    /// A first appearance hidden in the camera's view.
+    visible_wait: bool,
 }
 
 #[derive(Debug)]
@@ -175,8 +188,16 @@ impl GivenUp {
 #[derive(Default)]
 pub(super) struct WornComplete {
     looked: Option<Instant>,
+    /// Last count of listed attachments not yet in the scene. None until
+    /// the first survey, or when outfit requests are disabled.
+    pub(super) missing_roots: Option<usize>,
+    /// Arrival confirmed, but the loading screen still covers the world.
+    observing: bool,
     /// How many objects each incomplete avatar misses, since when.
     watched: HashMap<Uuid, (usize, Instant)>,
+    /// Missing roots in view, including during the rest between requests.
+    /// Start again when the wearer moves regions or the count changes.
+    visible: HashMap<Uuid, (RegionHandle, usize, Instant)>,
     /// What was asked for and did not come, by avatar.
     asked: HashMap<Uuid, GivenUp>,
     /// When each avatar first missed something.
@@ -185,6 +206,7 @@ pub(super) struct WornComplete {
     ended: Option<Instant>,
     /// The longest look of the current request, for the log.
     slowest: Duration,
+    last_sample: Option<Instant>,
 }
 
 /// `AURORA_WORN_COMPLETE=0`: nothing is asked for, to compare.
@@ -194,6 +216,49 @@ fn enabled() -> bool {
 }
 
 impl WornComplete {
+    /// Keep watching during a retry's cooldown. A visible outfit that
+    /// made no progress for those 30 s need not wait another 10 to 25 s.
+    /// Only observe here: the region and per-resident backoffs still apply.
+    fn watch_visible(&mut self, near: &[Near], now: Instant) {
+        self.visible
+            .retain(|id, _| near.iter().any(|a| a.id == *id && a.visible_wait && !a.missing.is_empty()));
+        for a in near.iter().filter(|a| a.visible_wait && !a.missing.is_empty()) {
+            let gap = self.visible.entry(a.id).or_insert((a.region, a.missing.len(), now));
+            if gap.0 != a.region || gap.1 != a.missing.len() {
+                *gap = (a.region, a.missing.len(), now);
+            }
+        }
+    }
+
+    /// Count time spent waiting behind the loading screen only for the
+    /// visible replacements. No region is asked until the screen lifts.
+    fn observe_arrival(&mut self, near: &[Near], now: Instant) {
+        self.looked = Some(now);
+        self.watch_visible(near, now);
+        self.watched.clear();
+        self.watched
+            .extend(self.visible.iter().map(|(id, &(_, count, since))| (*id, (count, since))));
+    }
+
+    /// Counts for the same interval as the avatar waiting diagnostics.
+    /// Only listed roots still missing from the world, within draw distance.
+    fn report(&mut self, now: Instant) {
+        let age = |at| now.saturating_duration_since(at).as_secs();
+        if self.visible.is_empty() || self.last_sample.is_some_and(|last| age(last) < 10) {
+            return;
+        }
+        self.last_sample = Some(now);
+        let roots = self.missing_roots.unwrap_or_default();
+        let visible_roots: usize = self.visible.values().map(|(_, count, _)| count).sum();
+        let stalled = self.visible.values().map(|(_, _, since)| age(*since)).max().unwrap_or_default();
+        log::info!(
+            "outfit requests: missing_roots={roots} visible_avatars={} visible_roots={visible_roots} stalled_s={stalled} active_regions={} active_s={}",
+            self.visible.len(),
+            self.regions().len(),
+            self.request.as_ref().map_or(0, |r| age(r.since)),
+        );
+    }
+
     /// The regions everything is asked of, sorted.
     pub(super) fn regions(&self) -> Vec<RegionHandle> {
         let mut regions: Vec<RegionHandle> = self.request.iter().flat_map(|r| r.avatars.values().copied()).collect();
@@ -224,6 +289,7 @@ impl WornComplete {
         now: Instant,
     ) -> Option<Change> {
         self.asked.retain(|id, _| here(id));
+        self.watch_visible(near, now);
         let wanting: Vec<(&Near, usize)> = near
             .iter()
             .map(|a| {
@@ -275,10 +341,30 @@ impl WornComplete {
                 .filter(move |(_, t)| now.saturating_duration_since(*t) >= d)
                 .count()
         };
-        let stuck = waits(STUCK);
         let rested = self.ended.is_none_or(|t| now.saturating_duration_since(t) >= REST);
-        if everything || !rested || stuck == 0 || (stuck < wanting.len() && waits(STUCK_LONG) == 0) {
+        if everything || !rested || wanting.is_empty() {
             return None;
+        }
+        let usual = waits(STUCK) == wanting.len() || waits(STUCK_LONG) > 0;
+        if !usual {
+            let delay = if waits(VISIBLE_STUCK) == wanting.len() {
+                VISIBLE_STUCK
+            } else {
+                VISIBLE_BUSY
+            };
+            // The simulator cannot send just one avatar's linked prims.
+            // Do not widen a neighbouring region's list early, nor hold
+            // its normal request behind a long-running early one.
+            let ready: HashSet<_> = wanting
+                .iter()
+                .filter_map(|(a, _)| {
+                    let &(region, _, since) = self.visible.get(&a.id)?;
+                    (now.saturating_duration_since(since) >= delay).then_some(region)
+                })
+                .collect();
+            if !wanting.iter().all(|(a, _)| ready.contains(&a.region)) {
+                return None;
+            }
         }
         // (those still arriving as well: the region is asked anyway)
         let avatars: HashMap<Uuid, RegionHandle> = wanting.iter().map(|(a, _)| (a.id, a.region)).collect();
@@ -363,32 +449,55 @@ impl App {
 
     /// Every frame, before the interest list's (which tells the regions).
     pub(super) fn worn_complete_frame(&mut self) {
-        let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
-        if !self.in_world() || covered || !enabled() {
+        let overlay = self.tp_overlay.as_ref().filter(|o| o.end.is_none());
+        let covered = matches!(self.screen, Screen::Loading { .. }) || overlay.is_some();
+        let arrived = self.world.movement_complete && overlay.is_none_or(|o| o.arrived.is_some());
+        if !self.in_world() || !enabled() || (covered && (!arrived || self.settings.avatar_loading_mode == 0)) {
             self.worn_complete = Default::default();
             self.scene.set_awaited(Default::default());
             return;
         }
-        self.demo_worn_complete();
+        if covered != self.worn_complete.observing {
+            if covered {
+                self.worn_complete = Default::default();
+                self.scene.set_awaited(Default::default());
+            }
+            self.worn_complete.observing = covered;
+            self.worn_complete.looked = None;
+        }
+        if !covered {
+            self.demo_worn_complete(false);
+        }
         let now = Instant::now();
         if self.worn_complete.looked.is_some_and(|t| now.saturating_duration_since(t) < LOOK) {
             return;
         }
         let (beyond, around): (Vec<Around>, Vec<Around>) = self.avatars_around(now).into_iter().partition(|a| a.beyond);
-        // (one that is not drawn is not given up: it may come closer)
-        let mut awaited: HashSet<Uuid> = beyond.iter().filter(|a| !a.missing.is_empty()).map(|a| a.id).collect();
         let near: Vec<Near> = around
             .into_iter()
             .map(|a| {
                 // (one kept out of the world, or worn by someone else, came)
                 let came = |id: &Uuid| self.world.derender.contains(id) || self.world.objects.index_of_uuid(id).is_some();
+                let visible_wait = self.settings.avatar_loading_mode != 0
+                    && self.scene.last_cull.is_some_and(|view| view.sphere_visible(a.pos, 1.6))
+                    && self.world.objects.index_of_uuid(&a.id).is_some_and(|idx| {
+                        self.scene.defers_avatar(idx) && self.world.parcel_object_visible(idx) && self.world.rlva_object_visible(idx)
+                    });
                 Near {
                     id: a.id,
                     region: a.region,
                     missing: a.missing.into_iter().map(|(id, _)| id).filter(|id| !came(id)).collect(),
+                    visible_wait,
                 }
             })
             .collect();
+        self.worn_complete.missing_roots = Some(near.iter().map(|a| a.missing.len()).sum());
+        if covered {
+            self.worn_complete.observe_arrival(&near, now);
+            return;
+        }
+        // (one that is not drawn is not given up: it may come closer)
+        let mut awaited: HashSet<Uuid> = beyond.iter().filter(|a| !a.missing.is_empty()).map(|a| a.id).collect();
         let mut state = std::mem::take(&mut self.worn_complete);
         state.looked = Some(now);
         let change = state.look(
@@ -401,6 +510,7 @@ impl App {
         );
         awaited.extend(state.awaited(&near, now));
         state.slowest = state.slowest.max(now.elapsed());
+        state.report(now);
         match change {
             Some(Change::Started { avatars, missing }) => {
                 state.slowest = Duration::ZERO;
@@ -424,13 +534,23 @@ impl App {
     /// AURORA_DEMO_WORN_COMPLETE=1: Violet Wolf's list names its two objects
     /// and three that come 3 s after everything is asked; =<n>: and n prims
     /// high above, for how long the looks take (docs/TESTING.md).
-    fn demo_worn_complete(&mut self) {
+    /// With =arrival announce the missing items before the first render
+    /// so the test exercises the logo instead of a later outfit change.
+    pub(super) fn demo_worn_complete(&mut self, setup: bool) {
         if !self.demo {
             return;
         }
         let Ok(arg) = std::env::var("AURORA_DEMO_WORN_COMPLETE") else {
             return;
         };
+        let announce = if arg == "arrival" {
+            setup
+        } else {
+            !setup && self.frame_count == 300
+        };
+        if !announce && (setup || self.worn_complete.request.is_none()) {
+            return;
+        }
         let wolf = crate::demo::wolf_attachments(false);
         let Some(first) = wolf.first() else { return };
         let missing: Vec<aurora_net::objects::ObjectUpdate> = (0u32..3)
@@ -441,7 +561,7 @@ impl App {
                 o
             })
             .collect();
-        if self.frame_count == 300 {
+        if announce {
             let Some(NetEvent::Appearance(mut look)) = crate::demo::classic_events(&self.world.avatar_lib.shape_params).into_iter().nth(1)
             else {
                 return;
@@ -495,6 +615,14 @@ mod tests {
             id: id(n),
             region,
             missing: missing.map(|m| id(n * 1000 + m)).collect(),
+            visible_wait: false,
+        }
+    }
+
+    fn visible(n: u128, region: RegionHandle, missing: std::ops::Range<u128>) -> Near {
+        Near {
+            visible_wait: true,
+            ..near(n, region, missing)
         }
     }
 
@@ -507,6 +635,81 @@ mod tests {
                 w.look(near, |_| true, |_| prims, |_| 1000, false, *t).map(|c| (s, c))
             })
             .collect()
+    }
+
+    #[test]
+    fn arrival_observes_visible_replacements_but_sends_nothing_behind_the_screen() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let all = [visible(1, 7, 0..4), near(2, 7, 0..0)];
+        for _ in 0..6 {
+            w.observe_arrival(&all, t);
+            assert!(w.regions().is_empty());
+            t += SECOND;
+        }
+        assert_eq!(
+            w.look(&all, |_| true, |_| 1, |_| 1, false, t),
+            Some(Change::Started { avatars: 1, missing: 4 })
+        );
+        let all = [near(1, 7, 0..4)];
+        let mut w = WornComplete::default();
+        w.observe_arrival(&all, t);
+        assert!(w.look(&all, |_| true, |_| 1, |_| 1, false, t + STUCK_LONG).is_none());
+    }
+
+    #[test]
+    fn a_visible_first_appearance_gets_one_early_request_for_the_whole_region() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let all = [visible(1, 7, 0..8), near(2, 7, 0..6), near(3, 9, 0..0)];
+        assert_eq!(
+            looks(&mut w, &all, 1, &mut t, 15),
+            [(7, Change::Started { avatars: 2, missing: 14 })]
+        );
+        assert_eq!(w.regions(), [7]);
+        assert_eq!(w.awaited(&all, t).len(), 2, "starting the request releases nobody");
+        let done = [visible(1, 7, 0..0), near(2, 7, 0..0)];
+        assert!(looks(&mut w, &done, 40, &mut t, 1).is_empty(), "linked prims can still come");
+        assert!(w.visible.is_empty());
+        assert_eq!(looks(&mut w, &done, 40, &mut t, 5).len(), 1);
+        assert!(w.regions().is_empty());
+    }
+
+    #[test]
+    fn visible_progress_and_changes_of_region_or_view_reset_the_shorter_wait() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        for left in (1..=5).rev() {
+            assert!(looks(&mut w, &[visible(1, 7, 0..left)], 1, &mut t, 5).is_empty());
+        }
+        assert!(looks(&mut w, &[near(1, 7, 0..1)], 1, &mut t, 1).is_empty());
+        assert!(w.visible.is_empty());
+        assert!(looks(&mut w, &[visible(1, 7, 0..2)], 1, &mut t, 5).is_empty());
+        assert!(looks(&mut w, &[visible(1, 8, 0..2)], 1, &mut t, 2).is_empty());
+        assert!(w.regions().is_empty(), "time in the old region does not expedite the new one");
+    }
+
+    #[test]
+    fn other_arrivals_do_not_hold_up_a_visible_outfit_or_ask_a_neighbour_early() {
+        for neighbour in [false, true] {
+            let (mut w, mut t) = (WornComplete::default(), Instant::now());
+            let started = (1..=26).find(|s| {
+                let all = [visible(1, 7, 0..6), near(2, if neighbour { 8 } else { 7 }, 0..100 - *s)];
+                !looks(&mut w, &all, 1, &mut t, 1).is_empty()
+            });
+            assert_eq!(started, Some(if neighbour { 26 } else { 11 }));
+        }
+    }
+
+    #[test]
+    fn visible_retries_use_the_cooldown_without_another_observation_delay() {
+        let (mut w, mut t) = (WornComplete::default(), Instant::now());
+        let all = [visible(1, 7, 0..4)];
+        let log = looks(&mut w, &all, 1, &mut t, 1200);
+        let times: Vec<_> = log.iter().map(|(s, _)| *s).collect();
+        assert_eq!(times, [7, 52, 82, 127, 157, 202, 442, 487], "same four attempts and backoffs");
+        let mut w = WornComplete::default();
+        for s in 0..60 {
+            assert!(w.look(&all, |_| true, |_| 1, |_| 1000, true, t + SECOND * s).is_none());
+        }
+        assert!(w.regions().is_empty(), "Area Search already asks");
     }
 
     #[test]

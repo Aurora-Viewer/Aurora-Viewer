@@ -19,8 +19,11 @@
 //! Firestorm project): an avatar shows once its bakes are downloaded and its
 //! worn objects have arrived and been built, a little after it settles (1 s;
 //! the first time, until the textures of what it wears show, 3 s at most;
-//! `State::tick`); until then it is a particle cloud
+//! `State::tick_with_slots`); until then it is a particle cloud
 //! (Firestorm cloud.xml) with a progress bar under its name.
+//! Aurora's logo and hidden modes wait for an outfit that can be drawn:
+//! the bound mesh and the visible faces' base colours and alpha. Secondary
+//! maps and finer levels of that same mesh can arrive while it is showing.
 //!
 //! The worn objects to wait for are those the simulator lists with the
 //! appearance (mSimAttachments): another avatar shows once as many have
@@ -60,6 +63,15 @@ use uuid::Uuid;
 /// the main thread, that took 1.1 to 1.7 ms of every frame.
 const LOADING_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
 
+/// Aurora's logo and hidden modes also suspend motions. Resuming a crowd
+/// together starts all those poses and attachment transforms on one frame.
+/// Spread that work out even on a warm cache, more so when memory is tight.
+/// A pair can always start together. Keep the usual settling and timeouts
+/// of the progressive mode independent of this limit.
+fn first_pose_slots(crisis: bool) -> usize {
+    if crisis { 2 } else { 6 }
+}
+
 /// What a loading avatar has of its parts this frame (`Scene::update_loading`),
 /// looked up on the frame's helper threads: what it wears is only read.
 struct Check {
@@ -76,17 +88,64 @@ struct Check {
     parts: f32,
     tex: usize,
     tex_total: usize,
+    pending_materials: usize,
+}
+
+/// One count per resident and reason, even if a single outfit has hundreds
+/// of missing faces. Several reasons can hold the same resident back.
+#[derive(Default)]
+struct WaitSample {
+    deferred: usize,
+    oldest_s: u64,
+    appearance: usize,
+    body: usize,
+    bakes: usize,
+    outfit: usize,
+    geometry: usize,
+    base: usize,
+    material: usize,
+    settling: usize,
+    queued: usize,
+}
+
+impl WaitSample {
+    fn note(&mut self, check: &Check, t: Tick, body_ready: bool, queued: bool) {
+        self.deferred += 1;
+        self.oldest_s = self.oldest_s.max(t.waited as u64);
+        self.appearance += usize::from(check.missing.contains(&Missing::Appearance));
+        self.body += usize::from(!body_ready);
+        self.bakes += usize::from(check.missing.iter().any(|m| matches!(m, Missing::Bake(..))));
+        self.outfit += usize::from(t.outfit_blocked);
+        self.geometry += usize::from(check.missing.iter().any(|m| matches!(m, Missing::Geometry(_))));
+        self.base += usize::from(check.tex + check.pending_materials < check.tex_total);
+        self.material += usize::from(check.pending_materials != 0);
+        self.settling += usize::from(!t.still && !queued);
+        self.queued += usize::from(queued);
+    }
+
+    fn log(&self) {
+        // Same opt-in target as "first pixels", without the resident or
+        // asset identifiers in the detailed per-avatar diagnostics.
+        log::info!(
+            target: "aurora_viewer::scene::textures",
+            "avatar waiting: deferred={} oldest_s={} appearance={} body={} bakes={} outfit={} geometry={} base={} material={} settling={} queued={}",
+            self.deferred, self.oldest_s, self.appearance, self.body, self.bakes, self.outfit, self.geometry,
+            self.base, self.material, self.settling, self.queued,
+        );
+    }
 }
 
 /// What the progress bar under a loading avatar's name counts, weighted
 /// (`BAR_*`), filled by the walk over what it wears (`Scene::avatar_walk`):
-/// its bakes downloaded, the geometry of what it wears built, the textures
-/// on what it wears (not waited for, as in the Legacy Viewer, but they are
-/// part of what shows) and the worn objects the simulator lists that have
+/// its bakes downloaded, the geometry of what it wears built, the base
+/// textures on what it wears and the worn objects the simulator lists that have
 /// not come yet. Every part counts, so the bar moves as they come instead
 /// of waiting at its last step for a part it did not count.
 #[derive(Default)]
 struct Bar {
+    /// First appearances hidden until the outfit can be drawn.
+    wait_for_assets: bool,
+    pending_materials: usize,
     done: f32,
     total: f32,
     /// Its worn objects, HUDs left out.
@@ -108,9 +167,9 @@ impl Bar {
                 shown_textures += 1;
             }
         }
-        self.total += BAR_GEOMETRY * announced.saturating_sub(self.worn) as f32;
+        self.total += BAR_GEOMETRY * announced.saturating_sub(self.worn) as f32 + BAR_TEXTURE * self.pending_materials as f32;
         let progress = if self.total <= 0.0 { 1.0 } else { self.done / self.total };
-        (progress, shown_textures, self.textures.len())
+        (progress, shown_textures, self.textures.len() + self.pending_materials)
     }
 }
 
@@ -136,9 +195,11 @@ const BAR_GEOMETRY: f32 = 2.0;
 const BAR_TEXTURE: f32 = 1.0;
 /// Share of the bar the parts fill; the delay before showing fills the rest.
 const BAR_PARTS: f32 = 0.9;
-/// Size on screen the textures a loading avatar waits for are asked for at
-/// least (its body is not drawn, so nothing else notes them).
+/// Usual minimum for the textures a loading avatar waits for.
 const HURRY_PX: f32 = 512.0;
+/// With scenery first, even a distant resident gets a first version of
+/// the outfit and double that size for the whole-body bakes.
+const FIRST_OUTFIT_PX: f32 = 64.0;
 
 /// What a bake slot asks of an avatar before it shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,6 +249,21 @@ fn geom_wait(pending: bool, unavailable: bool, build_failed: bool) -> GeomWait {
     }
 }
 
+/// Follow the draw records, including the material's alpha mode. In
+/// particular a zero-alpha opaque glTF face can still be visible.
+fn drawn_face(f: &super::FaceDraw) -> bool {
+    f.pass != super::Pass::Hidden && f.cmd.index_count >= 3 && !f.water_exclusion()
+}
+
+/// While another level or variant is building, the renderer keeps drawing
+/// the old one. Only accept an actual drawing of this same worn mesh.
+fn bound_worn_lod(g: &super::ObjGpu, wearer: usize) -> bool {
+    matches!((g.wanted_geom, g.geom),
+        (Some(GeomKey::Mesh { id, .. }), Some(GeomKey::Mesh { id: bound, .. })) if id == bound)
+        && g.owner_avatar == Some(wearer)
+        && g.faces.iter().any(drawn_face)
+}
+
 /// A part an avatar still waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Missing {
@@ -201,6 +277,11 @@ enum Missing {
 
 #[derive(Debug, Clone, Copy)]
 struct State {
+    /// Remote residents awaiting their first complete frame. The usual
+    /// short cloud timeout must not reveal a half-textured outfit.
+    wait_for_assets: bool,
+    /// Frames ready but still waiting for a first pose, oldest first.
+    queued_frames: u32,
     first_seen: Instant,
     /// Last time it was still loading.
     loading_at: Instant,
@@ -240,7 +321,7 @@ struct Timeline {
     worn: Option<f32>,
     /// Geometry of what it wears built.
     geometry: Option<f32>,
-    /// Textures on what it wears shown (not waited for): (shown, total) at
+    /// Textures on what it wears shown: (shown, total) at
     /// the last frame before it showed.
     textures: Option<f32>,
     textures_count: (usize, usize),
@@ -279,6 +360,8 @@ struct Tick {
     waited: f32,
     /// Worn objects the simulator lists have not come yet.
     waiting: bool,
+    /// Still waiting for the list itself or for the objects on it.
+    outfit_blocked: bool,
     /// Something is still expected: the delay before showing restarts.
     still: bool,
     /// Shown fully.
@@ -295,6 +378,8 @@ impl State {
     fn new(now: Instant) -> State {
         State {
             first_seen: now,
+            wait_for_assets: false,
+            queued_frames: 0,
             loading_at: now,
             shown_once: false,
             announced: 0,
@@ -337,16 +422,17 @@ impl State {
     /// the worn objects the simulator lists have come, 1 s to settle (late
     /// prims of a linkset, the first LODs); LL's 3..15 s delay (x1.25 for
     /// impostors) only applies while still loading, when the timer is
-    /// reset anyway. After MAX_WAIT the avatar shows whatever is missing.
+    /// reset anyway. After MAX_WAIT progressive mode shows whatever is
+    /// there. Logo and hidden modes still wait for the actual outfit.
     ///
     /// The first time, the Legacy Viewer waits 3 s (FIRST_APPEARANCE_CLOUD_
     /// MIN_DELAY) for the textures of what it wears, which it does not wait
-    /// for otherwise. Here the avatar shows as soon as they all show
+    /// for otherwise. In progressive mode it shows as soon as they all show
     /// something (`textures`: shown or unavailable), 3 s at most: never
     /// later than the Legacy Viewer, sooner when they come from the cache,
     /// and in cold-cache arrivals at KB on 2026-10-27, almost every avatar
     /// showed after its 3 s with some of them still missing.
-    fn tick(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool) -> Tick {
+    fn tick_with_slots(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool, slots: &mut usize) -> Tick {
         let waiting = self.waiting_for_worn(worn, announced);
         let waited = now.duration_since(self.first_seen).as_secs_f32();
         let within = |t: Option<Instant>, wait: f32| t.is_some_and(|t| now.duration_since(t).as_secs_f32() < wait);
@@ -355,21 +441,33 @@ impl State {
         // (`hold`: the limit counts again from there)
         let held = within(self.held, AFTER_HOLD);
         let limit = waited >= MAX_WAIT && !held;
-        let still = expecting && !limit;
+        // The simulator's attachment count can be stale. Keep its normal
+        // timeout, but wait for actual assets until loaded or unavailable.
+        let still = (expecting && !limit) || (self.wait_for_assets && (!complete || !textures));
         if still {
             self.loading_at = now;
         }
         let delay = if self.shown_once { LOADED_DELAY } else { FIRST_MIN_DELAY };
         let since = now.duration_since(self.loading_at).as_secs_f32();
         let settled = self.copy || since > delay || (!self.shown_once && textures && since > LOADED_DELAY);
-        let loaded = !still && (settled || limit);
+        // Check the assets again on every queued frame. A late attachment
+        // can take a resident out of the queue without costing anyone a slot.
+        let ready = !still && (settled || limit);
+        let needs_slot = ready && self.wait_for_assets && !self.shown_once;
+        let queued = needs_slot && *slots == 0;
+        self.queued_frames = if queued { self.queued_frames.saturating_add(1) } else { 0 };
+        let loaded = ready && !queued;
         let first_show = loaded && !self.shown_once;
+        if first_show && self.wait_for_assets {
+            *slots -= 1;
+        }
         if loaded {
             self.shown_once = true;
         }
         Tick {
             waited,
             waiting,
+            outfit_blocked: (waiting || listless) && !limit,
             still,
             loaded,
             first_show,
@@ -381,6 +479,10 @@ impl State {
 
 #[derive(Default)]
 pub struct Loading {
+    /// Frozen before posing, released on the frame *after* readiness so
+    /// that the first visible frame has a pose and attachment transforms.
+    pub(super) deferred: super::FastSet<usize>,
+    pub(super) mode: u8,
     states: HashMap<Uuid, State>,
     /// Avatars not fully loaded yet, with their progress (0..1).
     pub progress: HashMap<Uuid, f32>,
@@ -388,9 +490,45 @@ pub struct Loading {
     pub indices: std::collections::HashSet<usize>,
     /// Avatars whose missing worn objects are being asked for.
     awaited: std::collections::HashSet<Uuid>,
+    last_sample: Option<Instant>,
+}
+
+impl Loading {
+    pub(super) fn blocks(&self, idx: usize, clouds: bool) -> bool {
+        self.deferred.contains(&idx) || (clouds && self.indices.contains(&idx))
+    }
 }
 
 impl Scene {
+    /// Note first appearances before any motion work. Use the avatar ID
+    /// for persistence, never a slot from an earlier frame or region.
+    pub fn prepare_avatar_loading(&mut self, world: &World, mode: u8) {
+        self.loading.deferred.clear();
+        self.loading.mode = mode;
+        if mode == 0 {
+            return;
+        }
+        for (idx, o) in world.objects.avatars() {
+            if o.full_id == world.agent_id || world.is_local_copy(&o.full_id) || self.too_complex.contains(&idx) {
+                continue;
+            }
+            if self.loading.states.get(&o.full_id).is_none_or(|s| !s.shown_once) || self.rez.arriving(idx, o.full_id) {
+                if let Some(s) = self.loading.states.get_mut(&o.full_id) {
+                    s.shown_once = false;
+                }
+                self.loading.deferred.insert(idx);
+            }
+        }
+    }
+
+    pub fn hides_loading_label(&self, idx: usize) -> bool {
+        self.loading.mode == 2 && self.loading.deferred.contains(&idx)
+    }
+
+    pub fn defers_avatar(&self, idx: usize) -> bool {
+        self.loading.deferred.contains(&idx)
+    }
+
     /// What is loaded of an avatar: (done, total), what is still missing
     /// (empty when complete) and, when asked for, the textures to hurry
     /// (those of its worn objects: every face is looked up, so only for an
@@ -451,6 +589,7 @@ impl Scene {
             }
         }
         // worn objects: geometry built (meshes downloaded)
+        let strict = bar.as_ref().is_some_and(|b| b.wait_for_assets);
         for &att in world.objects.children_of(&av.key) {
             let Some(root) = world.objects.get(att) else {
                 continue;
@@ -463,6 +602,16 @@ impl Scene {
             }
             let prims = std::iter::once(att).chain(world.objects.children_of(&root.key).iter().copied());
             for p in prims {
+                // Under load a worn object can already be in the region's
+                // list but still be waiting for its first GPU sync.
+                if strict && world.objects.is_arrival(p) {
+                    total += 1;
+                    missing.push(Missing::Geometry(p));
+                    if let Some(b) = bar.as_deref_mut() {
+                        b.total += BAR_GEOMETRY;
+                    }
+                    continue;
+                }
                 let Some(g) = self.gpu.get(p) else {
                     continue;
                 };
@@ -473,11 +622,13 @@ impl Scene {
                 // the level as uploaded is drawn meanwhile (lod_hold.rs), as
                 // with the setting off, and an avatar held as a cloud for
                 // it would show later than without the setting
-                let pending = (g.wanted_geom.is_some_and(|k| Some(k) != g.geom) && !g.stands_in()) || g.sculpt_wait.is_some();
+                let changing = g.wanted_geom.is_some_and(|k| Some(k) != g.geom) && !g.stands_in();
+                let drawn = strict && changing && bound_worn_lod(g, idx);
+                let pending = (changing && !drawn) || g.sculpt_wait.is_some();
                 // A failed build or mesh counts as finished in both places.
                 // A missing sculpt map alone only releases the cloud, not the
                 // bar: the sculpt can still show its sphere placeholder.
-                let built = bar.is_some() && g.geometry_built();
+                let built = bar.is_some() && (drawn || g.geometry_built());
                 let given_up = (pending || (bar.is_some() && !built))
                     && g.wanted_geom
                         .is_some_and(|k| self.geom_failed(&k) || matches!(k, GeomKey::Mesh { id, .. } if self.meshes.failed(&id)));
@@ -493,6 +644,11 @@ impl Scene {
                 // the bar counts geometry built or given up for good
                 if let Some(b) = bar.as_deref_mut() {
                     b.total += BAR_GEOMETRY;
+                    // Even with PBR lighting off, the material defines the
+                    // base colour and the alpha mask of glTF clothing.
+                    if strict && !given_up && g.faces.iter().any(|f| f.waiting_pbr && drawn_face(f)) {
+                        b.pending_materials += 1;
+                    }
                     if built || given_up {
                         b.done += BAR_GEOMETRY;
                     }
@@ -500,7 +656,13 @@ impl Scene {
                 // One lookup per texture when tracking the bar. Repeating
                 // the same priority has no effect on TextureStreamer::note_usage.
                 if bar.is_some() || hurry.is_some() {
+                    // Secondary maps refine the lighting once the outfit
+                    // shows. Neither wait for them nor boost their requests
+                    // ahead of other residents' first visible pixels.
                     for f in &g.faces {
+                        if strict && !drawn_face(f) {
+                            continue;
+                        }
                         let t = f.tex_id;
                         if t.is_nil() || bar.as_deref_mut().is_some_and(|b| !b.textures.insert(t)) {
                             continue;
@@ -613,7 +775,13 @@ impl Scene {
         // The avatars to look at, on this thread; what each has of its
         // parts, on the frame's helpers (what it wears is only read); then
         // their states, logs and bars here again, in the same order.
-        let mut looked: Vec<(usize, Uuid)> = Vec::new();
+        let mut slots = first_pose_slots(self.textures.in_crisis());
+        let sample = !loading.deferred.is_empty()
+            && loading
+                .last_sample
+                .is_none_or(|last| now.saturating_duration_since(last).as_secs() >= 10);
+        let mut waiting = WaitSample::default();
+        let mut looked = Vec::new();
         for (idx, o) in world.objects.avatars() {
             if !world.parcel_object_visible(idx) {
                 continue;
@@ -637,10 +805,15 @@ impl Scene {
             if s.shown_once {
                 continue;
             }
-            looked.push((idx, id));
+            looked.push((idx, id, s.queued_frames));
+        }
+        // New arrivals cannot jump ahead even if object slots are reused
+        // or the iteration order changes. The parallel walk preserves order.
+        if looked.len() > slots && looked.iter().any(|&(_, _, frames)| frames != 0) {
+            looked.sort_unstable_by_key(|&(idx, _, frames)| (std::cmp::Reverse(frames), idx));
         }
         let scene: &Scene = self;
-        let checks = frame_par::filter_map_indexed(&looked, LOADING_GRAIN, |_, &(idx, id)| {
+        let checks = frame_par::filter_map_indexed(&looked, LOADING_GRAIN, |_, &(idx, id, _)| {
             let own = id == world.agent_id;
             // the region's objects, and the copies drawn from the cache for
             // those not there yet, each once (world/avatar_cache): an avatar
@@ -661,24 +834,29 @@ impl Scene {
             } else {
                 world.announced_attachments(&id)
             };
-            // its missing bakes rank with the meshes it wears (`wait_px`),
-            // the textures on what it wears just behind them: the geometry
-            // is what it waits for, the textures only shorten the delay
+            // Its missing bakes first, then the textures on what it wears.
             let mut wanted = Vec::new();
-            let mut bar = Bar::default();
-            let (done, total, missing) = scene.avatar_walk(world, idx, Some(&mut wanted), Some(&mut bar));
-            let px = scene.wait_px(idx);
+            let mut bar = Bar {
+                wait_for_assets: loading.deferred.contains(&idx),
+                ..Bar::default()
+            };
+            let (done, total, mut missing) = scene.avatar_walk(world, idx, Some(&mut wanted), Some(&mut bar));
+            if bar.wait_for_assets {
+                missing.retain(|part| !matches!(part, Missing::Bake(_, id) if scene.textures.is_unavailable(id)));
+            }
+            let (bake_px, outfit_px) = scene.wait_px(idx, bar.wait_for_assets);
             // The walk records every bake before any missing geometry.
             let bake_end = missing.iter().take_while(|m| !matches!(m, Missing::Geometry(_))).count();
             let hurry = wanted
                 .into_iter()
                 .map(|t| {
                     let bake = missing[..bake_end].iter().any(|m| matches!(m, Missing::Bake(_, b) if *b == t));
-                    (t, if bake { px } else { (px * 0.5).max(HURRY_PX) })
+                    (t, if bake { bake_px } else { outfit_px })
                 })
                 .collect();
             // what has come of its parts, weighted, and of the textures on
             // what it wears (the first time, it shows once they are there)
+            let pending_materials = bar.pending_materials;
             let (parts, tex, tex_total) = bar.progress(scene, announced);
             Some((
                 idx,
@@ -693,6 +871,7 @@ impl Scene {
                     parts,
                     tex,
                     tex_total,
+                    pending_materials,
                 },
             ))
         });
@@ -706,18 +885,24 @@ impl Scene {
                 announced,
                 done,
                 total,
-                missing,
-                hurry: wanted,
+                ref missing,
                 parts,
                 tex,
                 tex_total,
+                ..
             } = check;
-            hurry.extend(wanted);
             s.hold(now, loading.awaited.contains(&id), worn, announced);
             if !own && !s.copy && worn == 0 && announced == 0 && !missing.contains(&Missing::Appearance) {
                 s.unlisted.get_or_insert(now);
             }
-            let t = s.tick(now, worn, announced, missing.is_empty(), tex == tex_total);
+            s.wait_for_assets = loading.deferred.contains(&idx);
+            let body_ready = !s.wait_for_assets || self.gpu.get(idx).is_some_and(|g| g.is_avatar && !g.morph_pending);
+            let t = s.tick_with_slots(now, worn, announced, missing.is_empty() && body_ready, tex == tex_total, &mut slots);
+            if sample && s.wait_for_assets && !t.loaded {
+                waiting.note(&check, t, body_ready, s.queued_frames != 0);
+            }
+            let remote = !own && !s.copy;
+            hurry.extend(check.hurry.into_iter().map(|(id, px)| (id, px, remote)));
             let appearance = !missing.contains(&Missing::Appearance);
             let tl = &mut s.timeline;
             Timeline::mark(&mut tl.appearance, appearance, t.waited);
@@ -731,14 +916,14 @@ impl Scene {
             let listed = || if own { String::new() } else { format!(" of {announced} listed") };
             let own = if own { " (own)" } else { "" };
             // diagnostic: still a cloud after a while
-            if !t.loaded && t.waited > REPORT_AFTER && !s.reported {
+            if !t.loaded && s.queued_frames == 0 && t.waited > REPORT_AFTER && !s.reported {
                 s.reported = true;
                 log::info!(
                     "avatar {id}{own} still loading after {:.0} s: {done}/{total} parts, worn objects {worn}{} (waited for: {}), missing [{}]",
                     t.waited,
                     listed(),
                     t.waiting,
-                    self.describe_missing(world, &missing)
+                    self.describe_missing(world, missing)
                 );
             }
             if t.timed_out {
@@ -749,7 +934,7 @@ impl Scene {
                     t.waited,
                     listed(),
                     t.waiting,
-                    self.describe_missing(world, &missing),
+                    self.describe_missing(world, missing),
                     s.timeline.describe()
                 );
             } else if t.first_show {
@@ -783,9 +968,17 @@ impl Scene {
         loading
             .states
             .retain(|id, _| seen.contains(id) || *id == world.agent_id || world.derender.hides_resident(id));
+        if waiting.deferred != 0 {
+            waiting.log();
+            loading.last_sample = Some(now);
+        }
         self.loading = loading;
-        for (t, px) in hurry {
-            self.textures.note_usage(&t, px);
+        for (t, px, remote) in hurry {
+            if remote {
+                self.textures.note_remote_usage(&t, px);
+            } else {
+                self.textures.note_usage(&t, px);
+            }
         }
     }
 
@@ -798,12 +991,24 @@ impl Scene {
     /// it loads, so nothing else notes them: ranked at `HURRY_PX`, the bakes
     /// came last, after every worn mesh and most of the scenery (about 30 s
     /// into a cold-cache arrival at KB, the last part of half the avatars).
-    fn wait_px(&self, idx: usize) -> f32 {
-        let (Some(view), Some(g)) = (self.last_cull, self.gpu.get(idx)) else {
-            return HURRY_PX;
-        };
-        let (centre, _) = g.sphere();
-        (2.0 * view.pixel_size(centre, super::sync_plan::AVATAR_LOD_RADIUS)).max(HURRY_PX)
+    fn wait_px(&self, idx: usize, deferred: bool) -> (f32, f32) {
+        let first = deferred && self.impostors.focus != Some(idx) && self.textures.scene_priority();
+        let pixels = self.last_cull.zip(self.gpu.get(idx)).map_or(0.0, |(view, g)| {
+            let (centre, radius) = g.sphere();
+            if first && !view.sphere_visible(centre, radius) {
+                return 0.0;
+            }
+            view.pixel_size(centre, super::sync_plan::AVATAR_LOD_RADIUS)
+        });
+        if first {
+            // Keep the size of nearby outfits. A crowd behind the camera
+            // need not start every map at 512 px. Once drawn the normal
+            // per-face usage pass takes over, including higher resolutions.
+            let outfit = pixels.max(FIRST_OUTFIT_PX);
+            (2.0 * outfit, outfit)
+        } else {
+            ((2.0 * pixels).max(HURRY_PX), pixels.max(HURRY_PX))
+        }
     }
 
     /// Avatars whose missing worn objects are being asked for
@@ -828,6 +1033,13 @@ mod tests {
 
     fn secs(s: f32) -> Duration {
         Duration::from_secs_f32(s)
+    }
+
+    impl State {
+        /// A single avatar has the whole frame's budget to itself.
+        fn tick(&mut self, now: Instant, worn: usize, announced: usize, complete: bool, textures: bool) -> Tick {
+            self.tick_with_slots(now, worn, announced, complete, textures, &mut first_pose_slots(false))
+        }
     }
 
     #[test]
@@ -912,6 +1124,185 @@ mod tests {
         // nothing expected yet: textures change nothing
         let mut s = State::new(t0);
         assert!(!s.tick(t0 + secs(2.0), 4, 0, false, true).loaded);
+    }
+
+    #[test]
+    fn deferred_appearance_waits_for_real_assets_past_both_timeouts() {
+        let t0 = Instant::now();
+        let mut s = State::new(t0);
+        s.wait_for_assets = true;
+        assert!(s.tick(t0 + secs(4.0), 2, 2, true, false).still);
+        assert!(s.tick(t0 + secs(65.0), 2, 2, true, false).still);
+        assert!(s.tick(t0 + secs(66.0), 2, 2, false, true).still);
+        assert!(s.tick(t0 + secs(68.0), 2, 2, true, true).first_show);
+        // A stale list alone cannot block the resident forever.
+        let mut s = State::new(t0);
+        s.wait_for_assets = true;
+        assert!(s.tick(t0 + secs(61.0), 2, 3, true, true).loaded);
+    }
+
+    #[test]
+    fn waiting_sample_counts_residents_once_per_blocker() {
+        let t0 = Instant::now();
+        let mut state = State::new(t0);
+        state.wait_for_assets = true;
+        let mut sample = WaitSample::default();
+        let mut check = Check {
+            worn: 1,
+            announced: 2,
+            done: 0,
+            total: 2,
+            missing: vec![Missing::Geometry(1), Missing::Geometry(2)],
+            hurry: vec![],
+            parts: 0.0,
+            tex: 1,
+            tex_total: 3,
+            pending_materials: 2,
+        };
+        let t = state.tick(t0 + secs(12.0), 1, 2, false, false);
+        sample.note(&check, t, false, false);
+        assert_eq!(
+            (sample.deferred, sample.oldest_s, sample.body, sample.geometry, sample.outfit),
+            (1, 12, 1, 1, 1)
+        );
+        assert_eq!((sample.material, sample.base), (1, 0), "only material definitions are missing");
+        check.pending_materials = 0;
+        check.missing.clear();
+        let t = state.tick(t0 + secs(75.0), 1, 2, true, false);
+        assert!(
+            t.still && !t.outfit_blocked,
+            "the stale list has timed out, the visible base has not"
+        );
+        sample.note(&check, t, true, false);
+        assert_eq!((sample.deferred, sample.oldest_s, sample.base, sample.outfit), (2, 75, 1, 1));
+    }
+
+    #[test]
+    fn only_ready_replacements_spend_first_pose_slots_even_after_the_timeout() {
+        let t0 = Instant::now();
+        let now = t0 + secs(70.0);
+        let mut slots = first_pose_slots(true);
+        let mut remote = State::new(t0);
+        remote.wait_for_assets = true;
+        let mut late = remote;
+        assert!(late.tick_with_slots(now, 2, 2, true, false, &mut slots).still);
+        for mut resident in [remote; 2] {
+            assert!(resident.tick_with_slots(now, 2, 2, true, true, &mut slots).first_show);
+        }
+        assert_eq!(slots, 0);
+        let t = remote.tick_with_slots(now, 2, 3, true, true, &mut slots);
+        assert!(!t.loaded && !t.first_show && !t.timed_out && !remote.shown_once);
+        assert_eq!(remote.queued_frames, 1);
+        // Our avatar, a copy or progressive mode can still start immediately.
+        let mut usual = State::new(t0);
+        assert!(usual.tick_with_slots(now, 2, 2, true, true, &mut slots).first_show);
+        let mut slots = first_pose_slots(true);
+        let next = now + secs(0.1);
+        assert!(remote.tick_with_slots(next, 3, 3, false, true, &mut slots).still);
+        assert_eq!(remote.queued_frames, 0, "a late attachment needs to load");
+        assert!(late.tick_with_slots(next, 2, 2, true, true, &mut slots).first_show);
+        assert_eq!(slots, 1);
+    }
+
+    #[test]
+    fn a_crowd_resumes_in_batches_and_newcomers_cannot_starve_the_queue() {
+        let (mut world, mut scene, _, other) = cloud_self();
+        let handle = world.main_region.expect("demo region");
+        let aurora_net::NetEvent::Appearance(mut look) = crate::demo::classic_events(&world.avatar_lib.shape_params).remove(1) else {
+            panic!("demo resident");
+        };
+        let batch = first_pose_slots(false);
+        assert!(batch > first_pose_slots(true));
+        let mut crowd = Vec::new();
+        for k in 0..(2 * batch + 1) as u32 {
+            let mut obj = crate::build::replace::demo_update(world.objects.get(other).expect("demo resident"));
+            obj.local_id = 100_000 + k;
+            obj.full_id = crate::demo::crowd_avatar(k);
+            look.avatar_id = obj.full_id;
+            world.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle,
+                objects: vec![obj],
+            });
+            world.apply(aurora_net::NetEvent::Appearance(look.clone()));
+            crowd.push(world.objects.index_of_uuid(&look.avatar_id).expect("resident"));
+        }
+        scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
+        for &idx in &crowd {
+            world.objects.settle(idx);
+            scene.gpu[idx].is_avatar = true;
+        }
+        // Those in the earliest slots will only be ready on the next frame.
+        for &idx in &crowd[..batch] {
+            scene.gpu[idx].morph_pending = true;
+        }
+        let now = Instant::now();
+        scene.prepare_avatar_loading(&world, 1);
+        scene.update_loading(&world, now);
+        scene.update_loading(&world, now + secs(61.0));
+        assert!(crowd.iter().all(|&idx| scene.defers_avatar(idx)), "the first pose is next frame");
+        scene.prepare_avatar_loading(&world, 2);
+        assert_eq!(crowd.iter().filter(|&&idx| scene.defers_avatar(idx)).count(), batch + 1);
+        for &idx in &crowd[..batch] {
+            scene.gpu[idx].morph_pending = false;
+        }
+        scene.update_loading(&world, now + secs(61.1));
+        scene.prepare_avatar_loading(&world, 2);
+        assert!(crowd[batch..].iter().all(|&idx| !scene.defers_avatar(idx)));
+        assert_eq!(crowd.iter().filter(|&&idx| scene.defers_avatar(idx)).count(), 1);
+        scene.update_loading(&world, now + secs(61.2));
+        scene.prepare_avatar_loading(&world, 1);
+        assert!(crowd.iter().all(|&idx| !scene.defers_avatar(idx)));
+    }
+
+    #[test]
+    fn loading_replacements_skip_remote_motions_and_release_before_the_first_visible_pose() {
+        let (mut world, mut scene, own, other) = cloud_self();
+        let id = crate::demo::DEMO_LOUP;
+        // Supply the other resident's appearance and simulate the initial
+        // object sync. The cloud demo only completes our own appearance.
+        let appearance = crate::demo::classic_events(&world.avatar_lib.shape_params).remove(1);
+        world.apply(appearance);
+        for i in 0..world.objects.slots.len() {
+            world.objects.settle(i);
+        }
+        let now = Instant::now();
+        scene.palette_base(id);
+        scene.palette_base(world.agent_id);
+        scene.gpu[other].is_avatar = true;
+        for mode in [1, 2] {
+            scene.prepare_avatar_loading(&world, mode);
+            assert!(!scene.defers_avatar(own));
+            assert!(scene.loading.blocks(other, false));
+            assert_eq!(scene.hides_loading_label(other), mode == 2);
+            scene.update_poses(&mut world, glam::Vec3::ZERO, now);
+            assert!(!scene.motions.contains_key(&id));
+            assert!(!world.avatar_poses.contains_key(&id));
+            assert!(world.avatar_poses.contains_key(&world.agent_id));
+        }
+        scene.update_loading(&world, now);
+        scene.update_loading(&world, now + secs(5.1));
+        scene.update_loading(&world, now + secs(6.2));
+        assert!(
+            scene.defers_avatar(other),
+            "never show the rest pose at the end of the loading frame"
+        );
+        scene.prepare_avatar_loading(&world, 1);
+        assert!(!scene.defers_avatar(other), "{:?}", scene.loading.states.get(&id));
+        scene.update_poses(&mut world, glam::Vec3::ZERO, now + secs(6.3));
+        assert!(world.avatar_poses.contains_key(&id));
+        assert!(scene.motions.contains_key(&id));
+        scene.prepare_avatar_loading(&world, 2);
+        assert!(!scene.defers_avatar(other), "a resident already shown stays visible");
+    }
+
+    #[test]
+    fn disabling_a_loading_replacement_releases_the_avatar_immediately() {
+        let (world, mut scene, _, other) = cloud_self();
+        scene.prepare_avatar_loading(&world, 2);
+        assert!(scene.loading.blocks(other, false));
+        scene.prepare_avatar_loading(&world, 0);
+        assert!(!scene.loading.blocks(other, false));
+        assert!(!scene.hides_loading_label(other));
     }
 
     #[test]
@@ -1320,6 +1711,113 @@ mod tests {
         let (done, total, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
         assert!(missing.is_empty(), "{missing:?}");
         assert_eq!(done, total);
+    }
+
+    #[test]
+    fn a_deferred_outfit_waits_for_the_first_sync_and_visible_base_only() {
+        let (mut world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let check = |scene: &Scene, world: &World| {
+            let mut bar = Bar {
+                wait_for_assets: true,
+                ..Bar::default()
+            };
+            let mut hurry = Vec::new();
+            let (_, _, missing) = scene.avatar_walk(world, own, Some(&mut hurry), Some(&mut bar));
+            let (_, shown, total) = bar.progress(scene, 0);
+            (missing.contains(&Missing::Geometry(mesh)), total - shown, hurry)
+        };
+        assert!(check(&scene, &world).0);
+        world.objects.settle(mesh);
+        let mut face = crate::scene::tests::test_face(crate::scene::Pass::Opaque, false);
+        face.pbr_alpha = Some(0);
+        scene.gpu[mesh].faces.push(face);
+        scene.gpu[mesh].faces[0].waiting_pbr = true;
+        assert_eq!(check(&scene, &world), (false, 1, vec![]), "the base and alpha are still unknown");
+        scene.gpu[mesh].faces[0].pass = crate::scene::Pass::Hidden;
+        assert_eq!(check(&scene, &world), (false, 0, vec![]));
+        scene.gpu[mesh].faces.push(face);
+        assert_eq!(check(&scene, &world), (false, 0, vec![]), "only the hidden face still waits");
+        scene.gpu[mesh].faces.pop();
+        let base = Uuid::from_u128(0x4411);
+        let detail = Uuid::from_u128(0x4412);
+        scene.textures.test_used(base, 1, None);
+        scene.textures.test_used(detail, 1, None);
+        scene.gpu[mesh].faces[0].tex_id = detail;
+        face.tex_id = base;
+        face.aux_tex = [detail; 3];
+        face.te_alpha = 0.0; // ignored by an opaque glTF material
+        scene.gpu[mesh].faces.push(face);
+        assert_eq!(check(&scene, &world), (false, 1, vec![base]));
+        scene.textures.test_used(base, 1, Some(3));
+        assert_eq!(check(&scene, &world), (false, 0, vec![]), "the first pixels suffice");
+        scene.gpu[mesh].faces[1].pbr_alpha = None;
+        assert_eq!(check(&scene, &world), (false, 0, vec![]), "legacy specular maps can also follow");
+    }
+
+    #[test]
+    fn a_deferred_outfit_can_show_with_a_bound_level_of_the_same_mesh() {
+        let (mut world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        world.objects.settle(mesh);
+        let pending = |scene: &Scene| {
+            let mut bar = Bar {
+                wait_for_assets: true,
+                ..Bar::default()
+            };
+            scene
+                .avatar_walk(&world, own, None, Some(&mut bar))
+                .2
+                .contains(&Missing::Geometry(mesh))
+        };
+        let key = |id, lod, alt| GeomKey::Mesh { id, lod, alt };
+        let id = crate::demo::CLOUD_MESH;
+        scene.gpu[mesh].wanted_geom = Some(key(id, 3, 0));
+        scene.gpu[mesh].owner_avatar = Some(own);
+        assert!(pending(&scene));
+        scene.gpu[mesh].geom = Some(key(id, 2, 0));
+        assert!(pending(&scene), "no draw records");
+        scene.gpu[mesh]
+            .faces
+            .push(crate::scene::tests::test_face(crate::scene::Pass::Opaque, false));
+        assert!(!pending(&scene));
+        assert!(
+            scene.avatar_load_parts(&world, own, None).2.contains(&Missing::Geometry(mesh)),
+            "progressive unchanged"
+        );
+        scene.gpu[mesh].geom = Some(key(id, 3, 1));
+        assert!(!pending(&scene), "another variant is also drawable");
+        scene.gpu[mesh].owner_avatar = None;
+        assert!(pending(&scene));
+        scene.gpu[mesh].owner_avatar = Some(own);
+        scene.gpu[mesh].geom = Some(key(Uuid::from_u128(0x4413), 2, 0));
+        assert!(pending(&scene), "stale geometry from another outfit");
+    }
+
+    #[test]
+    fn scenery_first_sizes_only_deferred_unfocused_outfits_to_the_view() {
+        let (_, mut scene, own, other) = cloud_self();
+        let normal = (HURRY_PX, HURRY_PX);
+        let distant = (2.0 * FIRST_OUTFIT_PX, FIRST_OUTFIT_PX);
+        assert_eq!(scene.wait_px(other, true), normal);
+        scene.textures.set_scene_priority(true);
+        assert_eq!(scene.wait_px(own, false), normal);
+        assert_eq!(scene.wait_px(other, false), normal);
+        assert_eq!(scene.wait_px(other, true), distant);
+        scene.impostors.focus = Some(other);
+        assert_eq!(scene.wait_px(other, true), normal);
+        scene.impostors.focus = None;
+        scene.last_cull = Some(crate::scene::CullView::new(glam::Mat4::IDENTITY, glam::Vec3::ZERO, 900.0, 1.0));
+        scene.gpu[other].center = glam::Vec3::Z;
+        let near = scene.wait_px(other, false);
+        assert!(near.1 > HURRY_PX);
+        assert_eq!(scene.wait_px(other, true), near);
+        scene.gpu[other].center = glam::Vec3::Z * 5.0;
+        assert_eq!(scene.wait_px(other, true), distant, "outside the frustum");
+        scene.gpu[other].center = -glam::Vec3::Z * 30.0;
+        let (bake, outfit) = scene.wait_px(other, true);
+        assert!(outfit > FIRST_OUTFIT_PX && outfit < HURRY_PX);
+        assert_eq!(bake, 2.0 * outfit);
     }
 
     #[test]

@@ -858,7 +858,7 @@ fn vs_main(in: VsIn) -> VsOut {
     if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u && !animated) {
         out.uv_n = ll_uv(st, rec.mat_uv, rec.legacy.x);
         out.uv_s = ll_uv(st, rec.spec_uv, rec.legacy.y);
-    } else if ((rec.flags.x & FLAG_PBR) != 0u) {
+    } else if ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0) {
         // one KHR transform per map (LLFetchedGLTFMaterial::bind), packed in
         // the legacy fields: normal, metallic-roughness, emissive
         out.uv_n = pbr_uv(st, rec.mat_uv, rec.legacy.x);
@@ -1955,7 +1955,7 @@ fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
     if (max(in.rest_wet.w, live) <= 0.002 || hud_pass || (rec.flags.x & FLAG_FULLBRIGHT) != 0u) { return m; }
     // drying in patches: some places hold the water longer than others
     let w = clamp(max(live, in.rest_wet.w * (0.85 + 0.3 * avatar_wet_patches(in.rest_wet.xyz))), 0.0, 1.0);
-    let pbr = (rec.flags.x & FLAG_PBR) != 0u;
+    let pbr = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
     // what the surface does with water, from its material: 1 soaks it up,
     // 0 sealed; and whether it lets light through here (hair, fur)
     let strand = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < 0.99);
@@ -2461,7 +2461,9 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // then), known without reading it (`read_skip`). The slots are the
     // draw's: the four fragments that share their derivatives take the same
     // branches, here and around `perturb_normal`.
-    let lean = read_skip();
+    // A glTF face with just its base colour keeps the UV, tint and
+    // coverage rules of glTF, even when the light is diffuse only.
+    let lean = read_skip() || ((rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w < 0.0);
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
     var mr_s = vec4<f32>(1.0);
     var em_s = vec4<f32>(1.0);
@@ -3226,7 +3228,8 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // and legacy_local_spec return before anything else for it). `black`:
     // such a face of no colour, where each of those terms is a product by
     // zero whatever its emissive mask (it mixes black with black).
-    let plain = light_skip() && (rec.flags.x & (FLAG_FULLBRIGHT | FLAG_PBR)) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
+    let pbr_lit = (rec.flags.x & FLAG_PBR) != 0u && rec.legacy.w >= 0.0;
+    let plain = light_skip() && !pbr_lit && (rec.flags.x & FLAG_FULLBRIGHT) == 0u && m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0;
     let black = plain && all(m.color.rgb == vec3<f32>(0.0));
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
@@ -3261,7 +3264,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // softenLightF: (sun + sky + specular + environment + emissive) x
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
-        if ((rec.flags.x & FLAG_PBR) != 0u) {
+        if (pbr_lit) {
             col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
             local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
         } else if (black) {
@@ -3293,7 +3296,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let sh = max(shadow, m.unlit);
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
-        let legacy = (rec.flags.x & FLAG_PBR) == 0u;
+        let legacy = !pbr_lit;
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
@@ -4163,8 +4166,10 @@ fn blend_glow(in: VsOut, dx: vec2<f32>, dy: vec2<f32>) -> f32 {
     var a = 0.0;
     if (rec.emissive.w > 0.0) {
         if ((rec.flags.x & FLAG_PBR) != 0u) {
-            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
-            a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+            if (rec.legacy.w >= 0.0) {
+                let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+                a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+            }
         } else {
             a = blend_sample(rec.tex.x, in.uv, dx, dy).a * rec.emissive.w;
         }
@@ -4873,8 +4878,11 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
         if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && base.a * rec.base_color.a < rec.params.w) {
             discard;
         }
-        let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
-        a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+        a = 0.0;
+        if (rec.legacy.w >= 0.0) {
+            let e = rec.emissive.rgb * srgb_to_linear(sample_tex(rec.tex.w, in.uv_e).rgb);
+            a = max(e.r, max(e.g, e.b)) * rec.emissive.w;
+        }
     } else {
         a = base.a * rec.emissive.w;
     }
@@ -5729,6 +5737,7 @@ struct SpriteIn {
     @location(1) tile: u32,
     @location(2) right: vec3<f32>,
     @location(3) up: vec3<f32>,
+    @location(4) record: u32,
     @builtin(vertex_index) vid: u32,
 };
 
@@ -5744,6 +5753,7 @@ struct SpriteOut {
     @location(2) normal: vec3<f32>,
     @location(3) @interpolate(flat) fullbright: u32,
     @location(4) @interpolate(flat) tile: u32,
+    @location(5) @interpolate(flat) record: u32,
 };
 
 @vertex
@@ -5764,6 +5774,7 @@ fn vs_impostor(in: SpriteIn) -> SpriteOut {
     out.normal = normalize(cross(in.right, in.up));
     out.fullbright = in.tile & IMPOSTOR_FULLBRIGHT;
     out.tile = in.tile;
+    out.record = in.record;
     return out;
 }
 
@@ -5811,6 +5822,16 @@ fn fs_impostor_depth(in: SpriteOut) {
     if (impostor_sample(in).a < 0.5) {
         discard;
     }
+}
+
+// Camera focus sees the same texels as the main view. The surface belongs
+// to the wearer, with the card's depth and no mesh texture coordinates.
+@fragment
+fn fs_pick_impostor(in: SpriteOut) -> @location(0) vec4<u32> {
+    if (in.record == 0xffffffffu || impostor_sample(in).a < 0.5) {
+        discard;
+    }
+    return vec4<u32>(in.record + 1u, bitcast<u32>(in.clip.z), 0u, 0u);
 }
 
 // No motion and no normal of its own where the card is drawn (Ray

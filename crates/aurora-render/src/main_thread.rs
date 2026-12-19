@@ -366,6 +366,9 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub info: GpuInfo,
     pub geometry: GeometryArena,
+    /// Ranges written before another face of the same mesh was refused.
+    /// Their staged copies must leave this frame before reusing them.
+    cancelled_meshes: Vec<MeshAlloc>,
     /// Copies of the streamed data staged by background jobs (upload.rs),
     /// submitted first in the frame's submit.
     pub uploads: UploadQueue,
@@ -1115,6 +1118,7 @@ impl Renderer {
             device,
             info,
             geometry,
+            cancelled_meshes: Vec::new(),
             uploads,
             records,
             textures,
@@ -1743,6 +1747,12 @@ impl Renderer {
         self.geometry.free(m);
     }
 
+    /// A later CPU write in the same journal would run *before* a staged
+    /// copy to this range. Wait until the copies have been handed off.
+    pub fn cancel_mesh_upload(&mut self, m: MeshAlloc) {
+        self.cancelled_meshes.push(m);
+    }
+
     /// Grow the geometry arena now to hold that many vertices and indices
     /// (`GeometryArena::grow_ahead`): while a loading screen hides what
     /// the growth costs the GPU, and within what the video memory budget
@@ -2161,6 +2171,9 @@ impl Renderer {
         memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
         memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
         let uploads = self.uploads.take_frame();
+        for mesh in self.cancelled_meshes.drain(..) {
+            self.geometry.free(mesh);
+        }
         let mut stats = RenderStats {
             memory_work,
             records_uploaded: self.records.uploaded,
