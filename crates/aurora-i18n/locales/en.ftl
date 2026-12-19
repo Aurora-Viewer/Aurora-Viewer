@@ -7545,6 +7545,7 @@ ui-options-commands-teleport-home = Teleport home
 ui-options-commands-teleport-to-a-position-in-the-region = Teleport to a position in the region
 ui-options-based-on-detected-video-memory = Based on detected video memory
 ui-options-sensitivity = Sensitivity
+ui-options-sensitivity-help = How fast the mouse turns the view: in mouselook, with the right drag, and when you drag the camera with Alt, in Object view or on your avatar.
 build-ui-floaters-server = Server
 ui-options-l-sound-threshold = L$ sound threshold
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = Only avatars above the limit (shown as silhouettes)
@@ -9537,6 +9538,12 @@ ui-worldmap-adult-events = Adult events
 ui-worldmap-grid-coordinates = Grid coordinates
 ui-worldmap-globe = Globe
 ui-worldmap-globe-hint = Show the map as a globe at every zoom
+ui-worldmap-sectors = Sectors
+ui-worldmap-sectors-hint = Show the named areas of the grid, from Veyrn Ashrynthal’s community atlas
+ui-worldmap-sectors-agni-only = The sectors are mapped on Second Life’s main grid only.
+ui-worldmap-scale-km = { $d }{ " km" }
+ui-worldmap-sector-tip = Sector: { $name }
+ui-worldmap-region-borders = Region borders
 ui-worldmap-double-click-teleport = Double-click to teleport
 ui-worldmap-keep-place-on-teleport = Keep the place after a teleport
 ui-worldmap-keep-place-on-teleport-help = After a teleport, the map keeps showing the place it showed instead of moving to your new position.
@@ -16360,6 +16367,10 @@ object-export-writing = Writing the file…
 object-export-saving-textures = Exporting textures ({ $count } remaining)…
 object-export-success = { $object } exported to { $file }.
 object-export-failure = Could not export { $object } to { $file }.
+object-export-shapes-missing = { $count ->
+    [one] { $count } prim could not be exported.
+   *[other] { $count } prims could not be exported.
+    }
 object-export-textures-missing = { $count ->
     [one] { $count } texture could not be saved.
    *[other] { $count } textures could not be saved.

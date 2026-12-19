@@ -7556,6 +7556,7 @@ ui-options-commands-teleport-home = Se téléporter à son domicile
 ui-options-commands-teleport-to-a-position-in-the-region = Se téléporter à une position de la région
 ui-options-based-on-detected-video-memory = Selon la mémoire vidéo détectée
 ui-options-sensitivity = Sensibilité
+ui-options-sensitivity-help = La vitesse à laquelle la souris fait tourner la vue : en vue subjective, avec le glisser droit, et quand vous déplacez la caméra avec Alt, en vue objet ou sur votre avatar.
 build-ui-floaters-server = Serveur
 ui-options-l-sound-threshold = Seuil des sons L$
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = Seulement pour les avatars au-delà de la limite (affichés en silhouette)
@@ -9548,6 +9549,12 @@ ui-worldmap-adult-events = Événements adultes
 ui-worldmap-grid-coordinates = Coordonnées de la grille
 ui-worldmap-globe = Globe
 ui-worldmap-globe-hint = Afficher la carte en globe à tous les zooms
+ui-worldmap-sectors = Secteurs
+ui-worldmap-sectors-hint = Afficher les zones nommées de la grille, d’après l’atlas communautaire de Veyrn Ashrynthal
+ui-worldmap-sectors-agni-only = Les secteurs ne sont cartographiés que sur la grille principale de Second Life.
+ui-worldmap-scale-km = { $d }{ " km" }
+ui-worldmap-sector-tip = Secteur : { $name }
+ui-worldmap-region-borders = Frontières des régions
 ui-worldmap-double-click-teleport = Double-clic pour se téléporter
 ui-worldmap-keep-place-on-teleport = Garder le lieu après une téléportation
 ui-worldmap-keep-place-on-teleport-help = Après une téléportation, la carte reste sur le lieu affiché au lieu de se placer sur votre nouvelle position.
@@ -16377,6 +16384,10 @@ object-export-saving-textures = { $count ->
     }
 object-export-success = Enregistrement réussi de { $object } dans { $file }.
 object-export-failure = L'exportation de { $object } vers { $file } a échoué.
+object-export-shapes-missing = { $count ->
+    [one] { $count } prim n'a pas pu être exporté.
+   *[other] { $count } prims n'ont pas pu être exportés.
+    }
 object-export-textures-missing = { $count ->
     [one] { $count } texture n'a pas pu être enregistrée.
    *[other] { $count } textures n'ont pas pu être enregistrées.
