@@ -1878,6 +1878,18 @@ const NO_MATERIAL_MASK_CUTOFF: f32 = 0.33;
 /// lldrawpooltree.cpp).
 const PLANT_MASK_CUTOFF: f32 = 0.5;
 
+/// The record face `te_index` of an object had, taken out of `had` (its
+/// faces' (face, record) before they are built again): a face keeps its
+/// record through a change of its material or of its geometry. The records
+/// are handed out again last freed first, so freed and allocated anew the
+/// faces of an object swapped theirs at each change: a script recolouring a
+/// prim several times a second then made the ray tracer, which follows a
+/// still face by its record, shade each face with another's material every
+/// other change (the reflections of such an object flashed).
+fn kept_record(had: &mut Vec<(u8, u32)>, te_index: u8) -> Option<u32> {
+    had.iter().position(|(te, _)| *te == te_index).map(|at| had.swap_remove(at).1)
+}
+
 fn te_record_base(model: Mat4, f: &TextureFace) -> DrawRecord {
     let shiny = f.shiny();
     let roughness = match shiny {
@@ -5195,9 +5207,21 @@ impl Scene {
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        // release previous records/textures
+        // release previous textures; a face built again keeps the record it
+        // had (`kept_record`), the others' are freed below
         let mut g = std::mem::take(&mut self.gpu[idx]);
-        self.drop_faces(renderer, idx, &mut g);
+        self.ignored_draws.remove(&idx);
+        let mut had: Vec<(u8, u32)> = Vec::with_capacity(g.faces.len());
+        for f in g.faces.drain(..) {
+            self.slot_users.remove(&(f.base_slot, idx as u32));
+            had.push((f.te_index, f.record));
+        }
+        if aurora_render::ab_records_off() {
+            // (`AURORA_RT_AB=records`: freed first, as they were)
+            for (_, record) in had.drain(..) {
+                renderer.records.free(record);
+            }
+        }
         let old_tex: Vec<Uuid> = std::mem::take(&mut g.tex_ids);
         g.material_ids.clear();
         let wearer = Self::wearer_avatar(world, idx);
@@ -5513,7 +5537,10 @@ impl Scene {
                     && matches!(legacy_alpha, None | Some(legacy_mat::alpha_mode::BLEND)),
             );
             rec.set_anchor(anchor.map(|a| a.matrix));
-            let record = if let Some(count) = prepared_joints {
+            let record = if let Some(record) = kept_record(&mut had, fi as u8) {
+                renderer.records.renew(record, rec, prepared_joints);
+                record
+            } else if let Some(count) = prepared_joints {
                 renderer.records.alloc_rigged(rec, count)
             } else {
                 renderer.records.alloc(rec)
@@ -5547,6 +5574,10 @@ impl Scene {
                 layer: rigged.then(|| RiggedLayer::new(skin_face, &o.full_id)),
                 first_person_hidden: false,
             });
+        }
+        // (the faces no longer drawn)
+        for (_, record) in had {
+            renderer.records.free(record);
         }
         for t in old_tex {
             self.textures.release(&t);
@@ -9127,6 +9158,24 @@ mod tests {
         world.objects.damp_drawables(dt, |_| false, |idx| scene.drawable_damping_view(idx));
         let next = Scene::object_transform(&world, root, falling, 0).unwrap().0;
         assert!(next.y > shown.0.y && next.y < origin.y + 1.5292969 - 0.1);
+    }
+
+    #[test]
+    fn a_face_built_again_keeps_the_record_it_had() {
+        // the two faces of an object, in the records 7 and 9
+        let mut had = vec![(0u8, 7u32), (1, 9)];
+        // built again in their order, each takes its own back (handed out
+        // again from the free list, they came back swapped)
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(kept_record(&mut had, 1), Some(9));
+        assert!(had.is_empty());
+        // a face not drawn any more leaves its record to be freed, and a
+        // face drawn for the first time has none
+        let mut had = vec![(0u8, 7u32), (1, 9), (3, 4)];
+        assert_eq!(kept_record(&mut had, 3), Some(4));
+        assert_eq!(kept_record(&mut had, 2), None);
+        assert_eq!(kept_record(&mut had, 0), Some(7));
+        assert_eq!(had, vec![(1, 9)]);
     }
 
     #[test]
