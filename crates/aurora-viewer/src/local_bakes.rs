@@ -333,9 +333,12 @@ impl LocalBakes {
             let Some(handle) = world.main_region else {
                 return commands;
             };
-            if let Some((previous, teleports)) = self.destination
-                && (previous != handle || (teleports != world.teleports_finished && !world.arrived_by_local_teleport))
-            {
+            if self.destination.is_some_and(|(previous, teleports)| {
+                // Only the last arrival is classified. A local teleport can
+                // hide a Hypergrid arrival while we wait for capabilities.
+                let arrivals = world.teleports_finished.wrapping_sub(teleports);
+                previous != handle || arrivals > 1 || (arrivals == 1 && !world.arrived_by_local_teleport)
+            }) {
                 self.restart();
                 // Ask the destination what it can serve, except on a forced rebake.
                 self.queried = self.rebake_pending;
@@ -891,6 +894,14 @@ mod tests {
         assert!(!bakes.uploaded(request, &Ok(Uuid::from_u128(123))));
         assert_eq!(bakes.dirty, Some(change + SETTLE));
         assert_eq!(bakes.compose_retries, 0);
+        // Two arrivals before the next update, only the last known local.
+        let previous = bakes.serial;
+        world.teleports_finished += 2;
+        world.arrived_by_local_teleport = true;
+        let commands = bakes.update_at(&world, &mut scene, change);
+        assert!(matches!(commands.as_slice(), [NetCommand::QueryCachedBakes { .. }]));
+        bakes.cached_answer(previous, &[(11, Uuid::from_u128(123))]);
+        assert!(bakes.baked.is_empty() && bakes.query.is_some());
     }
 
     #[test]
